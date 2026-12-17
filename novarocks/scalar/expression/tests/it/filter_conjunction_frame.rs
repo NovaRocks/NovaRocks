@@ -25,7 +25,7 @@ use novarocks_functions::Selection;
 
 #[test]
 fn filter_conjunction_actual_rand_domains_and_cross_batch_values() {
-    let f = fixture(FilterShape::CountAndRandom);
+    let f = fixture(crate::catalogue::comparisons(), FilterShape::CountAndRandom);
     let mut narrow = group(&f);
     let mut guarded = group(&f);
     let selected = batch(&f, &[0, 0, 0], &[]);

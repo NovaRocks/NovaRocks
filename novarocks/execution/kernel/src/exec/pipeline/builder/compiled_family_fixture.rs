@@ -489,13 +489,12 @@ pub(crate) fn try_compile(
     package: Arc<FragmentPackage>,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = crate::test_catalogue::operators();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated = validate_fragment_providers(package, &providers, &FixtureControl).unwrap();
-    compile_fragment(validated, &functions, options(dop), &FixtureControl)
+    compile_fragment(validated, functions, options(dop), &FixtureControl)
         .map(Arc::new)
         .map_err(|error| error.to_string())
 }

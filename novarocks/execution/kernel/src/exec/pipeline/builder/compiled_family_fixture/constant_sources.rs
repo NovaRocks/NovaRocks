@@ -353,6 +353,7 @@ impl FragmentBuilder {
     ) -> p::ExprId {
         let mut pools = self.sources.0.lock().unwrap();
         novarocks_expression::testkit::add_catalogue_predicate(
+            crate::test_catalogue::operators(),
             self.physical.unit(node).unwrap(),
             &mut pools,
             operator,
@@ -380,6 +381,7 @@ impl FragmentBuilder {
             let ports = self.physical.node_ports(node).unwrap();
             let draft = self.physical.take_unit_builder(node).unwrap();
             let unit = novarocks_expression::testkit::seal_catalogue_fixture(
+                crate::test_catalogue::operators(),
                 draft,
                 ports,
                 &pools,

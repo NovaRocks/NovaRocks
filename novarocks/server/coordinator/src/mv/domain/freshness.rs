@@ -17,7 +17,7 @@
 
 //! Current observations shared by statement and background capture sources.
 
-use super::staged_create::{CaptureFailure, CurrentMetadataCapture, CurrentProjectionMetadataCpu};
+use super::staged_create::{CaptureFailure, CurrentBindingMetadataCpu, CurrentMetadataCapture};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectCaptureRequest,
@@ -132,7 +132,7 @@ fn capture_failure(
 pub(crate) async fn observe_current_source_with_pin(
     pin: &ConnectorControlPlanningPin,
     observer: &dyn MvStorageObservationPort,
-    factory: &CurrentProjectionMetadataCpu,
+    factory: &CurrentBindingMetadataCpu,
     capture: &Arc<CurrentMetadataCapture>,
     table: ConnectorTableIdentity,
     context: &ConnectorRequestContext,

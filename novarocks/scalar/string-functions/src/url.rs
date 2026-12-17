@@ -33,7 +33,6 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     let x = varchar("x");
-    let support = "string-parse-url-profile-v1";
     for (name, part) in [
         ("url_extract_protocol", TrinoUrlPart::Protocol),
         ("url_extract_host", TrinoUrlPart::Host),
@@ -41,20 +40,20 @@ pub(super) fn register(
         ("url_extract_query", TrinoUrlPart::Query),
         ("url_extract_fragment", TrinoUrlPart::Fragment),
     ] {
-        let extract = Profile::new(name, support)?;
+        let extract = Profile::new(name)?;
         extract.install(
             builder,
             Public,
             vec![extract.row(vec![x.clone()], x.clone(), NoRowError, part)],
         )?;
     }
-    let port = Profile::new("url_extract_port", support)?;
+    let port = Profile::new("url_extract_port")?;
     port.install(
         builder,
         Public,
         vec![port.row(vec![x.clone()], TypeSpec::Int64, NoRowError, Port)],
     )?;
-    let parameter = Profile::new("url_extract_parameter", support)?;
+    let parameter = Profile::new("url_extract_parameter")?;
     parameter.install(
         builder,
         Public,
@@ -65,7 +64,7 @@ pub(super) fn register(
             Parameter,
         )],
     )?;
-    let decode = Profile::new("url_decode", support)?;
+    let decode = Profile::new("url_decode")?;
     decode.install(
         builder,
         Public,
@@ -76,7 +75,7 @@ pub(super) fn register(
             Decode,
         ))],
     )?;
-    let encode = Profile::new("url_encode", "string-url-encode-profile-v1")?;
+    let encode = Profile::new("url_encode")?;
     encode.install(
         builder,
         Public,

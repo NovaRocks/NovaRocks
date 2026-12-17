@@ -739,7 +739,7 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 
 // A real RAND-only sealed subset; the fixtures call no function.
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 
 fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {

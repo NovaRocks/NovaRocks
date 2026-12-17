@@ -167,10 +167,20 @@ impl ControlSource {
 
     pub(super) async fn retire_public_drop_storage(&self, body: &Body) {
         let drop = body.public_drop.as_ref().expect("exact public DROP");
+        let planning = body.planning.as_ref().expect("exact public DROP pin");
+        let ports = &body.input.ports;
+        ports.rewrite().index.clear_if_view(
+            crate::mv::domain::rewrite_prep::admitted_runtime(
+                ports.catalog_application(),
+                &drop.view.identity.instance_id,
+            ),
+            planning.control_runtime_id(),
+            &drop.view.identity,
+            drop.view.version.uuid,
+        );
         let Some(storage) = &drop.storage else {
             return;
         };
-        let planning = body.planning.as_ref().expect("exact public DROP pin");
         let context = self
             .call
             .receiving
@@ -187,24 +197,6 @@ impl ControlSource {
             Err(error) => {
                 tracing::warn!(view = ?drop.view.identity, detail = %error.message(), "MV DROP could not verify the public name before private cleanup");
                 return;
-            }
-        }
-        if self.requests.selected() {
-            let readiness = body
-                .input
-                .ports
-                .readiness()
-                .in_requests(self.requests.clone());
-            if let Err(error) = readiness
-                .retire_storage_projection(
-                    self.operation,
-                    &storage.result,
-                    &storage.object,
-                    Some(drop.view.version.uuid),
-                )
-                .await
-            {
-                tracing::warn!(table = ?storage.result, %error, "MV DROP could not retire its storage projection");
             }
         }
         let documents = match planning.derive_document_storage_lease() {

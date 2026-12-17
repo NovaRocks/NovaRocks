@@ -173,6 +173,47 @@ fn try_sql_source_with_explicit_fields(
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     novarocks_sql::compiler::SqlCompileProgressError,
 > {
+    compile_fields(
+        sql,
+        fields,
+        sql_semantics,
+        static_predicate_offer,
+        fold_constants,
+        builtin_sql_function_catalog().snapshot(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    )
+}
+
+/// Compile a component fixture against exactly the functions provided by its host.
+pub fn sql_source_with_declared_fields_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    fields: &[Field],
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    compile_fields(
+        sql,
+        fields,
+        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+        None,
+        false,
+        Arc::new(functions.metadata().clone()),
+        functions,
+    )
+    .unwrap()
+}
+
+fn compile_fields(
+    sql: &str,
+    fields: &[Field],
+    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    static_predicate_offer: Option<bool>,
+    fold_constants: bool,
+    bindings: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog>,
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> Result<
+    novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
+    novarocks_sql::compiler::SqlCompileProgressError,
+> {
     let control = SqlCompileControl::unbounded();
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([91; 16]).unwrap(),
@@ -195,8 +236,8 @@ fn try_sql_source_with_explicit_fields(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        bindings,
+        functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         crate::sql_fixture_constant_policy(),
         control.clone(),

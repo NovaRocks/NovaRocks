@@ -28,7 +28,7 @@ use arrow::{
 };
 use novarocks_expression::testkit::{
     PassThroughCallHost, checked_constants,
-    guarded_fixtures::{GUARDED_CONTROL as Control, Shape, catalogue, fixture_constant_policy},
+    guarded_fixtures::{GUARDED_CONTROL as Control, fixture_constant_policy},
 };
 use novarocks_expression::{CompiledExpressionInstance, StaticExprKind};
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -46,7 +46,7 @@ use std::{collections::BTreeMap, sync::Arc};
 // This is the original Column/Bare branch: an empty Values node, the
 // typed-NULL input Project, and one bare Cast in the result Project.
 fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
-    let functions = catalogue(Shape::Decimal);
+    let functions = crate::test_catalogue::random();
     let fragment = FragmentId::new(213);
     let start = NodeId::new(u32::MAX);
     let input = NodeId::new(41);

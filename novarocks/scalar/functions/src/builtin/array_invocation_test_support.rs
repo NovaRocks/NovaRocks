@@ -163,9 +163,6 @@ impl Host {
     pub(super) fn opaque_attempts(&self) -> usize {
         self.ledger.lock().unwrap().opaque_attempts
     }
-    pub(super) fn opaque_bytes(&self) -> usize {
-        self.ledger.lock().unwrap().opaque
-    }
 }
 
 impl Host {

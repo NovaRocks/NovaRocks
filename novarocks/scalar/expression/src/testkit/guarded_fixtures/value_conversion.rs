@@ -32,15 +32,6 @@ use novarocks_functions::{
 use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType, ValueLogicalType};
 use std::collections::BTreeMap;
 
-fn conversion_catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(&[
-        "if",
-        "coalesce",
-        "round",
-        VALUE_CONVERSION_NAME,
-    ])
-}
-
 pub fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
     FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap()
 }
@@ -50,6 +41,7 @@ pub fn largeint_type() -> FunctionValueType {
 
 // Recreate the original source port and compile the original neutral Value root.
 pub fn conversion_program(
+    functions: PureEngineFunctionCatalog,
     columns: &[FunctionValueType],
     build: impl FnOnce(
         &PureEngineFunctionCatalog,
@@ -60,7 +52,6 @@ pub fn conversion_program(
     ) -> ExprId,
 ) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = conversion_catalogue();
     let mut builder = unit_draft();
     let values = columns
         .iter()
@@ -123,8 +114,13 @@ pub fn converted(
         vec![value],
     )
 }
-pub fn direct_program(source: FunctionValueType, target: FunctionValueType) -> Fixture {
+pub fn direct_program(
+    functions: PureEngineFunctionCatalog,
+    source: FunctionValueType,
+    target: FunctionValueType,
+) -> Fixture {
     conversion_program(
+        functions,
         std::slice::from_ref(&source),
         |functions, builder, authors, leaves, _source_pools| {
             converted(

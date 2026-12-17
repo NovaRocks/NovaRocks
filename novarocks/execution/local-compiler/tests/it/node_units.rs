@@ -293,5 +293,5 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
 }
 
 fn catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    super::fragment_fixture::rng_subset()
 }

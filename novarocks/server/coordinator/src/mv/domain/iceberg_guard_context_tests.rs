@@ -189,7 +189,6 @@ fn invoke(
     reject_if_iceberg_mv_table_with_planning_pin_and_context(
         &UnavailableMvStorageObservationPort,
         lease,
-        super::super::test_admission::test_readiness().as_ref(),
         &target,
         IcebergMvUserMutation::Insert,
         context,
@@ -372,12 +371,10 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
                 table: "table".into(),
             };
             let stop = ConnectorStopOwner::new();
-            let readiness = super::super::test_admission::test_readiness();
             let error = if governed {
                 super::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
                     &UnavailableMvStorageObservationPort,
                     &lease,
-                    &readiness,
                     &target,
                     IcebergMvUserMutation::Maintenance,
                     context(&stop),
@@ -389,7 +386,6 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
                 super::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
                     &UnavailableMvStorageObservationPort,
                     &lease,
-                    &readiness,
                     &target,
                     IcebergMvUserMutation::Insert,
                     context(&stop),
@@ -535,55 +531,6 @@ impl ConnectorDocumentStorageObservation for GuardDocuments {
     }
 }
 
-// Opening this repository is pure. Any actual transaction is a test-visible
-// failure, so successful policy denial cannot be attributed to a healthy cache.
-struct UnavailableGuardStore {
-    inner: novarocks_state_store_testkit::testing::InMemoryStateStore,
-    transactions: std::sync::atomic::AtomicUsize,
-}
-impl UnavailableGuardStore {
-    fn refused(&self) -> novarocks_state_store::StateStoreError {
-        self.transactions
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        novarocks_state_store::StateStoreError::new(
-            novarocks_state_store::StateStoreErrorKind::ProviderUnavailable,
-            "guard repository is deliberately unavailable",
-        )
-    }
-}
-#[async_trait::async_trait]
-impl novarocks_state_store::StateStore for UnavailableGuardStore {
-    fn limits(&self) -> &novarocks_state_store::StateStoreLimits {
-        novarocks_state_store::StateStore::limits(&self.inner)
-    }
-    fn attempts(&self) -> &novarocks_state_store::AttemptSupervisor {
-        novarocks_state_store::StateStore::attempts(&self.inner)
-    }
-    async fn begin_read(
-        &self,
-    ) -> Result<
-        Box<dyn novarocks_state_store::ReadTransaction>,
-        novarocks_state_store::StateStoreError,
-    > {
-        Err(self.refused())
-    }
-    async fn begin_write(
-        &self,
-        _: novarocks_state_store::WriteAttempt,
-        _: &str,
-    ) -> Result<
-        Box<dyn novarocks_state_store::WriteTransaction>,
-        novarocks_state_store::StateStoreError,
-    > {
-        Err(self.refused())
-    }
-    async fn identity(
-        &self,
-    ) -> Result<novarocks_state_store::StoreIdentity, novarocks_state_store::StateStoreError> {
-        novarocks_state_store::StateStore::identity(&self.inner).await
-    }
-}
-
 fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
     use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
@@ -663,41 +610,9 @@ fn guard_documents_lease(
         documents,
     )
 }
-async fn unavailable_guard_readiness() -> (
-    crate::mv::domain::readiness::MvReadinessPort,
-    Arc<UnavailableGuardStore>,
-) {
-    let store = Arc::new(UnavailableGuardStore {
-        inner: novarocks_state_store_testkit::testing::InMemoryStateStore::new("guard-unavailable"),
-        transactions: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-        store.clone(),
-        Default::default(),
-    )
-    .await
-    .unwrap();
-    assert!(
-        repository.list_keyed_projections().await.is_err(),
-        "the same actual repository really refuses reads"
-    );
-    store
-        .transactions
-        .store(0, std::sync::atomic::Ordering::SeqCst);
-    let service = novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
-    (
-        crate::mv::domain::readiness::MvReadinessPort::from_product(
-            service,
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ),
-        store,
-    )
-}
 async fn guard_with_observed_documents(
     asynchronous: bool,
     lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     mutation: IcebergMvUserMutation,
 ) -> Result<(), String> {
     let target = TargetBackend {
@@ -711,7 +626,6 @@ async fn guard_with_observed_documents(
         super::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             &UnavailableMvStorageObservationPort,
             lease,
-            readiness,
             &target,
             mutation,
             context(&stop),
@@ -723,7 +637,6 @@ async fn guard_with_observed_documents(
         reject_if_iceberg_mv_table_with_planning_pin_and_context(
             &UnavailableMvStorageObservationPort,
             lease,
-            readiness,
             &target,
             mutation,
             context(&stop),
@@ -744,11 +657,9 @@ async fn marked_table_guard_denies_without_repository_or_second_provider_observa
                 _ => {}
             }
             let (lease, documents) = guard_documents_lease(binding, Ok(view));
-            let (readiness, store) = unavailable_guard_readiness().await;
             let error = guard_with_observed_documents(
                 asynchronous,
                 &lease,
-                &readiness,
                 IcebergMvUserMutation::Maintenance,
             )
             .await
@@ -760,10 +671,6 @@ async fn marked_table_guard_denies_without_repository_or_second_provider_observa
             assert_eq!(
                 documents.observed.load(std::sync::atomic::Ordering::SeqCst),
                 1
-            );
-            assert_eq!(
-                store.transactions.load(std::sync::atomic::Ordering::SeqCst),
-                0
             );
         }
     }
@@ -778,22 +685,12 @@ async fn ordinary_table_is_allowed_without_store() {
         view.roots.clear();
         view.current_records.clear();
         let (lease, documents) = guard_documents_lease(binding, Ok(view));
-        let (readiness, store) = unavailable_guard_readiness().await;
-        guard_with_observed_documents(
-            asynchronous,
-            &lease,
-            &readiness,
-            IcebergMvUserMutation::Maintenance,
-        )
-        .await
-        .unwrap();
+        guard_with_observed_documents(asynchronous, &lease, IcebergMvUserMutation::Maintenance)
+            .await
+            .unwrap();
         assert_eq!(
             documents.observed.load(std::sync::atomic::Ordering::SeqCst),
             1
-        );
-        assert_eq!(
-            store.transactions.load(std::sync::atomic::Ordering::SeqCst),
-            0
         );
     }
 }

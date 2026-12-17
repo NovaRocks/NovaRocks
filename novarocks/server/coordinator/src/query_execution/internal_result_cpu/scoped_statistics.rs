@@ -234,9 +234,6 @@ pub(super) enum CreatorCpuMode {
     InternalProvider,
     ForegroundRead,
     ProviderMetadata,
-    ProviderMetadataSettlement(
-        Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
-    ),
     RewriteBound {
         provider: std::any::TypeId,
         write_begin: std::any::TypeId,
@@ -250,7 +247,7 @@ pub(super) struct ScopedProviderCreatorCpu {
     incarnation: novarocks_connector_types::ProviderBindingEpoch,
     source_type: std::any::TypeId,
     mode: CreatorCpuMode,
-    control: CpuWorkControl,
+    control: QueryCancellationView,
     runtime: tokio::runtime::Handle,
     wake: Arc<dyn StatusIntakeWake>,
     state: std::sync::Mutex<CreatorPortState>,
@@ -376,7 +373,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -429,7 +426,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode: CreatorCpuMode::ForegroundRead,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -529,9 +526,7 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
         })?;
         if matches!(
             self.mode,
-            CreatorCpuMode::RewriteBound { .. }
-                | CreatorCpuMode::ProviderMetadata
-                | CreatorCpuMode::ProviderMetadataSettlement(_)
+            CreatorCpuMode::RewriteBound { .. } | CreatorCpuMode::ProviderMetadata
         ) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -631,7 +626,7 @@ impl InternalResultCpu {
             incarnation,
             source_type,
             mode: CreatorCpuMode::InternalProvider,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -673,10 +668,7 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
         &self,
     ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError>
     {
-        if !matches!(
-            self.mode,
-            CreatorCpuMode::ProviderMetadata | CreatorCpuMode::ProviderMetadataSettlement(_)
-        ) {
+        if !matches!(self.mode, CreatorCpuMode::ProviderMetadata) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "provider CPU port lacks original metadata discovery admission",
@@ -703,7 +695,6 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
             self.mode,
             CreatorCpuMode::ForegroundRead
                 | CreatorCpuMode::ProviderMetadata
-                | CreatorCpuMode::ProviderMetadataSettlement(_)
                 | CreatorCpuMode::RewriteBound { .. }
         ) || original.original_source_type_id() != self.source_type
             || original.descriptor() != &self.descriptor
@@ -721,13 +712,9 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
                 "metadata source retains its serial CPU job",
             ));
         }
-        let source = match &self.mode {
-            CreatorCpuMode::ProviderMetadataSettlement(io) => {
-                self.cpu.metadata_cpu_continuation_source(io, &self.scope)
-            }
-            _ => self.cpu.provider_creator_source(&self.scope),
-        }
-        .map_err(|e| ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e))?;
+        let source = self.cpu.provider_creator_source(&self.scope).map_err(|e| {
+            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
+        })?;
         let window = self.window.try_clone().map_err(|e| {
             ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
         })?;

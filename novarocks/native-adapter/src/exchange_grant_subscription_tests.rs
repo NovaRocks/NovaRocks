@@ -1444,10 +1444,6 @@ fn receiver_with_limit(
         base.destination_node(),
     )
     .unwrap();
-    let mut functions =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
-        .unwrap();
     use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
     let manager = match limit {
         None => crate::worker_test_support::test_local_memory(),
@@ -1482,7 +1478,7 @@ fn receiver_with_limit(
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            Arc::new(functions.seal().unwrap()),
+            crate::test_catalogue::execution_function_set(),
             manager.clone(), limits,
         )
         .unwrap(),

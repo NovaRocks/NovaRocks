@@ -45,7 +45,7 @@ fn indexed(signature: Signature, path: TypePath) -> Signature {
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let map = Profile::new("map", "array-literal-profile-v1")?;
+    let map = Profile::new("map")?;
     let key = Box::new(TypeSpec::Any("K"));
     let value = Box::new(TypeSpec::Any("V"));
     let signature = Signature::new(
@@ -71,7 +71,7 @@ pub(super) fn register(
     empty.result_type = Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false }));
     map.install(builder, Public, vec![pairs, empty])?;
 
-    let concat = Profile::new("map_concat", "map-concat-profile-v1")?;
+    let concat = Profile::new("map_concat")?;
     let mut merge = concat.row(indexed(Signature::common_maps(), KEY), NoRowError, Concat);
     // The common type already carries the exact root nullability.
     merge.result_type = None;

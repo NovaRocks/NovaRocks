@@ -509,7 +509,7 @@ mod tests {
         ));
         assert_eq!(current.get(), 0);
 
-        let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let catalog = crate::test_catalogue::bundle_metadata(&[&crate::test_catalogue::Json]);
         let context = TypingContext {
             catalog: &catalog,
             constant_policy: ConstantValidation::INPUT_DERIVED,

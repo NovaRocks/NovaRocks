@@ -445,9 +445,7 @@ fn with_environment_edits(mut allowed: Allowed, coordinator: bool) -> Allowed {
         "novarocks.properties",
         &["novarocks.internal-communication.transport"],
     );
-    if coordinator {
-        extend("novarocks.properties", &["novarocks.state-store.path"]);
-    } else {
+    if !coordinator {
         extend(
             "novarocks.properties",
             &[

@@ -627,7 +627,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
     Arc::new(
         compile_fragment(
             validated,
-            &novarocks_builtin_functions::testkit::rng_subset(),
+            &crate::test_catalogue::random(),
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
                 root_sink_dop: root_sink.then(|| NonZeroUsize::new(1).unwrap()),
@@ -1611,8 +1611,11 @@ mod statistics {
     /// No erased aggregate implementation or legacy adapter is registered.
     fn theta_function_set() -> Arc<SealedExecutionFunctionSet> {
         let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-            .unwrap();
+        novarocks_functions::FunctionBundleContributor::contribute(
+            &crate::test_catalogue::LegacyBuiltinFunctions,
+            builder.catalog_builder_mut(),
+        )
+        .unwrap();
         IcebergFunctionBundle
             .contribute(builder.catalog_builder_mut())
             .unwrap();

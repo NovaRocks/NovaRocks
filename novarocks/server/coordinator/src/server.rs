@@ -42,7 +42,6 @@ use novarocks_native_adapter::management_http::{
 use novarocks_native_adapter::role_stop::RoleStop;
 use novarocks_query::cancellation::QueryCancellationReason;
 use novarocks_query::session::QuerySessionFactory;
-use novarocks_state_store_runtime::{StateStoreHostInput, StateStoreProviderRegistry};
 
 use crate::{
     application::{
@@ -65,11 +64,6 @@ pub struct CoordinatorApplicationOpenConfig {
     pub backend_open: ClusterWorkerOpenConfig,
     /// Provider-owned FE control role factories composed by the server root.
     pub connector_control_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
-    /// Typed StateStore host input. The FE remains the owner of opening and
-    /// shutting down this host; the server only supplies the composition data.
-    pub state_store_input: Option<StateStoreHostInput>,
-    /// Concrete provider registrations supplied only by Server composition.
-    pub state_store_provider_registry: StateStoreProviderRegistry,
     /// Server-owned deployment trust capability. It is mandatory for every
     /// production FE RPC channel and authenticated worker announcement.
     pub native_trust: Arc<RpcTrust>,
@@ -138,7 +132,7 @@ struct CoordinatorRoleProducts {
     system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     dml_service: Arc<crate::dml::DmlService>,
     statistics_application: Arc<crate::statistics::service::CoordinatorStatisticsApplicationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+    mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
     /// The role graph owns the sole MV process product.
     mv_product_service: Arc<MvKeyedProductService>,
     mv_service: Arc<crate::mv::CoordinatorMvProductAdapter>,
@@ -174,9 +168,7 @@ pub fn prepare_coordinator_application_for_server(
     config: &CoordinatorApplicationOpenConfig,
     data_runtime: Handle,
 ) -> Result<CoordinatorApplicationHost, CoordinatorApplicationError> {
-    CoordinatorApplicationHost::prepare_with_role_factories_and_state_store_registry(
-        config.state_store_input.clone(),
-        &config.state_store_provider_registry,
+    CoordinatorApplicationHost::prepare_with_role_factories(
         config.execution.clone(),
         config.backend_open.clone(),
         config.connector_control_role_factories.clone(),
@@ -256,7 +248,6 @@ async fn build_coordinator_role_products(
     let logical_execution_launcher = host.build_logical_execution_launcher();
     let topology = host.worker_topology_port();
     let role = host.execution_role();
-    let mv_repository = host.take_mv_repository_for_role_product_construction()?;
     let view_service: Arc<dyn novarocks_query::view::ViewService> =
         Arc::new(novarocks_query::view::QueryViewService::new());
     let dml_service = Arc::new(crate::dml::DmlService::new());
@@ -277,30 +268,16 @@ async fn build_coordinator_role_products(
     )
     .map_err(CoordinatorApplicationError::server)?;
 
-    // The role composition root owns construction of the MV process product.
-    // Coordinator adapters receive only its already-created readiness service.
-    let mv_product_service = Arc::new(MvKeyedProductService::with_readiness(
-        mv_repository,
-        Arc::new(novarocks_mv::process_runtime::ProcessRuntime::default()),
-    ));
-    let mv_readiness = crate::mv::domain::readiness::MvReadinessPort::from_product(
-        mv_product_service
-            .keyed_readiness_service()
-            .expect("serving MV product must own readiness state"),
-        #[cfg(any(test, novarocks_dev_controls))]
-        tokio::runtime::Handle::current(),
-        mv_product_service.activity_gate(),
-    );
-    #[cfg(novarocks_dev_controls)]
-    let mv_readiness = match &host.test_session {
-        Some(session) => match &session.mv {
-            Some(mv) => mv_readiness.with_test_controls(mv.clone()),
-            None => mv_readiness,
-        },
-        None => mv_readiness,
-    };
-    let mv_readiness = Arc::new(mv_readiness);
-    let mv_candidate_reader = mv_readiness.candidate_reader();
+    let mv_product_service = Arc::new(MvKeyedProductService::default());
+    let mv_rewrite = Arc::new(crate::mv::service::MvRewritePorts {
+        index: Default::default(),
+        #[cfg(novarocks_dev_controls)]
+        controls: host
+            .test_session
+            .as_ref()
+            .and_then(|session| session.mv.clone()),
+    });
+    let mv_rewrite_index = mv_rewrite.index.clone();
     let mv_activation = core_capabilities::mv_refresh_provider_activation(
         core_capabilities::MvRefreshProviderActivationPorts::new(
             Arc::clone(&function_catalog),
@@ -310,7 +287,7 @@ async fn build_coordinator_role_products(
             Arc::clone(&typed_connector_control),
             Arc::clone(&unified_statistics),
             topology.clone(),
-            Arc::clone(&mv_readiness),
+            Arc::clone(&mv_rewrite),
             Arc::clone(&mv_storage_observation),
             host.constant_policy(),
             host.static_plan_carrier(),
@@ -321,7 +298,7 @@ async fn build_coordinator_role_products(
     );
     let mv_service = Arc::new(
         crate::mv::CoordinatorMvProductAdapter::with_refresh_dependencies(
-            Arc::clone(&mv_readiness),
+            Arc::clone(&mv_rewrite),
             mv_activation,
             Arc::clone(&mv_product_service),
         ),
@@ -333,7 +310,6 @@ async fn build_coordinator_role_products(
         Arc::clone(&connector_control),
         Arc::clone(&typed_connector_control),
         Arc::clone(&mv_storage_observation),
-        Arc::clone(&mv_readiness),
         Arc::clone(&maintenance_service),
         host.constant_policy(),
         host.static_plan_carrier(),
@@ -346,7 +322,7 @@ async fn build_coordinator_role_products(
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
             unified_statistics.clone(),
-            mv_candidate_reader.clone(),
+            mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -370,7 +346,7 @@ async fn build_coordinator_role_products(
                 Some(catalog_application.clone()),
                 typed_connector_control.clone(),
                 unified_statistics.clone(),
-                mv_candidate_reader.clone(),
+                mv_rewrite_index.clone(),
                 mv_storage_observation.clone(),
                 host.dispatch_executor(),
                 host.connector_blocking_io_supervisor(),
@@ -420,7 +396,7 @@ async fn build_coordinator_role_products(
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
             unified_statistics.clone(),
-            mv_candidate_reader.clone(),
+            mv_rewrite_index.clone(),
             mv_storage_observation.clone(),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -431,9 +407,8 @@ async fn build_coordinator_role_products(
         connector_control: typed_connector_control.clone(),
         blocking: host.connector_blocking_io_supervisor(),
         data: host.write_data_runtime(),
-        state_store: host.state_store_original_binding(),
         #[cfg(novarocks_dev_controls)]
-        controls: mv_readiness.test_controls_owner(),
+        controls: mv_rewrite.controls.clone(),
     };
     Ok(CoordinatorRoleProducts {
         mv_execution_services,
@@ -452,7 +427,7 @@ async fn build_coordinator_role_products(
         system_relations,
         dml_service,
         statistics_application,
-        mv_readiness,
+        mv_rewrite,
         mv_product_service,
         mv_service,
         maintenance_ports,
@@ -478,7 +453,7 @@ fn build_coordinator_query_session_factory_from_role_products(
     let role = products.role;
     let view_service = Arc::clone(&products.view_service);
     let statistics_application = Arc::clone(&products.statistics_application);
-    let mv_readiness = Arc::clone(&products.mv_readiness);
+    let mv_rewrite = Arc::clone(&products.mv_rewrite);
     let mv_service = Arc::clone(&products.mv_service);
     let maintenance_ports = products.maintenance_ports.clone();
     let mv_storage_observation = Arc::clone(&products.mv_storage_observation);
@@ -494,7 +469,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             topology.clone(),
             view_service.clone(),
             products.system_relations.clone(),
-            Arc::clone(&mv_readiness),
+            Arc::clone(&mv_rewrite),
             Arc::clone(&mv_storage_observation),
             host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
@@ -516,7 +491,8 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
-            Arc::clone(&mv_readiness),
+            products.mv_product_service.activity_gate(),
+            mv_rewrite.index.clone(),
             Arc::clone(&mv_storage_observation),
         ));
     let statistics_command_executor =
@@ -536,7 +512,6 @@ fn build_coordinator_query_session_factory_from_role_products(
         core_capabilities::IcebergRefCommandPorts::new(
             Arc::clone(&connector_control),
             Arc::clone(&mv_storage_observation),
-            Arc::clone(&mv_readiness),
         ),
     );
     let mv_command_executor =
@@ -563,12 +538,10 @@ fn build_coordinator_query_session_factory_from_role_products(
         statistics_command_executor.clone(),
         host.dispatch_executor(),
         host.connector_blocking_io_supervisor(),
-        host.state_store_original_binding(),
     );
-    let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(
-        Arc::clone(&mv_storage_observation),
-        Arc::clone(&mv_readiness),
-    );
+    let alter_mv_guard = crate::query::table_mutation_action::AlterTableMvGuard::new(Arc::clone(
+        &mv_storage_observation,
+    ));
     let dml_engines = core_capabilities::dml_engines(
         core_capabilities::DmlEnginePorts::new(
             function_catalog,
@@ -578,7 +551,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             typed_connector_control,
             unified_statistics,
             mv_storage_observation,
-            Arc::clone(&mv_readiness),
+            mv_rewrite.index.clone(),
             Handle::current(),
             host.constant_policy(),
             host.static_plan_carrier(),
@@ -586,7 +559,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         )
-        .with_state_store_original(host.state_store_original_binding())
         .with_write_runtime(
             host.connector_blocking_io_supervisor(),
             host.write_data_runtime(),
@@ -621,8 +593,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         host.optimizer_query_mem_limit_bytes(),
         host.statement_clock(),
         host.serving_lifecycle().admission(),
-    )
-    .with_state_store_original(host.state_store_original_binding());
+    );
     #[cfg(novarocks_dev_controls)]
     let query_service = query_service.with_statement_observation(
         host.test_session
@@ -660,7 +631,7 @@ async fn build_coordinator_query_session_factory(
 }
 
 /// Drives the product-owned runtimes to convergence before the Host releases
-/// the coordinator, topology, or StateStore they reach through immutable ports.
+/// the coordinator or topology they reach through immutable ports.
 async fn shutdown_coordinator_role_products_to_convergence(
     products: &mut CoordinatorRoleProducts,
     attempt_timeout: Duration,
@@ -871,6 +842,9 @@ pub fn start_coordinator_management_server(
                 use tower::ServiceExt;
                 let mut service = sql.clone();
                 let installed = service.borrow_and_update().clone();
+                if installed.is_some() && request.method() == axum::http::Method::GET {
+                    novarocks_native_adapter::management_http::mark_result_poll(&request);
+                }
                 async move {
                     match installed {
                         Some(routes) => tokio::select! {
@@ -1183,7 +1157,7 @@ async fn run_client_listeners_with_supervision(
     if result.is_err() {
         management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
     }
-    // Management stays available while the application closes its state store.
+    // Management stays available while the application shuts down.
     // Release SQL ownership here and interrupt unfinished request uploads.
     management_server.sql.send_replace(None);
     trino_server.finalize();
@@ -1231,12 +1205,6 @@ async fn wait_for_coordinator_listener_failure(
 }
 
 #[cfg(test)]
-#[derive(Clone)]
-struct CoordinatorTestServerConfig {
-    state_store_input: Option<StateStoreHostInput>,
-}
-
-#[cfg(test)]
 async fn run_coordinator_server_until_shutdown_with_ports<
     F,
     Host,
@@ -1249,7 +1217,6 @@ async fn run_coordinator_server_until_shutdown_with_ports<
     ShutdownHost,
     ShutdownHostFuture,
 >(
-    config: CoordinatorTestServerConfig,
     shutdown: F,
     open_host: OpenHost,
     extract_service: ExtractService,
@@ -1258,18 +1225,17 @@ async fn run_coordinator_server_until_shutdown_with_ports<
 ) -> Result<(), CoordinatorApplicationError>
 where
     F: Future<Output = ()> + Send,
-    OpenHost: FnOnce(Option<StateStoreHostInput>) -> OpenHostFuture,
+    OpenHost: FnOnce() -> OpenHostFuture,
     OpenHostFuture: Future<Output = Result<Host, CoordinatorApplicationError>>,
     ExtractService: FnOnce(&Host) -> Service,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, F) -> ServeFuture,
+    Serve: FnOnce(Service, F) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
     ShutdownHost: FnOnce(Host) -> ShutdownHostFuture,
     ShutdownHostFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
-    let state_store_input = config.state_store_input.clone();
-    let host = open_host(state_store_input).await?;
+    let host = open_host().await?;
     let service = extract_service(&host);
-    let server_result = serve(config, service, shutdown).await;
+    let server_result = serve(service, shutdown).await;
     let shutdown_result = shutdown_host(host).await;
 
     combine_server_and_shutdown(server_result, shutdown_result)
@@ -1289,7 +1255,6 @@ async fn run_coordinator_server_with_signal_and_ports<
     ShutdownHost,
     ShutdownHostFuture,
 >(
-    config: CoordinatorTestServerConfig,
     signal: S,
     open_host: OpenHost,
     extract_service: ExtractService,
@@ -1299,18 +1264,17 @@ async fn run_coordinator_server_with_signal_and_ports<
 where
     S: Future<Output = Result<(), E>> + Send + 'static,
     E: std::fmt::Display + Send + 'static,
-    OpenHost: FnOnce(Option<StateStoreHostInput>) -> OpenHostFuture,
+    OpenHost: FnOnce() -> OpenHostFuture,
     OpenHostFuture: Future<Output = Result<Host, CoordinatorApplicationError>>,
     ExtractService: FnOnce(&Host) -> Service,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, ShutdownSignal) -> ServeFuture,
+    Serve: FnOnce(Service, ShutdownSignal) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
     ShutdownHost: FnOnce(Host) -> ShutdownHostFuture,
     ShutdownHostFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
-    let state_store_input = config.state_store_input.clone();
-    let host = open_host(state_store_input).await?;
+    let host = open_host().await?;
     let service = extract_service(&host);
-    let server_result = run_server_until_signal(config, service, signal, serve).await;
+    let server_result = run_server_until_signal(service, signal, serve).await;
     let shutdown_result = shutdown_host(host).await;
 
     combine_server_and_shutdown(server_result, shutdown_result)
@@ -1335,7 +1299,6 @@ fn combine_server_and_shutdown(
 
 #[cfg(test)]
 async fn run_server_until_signal<S, E, Service, Serve, ServeFuture>(
-    config: CoordinatorTestServerConfig,
     service: Service,
     signal: S,
     serve: Serve,
@@ -1343,7 +1306,7 @@ async fn run_server_until_signal<S, E, Service, Serve, ServeFuture>(
 where
     S: Future<Output = Result<(), E>> + Send + 'static,
     E: std::fmt::Display + Send + 'static,
-    Serve: FnOnce(CoordinatorTestServerConfig, Service, ShutdownSignal) -> ServeFuture,
+    Serve: FnOnce(Service, ShutdownSignal) -> ServeFuture,
     ServeFuture: Future<Output = Result<(), CoordinatorApplicationError>>,
 {
     let mut signal = Box::pin(signal);
@@ -1373,7 +1336,6 @@ where
     });
 
     let server_result = serve(
-        config,
         service,
         Box::pin(async move {
             let _ = shutdown_rx.await;
@@ -1424,14 +1386,10 @@ mod tests {
     use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
-        CoordinatorTestServerConfig, build_coordinator_query_session_factory,
-        run_coordinator_server_until_shutdown_with_ports,
+        build_coordinator_query_session_factory, run_coordinator_server_until_shutdown_with_ports,
         run_coordinator_server_with_signal_and_ports,
         shutdown_coordinator_application_to_convergence,
         shutdown_coordinator_role_products_to_convergence,
-    };
-    use crate::state_store::testing::{
-        input as test_state_store_input, registry as test_state_store_registry,
     };
     use crate::{
         application::{
@@ -1526,28 +1484,24 @@ mod tests {
             PreparedStatementDefinition, PreparedStatementSnapshot, SessionValue,
         };
 
-        let registry = test_state_store_registry();
         let mut receiving = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut receiving,
-                Some(test_state_store_input("describe-output-local-budget")),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                )
-                .try_with_empty_provider_read_profile_for_test()
-                .unwrap(),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut receiving,
+            CoordinatorExecutionConfig::new_for_test(
+                NonZeroUsize::new(1).unwrap(),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
             )
-            .await
-            .expect("open coordinator application host");
+            .try_with_empty_provider_read_profile_for_test()
+            .unwrap(),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let observation = host.workload_observation();
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
@@ -1651,28 +1605,23 @@ mod tests {
             ) -> StatementSessionRequest,
         ),
     ) {
-        let state_store = test_state_store_input("statement-admission");
-        let registry = test_state_store_registry();
         let mut host_receiving_7 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_7,
-                Some(state_store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                )
-                .with_statement_limits(limits),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_7,
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
             )
-            .await
-            .expect("open coordinator application host");
+            .with_statement_limits(limits),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -1764,12 +1713,6 @@ mod tests {
 
         fn record(&self, event: &'static str) {
             self.events.lock().expect("events lock").push(event);
-        }
-    }
-
-    fn coordinator_config() -> CoordinatorTestServerConfig {
-        CoordinatorTestServerConfig {
-            state_store_input: None,
         }
     }
 
@@ -1868,14 +1811,10 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn development_catalog_ddl_uses_the_same_role_source_without_attachment_writes() {
-        let state_store = test_state_store_input("cp2-cutover");
-        let registry = test_state_store_registry();
+    async fn development_catalog_ddl_uses_the_same_role_source() {
         let mut host_receiving_9 = None;
-        let mut host = CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_9,
-            Some(state_store),
-            &registry,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 builtin_function_catalog(),
@@ -1897,14 +1836,6 @@ mod tests {
         )
         .await
         .expect("open coordinator application host");
-        let store = host.state_store().expect("coordinator StateStore");
-        let attachments = novarocks_catalog::CatalogAttachmentRepository::open(
-            Arc::clone(&store),
-            host.run_policy(),
-        )
-        .await
-        .expect("open catalog attachment repository");
-
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -1931,7 +1862,6 @@ mod tests {
             .await
             .expect("CREATE CATALOG publishes the development definition");
         settle_governed_completion(result);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Ready(_)
@@ -1983,14 +1913,6 @@ mod tests {
             .await
             .expect("DROP CATALOG retires the development catalog");
         settle_governed_completion(result);
-        assert!(
-            attachments
-                .get(&instance_id)
-                .await
-                .expect("read attachment")
-                .is_none(),
-            "development DROP CATALOG must leave no StateStore attachment"
-        );
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Absent
@@ -2030,7 +1952,6 @@ mod tests {
             error.user_error().unwrap().code().as_str(),
             "sql.parse.unexpected_token",
         );
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         session.close();
         drop(session);
 
@@ -2044,7 +1965,6 @@ mod tests {
             .await
             .expect("typed CREATE CATALOG admission");
         settle_governed_completion(created);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         assert!(matches!(
             products.catalog_application.admit_catalog(&instance_id),
             CatalogAdmission::Ready(_)
@@ -2060,14 +1980,9 @@ mod tests {
             .await
             .expect("typed DROP CATALOG admission");
         settle_governed_completion(dropped);
-        assert!(attachments.get(&instance_id).await.unwrap().is_none());
         session.close();
         drop(session);
 
-        // The ready session factory and this test's probe both hold StateStore references; the
-        // host owns closing the deployment lock, so release them first.
-        drop(attachments);
-        drop(store);
         drop(session_factory);
         shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
             .await
@@ -2077,27 +1992,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sqlx2_application_coordinator_services_inject_statistics_application_port() {
-        let state_store = test_state_store_input("statistics-application-port");
-        let registry = test_state_store_registry();
         let mut host_receiving_7 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_7,
-                Some(state_store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                ),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("open coordinator application host");
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_7,
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -2150,27 +2060,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn role_products_inject_their_unique_mv_product_into_the_coordinator_adapter() {
-        let state_store = test_state_store_input("mv-product-role-composition");
-        let registry = test_state_store_registry();
         let mut host_receiving_6 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_6,
-                Some(state_store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                ),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("open coordinator application host");
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_6,
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         let (session_factory, mut products) = build_coordinator_query_session_factory(
             &mut host,
             Arc::new(
@@ -2186,13 +2091,35 @@ mod tests {
             products.mv_product_service.as_ref(),
             products.mv_service.product_service(),
         ));
-        assert!(
-            products
-                .mv_product_service
-                .keyed_readiness_service()
-                .is_some(),
-            "serving role product must retain the readiness state injected into its adapters"
-        );
+        // Unknown catalogs fail inside the governed action before backend work.
+        for (name, sql) in [
+            ("mv-drop", "DROP MATERIALIZED VIEW missing.sales.orders_mv"),
+            (
+                "mv-refresh",
+                "REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
+            ),
+            (
+                "mv-explain",
+                "EXPLAIN REFRESH MATERIALIZED VIEW missing.sales.orders_mv",
+            ),
+        ] {
+            let session = session_factory
+                .open_statement_session(test_statement_request(&products.query_control, name))
+                .expect("open MV statement session");
+            let result = session
+                .execute_statement(sql)
+                .await
+                .expect("governed admission");
+            let (output, terminal) = result.into_parts();
+            let StatementResult::GovernedError(result) = output else {
+                panic!("unknown catalog must fail inside the original statement: {sql}");
+            };
+            let (error, mut protocol) = result.into_parts();
+            assert!(error.execution_failure().is_some(), "{sql}: {error:?}");
+            let _ = protocol.fail();
+            terminal.complete();
+            session.close();
+        }
 
         drop(session_factory);
         shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
@@ -2202,295 +2129,6 @@ mod tests {
             .await
             .expect("shutdown coordinator application host");
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ordinary_ddl_finishes_while_the_original_mv_projection_order_is_held() {
-        use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-        use novarocks_catalog::{
-            CatalogDesiredStateEntry, CatalogDesiredStateSnapshot, CatalogDesiredStateSourceMode,
-        };
-        use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        };
-        use novarocks_failure_types::connector_reason::CatalogDdlFailure;
-        use novarocks_iceberg::{
-            IcebergControlRoleBindingFactory, access_binding::IcebergReadBinding,
-            catalog_config::parse_catalog_configuration, novarocks_fs,
-            resources::IcebergMetadataResources, role_binding::IcebergControlCatalogDeployment,
-            testkit::rest_catalog::RestTestCatalog,
-        };
-        use novarocks_mv::{persistence::test_support::KeyedProjectionFixture, product::MvTarget};
-        use novarocks_state_store::StateStoreProviderFactory;
-        use novarocks_state_store_runtime::{
-            StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,
-            StateStoreRunPolicy,
-        };
-        use novarocks_state_store_sqlite::{
-            SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
-        };
-        use novarocks_workload_control::ResultWindowClass;
-        use std::future::poll_fn;
-        use std::task::Poll;
-
-        let directory = tempfile::tempdir().unwrap();
-        let store_path = directory.path().join("drop-ddl.sqlite");
-        let mut registry = StateStoreProviderRegistry::new();
-        registry
-            .register(StateStoreProviderRegistration::new(
-                SqliteStateStoreProviderFactory::new(store_path.clone())
-                    .descriptor()
-                    .to_owned(),
-                move |_| {
-                    Ok(Box::new(SqliteStateStoreProviderFactory::new(
-                        store_path.clone(),
-                    )))
-                },
-            ))
-            .unwrap();
-        let store = StateStoreHostInput {
-            cluster_id: "drop-ddl-while-mv-order-held".into(),
-            provider_id: SQLITE_STATE_STORE_PROVIDER_ID,
-            limits: novarocks_state_store_sqlite::SQLITE_STATE_STORE_CAPACITY.limits(),
-            run_policy: StateStoreRunPolicy::default(),
-        };
-        let rest = RestTestCatalog::start();
-        let instance = ConnectorInstanceId::parse("ice").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
-        let entry = CatalogDesiredStateEntry::from_static_deployment(
-            catalog.clone(),
-            ConnectorProviderId::parse("iceberg").unwrap(),
-        )
-        .unwrap();
-        let snapshot = CatalogDesiredStateSnapshot::try_new(
-            CatalogDesiredStateSourceMode::StaticFile,
-            [entry],
-        )
-        .unwrap();
-        let runtime = tokio::runtime::Handle::current();
-        let resources = IcebergMetadataResources::new(
-            IcebergReadBinding::new(
-                None,
-                novarocks_fs::FsAccessResolver::new(),
-                Arc::new(novarocks_fs::TokioFileIoRuntime::new(runtime.clone())),
-                novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
-                Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
-            ),
-            runtime.clone(),
-        );
-        let iceberg =
-            IcebergControlRoleBindingFactory::new(resources, NonZeroUsize::new(1).unwrap())
-                .with_static_catalogs(
-                    [(
-                        catalog,
-                        Arc::new(IcebergControlCatalogDeployment {
-                            configuration: parse_catalog_configuration(
-                                "ice",
-                                &rest.catalog_properties(),
-                            )
-                            .unwrap(),
-                            rest_access: None,
-                            storage: None,
-                        }),
-                    )]
-                    .into(),
-                );
-        let mut receiving = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut receiving,
-                Some(store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                )
-                .try_with_empty_provider_read_profile_for_test()
-                .unwrap()
-                .with_catalog_desired_state_source(
-                    CatalogDesiredStateSourceInput::StaticFile(snapshot),
-                ),
-                coordinator_backend_open_config(),
-                vec![Arc::new(iceberg)],
-                runtime,
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .unwrap();
-        let (session_factory, mut products) = build_coordinator_query_session_factory(
-            &mut host,
-            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-            Arc::new(UnavailableMvStorageObservationPort),
-        )
-        .await
-        .unwrap();
-        // Static deployment schedules provider materialization in the background.
-        let catalog_ready = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if matches!(
-                    products.catalog_application.admit_catalog(&instance),
-                    CatalogAdmission::Ready(_)
-                ) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        if catalog_ready.is_err() {
-            let admission = products.catalog_application.admit_catalog(&instance);
-            drop(session_factory);
-            shutdown_coordinator_role_products_to_convergence(
-                &mut products,
-                Duration::from_secs(1),
-            )
-            .await
-            .unwrap();
-            drop(products);
-            host.shutdown().await.unwrap();
-            panic!("static test catalog did not become ready: {admission:?}");
-        }
-        let execute = async |sql: &str| {
-            let session = session_factory
-                .open_statement_session(test_statement_request(&products.query_control, "drop-ddl"))
-                .unwrap();
-            let statement =
-                tokio::time::timeout(Duration::from_secs(5), session.execute_statement(sql))
-                    .await
-                    .unwrap_or_else(|_| panic!("original SQL route did not finish: {sql}"))
-                    .unwrap();
-            (session, statement)
-        };
-        for sql in [
-            "CREATE SCHEMA ice.sales",
-            "CREATE TABLE ice.sales.to_drop (id BIGINT)",
-            "CREATE TABLE ice.sales.to_alter (id BIGINT, removable BIGINT)",
-        ] {
-            let (session, statement) = execute(sql).await;
-            settle_governed_completion(statement);
-            session.close();
-        }
-
-        // Baseline dependency checking enumerates this physical projection
-        // and takes the same projection-order mutex before consulting it.
-        // The fixture seeds only the ordering witness; the tested DDL uses
-        // the stock SQL entry and actual Iceberg catalog.
-        let readiness = products
-            .mv_product_service
-            .keyed_readiness_service()
-            .unwrap();
-        let physical =
-            MvTarget::from_parts(Some("ice"), "reporting", "__novarocks_mv_storage_witness");
-        let facts = KeyedProjectionFixture::new(physical.clone(), Some(1))
-            .build()
-            .unwrap();
-        readiness
-            .seed_projection(uuid::Uuid::now_v7(), facts)
-            .await
-            .unwrap();
-        let binding = host.state_store_original_binding().unwrap();
-        let (root, window) = host
-            .workload_root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let io =
-            MetadataIoAdmission::for_original_source(&root.owner, binding.dependencies.clone())
-                .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            }),
-        )
-        .await
-        .unwrap();
-        let mut original = binding.for_root(root.owner.scope()).unwrap();
-        let context = original.context(Instant::now() + Duration::from_secs(20));
-        let reader = readiness.in_execution(&context);
-        let mut held = Box::pin(reader.load_ready(&physical));
-        // With no competing reader or cooperative yield at the mutex,
-        // Pending is the original SQLite read after acquiring the order.
-        assert!(futures::poll!(tokio::task::unconstrained(held.as_mut())).is_pending());
-
-        for sql in ["DROP SCHEMA ice.sales", "DROP SCHEMA ice.sales RESTRICT"] {
-            let (session, statement) = execute(sql).await;
-            let (output, receipt) = statement.into_parts();
-            let StatementResult::GovernedError(output) = output else {
-                panic!("expected the ordinary nonempty schema outcome for {sql}");
-            };
-            let (error, mut protocol) = output.into_parts();
-            assert!(matches!(
-                error.failure_cause().and_then(|cause| cause.downcast_ref::<CatalogDdlFailure>()),
-                Some(CatalogDdlFailure::SchemaNotEmpty(message)) if message == "Cannot drop non-empty schema 'sales'"
-            ));
-            protocol.fail();
-            receipt.complete();
-            session.close();
-        }
-        for sql in [
-            "ALTER TABLE ice.sales.to_alter DROP COLUMN removable",
-            "DROP TABLE ice.sales.to_drop",
-        ] {
-            let (session, statement) = execute(sql).await;
-            settle_governed_completion(statement);
-            session.close();
-        }
-        // Receive the actual read and its original worker exit only after
-        // the ordinary statements have returned their terminal results.
-        let loaded = tokio::time::timeout(
-            Duration::from_secs(5),
-            poll_fn(|cx| {
-                original.poll_progress(cx).unwrap();
-                io.poll_continuing(cx).unwrap();
-                held.as_mut().poll(cx)
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-        assert_eq!(loaded.projection.facts.target(), physical);
-        drop(held);
-        drop(reader);
-        drop(context);
-        original.request_close();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            poll_fn(|cx| original.poll_closed(cx)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        drop(original);
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            poll_fn(|cx| io.poll_quiescent(&root.owner, cx)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        drop(io);
-        drop(window);
-        root.owner.complete();
-        root.business.release();
-        drop(readiness);
-        drop(session_factory);
-        shutdown_coordinator_role_products_to_convergence(&mut products, Duration::from_secs(1))
-            .await
-            .unwrap();
-        // Release the role product's repository before SQLite closes the instance.
-        drop(products);
-        host.shutdown().await.unwrap();
-    }
-
     #[tokio::test]
     async fn host_opens_before_server_bind() {
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -2498,14 +2136,13 @@ mod tests {
         let server_port = RecordingServerPort::new(Arc::clone(&events));
 
         run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            move |_| {
+            move || {
                 host_port.record("host_open");
                 async { Ok(RecordingHostPort) }
             },
             |_| (),
-            move |_, (), shutdown| async move {
+            move |(), shutdown| async move {
                 server_port.record("server_bind");
                 shutdown.await;
                 Ok(())
@@ -2522,24 +2159,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn normal_shutdown_drains_server_before_store() {
+    async fn normal_shutdown_drains_server_before_host() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let server_port = RecordingServerPort::new(Arc::clone(&events));
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            move |_, (), shutdown| async move {
+            move |(), shutdown| async move {
                 server_port.record("server_started");
                 shutdown.await;
                 server_port.record("server_drained");
                 Ok(())
             },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2548,32 +2184,28 @@ mod tests {
 
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["server_started", "server_drained", "store_shutdown"]
+            ["server_started", "server_drained", "host_shutdown"]
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn production_shutdown_has_a_finite_process_exit_boundary() {
-        let registry = test_state_store_registry();
         let mut host_receiving_5 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_5,
-                Some(test_state_store_input("server-bounded-shutdown-owner")),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    builtin_function_catalog(),
-                    crate::application::test_constant_policy(),
-                ),
-                coordinator_backend_open_config(),
-                Vec::new(),
-                tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("open coordinator application host");
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_5,
+            CoordinatorExecutionConfig::new_for_test(
+                NonZeroUsize::new(1).unwrap(),
+                builtin_function_catalog(),
+                crate::application::test_constant_policy(),
+            ),
+            coordinator_backend_open_config(),
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            test_rpc_trust(),
+            CoordinatorRpcTransport::plaintext(),
+        )
+        .await
+        .expect("open coordinator application host");
         host.install_statement_control_for_test();
         let serving = host.serving_snapshot_reader();
         assert!(!serving.coordinator_serving_snapshot().base_ready());
@@ -2625,13 +2257,10 @@ mod tests {
         drop(host);
     }
 
-    async fn open_serving_test_host(name: &str) -> CoordinatorApplicationHost {
-        let registry = test_state_store_registry();
+    async fn open_serving_test_host() -> CoordinatorApplicationHost {
         let mut receiving = None;
-        CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
+        CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,
-            Some(test_state_store_input(name)),
-            &registry,
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
                 builtin_function_catalog(),
@@ -2649,7 +2278,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serving_drain_refuses_new_governed_roots() {
-        let mut host = open_serving_test_host("server-drain-closes-root-admission").await;
+        let mut host = open_serving_test_host().await;
         let (request, shutdown) = role_stop_channel();
         host.install_statement_control_for_test();
         assert!(
@@ -2689,11 +2318,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_readiness_never_opens_admission_after_stop_or_installation_failure() {
-        for (name, signal) in [
-            ("server-startup-stop-before-ready", true),
-            ("server-startup-installation-failure", false),
-        ] {
-            let mut host = open_serving_test_host(name).await;
+        for signal in [true, false] {
+            let mut host = open_serving_test_host().await;
             let (request, shutdown) = role_stop_channel();
             let admission = host.serving_lifecycle().admission();
             if signal {
@@ -2744,13 +2370,12 @@ mod tests {
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             std::future::pending::<()>(),
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            |_, (), _| async { Err(CoordinatorApplicationError::server("core startup failed")) },
+            |(), _| async { Err(CoordinatorApplicationError::server("core startup failed")) },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2761,19 +2386,18 @@ mod tests {
         assert!(error.to_string().contains("core startup failed"));
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["store_shutdown"]
+            ["host_shutdown"]
         );
     }
 
     #[tokio::test]
     async fn server_and_shutdown_failure_preserve_server_error() {
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             std::future::pending::<()>(),
-            |_| async { Ok(RecordingHostPort) },
+            || async { Ok(RecordingHostPort) },
             |_| (),
-            |_, (), _| async { Err(CoordinatorApplicationError::server("core server failed")) },
-            |_| async { Err(CoordinatorApplicationError::server("store shutdown failed")) },
+            |(), _| async { Err(CoordinatorApplicationError::server("core server failed")) },
+            |_| async { Err(CoordinatorApplicationError::server("host shutdown failed")) },
         )
         .await
         .expect_err("both failures should be returned");
@@ -2783,7 +2407,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("cleanup failed: Server: store shutdown failed")
+                .contains("cleanup failed: Server: host shutdown failed")
         );
     }
 
@@ -2795,19 +2419,18 @@ mod tests {
         let shutdown_port = RecordingServerPort::new(Arc::clone(&events));
 
         let error = run_coordinator_server_with_signal_and_ports(
-            coordinator_config(),
             async { Err::<(), _>("Ctrl-C registration failed") },
-            move |_| {
+            move || {
                 host_port.record("host_open");
                 async { Ok(RecordingHostPort) }
             },
             |_| (),
-            move |_, (), _| async move {
+            move |(), _| async move {
                 server_port.record("server_bind");
                 Ok(())
             },
             move |_| async move {
-                shutdown_port.record("store_shutdown");
+                shutdown_port.record("host_shutdown");
                 Ok(())
             },
         )
@@ -2818,7 +2441,7 @@ mod tests {
         assert!(error.to_string().contains("Ctrl-C registration failed"));
         assert_eq!(
             events.lock().expect("events lock").as_slice(),
-            ["host_open", "store_shutdown"]
+            ["host_open", "host_shutdown"]
         );
     }
 
@@ -2828,16 +2451,15 @@ mod tests {
         let server_called_in_port = Arc::clone(&server_called);
 
         let error = run_coordinator_server_until_shutdown_with_ports(
-            coordinator_config(),
             async {},
-            |_| async {
+            || async {
                 Err::<RecordingHostPort, _>(CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::ViewServiceOpen,
                     "corrupt coordinator view record",
                 ))
             },
             |_| (),
-            move |_, (), _| async move {
+            move |(), _| async move {
                 server_called_in_port.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             },
@@ -2851,39 +2473,6 @@ mod tests {
             CoordinatorApplicationErrorKind::ViewServiceOpen
         );
         assert!(!server_called.load(std::sync::atomic::Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn full_process_config_passes_provider_neutral_state_store_input_to_host() {
-        let mut config = coordinator_config();
-        let input = test_state_store_input("coordinator-cluster");
-        config.state_store_input = Some(input.clone());
-        let captured = Arc::new(Mutex::new(None));
-        let captured_in_port = Arc::clone(&captured);
-
-        run_coordinator_server_until_shutdown_with_ports(
-            config,
-            async {},
-            move |host_config| {
-                *captured_in_port.lock().expect("captured config lock") = host_config;
-                async { Ok(RecordingHostPort) }
-            },
-            |_| (),
-            |_, (), shutdown| async move {
-                shutdown.await;
-                Ok(())
-            },
-            |_| async { Ok(()) },
-        )
-        .await
-        .expect("coordinator orchestration should succeed");
-
-        let captured = captured
-            .lock()
-            .expect("captured config lock")
-            .clone()
-            .expect("state store input");
-        assert_eq!(captured, input);
     }
 
     #[cfg(all(unix, novarocks_dev_controls))]
@@ -3040,23 +2629,19 @@ mod tests {
             declaration.write_private(&path)?;
             let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)?;
             let mut runner = RunnerSession::start(declaration)?;
-            let registry = test_state_store_registry();
             let mut host_receiving_3 = None;
-            let opened =
-                CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                    &mut host_receiving_3,
-                    Some(test_state_store_input("g2-real-entry")),
-                    &registry,
-                    execution_config.with_test_session(
-                        crate::test_session::CoordinatorTestSessionConfig::new(prepared),
-                    ),
-                    coordinator_backend_open_config(),
-                    Vec::new(),
-                    tokio::runtime::Handle::current(),
-                    test_rpc_trust(),
-                    CoordinatorRpcTransport::plaintext(),
-                )
-                .await;
+            let opened = CoordinatorApplicationHost::open_with_role_factories(
+                &mut host_receiving_3,
+                execution_config.with_test_session(
+                    crate::test_session::CoordinatorTestSessionConfig::new(prepared),
+                ),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await;
             let mut host = match opened {
                 Ok(host) => host,
                 Err(primary) => {
@@ -3285,23 +2870,19 @@ mod tests {
             declaration.write_private(&path)?;
             let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator)?;
             let mut runner = RunnerSession::start(declaration)?;
-            let registry = test_state_store_registry();
             let mut host_receiving_2 = None;
-            let opened =
-                CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                    &mut host_receiving_2,
-                    Some(test_state_store_input("g2-real-entry")),
-                    &registry,
-                    execution_config.with_test_session(
-                        crate::test_session::CoordinatorTestSessionConfig::new(prepared),
-                    ),
-                    coordinator_backend_open_config(),
-                    Vec::new(),
-                    tokio::runtime::Handle::current(),
-                    test_rpc_trust(),
-                    CoordinatorRpcTransport::plaintext(),
-                )
-                .await;
+            let opened = CoordinatorApplicationHost::open_with_role_factories(
+                &mut host_receiving_2,
+                execution_config.with_test_session(
+                    crate::test_session::CoordinatorTestSessionConfig::new(prepared),
+                ),
+                coordinator_backend_open_config(),
+                Vec::new(),
+                tokio::runtime::Handle::current(),
+                test_rpc_trust(),
+                CoordinatorRpcTransport::plaintext(),
+            )
+            .await;
             let mut host = match opened {
                 Ok(host) => host,
                 Err(primary) => {

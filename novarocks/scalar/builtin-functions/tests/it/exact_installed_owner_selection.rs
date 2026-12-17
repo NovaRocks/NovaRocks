@@ -720,3 +720,87 @@ fn installed_exact_actual_small_prefixes_and_wide_collection_quantum_preserve_fi
     // These are binding/control observations, not nested value copying,
     // effect refinement, lifecycle execution, or a host allocation grant.
 }
+
+/// One definition's seal is checked against an independently authored record.
+/// Server tests separately cover the complete production catalogue composition.
+#[test]
+fn actual_builtin_sleep_seals_only_with_its_exact_controlled_wait_record() {
+    use novarocks_scalar_types::{
+        FunctionInstanceState, FunctionNullBehavior, FunctionVolatility, ObservableEffects,
+    };
+    let catalog = catalog();
+    let arguments = [value(DataType::Int64, false)];
+    let selected = catalog
+        .resolve_bound_user(
+            "sleep",
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: &arguments,
+                logical_argument_count: 1,
+                expected_result_type: None,
+            },
+            &Control::default(),
+        )
+        .unwrap();
+    let definition = catalog
+        .definition("sleep", FunctionKind::Scalar)
+        .unwrap()
+        .clone();
+    let declaration = definition.binding_declaration().unwrap();
+    let overload = catalog
+        .pure_overload_declaration_observed(
+            &selected.function_id,
+            selected.kind,
+            &selected.selected.overload,
+            &Control::default(),
+        )
+        .unwrap();
+    let builder = |definition| {
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(definition).unwrap();
+        builder
+    };
+    assert_eq!(
+        declaration.function_id().as_str(),
+        "builtin.scalar/sleep/v1"
+    );
+    assert_eq!(declaration.overloads().len(), 1);
+    let declared = &declaration.overloads()[0];
+    let expected = PureImplementationDeclaration {
+        overload: selected.selected.overload,
+        implementation: PureImplementationId::try_new("builtin.scalar/sleep/selected-v1").unwrap(),
+        abi: PureKernelAbi::ScalarV1,
+    };
+    assert_eq!(declared.identity, expected.overload);
+    assert_eq!(overload.implementation(), &expected);
+    let effects = declared.effects.as_ref().unwrap();
+    assert_eq!(effects.value_stability, FunctionVolatility::Volatile);
+    assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+    assert_eq!(effects.instance_state, FunctionInstanceState::None);
+    assert_eq!(
+        effects.observable_effects,
+        ObservableEffects {
+            rng_sampling: false,
+            warnings: false,
+            controlled_wait: true,
+        }
+    );
+    assert!(effects.environment_dependencies.is_empty());
+    assert!(matches!(
+        builder(definition.clone()).seal_pure([]),
+        Err(PureCatalogError::InstalledManifestMismatch)
+    ));
+    let record = InstalledPureKernel {
+        function: selected.function_id.clone(),
+        kind: FunctionKind::Scalar,
+        implementation: expected,
+        aggregate_state_format: None,
+    };
+    let sealed = builder(definition).seal_pure([record]).unwrap();
+    assert!(
+        sealed
+            .metadata()
+            .definition_by_id(&selected.function_id.clone())
+            .is_some()
+    );
+}

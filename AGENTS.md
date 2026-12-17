@@ -181,10 +181,7 @@ SQL client
   不持 Session 或资源 owner。见 [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
-  `state_family/**` is the closed manifest of every frontend-local state
-  family: it owns each family's classification (`ExternalProjection` /
-  `ProcessRuntime` / `Accelerator`) and is the single definition point for
-  persistent key prefixes and record versions, so a runtime family
+  `state_family/**` 记录 FE 四个运行时状态族。FE 不持有持久状态前缀，也不开本地数据库。
   structurally cannot own durable state (ADR-0114).
 
 - `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
@@ -293,10 +290,12 @@ SQL client
 - `novarocks/server/coordinator/src/query/{mv_action,mv_read_action}.rs` 与
   `novarocks/server/coordinator/src/mv/service.rs`
   MV 的 CREATE、DROP、普通 ALTER、Refresh/Repartition 与 EXPLAIN 分别走原 Root 的
-  控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、readiness 与 Provider activation。
+  控制、数据或只读 Action。FE 组装 `MvKeyedProductService`、改写索引与 Provider activation。
   `novarocks/maintenance/mv/src/service.rs` 的 `MvProductOperations` 保业务闸门，
   `novarocks/maintenance/mv/src/activity.rs` 按原在途语句保护私有表清理。
-  `process_runtime.rs` 与 `readiness.rs` 按目标管理投影失效、有序重读和安装。
+  `novarocks/maintenance/mv/src/rewrite_index.rs` 按基表反查公开名字。SQL 完成分析后请求一次，
+  FE 在 `mv/domain/rewrite_prep.rs` 从当前准入分区取前 16 个名字，在原语句逐项回湖核验。
+  点名读取、刷新、管理与清理均独立于索引。见 [ADR-0338](docs/adr/ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md)。
   同 FE 上的操作也按湖上条件竞争，原请求效果与写后重读分别结算。
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
 
@@ -391,7 +390,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   [ADR-0239](docs/adr/ADR-0239-expression-evaluation-and-host-admission.md)。
 
 - `novarocks/scalar/functions/src/authoring.rs`、`signature.rs` 和 `overload_selection.rs`
-  提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批工厂，
+  提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批算法。
+  `authoring/batch.rs` 从本次受检目录解析声明的函数依赖，向算法交付实际安装身份与绑定。
+  `pure_catalogue.rs` 核对 ScalarV1 的真实安装，只有其他 ABI 携带独立支持版本。
+  `collection-functions` 登记 ROW 与集合投影，`system-functions` 登记 sleep 与内部断言，
+  `mv-functions` 登记隐藏维护标量。
   `novarocks/scalar/builtin-functions/src/lib.rs` 按函数包顺序组合 builtin。
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
   [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
@@ -927,9 +930,8 @@ and [role deployment](docs/guides/deployment/standalone.md).
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,
   units, defaults and original validation of each runtime leaf.
-- FE owns SQLite and its application policy. Its default is
-  `<node-data-directory>/novarocks/coordinator-state.sqlite`; its cluster ID is
-  independent of RPC deployment trust.
+- Both roles reject `novarocks.state-store.*` and `novarocks.application.state-store-policy.*`
+  as unknown keys. The FE leaves existing database files untouched.
 
 - Iceberg catalog 写入属性
   `iceberg.max-partitions-per-writer` 为正 SQL INTEGER，默认 100。

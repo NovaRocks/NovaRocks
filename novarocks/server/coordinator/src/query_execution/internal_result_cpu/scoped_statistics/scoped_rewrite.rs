@@ -92,7 +92,7 @@ impl InternalResultCpu {
                 provider,
                 write_begin,
             },
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -147,57 +147,7 @@ impl InternalResultCpu {
             incarnation: binding.incarnation(),
             source_type,
             mode: CreatorCpuMode::ProviderMetadata,
-            control: cancellation.into(),
-            runtime,
-            wake,
-            state: std::sync::Mutex::new(CreatorPortState {
-                job: None,
-                busy: false,
-            }),
-        }))
-    }
-
-    /// Only the journal's already-started obligation may use this independent
-    /// finite control. Ordinary planning never upgrades itself on cancellation.
-    pub(crate) fn planning_metadata_settlement_cpu_port(
-        &self,
-        scope: &WorkScope,
-        window: ResultWindowAlias,
-        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-        io: Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
-        obligation: novarocks_connector_api::connector::ConnectorRequestContext,
-        runtime: tokio::runtime::Handle,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
-    {
-        if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
-            return Err(WorkError::Conflict);
-        }
-        // Capture from the real positive payload before constructing a port.
-        io.check_existing_metadata_obligation_context(scope, &obligation)?;
-        let _ = self.metadata_cpu_continuation_source(&io, scope)?;
-        let binding = planning.binding();
-        let (key, source_type) =
-            binding
-                .metadata()
-                .provider_metadata_cpu_author()
-                .ok_or(WorkError::InvalidConfig(
-                    "selected metadata CPU author is unsupported",
-                ))?;
-        if key.instance_id != binding.descriptor().instance_id
-            || key.incarnation != binding.incarnation()
-        {
-            return Err(WorkError::Conflict);
-        }
-        Ok(Arc::new(ScopedProviderCreatorCpu {
-            cpu: self.clone(),
-            scope: scope.clone(),
-            window,
-            descriptor: binding.descriptor().clone(),
-            incarnation: binding.incarnation(),
-            source_type,
-            mode: CreatorCpuMode::ProviderMetadataSettlement(io),
-            control: CpuWorkControl::existing_metadata_obligation(&obligation),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -233,7 +183,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode: CreatorCpuMode::ProviderMetadata,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {

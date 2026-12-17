@@ -1218,6 +1218,7 @@ impl<T> Drop for FundedVec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_catalogue::{Collection, Legacy, Temporal, Text, installed};
     use crate::testkit::HarnessControl;
     use arrow::{array::DictionaryArray, datatypes::Int32Type};
     use novarocks_functions::FunctionValueType;
@@ -1360,8 +1361,7 @@ mod tests {
         };
 
         let parameters = SemanticParameters::try_new([]).unwrap();
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = installed(&[&Text]);
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),
@@ -1498,8 +1498,7 @@ mod tests {
         };
 
         let parameters = SemanticParameters::try_new([]).unwrap();
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = installed(&[&Temporal]);
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),
@@ -1667,8 +1666,7 @@ mod tests {
         };
 
         let parameters = SemanticParameters::try_new([]).unwrap();
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = installed(&[&Text, &Collection, &Legacy]);
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),
@@ -2410,8 +2408,7 @@ mod tests {
             CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
         };
 
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = installed(&[&Text, &Collection, &Legacy]);
         let parameters = SemanticParameters::default();
         let context = TextContext {
             functions: &functions,

@@ -52,8 +52,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_dev_controls::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
-    mv_known_committed_before_projector_cas_marker_path,
-    mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
+    mv_known_committed_marker_path, mv_known_committed_trigger_path, parse_cleanup_fault_directive,
     parse_runner_rfo_kind,
 };
 use novarocks_rpc_trust::{
@@ -3242,8 +3241,8 @@ pub trait TestClusterOwner: Send {
             phase.as_str()
         )
     }
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
-        bail!("MV known-committed projector barrier is unsupported by this server mode")
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
+        bail!("MV known-committed publication barrier is unsupported by this server mode")
     }
     /// Arms the existing FE-owned phase barrier for a runner-owned BE kill.
     /// The trigger is released by `release_be_kill_at_lifecycle_phase` after
@@ -3334,26 +3333,6 @@ pub trait TestClusterOwner: Send {
     }
 }
 
-/// File name of the FE durable SQLite StateStore inside a launch runtime dir.
-const COORDINATOR_STATE_STORE_FILE_NAME: &str = "coordinator-state.sqlite";
-
-/// Every file that belongs to the FE durable SQLite StateStore, relative to
-/// `COORDINATOR_STATE_STORE_FILE_NAME`.
-///
-/// The store runs in WAL mode (`novarocks/state-store/sqlite`), so SQLite keeps
-/// the write-ahead journal and the shared-memory index next to the main
-/// database file. Destroying the store means destroying all three: a surviving
-/// `-wal` would let a replacement store replay already-committed records.
-const FE_STATE_STORE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
-
-/// Exact offline observations of the SQLite database and its sidecars.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct FeStateStoreFiles {
-    pub main_bytes: Option<u64>,
-    pub wal_bytes: Option<u64>,
-    pub shared_memory_bytes: Option<u64>,
-}
-
 struct QueryLifecycleFaultFiles {
     root: PathBuf,
     be_count: usize,
@@ -3394,12 +3373,12 @@ impl QueryLifecycleFaultFiles {
             .join(format!("kill-query-at-{}.trigger", phase.as_str()))
     }
 
-    fn mv_known_committed_before_projector_cas_trigger_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_trigger_path(&self.root)
+    fn mv_known_committed_trigger_path(&self) -> PathBuf {
+        mv_known_committed_trigger_path(&self.root)
     }
 
-    fn mv_known_committed_before_projector_cas_marker_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_marker_path(&self.root)
+    fn mv_known_committed_marker_path(&self) -> PathBuf {
+        mv_known_committed_marker_path(&self.root)
     }
 
     fn publish_terminal_ack_drop(&self, index: usize) -> Result<String> {
@@ -3423,21 +3402,29 @@ impl QueryLifecycleFaultFiles {
         )
     }
 
-    fn publish_mv_known_committed_before_projector_cas(&self) -> Result<String> {
-        let marker = self.mv_known_committed_before_projector_cas_marker_path();
+    fn release_mv_known_committed(&self) -> Result<()> {
+        // The trigger belongs to this step. The role grant and hit records
+        // belong to the process session and survive a coordinator restart.
+        let trigger = self.mv_known_committed_trigger_path();
+        remove_fragment_failure_file(&trigger)
+            .with_context(|| format!("release MV publication trigger {}", trigger.display()))
+    }
+
+    fn publish_mv_known_committed(&self) -> Result<String> {
+        let marker = self.mv_known_committed_marker_path();
         if marker.exists() {
             remove_fragment_failure_file(&marker).with_context(|| {
                 format!(
-                    "clear stale MV projector barrier marker {}",
+                    "clear stale MV publication barrier marker {}",
                     marker.display()
                 )
             })?;
         }
         self.publish_fields(
-            self.mv_known_committed_before_projector_cas_trigger_path(),
+            self.mv_known_committed_trigger_path(),
             self.be_count,
             "phase",
-            "known-committed-before-projector-cas",
+            "known-committed",
         )
     }
 
@@ -4793,106 +4780,6 @@ impl CrossProcessCluster {
         &self.runtime_dir
     }
 
-    /// Path of this launch's FE durable SQLite StateStore.
-    ///
-    /// The template launcher reserves the StateStore path for this runtime.
-    /// Offline mutation also verifies the launched FE actually owns this file.
-    pub fn fe_state_store_path(&self) -> PathBuf {
-        self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME)
-    }
-
-    /// Observe the original store only after its FE process was reaped.
-    pub fn stopped_fe_state_store_files(&self) -> Result<FeStateStoreFiles> {
-        ensure!(
-            self.fe_process.cleanup_settled(),
-            "FE exit must be observed before inspecting its offline state store"
-        );
-        require_local_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
-        observe_fe_state_store(&self.runtime_dir)
-    }
-
-    /// Destroy an observed nonempty store after this launch's FE has exited.
-    /// The caller still owns the normal restart and its evidence.
-    pub fn remove_stopped_fe_state_store(&self) -> Result<FeStateStoreFiles> {
-        let before = self.stopped_fe_state_store_files()?;
-        ensure!(
-            before.main_bytes.is_some_and(|bytes| bytes > 0),
-            "offline wipe requires an existing nonempty FE SQLite database"
-        );
-        remove_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
-        ensure!(
-            self.stopped_fe_state_store_files()? == FeStateStoreFiles::default(),
-            "FE SQLite database or sidecars survived offline wipe"
-        );
-        Ok(before)
-    }
-
-    /// Transfer the complete offline SQLite store into a fresh peer runtime.
-    pub fn copy_stopped_fe_state_store_to(&self, destination: &Path) -> Result<FeStateStoreFiles> {
-        let files = self.stopped_fe_state_store_files()?;
-        ensure!(
-            files.main_bytes.is_some_and(|bytes| bytes > 0),
-            "offline copy requires an existing nonempty FE SQLite database"
-        );
-        ensure!(
-            observe_fe_state_store(destination)? == FeStateStoreFiles::default(),
-            "peer SQLite destination already exists"
-        );
-        for (suffix, size) in FE_STATE_STORE_FILE_SUFFIXES.into_iter().zip([
-            files.main_bytes,
-            files.wal_bytes,
-            files.shared_memory_bytes,
-        ]) {
-            if let Some(size) = size {
-                let name = format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}");
-                let copied = fs::copy(self.runtime_dir.join(&name), destination.join(&name))
-                    .with_context(|| format!("copy offline FE SQLite file {name}"))?;
-                ensure!(copied == size, "offline FE SQLite file {name} changed size");
-            }
-        }
-        ensure!(
-            observe_fe_state_store(destination)? == files,
-            "peer SQLite copy differs from the offline source"
-        );
-        Ok(files)
-    }
-
-    /// Restart the FE against a brand-new empty durable store, using this
-    /// handle's startup timeout.
-    pub fn wipe_fe_state_store_and_restart(&mut self) -> Result<()> {
-        self.wipe_fe_state_store_and_restart_until(Instant::now() + self.startup_timeout)
-    }
-
-    /// Stop the FE, destroy its durable StateStore, then start the FE again and
-    /// wait until it is ready, all before `deadline`.
-    ///
-    /// BE processes are deliberately left running, so a caller observes exactly
-    /// one FE that lost every durable record while the lake and the live
-    /// backends stayed where they were. Stop, start and readiness reuse the
-    /// same `TestClusterOwner::kill_fe` / `TestClusterOwner::restart_fe_until` paths an
-    /// ordinary FE restart uses; only the store destruction is new.
-    ///
-    /// The reused restart path ends in the management backend topology barrier.
-    /// Backends self-register, so the restarted FE rebuilds membership from
-    /// their announcements rather than from anything the destroyed store held;
-    /// the barrier therefore converges without the store contributing to it.
-    pub fn wipe_fe_state_store_and_restart_until(&mut self, deadline: Instant) -> Result<()> {
-        TestClusterOwner::kill_fe(self)
-            .context("stop cross-process FE before destroying its durable state store")?;
-        let removed = remove_fe_state_store(&self.runtime_dir, &self.fe_config_path)
-            .context("destroy cross-process FE durable state store")?;
-        println!(
-            "destroyed cross-process FE durable state store {}: removed={:?}",
-            self.fe_state_store_path().display(),
-            removed
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-        );
-        TestClusterOwner::restart_fe_until(self, deadline)
-            .context("restart cross-process FE against an empty durable state store")
-    }
-
     /// SQL principal parsed from the supplied base config.
     pub fn sql_user(&self) -> &str {
         &self.sql_user
@@ -5847,14 +5734,14 @@ impl TestClusterOwner for CrossProcessCluster {
         Ok(())
     }
 
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
         let token = self
             .query_lifecycle_fault_files
-            .publish_mv_known_committed_before_projector_cas()?;
+            .publish_mv_known_committed()?;
         println!(
-            "armed MV known-committed projector barrier token={token} trigger={}",
+            "armed MV known-committed publication barrier token={token} trigger={}",
             self.query_lifecycle_fault_files
-                .mv_known_committed_before_projector_cas_trigger_path()
+                .mv_known_committed_trigger_path()
                 .display()
         );
         Ok(())
@@ -6109,6 +5996,8 @@ impl TestClusterOwner for CrossProcessCluster {
             if !failures.is_empty() {
                 bail!(failures.join("; "));
             }
+            self.query_lifecycle_fault_files
+                .release_mv_known_committed()?;
             // Retain binding/hit/end records with their role session; future
             // predeclared tokens are independent of the actions just ended.
             return Ok(());
@@ -7131,83 +7020,6 @@ fn is_bind_conflict(stderr: &str) -> bool {
         || stderr.contains("eaddrinuse")
         || stderr.contains("os error 48")
         || (stderr.contains("bind") && stderr.contains("in use"))
-}
-
-/// Destroy the FE durable SQLite StateStore of one launch runtime directory and
-/// return the files that were actually removed.
-///
-/// Every candidate path is `runtime_dir` joined with a literal file name, so
-/// this can never reach outside the launch it was handed. A file that is
-/// already absent is already destroyed and is not an error.
-fn remove_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<Vec<PathBuf>> {
-    require_local_fe_state_store(runtime_dir, fe_config_path)?;
-    let mut removed = Vec::new();
-    for suffix in FE_STATE_STORE_FILE_SUFFIXES {
-        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
-        match fs::remove_file(&path) {
-            Ok(()) => removed.push(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("remove FE durable state store file {}", path.display())
-                });
-            }
-        }
-    }
-    Ok(removed)
-}
-
-fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<()> {
-    // A wipe that destroys nothing is indistinguishable from a wipe that
-    // worked, so a caller asserting "the FE lost every durable record" would
-    // pass while the records were still there. Only the SQLite provider keeps
-    // its store in this directory; refuse rather than quietly no-op if the
-    // launched FE owns its durable state somewhere this function cannot reach.
-    let sidecar = fe_config_path.join("novarocks.properties");
-    let rendered =
-        fs::read_to_string(&sidecar).with_context(|| format!("read {}", sidecar.display()))?;
-    let expected = preconfigured_catalog::java_properties(&BTreeMap::from([(
-        "novarocks.state-store.path".to_owned(),
-        runtime_dir
-            .join(COORDINATOR_STATE_STORE_FILE_NAME)
-            .to_str()
-            .context("SQLite path must be UTF-8")?
-            .to_owned(),
-    )]));
-    let configured = rendered
-        .lines()
-        .rev()
-        .find(|line| line.starts_with("novarocks.state-store.path="));
-    ensure!(
-        configured == Some(expected.trim_end()),
-        "FE SQLite config {} does not name its launch-owned database",
-        fe_config_path.display()
-    );
-    Ok(())
-}
-
-fn observe_fe_state_store(runtime_dir: &Path) -> Result<FeStateStoreFiles> {
-    let [main, wal, shared_memory] = FE_STATE_STORE_FILE_SUFFIXES.map(|suffix| {
-        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                ensure!(
-                    metadata.is_file(),
-                    "FE SQLite file is not regular: {}",
-                    path.display()
-                );
-                Ok(Some(metadata.len()))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error)
-                .with_context(|| format!("observe offline FE SQLite file {}", path.display())),
-        }
-    });
-    Ok(FeStateStoreFiles {
-        main_bytes: main?,
-        wal_bytes: wal?,
-        shared_memory_bytes: shared_memory?,
-    })
 }
 
 fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
@@ -8818,6 +8630,15 @@ mod tests {
             format!("token={phase_token}\nphase=starting\n")
         );
 
+        let first = paths.publish_mv_known_committed().unwrap();
+        assert!(paths.publish_mv_known_committed().is_err());
+        paths.release_mv_known_committed().unwrap();
+        let second = paths.publish_mv_known_committed().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            fs::read_to_string(paths.mv_known_committed_trigger_path()).unwrap(),
+            format!("token={second}\nphase=known-committed\n")
+        );
         let duplicate = paths
             .publish_terminal_snapshot_conflict(1)
             .expect_err("an armed trigger must not be clobbered");
@@ -8932,91 +8753,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn remove_fe_state_store_destroys_sidecars_keeps_other_artifacts_and_tolerates_absence() {
-        let repo_root = std::env::current_dir().expect("current dir");
-        let runtime_root = repo_root.join("tests/cluster-harness/.test-runtime");
-        fs::create_dir_all(&runtime_root).expect("create runtime root");
-        let dir = runtime_root.join(format!(
-            "remove_fe_state_store_{}_{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock before unix epoch")
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).expect("create wipe test dir");
-
-        let store = dir.join(COORDINATOR_STATE_STORE_FILE_NAME);
-        let wal = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-wal"));
-        let shm = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-shm"));
-        // The wipe must not touch anything else the launch keeps in the same
-        // runtime directory: the lake warehouse and the process logs live here.
-        let unrelated = dir.join("fe.log");
-        for path in [&store, &wal, &shm, &unrelated] {
-            fs::write(path, b"x").expect("create fixture file");
-        }
-        let fe_config = dir.join("fe.toml");
-        fs::create_dir(&fe_config).expect("create SQLite FE role directory");
-        fs::write(
-            fe_config.join("novarocks.properties"),
-            preconfigured_catalog::java_properties(&BTreeMap::from([(
-                "novarocks.state-store.path".to_owned(),
-                store.to_str().unwrap().to_owned(),
-            )])),
-        )
-        .expect("write SQLite role properties");
-        assert_eq!(
-            observe_fe_state_store(&dir).expect("observe offline file sizes"),
-            FeStateStoreFiles {
-                main_bytes: Some(1),
-                wal_bytes: Some(1),
-                shared_memory_bytes: Some(1),
-            }
-        );
-
-        let removed = remove_fe_state_store(&dir, &fe_config).expect("remove FE state store");
-        assert_eq!(
-            removed,
-            vec![store.clone(), wal.clone(), shm.clone()],
-            "the main database and both WAL sidecars must be destroyed"
-        );
-        assert!(!store.exists(), "main database must be gone");
-        assert!(!wal.exists(), "WAL journal must be gone");
-        assert!(!shm.exists(), "shared-memory index must be gone");
-        assert_eq!(
-            observe_fe_state_store(&dir).expect("observe after wipe"),
-            FeStateStoreFiles::default()
-        );
-        assert!(
-            unrelated.exists(),
-            "wiping the durable store must not remove unrelated runtime artifacts"
-        );
-
-        let removed_again =
-            remove_fe_state_store(&dir, &fe_config).expect("absent store is not an error");
-        assert!(
-            removed_again.is_empty(),
-            "a second wipe removes nothing and still succeeds: {removed_again:?}"
-        );
-
-        // A provider that keeps its store outside this directory must fail
-        // loudly: a silent no-op would let a caller assert "the FE lost every
-        // durable record" while every record was still readable.
-        let outside_config = dir.join("outside");
-        fs::create_dir(&outside_config).unwrap();
-        fs::write(
-            outside_config.join("novarocks.properties"),
-            "novarocks.state-store.path=/elsewhere.sqlite\n",
-        )
-        .unwrap();
-        let refusal = remove_fe_state_store(&dir, &outside_config)
-            .expect_err("a SQLite store outside the launch must refuse the wipe");
-        assert!(format!("{refusal:#}").contains("launch-owned database"));
-
-        fs::remove_dir_all(&dir).expect("cleanup wipe test dir");
     }
 
     #[test]

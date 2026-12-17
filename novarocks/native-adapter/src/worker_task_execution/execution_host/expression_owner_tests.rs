@@ -48,7 +48,8 @@ struct CompiledInSource {
 }
 
 fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
-    let (package, _) = sql_fragment_package(sql, false, false);
+    let functions = crate::test_catalogue::membership();
+    let (package, _) = sql_fragment_package(sql, false, false, Arc::clone(&functions));
     let bytes = encode_sql_fixture_package(&package);
     let tracker = LayoutProbe::new("actual expression source");
     let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
@@ -65,8 +66,6 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creation = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let compiled = interpreter_with_functions(Arc::clone(&functions))
         .compile(
             &bytes,

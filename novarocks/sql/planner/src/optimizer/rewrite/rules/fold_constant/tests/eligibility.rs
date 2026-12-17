@@ -443,3 +443,64 @@ fn short_circuit_does_not_fold_over_an_unfolded_child() {
         ));
     }
 }
+
+#[test]
+fn optional_folding_keeps_an_mv_call_that_requires_an_allocation_host() {
+    use novarocks_functions::{
+        FunctionArgument, FunctionBindingRequest, FunctionResultType, FunctionValueType,
+        MvNumericKernel,
+    };
+    let mut fixture = Fixture::new();
+    let args = vec![
+        fixture.intern(
+            ScalarNode::Literal(HashableLiteral(LiteralValue::Null)),
+            FunctionValueType::new(DataType::Int64, true),
+        ),
+        fixture.int_literal(1),
+        fixture.int_literal(0),
+    ];
+    let arguments = [true, false, false].map(|nullable| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, nullable),
+        constant: None,
+    });
+    let route = MvNumericKernel::GroupCountApply;
+    let bound = route
+        .bind(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+            FunctionBindingRequest {
+                arguments: &arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+    let FunctionResultType::Scalar(output) = bound.selected.result_type.clone() else {
+        unreachable!()
+    };
+    let call = fixture.intern(
+        ScalarNode::FunctionCall {
+            name: route.name().into(),
+            args,
+            distinct: false,
+            volatility: bound.semantics.volatility,
+            binding: crate::binding::SqlFunctionBinding::from_plan(
+                crate::binding::PlanBindingAuthority::Optimizer(
+                    crate::optimizer::BindingAuthority(()),
+                ),
+                bound,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            ),
+        },
+        output,
+    );
+    assert!(matches!(
+        fixture.apply(project(call)),
+        RewriteResult::Unchanged
+    ));
+    assert_eq!(
+        fixture.calls(),
+        1,
+        "the compiled call reaches optional fold admission"
+    );
+}

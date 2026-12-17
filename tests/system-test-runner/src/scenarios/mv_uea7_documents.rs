@@ -35,6 +35,97 @@ use std::time::{Duration, Instant};
 use wire::{Graph, Marker, RECORD, ROOT, Record, Version};
 
 const NS: &str = "ns";
+
+pub(super) fn install_document_diagnostics(
+    root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+) -> Result<()> {
+    // Use the existing FE file-log owner, isolated under this scenario's
+    // collected artifacts. Public SQL errors never carry document keys.
+    let diagnostics = root.join("provider-diagnostics");
+    fs::create_dir_all(&diagnostics)?;
+    let path = diagnostics
+        .canonicalize()?
+        .join("mv-document-consistent.log");
+    launch.config_overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "log.path",
+        path.to_string_lossy().into_owned(),
+    );
+    Ok(())
+}
+
+pub(super) struct DocumentDiagnostics {
+    diagnostic_path: PathBuf,
+    prior_diagnostics: String,
+}
+
+impl DocumentDiagnostics {
+    pub(super) fn capture(context: &ScenarioContext) -> Result<Self> {
+        let diagnostic_path = context
+            .scenario_root()
+            .join("provider-diagnostics/mv-document-consistent.log");
+        let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
+            format!("read original FE warning log {}", diagnostic_path.display())
+        })?;
+        Ok(Self {
+            diagnostic_path,
+            prior_diagnostics,
+        })
+    }
+
+    pub(super) fn require_corruption(
+        self,
+        context: &mut ScenarioContext,
+        failure: &StatementFailure,
+        key: &str,
+        case: &str,
+    ) -> Result<()> {
+        let Self {
+            diagnostic_path,
+            prior_diagnostics,
+        } = self;
+        let public = mv_public_error(failure)?;
+        ensure!(
+            public.error_code == 0
+                && public.error_name == "GENERIC_USER_ERROR"
+                && public.error_type == "USER_ERROR",
+            "document corruption changed its original Data failure: {public:?}"
+        );
+        let error = &public.message;
+        context.action(format!("corruption {case} rejected: {error}"));
+        ensure!(
+            error.contains("[query.execution.invalid_data]") && !error.contains("novarocks.doc."),
+            "current corruption lost its public invalid-data category or exposed a private document key: {error}"
+        );
+        let diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
+            format!("read original FE warning log {}", diagnostic_path.display())
+        })?;
+        let current = diagnostics
+            .strip_prefix(&prior_diagnostics)
+            .context("original FE warning log rotated during one corruption request")?;
+        let exact_key = format!("document_key={key:?}");
+        ensure!(
+            current.lines().any(|line| {
+                line.contains("Iceberg keyed document corruption")
+                    && line.split_whitespace().any(|field| field == exact_key)
+                    && [
+                        "connector_kind=CorruptData",
+                        "failure_class=Data",
+                        "failure_domain=4",
+                        "failure_code=9",
+                    ]
+                    .iter()
+                    .all(|expected| line.split_whitespace().any(|field| field == *expected))
+            }),
+            "current corruption lost its exact original document key or typed Connector corruption fact in {}",
+            diagnostic_path.display()
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Expiry,
@@ -95,19 +186,7 @@ impl Scenario for Documents {
         let (fixture, mut launch) =
             ManagedMvRestFixture::start_recorded(root, self.catalog(), deadline)?;
         if matches!(self.kind, Kind::Consistent) {
-            // Use the existing FE file-log owner, isolated under this scenario's
-            // collected artifacts. Public SQL errors never carry document keys.
-            let diagnostics = root.join("provider-diagnostics");
-            fs::create_dir_all(&diagnostics)?;
-            let path = diagnostics
-                .canonicalize()?
-                .join("mv-document-consistent.log");
-            launch.config_overlay.set(
-                RoleTarget::Fe,
-                RoleFile::Config,
-                "log.path",
-                path.to_string_lossy().into_owned(),
-            );
+            install_document_diagnostics(root, &mut launch)?;
         }
         let mut slot = self
             .fixture
@@ -1561,52 +1640,11 @@ impl Documents {
                 )?;
             }
             let frozen = load_metadata(context, rest, NS, &storage)?;
-            let diagnostic_path = context
-                .scenario_root()
-                .join("provider-diagnostics/mv-document-consistent.log");
-            let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
-                format!("read original FE warning log {}", diagnostic_path.display())
-            })?;
+            let diagnostics = DocumentDiagnostics::capture(context)?;
             let failure = conn
                 .execute(format!("REFRESH MATERIALIZED VIEW {case}"))
                 .expect_err("corrupt current documents must refuse refresh");
-            let public = mv_public_error(&failure)?;
-            ensure!(
-                public.error_code == 0
-                    && public.error_name == "GENERIC_USER_ERROR"
-                    && public.error_type == "USER_ERROR",
-                "document corruption changed its original Data failure: {public:?}"
-            );
-            let error = &public.message;
-            context.action(format!("corruption {case} rejected: {error}"));
-            ensure!(
-                error.contains("[query.execution.invalid_data]")
-                    && !error.contains("novarocks.doc."),
-                "current corruption lost its public invalid-data category or exposed a private document key: {error}"
-            );
-            let diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
-                format!("read original FE warning log {}", diagnostic_path.display())
-            })?;
-            let current = diagnostics
-                .strip_prefix(&prior_diagnostics)
-                .context("original FE warning log rotated during one corruption request")?;
-            let exact_key = format!("document_key={key:?}");
-            ensure!(
-                current.lines().any(|line| {
-                    line.contains("Iceberg keyed document corruption")
-                        && line.split_whitespace().any(|field| field == exact_key)
-                        && [
-                            "connector_kind=CorruptData",
-                            "failure_class=Data",
-                            "failure_domain=4",
-                            "failure_code=9",
-                        ]
-                        .iter()
-                        .all(|expected| line.split_whitespace().any(|field| field == *expected))
-                }),
-                "current corruption lost its exact original document key or typed Connector corruption fact in {}",
-                diagnostic_path.display()
-            );
+            diagnostics.require_corruption(context, &failure, &key, case)?;
             conn.execute(format!(
                 "SET SESSION {catalog}.incremental_refresh_enabled = false"
             ))?;

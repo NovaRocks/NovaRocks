@@ -49,6 +49,7 @@ fn cast_keeps_required_add_errors_terminal_under_guards() {
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         for wrap in [Wrap::Bare, Wrap::Coalesce, Wrap::IsNull, Wrap::If] {
             let program = compiled_cast(
+                crate::test_catalogue::numeric(),
                 FunctionValueType::new(DataType::Int64, true),
                 FunctionValueType::new(DataType::Int8, true),
                 Source::Add,
@@ -127,7 +128,11 @@ fn cast_keeps_required_add_errors_terminal_under_guards() {
 #[test]
 fn cast_keeps_round_errors_terminal_and_rounds_negative_halves_in_successful_rows() {
     for allow in [false, true] {
-        let program = inherited_round_fixture_with_target(allow, DataType::Int8);
+        let program = inherited_round_fixture_with_target(
+            crate::test_catalogue::numeric(),
+            allow,
+            DataType::Int8,
+        );
         let max = 10_i128.pow(38) - 1;
         let batch = RecordBatch::try_new(
             program.input_schema().clone(),

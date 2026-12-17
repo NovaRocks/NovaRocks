@@ -83,22 +83,13 @@ mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
 mod calendar_input;
-pub mod collection_arrow;
-mod collection_cardinality;
-mod collection_cardinality_owner;
+use crate::collection_arrow;
 mod control_owner;
 pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
-pub mod map_entries_core;
-mod map_entries_owner;
-mod map_entries_selected;
-pub mod nullif;
 mod nullif_owner;
-mod row_owner;
-mod row_value;
-mod sleep_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
@@ -124,12 +115,6 @@ mod calendar_time_text_shared_tests;
 pub mod collection_lambda;
 pub mod map_lookup_core;
 pub mod regexp_count;
-
-pub mod collection_cardinality_core;
-pub mod collection_offset_count;
-
-mod assert_true_owner;
-mod scalar_rows_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

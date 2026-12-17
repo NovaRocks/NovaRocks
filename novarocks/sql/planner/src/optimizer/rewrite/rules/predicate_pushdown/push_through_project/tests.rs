@@ -668,3 +668,109 @@ fn filter_can_eliminate_rows_before_strict_or_catching_cast_without_omitting_pro
         assert!(matches!(out.unary_input().op, Operator::LogicalFilter(_)));
     }
 }
+
+#[test]
+fn mv_sum_finish_keeps_invocation_data_and_only_moves_independent_filters() {
+    use novarocks_functions::{
+        FunctionArgument, FunctionBindingRequest, FunctionResultType, FunctionValueType,
+        MvNumericKernel,
+    };
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    for (filter_name, filter_column) in [("a", 1), ("sum_result", 2)] {
+        let mut arena = ScalarArena::new();
+        let mut scan = scan_opt(
+            &mut arena,
+            &[
+                ("a", col_id(1)),
+                ("total", col_id(3)),
+                ("n", col_id(4)),
+                ("rows", col_id(5)),
+                ("witness", col_id(6)),
+            ],
+        );
+        let Operator::LogicalScan(source) = &mut scan.op else {
+            unreachable!()
+        };
+        let types = [
+            FunctionValueType::new(DataType::FixedSizeBinary(16), false),
+            FunctionValueType::new(DataType::Int64, false),
+            FunctionValueType::new(DataType::Int64, false),
+            FunctionValueType::new(DataType::Int64, true),
+        ];
+        let args = source.columns[1..]
+            .iter_mut()
+            .zip(&types)
+            .map(|(column, ty)| {
+                column.value_type = ty.clone();
+                arena.intern(ScalarNode::ColumnRef(column.column_id), ty.clone())
+            })
+            .collect();
+        let arguments = types.map(|value_type| FunctionArgument::Value {
+            value_type,
+            constant: None,
+        });
+        let request = FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: arguments.len(),
+            expected_result_type: None,
+        };
+        let bound = MvNumericKernel::SumFinalize
+            .bind(catalog, request, &control)
+            .unwrap();
+        catalog.validate_bound(&bound, request, &control).unwrap();
+        let FunctionResultType::Scalar(output) = bound.selected.result_type.clone() else {
+            unreachable!()
+        };
+        assert_eq!(output, FunctionValueType::new(DataType::Int64, true));
+        let call = arena.intern(
+            ScalarNode::FunctionCall {
+                name: MvNumericKernel::SumFinalize.name().into(),
+                args,
+                distinct: false,
+                volatility: bound.semantics.volatility,
+                binding: crate::binding::SqlFunctionBinding::from_plan(
+                    crate::binding::PlanBindingAuthority::Optimizer(
+                        crate::optimizer::BindingAuthority(()),
+                    ),
+                    bound,
+                    DecimalOverflowPolicy::ReportError,
+                ),
+            },
+            output,
+        );
+        let effects = arena.effects(call);
+        assert!(effects.expression.may_raise_invocation_data);
+        assert!(effects.may_fail());
+        let mut project = passthrough_project_opt(&mut arena, &[("a", col_id(1))], None, scan);
+        let Operator::LogicalProject(proj) = &mut project.op else {
+            unreachable!()
+        };
+        proj.items.push(ScalarProjectItem {
+            expr: call,
+            output_name: "sum_result".into(),
+            output_column_id: col_id(2),
+            expr_display: None,
+        });
+        let filter = filter_opt(
+            &mut arena,
+            eq(col_ref(filter_name, col_id(filter_column)), int_lit(1)),
+            project,
+        );
+        let result = PushDownPredicateProject
+            .apply(filter, &mut make_ctx(arena))
+            .unwrap();
+        match (filter_column, result) {
+            (1, RewriteResult::Changed(out)) => {
+                let Operator::LogicalProject(project) = &out.op else {
+                    panic!("lost original projection")
+                };
+                assert!(project.items.iter().any(|item| item.expr == call));
+                assert!(matches!(out.unary_input().op, Operator::LogicalFilter(_)));
+            }
+            (2, RewriteResult::Unchanged) => {}
+            (_, other) => panic!("unexpected filter on {filter_name}: {other:?}"),
+        }
+    }
+}

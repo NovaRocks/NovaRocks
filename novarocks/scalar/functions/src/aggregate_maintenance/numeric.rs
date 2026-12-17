@@ -198,12 +198,12 @@ impl Delta {
 /// Exact signed SUM components with independent insertion and retraction
 /// multiplicities. This is the transient exchange layout, not a T row.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum PersistedSumDelta {
+pub enum PersistedSumDelta {
     Narrow(ExactSumI128V1, i64, i64),
     Wide(ExactSumI256V1, i64, i64),
 }
 
-pub(crate) fn apply_group_count_transition(
+pub fn apply_group_count_transition(
     old_rows: i64,
     inserted: i64,
     retracted: i64,
@@ -212,7 +212,7 @@ pub(crate) fn apply_group_count_transition(
     Multiplicity::checked(inserted, retracted)?.apply(old_rows, old_rows, i64::MAX)
 }
 
-pub(crate) fn apply_count_transition(
+pub fn apply_count_transition(
     old_count: i64,
     old_rows: i64,
     inserted: i64,
@@ -223,7 +223,7 @@ pub(crate) fn apply_count_transition(
     Multiplicity::checked(inserted, retracted)?.apply(old_count, old_rows, new_rows)
 }
 
-pub(crate) fn apply_boolean_transition(
+pub fn apply_boolean_transition(
     old_counts: [i64; 2],
     old_rows: i64,
     inserted: [i64; 2],
@@ -308,7 +308,7 @@ impl AggregateMaintenanceContract {
 
     /// Check the ordinary DECIMAL accumulator over every possible subset
     /// and merge of a complete group, including its final rescale.
-    pub(crate) fn require_complete_numeric_reproducibility(
+    pub fn require_complete_numeric_reproducibility(
         &self,
         state: AggregateNumericState,
     ) -> Result<(), KernelFailure> {
@@ -549,7 +549,7 @@ impl AggregateNumericDelta {
         })
     }
 
-    pub(crate) fn merge_sum_delta(
+    pub fn merge_sum_delta(
         &mut self,
         components: PersistedSumDelta,
     ) -> Result<(), AggregateMaintenanceError> {

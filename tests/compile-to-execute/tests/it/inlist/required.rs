@@ -29,7 +29,8 @@ use novarocks_functions::{
 };
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_sql_testkit::{
-    inspect_inlist_source, sql_source_with_single_field_and_core_residuals,
+    inspect_inlist_source, sql_source_with_single_field,
+    sql_source_with_single_field_and_core_residuals,
 };
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::{sync::Arc, time::Duration};
@@ -211,4 +212,108 @@ fn inlist_actual_compiler_utf8_case_truthonly_original_required_source() {
         ],
         true,
     );
+}
+
+#[test]
+fn inlist_sql_source_original_required_numeric_and_nullable_region_facts() {
+    for (sql, field) in [
+        (
+            "SELECT ship_code IN (1,2) FROM t0",
+            Field::new("ship_code", DataType::Int32, true),
+        ),
+        (
+            "SELECT c_region IN ('ASIA','AMERICA') FROM t_filter_customer_metrics",
+            Field::new("c_region", DataType::Utf8, true),
+        ),
+        (
+            "SELECT c_region NOT IN ('ASIA','AMERICA',NULL) FROM t_filter_customer_metrics",
+            Field::new("c_region", DataType::Utf8, true),
+        ),
+        (
+            "SELECT (CASE WHEN ship_code >= 90 THEN 'A' WHEN ship_code >= 80 THEN 'B' WHEN ship_code >= 70 THEN 'C' WHEN ship_code >= 60 THEN 'D' ELSE 'E' END) IN ('A','B') FROM t0",
+            Field::new("ship_code", DataType::Int32, true),
+        ),
+    ] {
+        let source = sql_source_with_single_field(sql, field);
+        assert!(
+            inspect_inlist_source(&source) > 0,
+            "original source must retain real IN definition"
+        );
+    }
+}
+
+#[test]
+fn complete_catalogue_preserves_the_independent_memberships_used_by_worker_hosts() {
+    use arrow::record_batch::RecordBatchOptions;
+    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    for (sql, expected) in [
+        ("SELECT 1 IN (1, NULL) AS original_in", &[Some(true)][..]),
+        (
+            "SELECT 1 IN (1, NULL) AS original_in, 1 IN (2, NULL) AS unrelated_in",
+            &[Some(true), None][..],
+        ),
+    ] {
+        let source = sql_source_with_declared_fields(sql, &[]);
+        assert_eq!(inspect_inlist_source(&source), expected.len());
+        let programs = programs_with_catalogue(&source, &functions);
+        let mut checked = 0;
+        for program in programs.values() {
+            for node in program.graph().nodes() {
+                let ProgramNodeKind::Project { exprs, .. } = node.kind() else {
+                    continue;
+                };
+                for site in exprs.iter() {
+                    let unit = program.unit(site.unit).unwrap();
+                    let root = unit.root(site.root).unwrap();
+                    if !unit.calls().get(&root.use_id).is_some_and(|call| {
+                        matches!(
+                            call.prepared(),
+                            novarocks_functions::PreparedPureKernel::Membership(_)
+                        )
+                    }) {
+                        continue;
+                    }
+                    let input = RecordBatch::try_new_with_options(
+                        unit.scope(root.scope).unwrap().schema().clone(),
+                        vec![],
+                        &RecordBatchOptions::new().with_row_count(Some(1)),
+                    )
+                    .unwrap();
+                    let host = Arc::new(CountingAllocator::new(usize::MAX));
+                    let mut frame = CompiledExpressionInstance::try_new_with_allocator(
+                        unit.clone(),
+                        site.root,
+                        &Control,
+                        Some(host.clone()),
+                    )
+                    .unwrap();
+                    let output = frame
+                        .evaluate(
+                            EvaluationInput::Batch {
+                                batch: &input,
+                                source: None,
+                            },
+                            ScalarInvocationScope::new(Selection::all(1), Selection::all(1)),
+                            ScalarInvocationActivation::Activated,
+                            &Control,
+                            &mut PassThroughCallHost,
+                        )
+                        .unwrap();
+                    assert!(output.errors().is_empty());
+                    assert_eq!(
+                        output.values().to_data(),
+                        BooleanArray::from(vec![expected[checked]]).to_data()
+                    );
+                    checked += 1;
+                    drop(output);
+                    drop(frame);
+                    assert_eq!(host.outstanding(), 0);
+                }
+            }
+        }
+        assert_eq!(checked, expected.len());
+    }
 }

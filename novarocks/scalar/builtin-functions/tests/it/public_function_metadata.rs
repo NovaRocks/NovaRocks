@@ -540,8 +540,12 @@ fn json_public_forms_and_checked_installations_share_one_declaration() {
                     &control,
                 )
                 .unwrap();
-            let (implementation, support) = installed.checked_installation().unwrap();
-            assert_eq!(support, "json-value-row-v1");
+            let installation = installed.checked_installation().unwrap();
+            assert_eq!(
+                installation.support(),
+                novarocks_functions::InstallationSupport::RegisteredScalar
+            );
+            let implementation = installation.identity();
             assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
             assert_eq!(
                 implementation.implementation.implementation.as_str(),

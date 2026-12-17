@@ -54,7 +54,7 @@ use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
 
 fn unit(text: &str, input: FunctionValueType) -> (Arc<CompiledExprSet>, FunctionValueType) {
     let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        crate::test_catalogue::scalars(&[&novarocks_string_functions::StringFunctions], &["upper"]);
     let parameters = SemanticParameters::try_new([]).unwrap();
     let context = TextContext {
         functions: &functions,

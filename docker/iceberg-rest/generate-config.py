@@ -353,8 +353,7 @@ def generate(workspace, output, *, include_exclusive, object_store_config, datas
     shared, exports, benchmark_root = fixture_inputs(output, fixture_dir, env_id, cloud=cloud)
     role_paths = {name: output / "roles" / name for name in STABLE_ROLE_SLOTS}
     data_paths = {name: output / "data" / slot for name, slot in STABLE_ROLE_SLOTS.items()}
-    state_store_path = output / "coordinator-state.sqlite"
-    render_roles(role_paths, data_paths, env_id, ports, state_store_path=state_store_path,
+    render_roles(role_paths, data_paths, env_id, ports,
                  rest={"warehouse": shared["iceberg_rest_warehouse"]},
                  rest_mv={"warehouse": shared["iceberg_rest_mv_warehouse"]},
                  region=shared["oss_region"], path_style=shared["oss_path_style"],
@@ -366,7 +365,6 @@ def generate(workspace, output, *, include_exclusive, object_store_config, datas
         "NOVA_ENV_ID": env_id,
         "NOVA_TRINO_DISCOVERY_URI": f'http://127.0.0.1:{ports["fe_http"]}',
         "NOVA_TRINO_NODE_ADDRESS": "127.0.0.1",
-        "NOVAROCKS_STATE_STORE_PATH": state_store_path,
         "NOVAROCKS_SQL_TEST_CONFIG": output / "sql-test.toml",
         "NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET": role["shared_secret"],
         "NOVA_ENV_TRINO_PORT": ports["fe_http"],

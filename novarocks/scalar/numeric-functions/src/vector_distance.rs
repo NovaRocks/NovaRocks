@@ -37,7 +37,7 @@ pub(super) fn contribute(
         ("euclidean_distance", Vector::Euclidean),
         ("cosine_similarity", Vector::Cosine),
     ] {
-        let profile = Profile::new(name, "scalar-rows-profile-v1")?;
+        let profile = Profile::new(name)?;
         let mut overload = profile.overload(
             vec![TypeSpec::List(Box::new(TypeSpec::Float64)); 2],
             TypeSpec::Float64,

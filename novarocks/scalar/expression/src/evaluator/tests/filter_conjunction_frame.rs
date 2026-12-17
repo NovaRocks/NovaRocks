@@ -26,7 +26,10 @@ use novarocks_functions::{DataFailureReason, Selection};
 
 #[test]
 fn filter_conjunction_actual_pending_error_commits_before_rand_boundary() {
-    let f = fixture(FilterShape::DateAndRandom);
+    let f = fixture(
+        crate::test_catalogue::comparisons(),
+        FilterShape::DateAndRandom,
+    );
     let input = batch(&f, &[0], &[Some("not a date")]);
     let mut instance = group(&f);
     let error = instance

@@ -138,7 +138,7 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
     assert_eq!(projection.publication_carrier_snapshot(), Some(17));
     assert_eq!(
         projection.data_eligibility(),
-        Some(MvCurrentDataEligibility::Servable)
+        MvCurrentDataEligibility::Servable
     );
 
     view.versions.remove(&published.versions.binding.identity());
@@ -264,7 +264,7 @@ fn content_changes_and_expired_history_retain_distinct_absence_and_the_visited_p
         let projection = MvKeyedDocumentProjection::try_from_current(observed).unwrap();
         assert_eq!(
             projection.data_eligibility(),
-            Some(MvCurrentDataEligibility::Unattributed)
+            MvCurrentDataEligibility::Unattributed
         );
     }
 }

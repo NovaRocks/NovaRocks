@@ -48,7 +48,7 @@ pub struct RefreshPlan {
     reason = "Retained for staged materialized-view integration and recovery wiring."
 )]
 pub struct RefreshOutcome {
-    pub mv_id: Option<i64>,
+    pub identity: novarocks_sql::compiler::MvIdentity,
     pub target: MvTarget,
     pub rows: Option<i64>,
     pub base_snapshots: BTreeMap<String, i64>,

@@ -1937,7 +1937,7 @@ fn admit_offset_profile(
             &CompileControl::default(),
         )
         .unwrap();
-    let (installed, _) = declaration.checked_installation().unwrap();
+    let installed = declaration.checked_installation().unwrap().identity();
     assert_eq!(installed.implementation.abi, PureKernelAbi::WindowV1);
     declaration.admit_selected_lifecycle_observed(
         &fixture.selected,

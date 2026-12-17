@@ -195,7 +195,6 @@ impl MaintenanceCommandExecutor {
                     planning,
                     mutation,
                     storage_observation: self.kernel.mv_storage_observation().clone(),
-                    readiness: self.kernel.mv_readiness().clone(),
                 }),
             ));
         }
@@ -203,7 +202,6 @@ impl MaintenanceCommandExecutor {
         if let Procedure::Tag(action) = procedure {
             let prepared = ref_flow::prepare_resolved_tag(
                 self.kernel.mv_storage_observation().as_ref(),
-                self.kernel.mv_readiness().as_ref(),
                 &target,
                 planning,
                 action,

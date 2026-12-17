@@ -176,18 +176,35 @@ fn actual_catalogue_attaches_exact_control_records_without_scalar_instances() {
     }
     let in_list = novarocks_scalar_types::OperatorFunction::InList;
     let sealed = crate::testkit::shared_installed_builtin_owner_catalogue();
-    let in_group = sealed
-        .installed_overload_observed(
+    let probe = FunctionValueType::new(DataType::Int64, false);
+    let arguments = [
+        argument(probe.clone()),
+        FunctionArgument::CandidateGroup {
+            element_type: probe.clone(),
+            members: Box::new([crate::FunctionCandidate {
+                value_type: probe,
+                constant: None,
+            }]),
+        },
+    ];
+    let binding = sealed
+        .metadata()
+        .resolve_bound_trusted_by_id(
             &in_list.function_id(),
             FunctionKind::Scalar,
-            &FunctionOverloadId::try_new(
-                novarocks_scalar_types::OperatorFunction::IN_LIST_OVERLOAD,
-            )
-            .unwrap(),
+            request(&arguments),
             crate::binding_test_control(),
         )
         .unwrap();
-    let (installed, _) = in_group.checked_installation().unwrap();
+    let in_group = sealed
+        .installed_overload_observed(
+            &binding.function_id,
+            binding.kind,
+            &binding.selected.overload,
+            crate::binding_test_control(),
+        )
+        .unwrap();
+    let installed = in_group.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.abi,
         PureKernelAbi::ControlIntrinsicV1

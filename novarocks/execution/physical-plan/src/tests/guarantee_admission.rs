@@ -65,6 +65,10 @@ enum Predicate {
     PrimitiveWithIndependentVolatileResidual,
     Function(FunctionVolatility),
     IntrinsicDescendant(FunctionVolatility),
+    Membership {
+        nullable: bool,
+        constant: bool,
+    },
     ClosedComparison {
         wrong_overload: bool,
         bound: ComparisonBound,
@@ -142,8 +146,8 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
     let functions = draft
         .definitions()
         .filter_map(|definition| {
-            if let ExprKind::FunctionCall { args, .. } = &definition.kind {
-                let arguments = args
+            if let ExprKind::FunctionCall { function, args } = &definition.kind {
+                let mut arguments = args
                     .iter()
                     .map(|argument| {
                         let source = draft.definition(*argument).unwrap();
@@ -157,13 +161,32 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice();
-                Some((definition.id, arguments))
+                let grouped = novarocks_scalar_types::OperatorFunction::from_function_id(
+                    &function.function_id,
+                ) == Some(novarocks_scalar_types::OperatorFunction::InList);
+                if grouped {
+                    let crate::StaticFunctionArgument::Value {
+                        value_type,
+                        constant,
+                    } = &arguments[1]
+                    else {
+                        unreachable!()
+                    };
+                    arguments[1] = crate::StaticFunctionArgument::CandidateGroup {
+                        element_type: value_type.clone(),
+                        members: Box::new([crate::StaticFunctionCandidate {
+                            value_type: value_type.clone(),
+                            constant: *constant,
+                        }]),
+                    };
+                }
+                Some((definition.id, arguments, grouped))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
-    for (id, arguments) in functions {
+    for (id, arguments, grouped) in functions {
         draft
             .request(
                 id,
@@ -179,7 +202,11 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
             .definition_control(
                 id,
                 DefinitionControl {
-                    shape: ControlShape::Eager,
+                    shape: if grouped {
+                        ControlShape::CandidateGroup
+                    } else {
+                        ControlShape::Eager
+                    },
                     temporal_sources: None,
                 },
             )
@@ -201,7 +228,12 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
             if novarocks_scalar_types::OperatorFunction::from_function_id(&function.function_id)
                 .is_some()
             {
-                effects.null_behavior = FunctionNullBehavior::Strict;
+                if invocation.control == ControlShape::CandidateGroup {
+                    effects.null_behavior = FunctionNullBehavior::ControlDefined;
+                    effects.argument_control = ArgumentControl::CandidateGroup;
+                } else {
+                    effects.null_behavior = FunctionNullBehavior::Strict;
+                }
                 effects.proof_scope = CallProofScope::Region(invocation.context.region);
             }
             Some((
@@ -368,6 +400,46 @@ fn fixture_with_guarantee_count(
                 .unwrap()
         }
         Predicate::Function(volatility) => define_call(&mut builder, scan, volatility),
+        Predicate::Membership { nullable, constant } => {
+            use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction, TypedFactSlice};
+            let probe = ty(DataType::Int64, false);
+            let left = builder
+                .define(scan, probe.clone(), ExprKind::input(source))
+                .unwrap();
+            let element_type = ty(DataType::Int64, nullable);
+            let right = if constant {
+                let literal = if nullable {
+                    fixture_constants.null(&element_type)
+                } else {
+                    fixture_constants.i64(7, &element_type)
+                };
+                builder.define(scan, element_type.clone(), literal).unwrap()
+            } else {
+                left
+            };
+            let result = ty(DataType::Boolean, nullable);
+            let function = BoundFunction {
+                function_id: OperatorFunction::InList.function_id(),
+                overload: FunctionOverloadId::try_new("fixture/guarantee/membership").unwrap(),
+                kind: FunctionKind::Scalar,
+                argument_types: TypedFactSlice::from_pure_boxed(Box::new([
+                    FunctionArgumentType::Value(probe),
+                    FunctionArgumentType::CandidateGroup { element_type },
+                ])),
+                result_type: result.clone(),
+                legacy_metadata: function(FunctionVolatility::Immutable).legacy_metadata,
+            };
+            builder
+                .define(
+                    scan,
+                    result,
+                    ExprKind::FunctionCall {
+                        function,
+                        args: Box::new([left, right]),
+                    },
+                )
+                .unwrap()
+        }
         Predicate::ClosedComparison {
             wrong_overload,
             bound,
@@ -749,6 +821,25 @@ fn accepts_only_the_exact_basic_provider_call_with_its_original_column_and_const
                 residual,
             ));
         }
+    }
+}
+
+#[test]
+fn membership_guarantee_requires_non_null_original_constants() {
+    for (kind, residual) in [
+        (PredicateGuaranteeKind::Exact, false),
+        (PredicateGuaranteeKind::PruningOnly, true),
+    ] {
+        let build = |nullable, constant| {
+            fixture(
+                Predicate::Membership { nullable, constant },
+                Some(kind),
+                residual,
+            )
+        };
+        FragmentPackage::try_new(build(false, true), admission(), &Control).unwrap();
+        assert_missing_proof(build(true, true));
+        assert_missing_proof(build(false, false));
     }
 }
 

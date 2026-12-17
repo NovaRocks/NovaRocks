@@ -18,7 +18,7 @@
 //! Closed CREATE-only pure turns and the original empty staged write borrower.
 
 use crate::mv::domain::{
-    application::{MvApplicationError, MvApplicationErrorKind, MvCreateProjectionSeed},
+    application::{MvApplicationError, MvApplicationErrorKind, MvCreateDocumentSeed},
     iceberg_refresh::{IcebergMvCreatePlan, build_create_documents_for_prepared_target},
 };
 use crate::query_execution::write_session::{
@@ -59,7 +59,7 @@ pub(crate) enum CreatePublicationInput {
     Publication {
         plan: Arc<IcebergMvCreatePlan>,
         storage_observation: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
-        seed: Arc<MvCreateProjectionSeed>,
+        seed: Arc<MvCreateDocumentSeed>,
         staged: ConnectorStagedCreateSession,
         handle: ConnectorStagedTableHandle,
         admission: ConnectorDocumentManagementAdmission,

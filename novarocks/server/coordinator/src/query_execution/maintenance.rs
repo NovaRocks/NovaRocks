@@ -230,7 +230,6 @@ impl RequestScopedMaintenanceEngine {
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
             self.kernel.mv_storage_observation().as_ref(),
             exact_lease,
-            self.kernel.mv_readiness().as_ref(),
             &crate::catalog_application::resolver::TargetBackend {
                 provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .expect("static Iceberg provider ID"),
@@ -252,7 +251,6 @@ impl RequestScopedMaintenanceEngine {
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             self.kernel.mv_storage_observation().as_ref(),
             exact_lease,
-            self.kernel.mv_readiness().as_ref(),
             &crate::catalog_application::resolver::TargetBackend {
                 provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .expect("static Iceberg provider ID"),
@@ -356,14 +354,14 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
         use novarocks_connector_types::ConnectorInstanceId;
         if let Some((original, planning)) = &self.metadata_target {
             if original != target {
-                return Err(crate::mv::domain::readiness::application_error(
+                return Err(crate::mv::domain::application::application_error(
                     "metadata guard changed its retained target".to_owned(),
                 ));
             }
             return self.reject_direct_rewrite_on_mv(target, planning).await;
         }
         let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
-            crate::mv::domain::readiness::application_error(format!(
+            crate::mv::domain::application::application_error(format!(
                 "parse Iceberg catalog identity for MV guard: {error}"
             ))
         })?;
@@ -371,7 +369,7 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
             self.kernel.connector_control().as_ref(),
             &instance_id,
         )
-        .map_err(crate::mv::domain::readiness::connector_application_error)?;
+        .map_err(crate::mv::domain::application::connector_application_error)?;
         self.reject_direct_rewrite_on_mv(target, &exact_lease).await
     }
 

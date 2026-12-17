@@ -38,10 +38,6 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
         row["tags"]["metric"] == "novarocks_exchange_flow_snapshot_available"
             && row["value"].as_f64() == Some(0.0)
     }));
-    let mut functions =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
-        .unwrap();
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
@@ -57,7 +53,7 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            Arc::new(functions.seal().unwrap()),
+            crate::test_catalogue::execution_function_set(),
             crate::worker_test_support::test_local_memory(),
             ExchangeFlowLimits::try_new(
                 8 * 1024,

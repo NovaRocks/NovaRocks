@@ -25,7 +25,6 @@ mod binding_v4;
 pub mod keyed;
 pub(crate) mod mapping_codec;
 
-pub(crate) use aggregate_state::preflight_aggregate_state_layout;
 pub use aggregate_state::{
     decode_aggregate_state_layout, decode_aggregate_state_payload, encode_aggregate_state_layout,
     encode_aggregate_state_payload,

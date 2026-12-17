@@ -103,6 +103,14 @@ impl AggregateMaintenanceContract {
 }
 
 impl AggregateSketchProgram {
+    /// Use the same input domain as the ordinary approx_distinct aggregate.
+    pub fn admits_input(
+        value: &crate::FunctionValueType,
+        work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+    ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
+        crate::builtin::approx_distinct_kernel::ApproxProfile::admits(value, work)
+    }
+
     /// Maximum bytes of one durable Trino sketch for this original selected
     /// domain and precision. This is a payload bound, not a memory grant.
     pub fn maximum_trino_payload_bytes(&self) -> Option<usize> {
@@ -110,7 +118,7 @@ impl AggregateSketchProgram {
         profile.maximum_encoded_bytes(*precision)
     }
 
-    pub(crate) fn estimate_encoded(
+    pub fn estimate_encoded(
         &self,
         payload: &[u8],
         control: &dyn KernelEvaluationControl,
@@ -288,7 +296,7 @@ impl AggregateSketchState {
         }
     }
 
-    pub(crate) fn append_encoded(
+    pub fn append_encoded(
         &self,
         output: &mut BinaryResultBuilder,
         control: &dyn KernelEvaluationControl,
@@ -314,7 +322,7 @@ impl AggregateSketchState {
         Ok(self.needs_recompute)
     }
 
-    pub(crate) fn merge_signed_insertions(
+    pub fn merge_signed_insertions(
         &mut self,
         bytes: &[u8],
         needs_recompute: bool,

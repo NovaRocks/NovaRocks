@@ -39,6 +39,8 @@ pub(super) fn contribute(
         "uuid",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![], TypeSpec::Uuid),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Volatile,
@@ -53,7 +55,6 @@ pub(super) fn contribute(
                 )
             },
             implementation_id: PureImplementationId::try_new("builtin.scalar/uuid/selected-v2")?,
-            support_version: "scalar-rows-profile-v1",
             // Keep the catalogue's nullable UUID declaration even though every
             // successful sample supplies all sixteen bytes.
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),

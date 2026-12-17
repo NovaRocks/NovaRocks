@@ -103,7 +103,7 @@ pub(crate) struct PreparedAggregateDeltaWrite {
 
 pub(crate) enum AggregateDeltaKind {
     Result {
-        stored: Box<novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection>,
+        stored: Box<novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection>,
         schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     },
     State {

@@ -378,7 +378,7 @@ pub struct QueryMeta {
     pub publication_catalog_concurrent_shell: Option<String>,
     /// Kill and restart FE after an MV lake publication is known committed but
     /// before the Accelerator projector can CAS its local projection.
-    pub kill_fe_after_mv_known_committed_before_projector_cas: bool,
+    pub kill_fe_after_mv_known_committed: bool,
     /// Replace one BE process after its task-protocol `EstablishParticipation`
     /// has been applied.
     pub restart_be_after_establish_participation_index: Option<usize>,
@@ -434,10 +434,6 @@ pub struct QueryMeta {
     /// `Package`) — i.e. its lake-metadata is sufficient to reproduce
     /// current contents without relying on in-process incremental state.
     pub imv_stateless_rebuild: Option<ImvStatelessDirective>,
-    /// Test-only destructive Accelerator wipe followed immediately by a
-    /// runner-owned cold FE restart. This is intentionally distinct from the
-    /// in-process `full` stateless rebuild check.
-    pub imv_accelerator_wipe_restart: Option<ImvStatelessDirective>,
     /// Retire a target's management barrier the way an operator does: read the
     /// status this process issues, then declare the incarnation it names
     /// isolated. It asserts the barrier was there, so a case cannot pass by

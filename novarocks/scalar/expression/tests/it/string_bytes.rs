@@ -16,6 +16,7 @@
 // under the License.
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
+use crate::catalogue::{Legacy, Text, Value, installed};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
@@ -76,8 +77,7 @@ fn text_program(
     sql: &str,
     columns: &[TextColumn],
 ) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Legacy, &Value]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

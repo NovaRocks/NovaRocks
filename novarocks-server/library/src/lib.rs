@@ -58,8 +58,6 @@ pub mod provider_manifest;
 pub mod roles;
 pub mod rpc_trust;
 pub mod scan_io;
-pub mod state_store_config;
-mod state_store_limits;
 pub mod static_plan;
 pub mod supervisor;
 

@@ -225,7 +225,7 @@ Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物�
 
 ## 构造、关闭与验证
 
-Server 先验证配置、secret/provider/StateStore；FE 与 BE 各自构造独立的治理和资源 owner，
+Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。关闭顺序
 相反：先关闭新 root admission，再取消并收敛控制、逻辑执行/registry、workload、decode 和

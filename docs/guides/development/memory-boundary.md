@@ -57,7 +57,7 @@ TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、
 
 修改容量检查前，先核对调用方使用的单位。编解码按公开条目、长度和操作数预检，显式扩容按实际请求检查，外部库的普通暂存量允许估计。已有容器的 `capacity()` 只描述元素容量。不要把标准库的私有布局或一次测得的峰值用作硬上限。实际分配、查询越限与最后释放仍由原作用域观察。
 
-升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0338](../../adr/ADR-0338-base-resource-limits-on-public-inputs.md)。
+升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0339](../../adr/ADR-0339-base-resource-limits-on-public-inputs.md)。
 
 ## 依赖方向的 review
 

@@ -39,13 +39,14 @@ pub(super) fn contribute(
         "typeof",
         FunctionVisibility::Public,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
             effects: super::effects(
                 FunctionNullBehavior::CalledOnNull,
                 FunctionIntrinsicRowError::NoRowError,
             ),
             implementation_id: PureImplementationId::try_new("builtin.scalar/typeof/selected-v1")?,
-            support_version: "scalar-rows-profile-v1",
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
             static_row_error: None,
             refine_effects: None,

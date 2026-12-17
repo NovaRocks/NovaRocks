@@ -30,7 +30,6 @@ use crate::query_execution::{
         },
     },
 };
-use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
 use crate::wake::StatusIntakeWake;
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
@@ -46,7 +45,6 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 use std::{
     sync::{
@@ -194,9 +192,6 @@ fn health(cause: Arc<dyn std::error::Error + Send + Sync>) -> StatementBackendHe
         cause,
     )
 }
-fn store_health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
-    health(Arc::new(cause))
-}
 #[derive(Debug)]
 struct Unreturned;
 impl std::fmt::Display for Unreturned {
@@ -214,22 +209,18 @@ struct Explain {
 }
 struct State {
     family: novarocks_result_types::ClientPresentationFamily,
-    binding: StateStoreOriginalBinding,
     runtime: tokio::runtime::Handle,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
-    deadline: Option<std::time::Instant>,
     scope: WorkScope,
     origin: Option<ResultWindowAlias>,
     producer: Option<LocalResultProducer>,
     input: Option<Box<MvExplainPreparationInput>>,
     explain: Option<Explain>,
     io: Option<Arc<MetadataIoAdmission>>,
-    store: Option<StateStoreOriginalOwner>,
     original: Option<Arc<MvReadOriginal>>,
     job: Option<MvCpuJob>,
     marker: Option<Result<(), ExecutionFailureInput>>,
     cpu: InternalResultCpu,
-    refusal: Option<QueryServiceError>,
     raw_health: Option<StatementBackendHealthFailure>,
     ordinary_io: Option<WorkError>,
     wake: Arc<Wake>,
@@ -264,11 +255,6 @@ pub(crate) fn prepare(
             "MV read requires its original SQL Local declaration",
         ));
     }
-    let binding = services.state_store.clone().ok_or_else(|| {
-        CommandError::from_failure_cause(
-            novarocks_state_store::StateStoreOriginalUnsupported.into_original_failure(),
-        )
-    })?;
     let cpu = services
         .blocking
         .provider_creator_cpu()
@@ -277,22 +263,18 @@ pub(crate) fn prepare(
     Ok(Box::new(Action {
         state: Some(State {
             family,
-            binding,
             runtime: services.data.handle().clone(),
             cancellation: execution.cancellation().clone(),
-            deadline: execution.deadline(),
             scope,
             origin: Some(origin),
             producer: None,
             input: Some(request),
             explain: None,
             io: None,
-            store: None,
             original: None,
             job: None,
             marker: None,
             cpu,
-            refusal: None,
             raw_health: None,
             ordinary_io: None,
             wake: Arc::new(Wake::default()),
@@ -307,12 +289,6 @@ impl State {
         self.raw_health
             .clone()
             .or_else(|| self.job.as_ref().and_then(MvCpuJob::local_health_failure))
-            .or_else(|| {
-                self.store
-                    .as_ref()
-                    .and_then(StateStoreOriginalOwner::local_health_failure)
-                    .map(store_health)
-            })
             .or_else(|| {
                 self.explain
                     .as_ref()
@@ -330,12 +306,6 @@ impl State {
             })
     }
     fn progress(&mut self, cx: &mut Context<'_>) {
-        if let Some(store) = &self.store
-            && let Err(error) = store.poll_progress(cx)
-        {
-            self.refusal
-                .get_or_insert_with(|| QueryServiceError::from_failure_cause(error));
-        }
         if let Some(io) = &self.io
             && let Err(error) = io.poll_continuing(cx)
         {
@@ -445,14 +415,9 @@ impl State {
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| work(WorkError::NotReady))?;
-        let binding = &self.binding;
         if self.io.is_none() {
             self.io = Some(
-                MetadataIoAdmission::for_original_source(
-                    work_owner,
-                    binding.blocking_dependency_facts().to_vec(),
-                )
-                .map_err(work)?,
+                MetadataIoAdmission::for_original_source(work_owner, Vec::new()).map_err(work)?,
             );
         }
         if !self
@@ -469,22 +434,6 @@ impl State {
     }
     fn install_original(&mut self) -> Result<(), QueryServiceError> {
         self.io.as_ref().unwrap().root_capacity().map_err(work)?;
-        if self.store.is_none() {
-            self.store = Some(
-                self.binding
-                    .for_root(self.scope.clone())
-                    .map_err(QueryServiceError::from_failure_cause)?,
-            );
-        }
-        let binding = &self.binding;
-        let requests: Arc<dyn StateStoreExecutionRequests> = Arc::new(
-            self.store
-                .as_ref()
-                .unwrap()
-                .execution_requests(binding.transaction_deadline, self.deadline)
-                .map_err(QueryServiceError::from_failure_cause)?,
-        );
-
         let mut input = *self.input.take().expect("one original MV Explain request");
         let io = self.io.as_ref().unwrap();
         let capacity = io.root_capacity().map_err(work)?;
@@ -501,7 +450,6 @@ impl State {
                 cancellation: self.cancellation.clone(),
                 runtime: self.runtime.clone(),
                 wake: self.wake.clone(),
-                requests: requests.clone(),
             },
             original,
         ));
@@ -580,12 +528,10 @@ impl State {
                 return Poll::Pending;
             }
             let original = self.original.as_ref().unwrap().clone();
-            if original.turn() != Turn::Done {
-                if let Some(error) = self.refusal.take() {
-                    original.reject_in(error);
-                } else if let Some(reason) = self.cancellation.reason() {
-                    original.reject_in(super::cancellation_error(reason));
-                }
+            if original.turn() != Turn::Done
+                && let Some(reason) = self.cancellation.reason()
+            {
+                original.reject_in(super::cancellation_error(reason));
             }
             let turn = original.turn();
             if turn == Turn::Done {
@@ -620,14 +566,6 @@ impl State {
                 return Poll::Pending;
             }
         }
-        match self.store.as_ref().unwrap().poll_actual_quiescent(cx) {
-            Ok(true) => {}
-            Ok(false) => return Poll::Pending,
-            Err(error) => {
-                self.raw_health = Some(store_health(error));
-                return Poll::Pending;
-            }
-        }
         match std::task::ready!(
             self.io
                 .as_ref()
@@ -648,9 +586,6 @@ impl State {
         if let Some(error) = self.ordinary_io.take() {
             original.reject_in(work(error));
         }
-        if let Some(error) = self.refusal.take() {
-            original.reject_in(error);
-        }
         self.selected = true;
         Poll::Ready(original.take_result().map(StatementActionValue::Local))
     }
@@ -660,9 +595,6 @@ impl State {
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if self.closed {
             return Poll::Ready(Ok(()));
-        }
-        if let Some(store) = &self.store {
-            store.request_close();
         }
         self.progress(cx);
         let cpu_done = self.poll_cpu(cx).is_ready();
@@ -674,9 +606,6 @@ impl State {
             return Poll::Ready(Err(error));
         }
         std::task::ready!(self.poll_explain_closed(cx))?;
-        if let Some(store) = self.store.as_mut() {
-            std::task::ready!(store.poll_closed(cx)).map_err(store_health)?;
-        }
         if let Some(io) = &self.io
             && io
                 .withdraw_unstarted_in()

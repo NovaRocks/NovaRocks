@@ -33,7 +33,10 @@ use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Sel
 
 #[test]
 fn simple_case_rand_operand_is_evaluated_once_per_selected_parent_across_all_when_arms() {
-    let program = equality_program(EqualityCase::RandomOperand);
+    let program = equality_program(
+        crate::test_catalogue::comparisons(),
+        EqualityCase::RandomOperand,
+    );
     assert_case_recipes(&program, DataType::Float64);
     let mut first = vec![None; 6];
     first[1] = Some(0.0);
@@ -87,7 +90,10 @@ fn simple_case_rand_operand_is_evaluated_once_per_selected_parent_across_all_whe
 
 #[test]
 fn simple_case_rand_when_labels_only_visit_remaining_rows_with_independent_state() {
-    let program = equality_program(EqualityCase::RandomLabels);
+    let program = equality_program(
+        crate::test_catalogue::comparisons(),
+        EqualityCase::RandomLabels,
+    );
     assert_case_recipes(&program, DataType::Float64);
     let mut operand = vec![Some(-1.0); 9];
     operand[1] = Some(0.0);
@@ -151,7 +157,7 @@ fn simple_case_rand_when_labels_only_visit_remaining_rows_with_independent_state
 #[test]
 fn simple_case_empty_selection_does_not_initialize_operand_or_when_rand_instances() {
     for kind in [EqualityCase::RandomOperand, EqualityCase::RandomLabels] {
-        let program = equality_program(kind);
+        let program = equality_program(crate::test_catalogue::comparisons(), kind);
         let input = float_batch(&program, vec![None; 4], vec![None; 4], vec![None; 4]);
         let mut evaluator = program.instance(&Control);
         let rows = [];

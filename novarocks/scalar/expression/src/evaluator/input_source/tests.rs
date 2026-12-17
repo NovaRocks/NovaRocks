@@ -177,7 +177,9 @@ fn fixed_binary_case_unit() -> (Arc<CompiledExprSet>, [RootOrdinal; 2]) {
             checked_constants::kind(&mut constants, ten),
         )
         .unwrap();
+    let functions = crate::test_catalogue::comparisons();
     let condition = crate::testkit::add_catalogue_predicate(
+        &functions,
         &mut builder,
         &mut constants,
         OperatorFunction::Equal,
@@ -216,6 +218,7 @@ fn fixed_binary_case_unit() -> (Arc<CompiledExprSet>, [RootOrdinal; 2]) {
     });
     let parameters = SemanticParameters::default();
     let unit = crate::testkit::seal_catalogue_fixture(
+        &functions,
         builder,
         vec![ExprPort {
             values: Box::from(values),
@@ -236,7 +239,7 @@ fn fixed_binary_case_unit() -> (Arc<CompiledExprSet>, [RootOrdinal; 2]) {
                 all_ports: None,
             },
             fixture_constant_policy(),
-            &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
+            &functions,
         ),
         roots,
     )

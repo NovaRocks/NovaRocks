@@ -72,20 +72,9 @@ impl ScalarInvocationRequestFacts {
 /// constructor, validation, failure latch and bounded static diagnostics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScalarInvocationResourceProfile {
-    source: Source,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Source {
-    MvNumericTransition(PrimitiveBuilderOutput),
-    MvExtremumTransition {
-        value: PrimitiveBuilderOutput,
-        repair_bit: bool,
-    },
-    PrimitiveBuilder {
-        output: PrimitiveBuilderOutput,
-        row_errors: bool,
-        inputs: Option<&'static RowInput>,
-    },
+    output: PrimitiveBuilderOutput,
+    row_errors: bool,
+    inputs: &'static RowInput,
 }
 /// Fixed readers carry their actual Arrow type in a static tuple description.
 /// The scalar wrapper still owns exact declaration, shape and NULL checks.
@@ -176,55 +165,15 @@ impl PrimitiveBuilderOutput {
 }
 
 impl ScalarInvocationResourceProfile {
-    pub(crate) const fn primitive_builder(
-        output: PrimitiveBuilderOutput,
-        row_errors: bool,
-    ) -> Self {
-        Self {
-            source: Source::PrimitiveBuilder {
-                output,
-                row_errors,
-                inputs: None,
-            },
-        }
-    }
-
     pub(crate) const fn row_builder(
         output: PrimitiveBuilderOutput,
         row_errors: bool,
         inputs: &'static RowInput,
     ) -> Self {
         Self {
-            source: Source::PrimitiveBuilder {
-                output,
-                row_errors,
-                inputs: Some(inputs),
-            },
-        }
-    }
-
-    pub(crate) const fn mv_sum_transition(wide: bool) -> Self {
-        Self {
-            source: Source::MvNumericTransition(if wide {
-                PrimitiveBuilderOutput::FixedSizeBinary32
-            } else {
-                PrimitiveBuilderOutput::FixedSizeBinary16
-            }),
-        }
-    }
-
-    pub(crate) const fn mv_boolean_transition() -> Self {
-        Self {
-            source: Source::MvNumericTransition(PrimitiveBuilderOutput::Int64),
-        }
-    }
-
-    pub(crate) const fn mv_extremum_transition(
-        value: PrimitiveBuilderOutput,
-        repair_bit: bool,
-    ) -> Self {
-        Self {
-            source: Source::MvExtremumTransition { value, repair_bit },
+            output,
+            row_errors,
+            inputs,
         }
     }
 
@@ -235,23 +184,7 @@ impl ScalarInvocationResourceProfile {
         self,
         selected_rows: usize,
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-        match self.source {
-            Source::MvNumericTransition(output) => {
-                mv_numeric_transition_requests(selected_rows, output)
-            }
-            Source::MvExtremumTransition { value, repair_bit } => {
-                let fields = [
-                    PrimitiveBuilderOutput::Boolean,
-                    value,
-                    PrimitiveBuilderOutput::Int64,
-                    PrimitiveBuilderOutput::Int64,
-                ];
-                primitive_struct_requests(selected_rows, &fields[usize::from(!repair_bit)..])
-            }
-            Source::PrimitiveBuilder {
-                output, row_errors, ..
-            } => primitive_builder_requests(selected_rows, output, row_errors),
-        }
+        primitive_builder_requests(selected_rows, self.output, self.row_errors)
     }
 
     /// Tie the source premise to the SAME borrowed arguments the original
@@ -263,25 +196,12 @@ impl ScalarInvocationResourceProfile {
         selection: crate::Selection<'_>,
         arguments: &[crate::EvaluatedArgument<'_>],
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-        match self.source {
-            Source::PrimitiveBuilder {
-                inputs: Some(inputs),
-                ..
-            } => {
-                // A wrong arity exits at the wrapper before any carrier access.
-                // Still check the output arithmetic for every invocation.
-                if inputs.arity() == Some(arguments.len()) && !inputs.matches(&mut arguments.iter())
-                {
-                    return Err(ScalarResourceError::Invariant(
-                        "prepared row reader has a different actual Arrow carrier",
-                    ));
-                }
-            }
-            // The wrapper checks requiredness and each fixed input layout
-            // before invoking the prepared primitive or fixed-row kernel.
-            Source::PrimitiveBuilder { .. }
-            | Source::MvNumericTransition(_)
-            | Source::MvExtremumTransition { .. } => {}
+        // A wrong arity exits at the wrapper before carrier access.
+        let inputs = self.inputs;
+        if inputs.arity() == Some(arguments.len()) && !inputs.matches(&mut arguments.iter()) {
+            return Err(ScalarResourceError::Invariant(
+                "prepared row reader has a different actual Arrow carrier",
+            ));
         }
         self.requests(selection.len())
     }
@@ -379,45 +299,6 @@ fn primitive_builder_requests(
     })
 }
 
-fn mv_numeric_transition_requests(
-    rows: usize,
-    first: PrimitiveBuilderOutput,
-) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    primitive_struct_requests(rows, &[first, PrimitiveBuilderOutput::Int64])
-}
-
-fn primitive_struct_requests(
-    rows: usize,
-    fields: &[PrimitiveBuilderOutput],
-) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    let (mut bytes, mut requests) = (0, 0);
-    for field in fields {
-        let current = primitive_builder_requests(rows, *field, false)?;
-        bytes = checked_add(bytes, current.bytes)?;
-        requests = checked_add(requests, current.requests)?;
-    }
-    let struct_arc = size_of::<arrow_array::StructArray>();
-    let child_refs = Layout::array::<arrow_array::ArrayRef>(fields.len())
-        .map_err(|_| ScalarResourceError::Arithmetic)?
-        .size();
-    // The output adopts these Arrow child arrays. The zero-row wrapper
-    // also constructs their ArrayData-backed empty carriers before adoption.
-    let empty_children = if rows == 0 {
-        Layout::array::<arrow_data::ArrayData>(fields.len())
-            .map_err(|_| ScalarResourceError::Arithmetic)?
-            .size()
-    } else {
-        0
-    };
-    Ok(ScalarInvocationRequestFacts {
-        bytes: checked_add(
-            bytes,
-            checked_add(checked_add(struct_arc, child_refs)?, empty_children)?,
-        )?,
-        requests: checked_add(requests, if rows == 0 { 3 } else { 2 })?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,7 +311,8 @@ mod tests {
             PrimitiveBuilderOutput::Int32,
             PrimitiveBuilderOutput::Int64,
         ] {
-            let source = ScalarInvocationResourceProfile::primitive_builder(output, false);
+            let source =
+                ScalarInvocationResourceProfile::row_builder(output, false, &RowInput::Empty);
             let width = output.layout().unwrap().0.unwrap();
             for rows in [usize::MAX, isize::MAX as usize / width + 1] {
                 assert_eq!(source.requests(rows), Err(ScalarResourceError::Arithmetic));

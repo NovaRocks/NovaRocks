@@ -380,9 +380,7 @@ async fn prepare_refresh_inner(
             attempt: request.attempt,
             observed_binding,
             finalize: MvRefreshFinalizeFacts {
-                mv_id: plan.contract.mv_id.ok_or_else(|| {
-                    "Iceberg MV refresh plan has no persisted materialized-view ID".to_string()
-                })?,
+                identity: plan.contract.identity,
                 target: plan.contract.target,
                 base_snapshots: plan.contract.snapshot_pins,
                 base_table_object_ids,
@@ -400,7 +398,7 @@ async fn prepare_refresh_inner(
 pub(crate) async fn frozen_refresh_aggregate_analysis(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     query: &novarocks_sql_parser::ast::Query,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
@@ -410,11 +408,11 @@ pub(crate) async fn frozen_refresh_aggregate_analysis(
     )>,
     PreparationError,
 > {
-    if projection.facts.interpretation().aggregates.is_empty() {
+    if projection.interpretation().aggregates.is_empty() {
         return Ok(None);
     }
-    let resolution = &projection.facts.definition().query.resolution;
-    let representative = if projection.facts.interpretation().branches.is_empty() {
+    let resolution = &projection.definition().query.resolution;
+    let representative = if projection.interpretation().branches.is_empty() {
         query.clone()
     } else {
         crate::mv::domain::rewrite::context::first_union_branch_query(query)?
@@ -572,7 +570,7 @@ async fn prepare_managed_repartition_transition(
     current_database: &str,
     fields: &MvRepartitionFields,
     contract: &RefreshPlanContract,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     operation_id: novarocks_connector_types::ConnectorWriteOperationId,
     retained_target: &RetainedRepartitionTarget,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -594,11 +592,11 @@ async fn prepare_managed_repartition_transition(
         )
         .into());
     }
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     let query = canonical_mv_select_query(projection)?;
     let legacy_branch_aggregate =
         !interpretation.branches.is_empty() && !interpretation.aggregates.is_empty();
-    let private_branch_aggregate = projection.facts.binding().aggregate_state.is_some()
+    let private_branch_aggregate = projection.binding().aggregate_state.is_some()
         && is_top_level_union_all(query.body.as_ref());
     if legacy_branch_aggregate || private_branch_aggregate {
         return Err(
@@ -610,12 +608,12 @@ async fn prepare_managed_repartition_transition(
     select_repartition_shape(&RefreshCapabilities::from_canonical_facts(
         interpretation,
         &bindings,
-        projection.facts.binding().occurrences.len(),
+        projection.binding().occurrences.len(),
         definition_has_join(&query),
     )?)?;
     validate_projection_target(projection, &retained_target.schema_validation)?;
     let base_tables = contract_base_tables(contract);
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &projection.binding().occurrences;
     if occurrences.len() != base_tables.len() {
         return Err(PreparationError::user(
             "MV repartition source references do not retain every D occurrence",
@@ -848,7 +846,7 @@ fn bind_property_repartition_fields(
 
 struct FirstRefreshTargetFacts<'contract, 'objects, 'transition, 'retained, 'rebuild> {
     contract: &'contract RefreshPlanContract,
-    projection: &'contract StoredKeyedMvProjection,
+    projection: &'contract MvKeyedDocumentProjection,
     canonical_query: &'contract novarocks_sql_parser::ast::Query,
     base_table_object_ids: &'objects BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     repartition_transition: Option<&'transition PreparedManagedRepartitionTransition>,
@@ -905,16 +903,13 @@ async fn prepare_coordinator_first_refresh_write(
                 .into(),
         );
     }
-    let refresh_query_source = projection.facts.definition().query.effective_sql.clone();
+    let refresh_query_source = projection.definition().query.effective_sql.clone();
     let (effective_binding, effective_interpretation) = match rebuild {
         Some(rebuild) => (
             &rebuild.candidate.observed.document,
             &rebuild.candidate.interpretation,
         ),
-        None => (
-            projection.facts.binding(),
-            projection.facts.interpretation(),
-        ),
+        None => (projection.binding(), projection.interpretation()),
     };
     let mut admitted_publication = io
         .admit(
@@ -985,7 +980,7 @@ async fn prepare_coordinator_first_refresh_write(
             novarocks_mv::persistence::runtime_bindings::reconstruct_runtime_bindings(
                 effective_binding,
                 effective_interpretation,
-                &projection.facts.source_revision().target_object_id,
+                &projection.source_revision().target_object_id,
                 &exact.metadata_version,
                 exact,
             )?
@@ -1029,7 +1024,7 @@ async fn prepare_coordinator_first_refresh_write(
     // The canonical definition owns name resolution. The execution artifact is
     // transient and may be canonicalized, but it must never fall back to the
     // session which happens to issue REFRESH.
-    let resolution = &projection.facts.definition().query.resolution;
+    let resolution = &projection.definition().query.resolution;
     let source_catalog = Some(resolution.default_catalog.clone());
     let source_database = resolution.default_namespace.clone();
     let admitted_publication = AdmittedMvDataPublication::try_new(
@@ -1225,20 +1220,20 @@ async fn coordinator_refresh_publication_intent(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     admitted: &crate::mv::domain::staged_create::AdmittedMvPublication,
     select_sql: &str,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
 ) -> Result<MvRefreshPublicationIntent, PreparationError> {
     let snapshots = pinned_snapshots_by_occurrence(contract, "MV staging provenance")?;
     let previous_sources = baseline_previous_sources(&contract.state_baseline);
-    let storage = projection.facts.source_revision();
+    let storage = projection.source_revision();
     mv_refresh_publication_intent(
         io,
         connector_control,
         connector_context,
         attempt.publication_id,
-        projection.facts.source_revision().target_object_id.clone(),
+        projection.source_revision().target_object_id.clone(),
         expected_target_snapshot(contract),
         admitted,
         MvRefreshPublicationTechnique::Full,
@@ -1505,12 +1500,7 @@ async fn prepare_aggregate_result_admission(
     let storage = private.result_target.identity();
     let mut intent = MvRefreshPublicationIntent::try_new(
         attempt.publication_id,
-        private
-            .result
-            .facts
-            .source_revision()
-            .target_object_id
-            .clone(),
+        private.result.source_revision().target_object_id.clone(),
         expected_target_snapshot(contract),
         admission.admission().clone(),
         technique,
@@ -1522,7 +1512,7 @@ async fn prepare_aggregate_result_admission(
     )?
     .with_expected_root(admission.root_binding());
     intent = admission.bind_publication_target(intent)?;
-    if private.candidate.observed.document != *private.result.facts.binding() {
+    if private.candidate.observed.document != *private.result.binding() {
         admission.replace_refresh_layout(
             &private.candidate.public_view,
             private.candidate.versions.clone(),
@@ -1555,7 +1545,7 @@ async fn prepare_metadata_only_publication(
     captured: &mut CapturedPreparation,
     source: &IcebergMvCorePorts,
     contract: &RefreshPlanContract,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     attempt: &MvRefreshAttemptIdentity,
     observed_binding: &novarocks_connector_types::ConnectorProviderBindingKey,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -1594,7 +1584,7 @@ async fn prepare_metadata_only_publication(
         source.connector_control(),
         connector_context,
         attempt.publication_id,
-        projection.facts.source_revision().target_object_id.clone(),
+        projection.source_revision().target_object_id.clone(),
         expected_target_snapshot(contract),
         &admitted,
         MvRefreshPublicationTechnique::MetadataOnly,
@@ -1611,7 +1601,7 @@ async fn prepare_metadata_only_publication(
         io,
         source,
         contract,
-        projection.facts.binding(),
+        projection.binding(),
         base_table_object_ids,
         connector_context,
         "MV metadata-only refresh",
@@ -1932,7 +1922,7 @@ async fn estimate_content_admission(
     let captured = io.captured_sources();
     let mut coordinates = vec![None; fields.len()];
     let mut source_metrics = BTreeMap::<u32, std::collections::BTreeSet<StatisticsMetric>>::new();
-    let mapping = &rewrite.mv_definition.facts.mapping().columns;
+    let mapping = &rewrite.mv_definition.mapping().columns;
     if let (Some(direct), Some(analyzed)) =
         (captured.direct_output_sources(), captured.analyzed_fields())
     {
@@ -2043,7 +2033,7 @@ async fn prepare_coordinator_incremental_write(
     captured: &mut CapturedPreparation,
     input: &MvRefreshPreparationInput,
     contract: &RefreshPlanContract,
-    installed: &StoredKeyedMvProjection,
+    installed: &MvKeyedDocumentProjection,
     canonical_query: &novarocks_sql_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
@@ -2067,7 +2057,7 @@ async fn prepare_coordinator_incremental_write(
     };
     let projection = installed.clone();
 
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     let is_join = definition_has_join(canonical_query);
     let is_aggregate = !interpretation.aggregates.is_empty();
     let is_branch_union = !interpretation.branches.is_empty();
@@ -2083,7 +2073,7 @@ async fn prepare_coordinator_incremental_write(
         definition_fingerprint,
         ..
     } = &contract.state_baseline;
-    let definition_occurrences = &projection.facts.binding().occurrences;
+    let definition_occurrences = &projection.binding().occurrences;
     if definition_occurrences.len() != contract.base_refs.len() {
         return Err(
             "MV incremental refresh base facts do not retain every D occurrence"
@@ -2160,9 +2150,9 @@ async fn prepare_coordinator_incremental_write(
         )
         .map_err(PreparationError::from)?;
     let runtime_bindings = validate_projection_target(&projection, &target_schema_validation)?;
-    if projection.facts.publication().is_some() {
+    if projection.publication().is_some() {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
-            projection.facts.interpretation(),
+            projection.interpretation(),
         )?;
     }
     // An incremental refresh of an aggregate view needs the same analyzed
@@ -2437,7 +2427,6 @@ async fn prepare_coordinator_incremental_write(
             attempt.publication_id,
             rewrite
                 .mv_definition
-                .facts
                 .source_revision()
                 .target_object_id
                 .clone(),
@@ -2662,7 +2651,6 @@ async fn prepare_canonical_incremental_write(
         attempt.publication_id,
         rewrite
             .mv_definition
-            .facts
             .source_revision()
             .target_object_id
             .clone(),

@@ -328,8 +328,7 @@ impl CaseRequirements {
             );
 
             ensure!(
-                !meta.kill_fe_after_step
-                    || (!meta.restart_fe_after_step && meta.imv_accelerator_wipe_restart.is_none()),
+                !meta.kill_fe_after_step || !meta.restart_fe_after_step,
                 "query {}: kill_fe_after_step already restarts the coordinator",
                 step.query_number,
             );
@@ -410,8 +409,7 @@ impl CaseRequirements {
 
             let process_action = crate::fault_injection::has_fault(meta)
                 || meta.restart_fe_after_step
-                || meta.kill_fe_after_step
-                || meta.imv_accelerator_wipe_restart.is_some();
+                || meta.kill_fe_after_step;
             let process_log = crate::be_log_directive::has_directives(meta);
             if process_action || process_log || crate::control_plan::requires_meta(meta) {
                 self.source(

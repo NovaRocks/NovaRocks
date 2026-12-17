@@ -86,3 +86,11 @@ impl StatementMutation {
 }
 #[cfg(test)]
 mod tests;
+
+/// Management status for a public view in a lake inventory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MvListedManageability {
+    Manageable,
+    ReadOnly(String),
+    Unavailable(String),
+}

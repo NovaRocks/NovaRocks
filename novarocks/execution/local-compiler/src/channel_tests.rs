@@ -54,7 +54,7 @@ impl PureCompileControl for FixtureControl {
     }
 }
 fn rng_subset() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 
 fn options(dop: usize) -> LocalCompileOptions {

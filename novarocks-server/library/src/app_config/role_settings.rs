@@ -40,8 +40,6 @@ use crate::deployment_config::{
     ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, RuntimeState,
     declared, protection_request, public_declaration,
 };
-use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
-use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_cluster_types::ClusterRole;
 
 pub(crate) fn invalid(
@@ -417,88 +415,6 @@ pub(crate) fn apply_runtime_and_state(
         apply_query_history(input, &mut workload.query_history)?;
     }
 
-    let mut state_limits = StateStoreLimitOverrides::default();
-    optional_settings!("novarocks.state-store.limits.", state_limits, Coordinator, {
-        "max-key-bytes" => max_key_bytes: "Bytes",
-        "max-value-bytes" => max_value_bytes: "Bytes",
-        "max-page-size" => max_page_size: "Items",
-        "max-transaction-operations" => max_transaction_operations: "Operations",
-        "max-transaction-bytes" => max_transaction_bytes: "Bytes",
-        "transaction-timeout-ms" => transaction_timeout_ms: "Milliseconds",
-    });
-    optional_settings!("novarocks.application.state-store-policy.", config.application.state_store_policy, Coordinator, {
-        "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
-        "max-attempts" => max_attempts: "Attempts",
-    });
-    let state_path =
-        input.take_sidecar(declared(FilePurpose::Sidecar, "novarocks.state-store.path"))?;
-    let cluster_id = input.take_sidecar(declared(
-        FilePurpose::Sidecar,
-        "novarocks.state-store.cluster-id",
-    ))?;
-    if input.role() == ClusterRole::Coordinator {
-        let path = match state_path {
-            Some(ref value) => {
-                if value.as_str().is_empty() {
-                    return Err(invalid(input, value, "The SQLite path must not be empty").into());
-                }
-                let resolved = input.resolve_data_path(value);
-                public_record(
-                    input,
-                    "novarocks.state-store.path",
-                    value,
-                    resolved.path().display(),
-                    "SQLite database file",
-                );
-                resolved.path().to_owned()
-            }
-            None => {
-                let path = input.data_dir().join("novarocks/coordinator-state.sqlite");
-                input.record_default(
-                    FilePurpose::Sidecar,
-                    "novarocks.state-store.path",
-                    RuntimeState::Effective(path.display().to_string()),
-                    DefaultSource::DerivedByOwner,
-                    "SQLite database file",
-                );
-                path
-            }
-        };
-        let cluster_id = match cluster_id {
-            Some(value) => {
-                if value.as_str().trim().is_empty() {
-                    return Err(
-                        invalid(input, &value, "The SQLite cluster ID must not be empty").into(),
-                    );
-                }
-                public_record(
-                    input,
-                    "novarocks.state-store.cluster-id",
-                    &value,
-                    value.as_str(),
-                    "SQLite cluster ID",
-                );
-                value.as_str().to_owned()
-            }
-            None => {
-                input.record_default(
-                    FilePurpose::Sidecar,
-                    "novarocks.state-store.cluster-id",
-                    RuntimeState::Effective("default".into()),
-                    DefaultSource::FixedByOwner,
-                    "SQLite cluster ID",
-                );
-                "default".into()
-            }
-        };
-        config.state_store = Some(StateStoreAppConfig {
-            store: StateStoreConfig {
-                cluster_id,
-                path,
-                limits: state_limits,
-            },
-        });
-    }
     let validation = super::validate_runtime_configuration(&config.runtime)
         .and_then(|()| validate_application_configuration(config));
     let contains_private = input.report_mut().properties.iter().any(|row| {
@@ -511,9 +427,6 @@ pub(crate) fn apply_runtime_and_state(
             error
         }
     })?;
-    if let Some(store) = &config.state_store {
-        store.validate()?;
-    }
     validate_coordinator_shutdown_timeouts(config)?;
     Ok(())
 }

@@ -3121,12 +3121,11 @@ mod conditional_compiled_selection {
         let providers =
             PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
                 .unwrap();
-        let functions =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions = crate::test_catalogue::operators();
         Arc::new(
             compile_fragment(
                 validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
-                &functions,
+                functions,
                 LocalCompileOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                     root_sink_dop: Some(NonZeroUsize::MIN),

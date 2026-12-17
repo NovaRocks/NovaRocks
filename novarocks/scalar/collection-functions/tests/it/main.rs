@@ -86,3 +86,5 @@ fn kernels(pair: &PreparedCallPair) -> [Arc<dyn PreparedScalarKernel>; 2] {
         Arc::clone(kernel)
     })
 }
+
+mod collection_projection;

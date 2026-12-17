@@ -44,10 +44,11 @@ pub enum EqualityCase {
     ErrorOperand,
     ErrorLabel,
 }
-pub fn equality_program(kind: EqualityCase) -> Fixture {
+pub fn equality_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
+    kind: EqualityCase,
+) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut builder = unit_draft();
     let floating = FunctionValueType::new(DataType::Float64, true);
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);
@@ -83,6 +84,7 @@ pub fn equality_program(kind: EqualityCase) -> Fixture {
             OperatorFunction::NotEqual
         };
         crate::testkit::claim_author::add_catalogue_predicate(
+            &functions,
             &mut builder,
             &mut source_pools,
             operator,

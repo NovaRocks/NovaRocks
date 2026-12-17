@@ -704,13 +704,10 @@ pub fn type_node(
             )?;
             let function = FunctionId::try_new("builtin.scalar/row/v1")
                 .expect("valid ROW constructor function identity");
-            let overload = FunctionOverloadId::try_new("builtin.scalar/row/dynamic-v1")
-                .expect("valid ROW constructor overload identity");
             let arguments = arguments(children, work)?;
             work.flush()?;
-            let binding = context.catalog.select_exact_scalar(
+            let binding = context.catalog.select_trusted_scalar(
                 &function,
-                &overload,
                 request(&arguments, Some(&result)),
                 work.control(),
             )?;

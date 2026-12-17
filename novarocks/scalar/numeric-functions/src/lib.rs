@@ -42,7 +42,7 @@ impl FunctionBundleContributor for NumericFunctions {
             ("power", BinaryMath::Power),
             ("pow", BinaryMath::Power),
         ] {
-            let profile = Profile::new(name, "numeric-binary-profile-v1")?;
+            let profile = Profile::new(name)?;
             profile.register(
                 builder,
                 FunctionVisibility::Public,
@@ -119,26 +119,17 @@ fn contribute_ordinary(
 
 struct Profile {
     name: &'static str,
-    support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    fn new(
-        name: &'static str,
-        support_version: &'static str,
-    ) -> Result<Self, FunctionCatalogError> {
-        Self::version(name, support_version, 1)
+    fn new(name: &'static str) -> Result<Self, FunctionCatalogError> {
+        Self::version(name, 1)
     }
 
-    fn version(
-        name: &'static str,
-        support_version: &'static str,
-        version: u8,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn version(name: &'static str, version: u8) -> Result<Self, FunctionCatalogError> {
         Ok(Self {
             name,
-            support_version,
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v{version}"
             ))?,
@@ -153,6 +144,8 @@ impl Profile {
         body: RowKernelFactory,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(arguments, result),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -165,7 +158,6 @@ impl Profile {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation_id.clone(),
-            support_version: self.support_version,
             result_type: Some(|arguments, _, _| {
                 Ok(ScalarResultType::Declared {
                     nullable: arguments.iter().any(FunctionValueType::nullable),

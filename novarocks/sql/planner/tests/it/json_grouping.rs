@@ -69,3 +69,46 @@ fn json_grouping_freezes_identity_keys_and_publishes_original_value_types() {
     assert_eq!(fields[0].ty.data_type(), &DataType::LargeBinary);
     assert_eq!(fields[1].ty.data_type(), &DataType::Int64);
 }
+
+#[test]
+fn json_grouping_uses_a_single_representative_with_two_same_type_fields() {
+    let source = sql_source(
+        "WITH input AS (SELECT json_parse(k) AS a, json_parse(concat('[', k, ']')) AS b FROM fixture)
+         SELECT b, a FROM input GROUP BY a, b",
+        DataType::Utf8,
+    );
+    let plan = source.plan();
+    let mut found = false;
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            let NodeKind::Aggregate {
+                group_by, calls, ..
+            } = &node.kind
+            else {
+                continue;
+            };
+            for call in calls {
+                if call.binding.function.function_id.as_str() != JSON_GROUP_REPRESENTATIVE_ID {
+                    continue;
+                }
+                found = true;
+                assert_eq!(group_by.len(), 2);
+                let row = &call.binding.function.result_type;
+                assert!(!row.nullable());
+                for ordinal in [0, 1] {
+                    assert_eq!(
+                        row.value_type().child_type_at(ordinal).unwrap().domain(),
+                        Some(ValueLogicalType::Json)
+                    );
+                }
+                assert!(row.value_type().child_type_at(2).is_none());
+            }
+        }
+    }
+    assert!(found);
+    let fields = &plan.result_port().unwrap().fields;
+    assert_eq!(fields.len(), 2);
+    for field in fields.iter() {
+        assert_eq!(field.ty.logical_type(), ValueLogicalType::Json);
+    }
+}

@@ -17,6 +17,7 @@
 
 //! Public call-author contract: installed control shapes, claims and effect summaries.
 
+use crate::catalogue::{Legacy, Numeric, Text, Value, installed};
 use std::collections::BTreeMap;
 
 use arrow::datatypes::DataType;
@@ -55,7 +56,7 @@ fn utf8() -> FunctionValueType {
 
 #[test]
 fn upper_call_is_eager_and_carries_no_source_fact() {
-    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text]);
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
@@ -119,7 +120,7 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
 
 #[test]
 fn missing_overflow_policy_is_an_invariant() {
-    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text]);
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
@@ -192,8 +193,7 @@ impl AuthorFixture {
                 expression_semantic_depth: 64,
             }),
             constants: ConstantPools::empty(),
-            functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions: installed(&[&Numeric, &Text, &Value, &Legacy]),
             authors: BTreeMap::new(),
             decimal: BTreeMap::new(),
         }
@@ -660,8 +660,7 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
         ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard,
     };
 
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Legacy]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,
@@ -756,6 +755,7 @@ fn case_inside_boolean_guard_keeps_inactive_error_and_random_state_summaries() {
     let zero = fixture.constant(Arc::new(Float64Array::from(vec![0.0])), fixture.ty(rand));
     let ty = FunctionValueType::new(DataType::Boolean, fixture.ty(rand).nullable());
     let else_value = novarocks_expression::testkit::add_catalogue_predicate(
+        &fixture.functions,
         &mut fixture.draft,
         &mut fixture.constants,
         OperatorFunction::LessThan,
@@ -848,7 +848,7 @@ fn absent_installed_overload_retains_the_typed_author_refusal_and_text() {
     let root = fixture.call("upper", &[text], DecimalOverflowPolicy::ReportError);
     fixture.root(root, EvaluationDemand::Value);
     let sealed = fixture.seal();
-    fixture.functions = Arc::new(novarocks_builtin_functions::testkit::rng_subset());
+    fixture.functions = Arc::new(crate::catalogue::random());
     let Err(error @ CallAuthorError::Capability(CapabilityRefusal::Effects(_))) =
         fixture.author(&sealed, &SemanticParameters::default(), &HarnessControl)
     else {

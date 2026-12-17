@@ -97,7 +97,7 @@ mod aggregate_vocabulary_tests {
 /// the coordinator never resolves catalog metadata itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvRefreshFinalizeFacts {
-    pub mv_id: i64,
+    pub identity: crate::compiler::MvIdentity,
     pub target: SqlMvTarget,
     /// What each base relation occurrence was read at, keyed by the occurrence
     /// the CREATE documents minted. A definition may read one table twice, and

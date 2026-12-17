@@ -92,6 +92,7 @@ fn double_to_decimal_cast_preserves_rounding_and_selected_error_reasons() {
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let target = DataType::Decimal128(p, s);
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Float64, true),
                 FunctionValueType::new(target.clone(), true),
                 Source::Column,
@@ -137,6 +138,7 @@ fn double_to_decimal_cast_preserves_rounding_and_selected_error_reasons() {
                 assert_eq!(out.values().data_type(), &target);
             }
             let constant = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Float64, false),
                 FunctionValueType::new(target.clone(), true),
                 Source::Constant,

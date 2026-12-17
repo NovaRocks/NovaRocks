@@ -3288,13 +3288,17 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "arrow-select",
  "novarocks-collection-functions",
  "novarocks-conversion-functions",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-json-functions",
+ "novarocks-mv-functions",
  "novarocks-numeric-functions",
  "novarocks-scalar-types",
  "novarocks-string-functions",
+ "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
 ]
@@ -3392,10 +3396,12 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
+ "arrow-data",
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -3544,10 +3550,6 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-sqlite",
- "novarocks-state-store-testkit",
  "novarocks-table-maintenance",
  "novarocks-trino-http",
  "novarocks-user-error",
@@ -3620,13 +3622,13 @@ dependencies = [
  "hex",
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
- "novarocks-builtin-functions",
- "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
+ "novarocks-conversion-functions",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3634,10 +3636,12 @@ dependencies = [
  "novarocks-functions",
  "novarocks-iceberg",
  "novarocks-iceberg-functions",
+ "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
@@ -3645,10 +3649,11 @@ dependencies = [
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
- "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-string-functions",
  "novarocks-test-compile-to-execute",
  "novarocks-value-arrays",
+ "novarocks-value-functions",
  "novarocks-workload-control",
  "once_cell",
  "prometheus",
@@ -3682,14 +3687,21 @@ name = "novarocks-expression"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-builtin-functions",
+ "novarocks-collection-functions",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
+ "novarocks-json-functions",
+ "novarocks-numeric-functions",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
+ "novarocks-string-functions",
+ "novarocks-system-functions",
+ "novarocks-temporal-functions",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -3926,18 +3938,20 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
- "novarocks-builtin-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-iceberg-functions",
  "novarocks-local-program",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-scalar-types",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -3947,7 +3961,6 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "bytes",
- "novarocks-builtin-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -3957,6 +3970,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
+ "novarocks-numeric-functions",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "serde_json",
@@ -3995,11 +4009,8 @@ dependencies = [
 name = "novarocks-mv"
 version = "0.1.0"
 dependencies = [
- "apache-avro",
  "arrow-schema",
- "async-trait",
  "bytes",
- "futures",
  "hex",
  "novarocks-builtin-functions",
  "novarocks-catalog",
@@ -4011,18 +4022,24 @@ dependencies = [
  "novarocks-query",
  "novarocks-scalar-types",
  "novarocks-sql",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-testkit",
  "prost 0.13.5",
  "prost-build",
  "protoc-bin-vendored",
  "serde",
- "serde_bytes",
- "serde_json",
  "sha2 0.10.9",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-mv-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
@@ -4040,7 +4057,6 @@ dependencies = [
  "hyper-util",
  "libc",
  "novarocks-arrow-batch-codec",
- "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4057,6 +4073,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
@@ -4072,6 +4089,7 @@ dependencies = [
  "novarocks-test-support",
  "novarocks-transport-io",
  "novarocks-value-arrays",
+ "novarocks-value-functions",
  "novarocks-worker",
  "novarocks-worker-decisions",
  "once_cell",
@@ -4373,9 +4391,6 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-testkit",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-sqlite",
  "novarocks-test-compile-to-execute",
  "novarocks-trino-http",
  "novarocks-worker",
@@ -4634,6 +4649,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-system-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+]
+
+[[package]]
 name = "novarocks-system-test-cli"
 version = "0.1.0"
 dependencies = [
@@ -4718,12 +4743,14 @@ version = "0.1.0"
 dependencies = [
  "arrow",
  "novarocks-builtin-functions",
+ "novarocks-catalog-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-execution",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-functions",
+ "novarocks-iceberg-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
@@ -4732,6 +4759,7 @@ dependencies = [
  "novarocks-proto",
  "novarocks-scalar-types",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-sql-testkit",
  "prost 0.13.5",
 ]
@@ -4868,7 +4896,6 @@ dependencies = [
  "bytes",
  "futures",
  "loom",
- "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4882,6 +4909,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-result-types",

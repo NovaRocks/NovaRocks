@@ -17,5 +17,5 @@
 
 mod deployment_config;
 mod role_catalogs;
-mod role_state_store;
+mod role_environment;
 mod statement_time;

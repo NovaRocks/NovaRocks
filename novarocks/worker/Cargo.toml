@@ -38,7 +38,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 loom.workspace = true
-novarocks-builtin-functions.workspace = true
+novarocks-numeric-functions.workspace = true
 tokio-util.workspace = true
 novarocks-rpc-codec.workspace = true
 prost.workspace = true

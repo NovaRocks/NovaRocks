@@ -16,10 +16,10 @@
 // under the License.
 
 use crate::mv::domain::model::AffectedTargetPartitions;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 
 pub(crate) struct AffectedPartitionPlanInput<'a> {
-    pub projection: &'a StoredKeyedMvProjection,
+    pub projection: &'a MvKeyedDocumentProjection,
     pub source_occurrence_id: u32,
     pub target_partition: &'a novarocks_mv::persistence::schema::MvPartitionContract,
     pub prepared_source: Option<PreparedPartitionSource<'a>>,
@@ -61,15 +61,10 @@ mod tests {
 
     #[test]
     fn full_partition_derivation_does_not_invent_a_prepared_window() {
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
-            .build()
-            .unwrap(),
-        };
+        let projection =
+            ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11))
+                .build()
+                .unwrap();
         let target = novarocks_mv::persistence::schema::MvPartitionContract {
             target_spec_id: 0,
             fields: vec![],

@@ -177,7 +177,7 @@ impl Scenario for AggregateConformance {
             catalog.uri(),
             objects.endpoint(),
         )?;
-        disable_aggregate_observation_caches(&mut launch);
+        disable_observation_caches(&mut launch);
         let mut owned = self
             .fixture
             .lock()

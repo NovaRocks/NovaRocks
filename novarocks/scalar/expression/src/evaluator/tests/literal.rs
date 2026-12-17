@@ -95,7 +95,7 @@ fn literal_unit(cases: &[LiteralCase]) -> Arc<CompiledExprSet> {
             all_ports: Some(&scope),
         },
         fixture_constant_policy(),
-        &novarocks_builtin_functions::testkit::rng_subset(),
+        &crate::test_catalogue::random(),
     )
 }
 

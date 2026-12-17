@@ -277,6 +277,7 @@ impl StatementPublication {
             })
     }
 
+    #[cfg(test)]
     /// Borrow the original Provider's already-received finite context. This
     /// observation grants no work and does not extend its absolute deadline.
     pub(crate) fn existing_finalization_context(

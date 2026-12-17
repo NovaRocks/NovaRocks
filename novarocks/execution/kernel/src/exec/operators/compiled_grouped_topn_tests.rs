@@ -576,8 +576,11 @@ fn fixture_with_source_parameters(
         let package = packages_with_reads(&plan, &reads)
             .remove(&FragmentId::new(1))
             .unwrap();
-        let executable =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let executable = crate::test_catalogue::installed(&[
+            &novarocks_numeric_functions::NumericFunctions,
+            &novarocks_value_functions::ValueFunctions,
+            &crate::test_catalogue::LegacyBuiltinFunctions,
+        ]);
         compile_with_providers(
             package,
             &executable,

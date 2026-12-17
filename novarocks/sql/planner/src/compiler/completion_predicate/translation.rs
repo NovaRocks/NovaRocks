@@ -23,7 +23,8 @@ use std::cmp::Ordering;
 use novarocks_connector_types::{
     MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_DISCRETE_VALUES, MAX_VALUE_SET_RANGES,
 };
-use novarocks_scalar_types::OperatorFunction;
+use novarocks_functions::FunctionResultType;
+use novarocks_scalar_types::{FunctionArgumentType, FunctionKind, ValueLogicalType};
 
 use super::*;
 use crate::analysis::LocalBindingId;
@@ -392,8 +393,29 @@ impl Resolver<'_> {
                 comparison_domain(column.value_type, op, value).map_err(connector_error)?,
             )
         } else if let Some((probe, candidates)) = typed_in_list(predicate) {
-            if binding.selected.overload.as_str() != OperatorFunction::IN_LIST_OVERLOAD
-                || !permits_equality_substitution(&probe.value_type)
+            // typed_in_list has established the operator identity. Check the
+            // selected group against this occurrence before deriving a domain.
+            let [
+                FunctionArgumentType::Value(probe_type),
+                FunctionArgumentType::CandidateGroup { element_type },
+            ] = binding.selected.argument_types.as_ref()
+            else {
+                return Ok(Translated(None));
+            };
+            if binding.kind != FunctionKind::Scalar
+                || binding.logical_argument_count != 2
+                || binding.selected.aggregate.is_some()
+                || !matches!(&binding.selected.result_type, FunctionResultType::Scalar(result) if result == &predicate.value_type)
+                || predicate.value_type.logical_type() != ValueLogicalType::Physical
+                || predicate.value_type.data_type() != &DataType::Boolean
+                || predicate.value_type.nullable()
+                    != (probe_type.nullable() || element_type.nullable())
+                || probe_type != &probe.value_type
+                || !permits_equality_substitution(probe_type)
+                || !probe_type.same_physical_binding_ignoring_root_nullability_observed(
+                    element_type,
+                    || work.step(),
+                )?
             {
                 return Ok(Translated(None));
             }
@@ -406,8 +428,19 @@ impl Resolver<'_> {
                 return Ok(Capacity);
             }
             let mut values = Vec::with_capacity(candidates.len());
+            let mut nullable = false;
             for candidate in candidates {
                 work.step()?;
+                if !candidate
+                    .value_type
+                    .same_physical_binding_ignoring_root_nullability_observed(
+                        element_type,
+                        || work.step(),
+                    )?
+                {
+                    return Ok(Translated(None));
+                }
+                nullable |= candidate.value_type.nullable();
                 let Some((resolved, _)) = resolve(candidate, env) else {
                     return Ok(Translated(None));
                 };
@@ -424,6 +457,9 @@ impl Resolver<'_> {
                     return Ok(Capacity);
                 }
                 values.push(value);
+            }
+            if nullable != element_type.nullable() {
+                return Ok(Translated(None));
             }
             let set = ValueSet::of_values(column.value_type, values).map_err(connector_error)?;
             (column, Domain::new(set, false))

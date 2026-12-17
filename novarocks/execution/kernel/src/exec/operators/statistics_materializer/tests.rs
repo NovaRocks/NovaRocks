@@ -838,29 +838,18 @@ fn sql_authored_statistics_materializer(
     use prost::Message;
 
     let control = SqlCompileControl::unbounded();
-    let builtin = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut catalog = EngineFunctionCatalogBuilder::new();
     catalog
         .register(novarocks_iceberg_functions::iceberg_theta_pure_definition().unwrap())
         .unwrap();
     let theta = catalog.seal_bound().unwrap();
     let mut combined = EngineFunctionCatalogBuilder::new();
-    for definition in builtin
-        .metadata()
-        .definitions()
-        .iter()
-        .chain(theta.definitions())
-    {
+    for definition in theta.definitions() {
         combined.register(definition.clone()).unwrap();
     }
     let functions = Arc::new(
         combined
-            .seal_checked_pure(
-                builtin
-                    .metadata()
-                    .checked_pure_installations()
-                    .chain(theta.checked_pure_installations()),
-            )
+            .seal_checked_pure(theta.checked_pure_installations())
             .unwrap(),
     );
     let column =

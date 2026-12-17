@@ -144,11 +144,14 @@ pub use frozen_writer_preparation::{
     prepare_frozen_writer_aggregate_with_empty_order_keys,
     prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in,
 };
+pub mod collection_arrow;
 pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
 mod selected_strings;
+pub use builtin::approx_distinct_fixed_precision;
+pub use selected_strings::SelectedStrings;
 pub mod sketch_hash;
 mod specialization;
 mod table_call;
@@ -168,9 +171,7 @@ pub use aggregate_owned_state::OwnedAggregateState;
 pub use aggregate_state_column::*;
 pub use arithmetic::*;
 pub use binding::*;
-pub use builtin::mv_extremum_owner::MvExtremumKernel;
-pub use builtin::mv_numeric_owner::MvNumericKernel;
-pub use builtin::mv_sketch_owner::MvSketchKernel;
+mod maintenance_functions;
 pub use call_contract::*;
 pub use cast::*;
 pub use comparison::*;
@@ -190,6 +191,9 @@ pub use kernel_input::{
     validate_required_input_rows_observed, visit_selected_nulls,
 };
 pub use lambda_rows::*;
+pub use maintenance_functions::{
+    MaintenanceSumInput, MvExtremumKernel, MvNumericKernel, MvSketchKernel,
+};
 pub use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantOwnerResourceFacts, ConstantPolicy,
     ConstantPool, ConstantResourceFacts, ConstantValidation, ConstantValue,
@@ -1709,9 +1713,15 @@ impl EngineFunctionCatalogBuilder {
         Ok(())
     }
 
-    pub fn register(&mut self, definition: FunctionDefinition) -> Result<(), FunctionCatalogError> {
+    pub fn register(
+        &mut self,
+        mut definition: FunctionDefinition,
+    ) -> Result<(), FunctionCatalogError> {
         let key = self.registration_key(&definition)?;
-        if let Some(binding) = &definition.binding {
+        if let Some(binding) = &mut definition.binding {
+            if let Some(attachment) = &mut binding.pure {
+                attachment.reset_installation();
+            }
             self.identities
                 .insert(binding.declaration.function_id().clone());
         }
@@ -2956,6 +2966,7 @@ mod list_cast_selected;
 pub mod integral_decimal128;
 
 pub mod inlist;
+pub mod nullif;
 
 pub mod like;
 
@@ -3047,5 +3058,5 @@ mod f3_recipe_independent_tests;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
 
-pub use builtin::nullif::{PreparedNullIf, PreparedNullIfEquality};
 pub use novarocks_value_arrays::uuid::parse_uuid;
+pub use nullif::{PreparedNullIf, PreparedNullIfEquality};

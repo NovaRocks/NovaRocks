@@ -36,13 +36,13 @@ mod numeric;
 mod recompute;
 pub use recompute::AggregateRecomputeDelta;
 mod sketch;
-pub(crate) use extrema::signed_extremum_integral_input;
+pub use extrema::signed_extremum_integral_input;
 pub use extrema::{AggregateExtremumDelta, AggregateExtremumState};
 pub use numeric::{
     AggregateNumericDelta, AggregateNumericResult, AggregateNumericState, ExactSumI128V1,
     ExactSumI256V1,
 };
-pub(crate) use numeric::{
+pub use numeric::{
     PersistedSumDelta, apply_boolean_transition, apply_count_transition,
     apply_group_count_transition,
 };
@@ -282,11 +282,31 @@ impl AggregateMaintenanceContract {
         catalog
             .validate_bound(&binding, request, control)
             .map_err(Error::Binding)?;
+        Self::from_validated_binding(
+            &binding,
+            original,
+            request.arguments,
+            result,
+            distinct,
+            overflow,
+        )
+    }
+
+    /// Verify durable facts after resolving the original aggregate in this catalogue.
+    pub fn from_validated_binding(
+        binding: &ResolvedFunctionBinding,
+        original: &PersistentAggregateContract,
+        arguments: &[FunctionArgument],
+        result: &FunctionValueType,
+        distinct: bool,
+        overflow: DecimalOverflowPolicy,
+    ) -> Result<Self, AggregateMaintenancePreparationError> {
+        use AggregateMaintenancePreparationError as Error;
         let accuracy = (binding.logical_argument_count == 2)
-            .then(|| request.arguments.get(1))
+            .then(|| arguments.get(1))
             .flatten();
-        let contract = Self::for_binding(&binding, distinct, overflow, accuracy)
-            .map_err(Error::Unsupported)?;
+        let contract =
+            Self::for_binding(binding, distinct, overflow, accuracy).map_err(Error::Unsupported)?;
         if contract.ordinary() != original || contract.result() != result {
             return Err(Error::FrozenCallMismatch);
         }
@@ -765,7 +785,7 @@ pub const MV_BIGINT_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::F
     );
 
 #[derive(Debug)]
-pub(crate) struct BigintAverageReproducibilityUnproven;
+pub struct BigintAverageReproducibilityUnproven;
 
 impl fmt::Display for BigintAverageReproducibilityUnproven {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -786,11 +806,11 @@ impl novarocks_failure_types::FailureProjection for BigintAverageReproducibility
 
 impl novarocks_failure_types::OuterFailureProjection for BigintAverageReproducibilityUnproven {}
 
-pub(crate) const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN:
-    novarocks_failure_types::FailureReason = novarocks_failure_types::FailureReason::new(
-    novarocks_failure_types::domain::KERNEL,
-    std::num::NonZeroU16::new(613).unwrap(),
-);
+pub const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::FailureReason =
+    novarocks_failure_types::FailureReason::new(
+        novarocks_failure_types::domain::KERNEL,
+        std::num::NonZeroU16::new(613).unwrap(),
+    );
 
 #[derive(Debug)]
 struct DecimalAverageReproducibilityUnproven {
@@ -977,7 +997,7 @@ pub(crate) fn extremum_admission(
 /// The ordinary DECIMAL128 AVG owner accumulates in i128 and scales before
 /// dividing. The group count is BIGINT. Check the worst legal same-sign sum
 /// and its scaled magnitude so no partition or merge order can overflow it.
-pub(crate) fn decimal_average_exact_for_all_counts(
+pub fn decimal_average_exact_for_all_counts(
     precision: u8,
     input_scale: i8,
     output_scale: i8,
@@ -985,7 +1005,7 @@ pub(crate) fn decimal_average_exact_for_all_counts(
     decimal_average_exact_for_count(precision, input_scale, output_scale, i64::MAX)
 }
 
-pub(crate) fn decimal_average_exact_for_count(
+pub fn decimal_average_exact_for_count(
     precision: u8,
     input_scale: i8,
     output_scale: i8,

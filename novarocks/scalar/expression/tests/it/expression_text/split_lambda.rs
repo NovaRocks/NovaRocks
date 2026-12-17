@@ -49,7 +49,7 @@ fn captured_split_keeps_try_local_to_each_limit() {
             Arc::new(StringArray::from(vec![",", "", ":"])),
         ],
     );
-    let functions = fixture();
+    let functions = installed(&[&Text, &Legacy]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     let typed = compile(
@@ -97,7 +97,7 @@ fn vector_inputs_are_coerced_before_the_original_call() {
         column("v2", 2, right.data_type().clone(), false),
     ];
     let data = batch(&columns, vec![Arc::new(left), Arc::new(right)]);
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     for (name, expected) in [("euclidean_distance", 5.), ("cosine_similarity", 1.)] {
@@ -120,7 +120,7 @@ fn vector_inputs_are_coerced_before_the_original_call() {
 #[test]
 fn changing_limit_prevents_dictionary_only_reuse() {
     use arrow::array::{DictionaryArray, types::Int32Type};
-    let functions = fixture();
+    let functions = installed(&[&Text, &Legacy]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     let city = DictionaryArray::<Int32Type>::try_new(
@@ -218,7 +218,7 @@ fn required_double_elements_keep_the_selected_vector_overload() {
     );
     let columns = [column("coords", 1, values.data_type().clone(), false)];
     let data = batch(&columns, vec![Arc::new(values)]);
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     for (name, expected) in [("euclidean_distance", 0.), ("cosine_similarity", 1.)] {

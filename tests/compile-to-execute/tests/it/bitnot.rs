@@ -427,7 +427,11 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
     let target = largeint_type();
     for (input, overload, expected) in cases {
         let source = FunctionValueType::new(input.data_type().clone(), true);
-        let program = direct_program(source.clone(), target.clone());
+        let program = direct_program(
+            novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
+            source.clone(),
+            target.clone(),
+        );
         let root = program.unit.root(program.root).unwrap();
         let call = program
             .unit

@@ -16,8 +16,8 @@
 // under the License.
 
 use super::{
-    Fixture, Shape, catalogue, compile_project_unit, fixture_constant_policy, project_port, random,
-    round_value, unit_draft,
+    Fixture, compile_project_unit, fixture_constant_policy, project_port, random, round_value,
+    unit_draft,
 };
 use crate::testkit::checked_constants;
 use arrow::{
@@ -58,9 +58,11 @@ fn literal_i64(
         )
         .unwrap()
 }
-pub fn case_program(kind: CaseKind) -> Fixture {
+pub fn case_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
+    kind: CaseKind,
+) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue(Shape::Decimal);
     let first = ValueId::new(901);
     let second = ValueId::new(3);
     let decimal_value = ValueId::new(71);
