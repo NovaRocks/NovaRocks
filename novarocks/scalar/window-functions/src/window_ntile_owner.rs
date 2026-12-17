@@ -15,40 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Each installed FIRST/LAST Window function shares its binding, effects and CPU preparation owner.
+//! Each installed ntile Window function shares its binding, effects and CPU preparation owner.
 
+use arrow_schema::DataType;
 use std::sync::Arc;
 
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
-    PureCompileControl,
+    PureCompileControl, ValueLogicalType,
 };
 
-use super::window_value::{PreparedValue, ValueOperation};
-use crate::authoring::fixed::FixedResolver;
-use crate::kernel_control::{compile_failure, invalid};
-use crate::{
-    CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,
-    FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
-    FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
-    FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
-    FunctionKind, FunctionResultType, FunctionVisibility, FunctionVolatility, KernelFailure,
-    PreparedWindowKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi, PureWindowImplementation, WindowCallContract,
-    WindowCallOptions,
+use super::window_ntile::PreparedNtile;
+use novarocks_functions::authoring::fixed::FixedResolver;
+use novarocks_functions::kernel_control::{compile_failure, invalid};
+use novarocks_functions::{
+    CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
+    FunctionBindingResolver, FunctionBindingSelection, FunctionCatalogError, FunctionDefinition,
+    FunctionEffectOwner, FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId,
+    FunctionIntrinsicRowError, FunctionKind, FunctionResultType, FunctionVisibility,
+    FunctionVolatility, KernelFailure, PreparedWindowKernel, PureFunctionMetadataOwner,
+    PureImplementationDeclaration, PureWindowImplementation, WindowCallContract, WindowCallOptions,
 };
 
-/// Only the two actual installed FIRST/LAST Window declarations have an owner.
-pub(super) fn operation(name: &str) -> Option<ValueOperation> {
-    match name {
-        "first_value" => Some(ValueOperation::First),
-        "last_value" => Some(ValueOperation::Last),
-        _ => None,
-    }
-}
-
-/// Complete partition input is required; no scalar row-error or NULL mask applies.
+/// Only the actual installed NTILE Window declaration has this owner.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -62,70 +52,35 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
     }
 }
 
-pub(super) fn definition(
-    name: &str,
-    declaration: FunctionBindingDeclaration,
-    resolver: FixedResolver,
-) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let owner = Arc::new(WindowValueOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin window_value pure owner",
-            value: error.to_string().into(),
-        },
-    )
-}
+pub(super) fn register(
+    builder: &mut novarocks_functions::EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    use novarocks_functions::authoring::{Signature, TypeSpec::*};
+    let name = "ntile";
+    let registration =
+        super::registration(name, [Signature::new(vec![Int64], Int64)], effects(), None)?;
+    let owner = Arc::new(WindowNtileOwner {
+        resolver: Arc::new(registration.resolver),
+        declaration: registration.declaration,
+        implementations: registration.implementations.into(),
+    });
+    builder.register(
+        FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
+            |error| FunctionCatalogError::InvalidStableIdentity {
+                subject: "builtin window implementation",
+                value: error.to_string().into(),
+            },
+        )?,
+    )?;
 
-pub(super) struct WindowValueOwner {
+    Ok(())
+}
+pub(super) struct WindowNtileOwner {
     resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
-    operation: ValueOperation,
 }
-impl WindowValueOwner {
-    fn new(
-        name: &str,
-        declaration: FunctionBindingDeclaration,
-        resolver: FixedResolver,
-    ) -> Result<Self, FunctionCatalogError> {
-        let operation =
-            operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
-                subject: "uninstalled window_value",
-                value: name.into(),
-            })?;
-        let function = format!("builtin.window/{name}/v1");
-        let expected = effects();
-        if declaration.function_id().as_str() != function
-            || declaration.kind() != FunctionKind::Window
-            || declaration.overloads().len() != 1
-            || declaration.overloads().iter().any(|overload| {
-                overload.aggregate.is_some() || overload.effects.as_ref() != Some(&expected)
-            })
-        {
-            return Err(FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin window_value pure declaration",
-                value: declaration.function_id().as_str().into(),
-            });
-        }
-        let implementation =
-            PureImplementationId::try_new(format!("builtin.window/{name}/selected-v1"))?;
-        let implementations = declaration
-            .overloads()
-            .iter()
-            .map(|overload| PureImplementationDeclaration {
-                overload: overload.identity.clone(),
-                implementation: implementation.clone(),
-                abi: PureKernelAbi::WindowV1,
-            })
-            .collect();
-        Ok(Self {
-            resolver: Arc::new(resolver),
-            declaration,
-            implementations,
-            operation,
-        })
-    }
-
+impl WindowNtileOwner {
     fn call_effects(&self, scope: CallProofScope) -> CallEffects {
         let base = effects();
         CallEffects {
@@ -142,7 +97,7 @@ impl WindowValueOwner {
     }
 }
 
-impl FunctionBindingResolver for WindowValueOwner {
+impl FunctionBindingResolver for WindowNtileOwner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
@@ -153,7 +108,7 @@ impl FunctionBindingResolver for WindowValueOwner {
 
     fn select_at_overload_observed(
         &self,
-        overload: &crate::FunctionOverloadId,
+        overload: &novarocks_functions::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
@@ -171,9 +126,11 @@ impl FunctionBindingResolver for WindowValueOwner {
     }
 }
 
-impl PureFunctionMetadataOwner for WindowValueOwner {
-    fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
-        crate::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
+impl PureFunctionMetadataOwner for WindowNtileOwner {
+    fn binding_resolver_owner(
+        self: Arc<Self>,
+    ) -> novarocks_functions::FunctionBindingResolverOwner {
+        novarocks_functions::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
@@ -185,8 +142,8 @@ impl PureFunctionMetadataOwner for WindowValueOwner {
     }
 }
 
-impl FunctionEffectOwner for WindowValueOwner {
-    crate::register_checked_effect_refinement!();
+impl FunctionEffectOwner for WindowNtileOwner {
+    novarocks_functions::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
 
@@ -213,19 +170,21 @@ impl FunctionEffectOwner for WindowValueOwner {
     fn validate_and_refine_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         control: &dyn PureCompileControl,
-    ) -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>>
-    {
+    ) -> Result<
+        CallEffects,
+        novarocks_functions::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>,
+    > {
         self.refine_core(input, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
-impl PureWindowImplementation for WindowValueOwner {
-    crate::register_checked_pure_preparation!(window, "window-value-profile-v1");
+impl PureWindowImplementation for WindowNtileOwner {
+    novarocks_functions::register_checked_pure_preparation!(window, "window-ntile-profile-v1");
 
     fn prepare_window(
         &self,
@@ -240,14 +199,24 @@ impl PureWindowImplementation for WindowValueOwner {
     fn prepare_window_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedWindowKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
+    ) -> Result<
+        Arc<dyn PreparedWindowKernel>,
+        novarocks_functions::CheckedOwnerFailure<KernelFailure>,
+    > {
         self.prepare_core(input, contract, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
+    }
+}
+
+fn binding_failure(error: FunctionBindingError) -> KernelFailure {
+    match error {
+        FunctionBindingError::Control(cause) => compile_failure(cause),
+        _ => invalid("ntile bucket constant differs from its checked source"),
     }
 }
 
@@ -255,54 +224,46 @@ fn canonical_call(
     input: CallEffectInput<'_>,
     options: WindowCallOptions,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), KernelFailure> {
+) -> Result<i64, KernelFailure> {
     let one = input.request.arguments.len() == 1
         && input.request.logical_argument_count == 1
         && input.selected.argument_types.len() == 1;
     work.step().map_err(compile_failure)?;
     if !one {
         return Err(invalid(
-            "FIRST/LAST preparation requires exactly one canonical value argument",
+            "ntile requires exactly one canonical buckets argument",
         ));
     }
     let (
-        FunctionArgument::Value {
+        novarocks_functions::FunctionArgument::Value {
             value_type: actual, ..
         },
-        FunctionArgumentType::Value(source),
+        novarocks_functions::FunctionArgumentType::Value(source),
     ) = (
         &input.request.arguments[0],
         &input.selected.argument_types[0],
     )
     else {
-        return Err(invalid(
-            "FIRST/LAST preparation requires its canonical value channel",
-        ));
+        return Err(invalid("ntile requires a canonical value channel"));
     };
-    if !actual
-        .exactly_equals_observed::<KernelFailure>(source, || work.step().map_err(compile_failure))?
+    let physical_i64 = source.data_type() == &DataType::Int64
+        && source.logical_type() == ValueLogicalType::Physical;
+    work.step().map_err(compile_failure)?;
+    if !physical_i64
+        || !actual.exactly_equals_observed::<KernelFailure>(source, || {
+            work.step().map_err(compile_failure)
+        })?
     {
         return Err(invalid(
-            "FIRST/LAST request differs from its complete selected source type",
+            "ntile buckets differ from their complete canonical BIGINT type",
         ));
     }
-    let FunctionResultType::Scalar(result) = &input.selected.result_type else {
-        return Err(invalid("FIRST/LAST preparation requires a scalar result"));
-    };
-    let exact = result.nullable()
-        && result.same_value_domain_observed::<KernelFailure>(source, || {
-            work.step().map_err(compile_failure)
-        })?;
+    let exact = matches!(&input.selected.result_type, FunctionResultType::Scalar(ty)
+        if ty.data_type() == &DataType::Int64 && ty.logical_type() == ValueLogicalType::Physical && ty.nullable());
     work.step().map_err(compile_failure)?;
-    if !exact
-        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
-            source.data_type(),
-            result.data_type(),
-            || work.step().map_err(compile_failure),
-        )?
-    {
+    if !exact {
         return Err(invalid(
-            "FIRST/LAST result differs from its complete nullable source domain",
+            "ntile requires its canonical nullable BIGINT result",
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
@@ -311,15 +272,35 @@ fn canonical_call(
     work.step().map_err(compile_failure)?;
     if !supported {
         return Err(invalid(
-            "FIRST/LAST requires the existing contiguous NO OTHERS geometry ABI",
+            "ntile requires the existing contiguous NO OTHERS geometry ABI",
         ));
     }
-    // SQL's original frame/peer owner already normalizes and authors membership.
-    // Preserve options verbatim; this owner does not derive defaults or ordering.
-    Ok(())
+    // Runtime Scalar/broadcast shape cannot promote a dynamic argument to a
+    // literal. Only the original checked CV selected ordinal authors buckets.
+    work.flush().map_err(compile_failure)?;
+    let constant = novarocks_functions::authoring::fixed::constant_source(
+        input.request.arguments.first(),
+        work,
+    )
+    .map_err(binding_failure)?
+    .ok_or_else(|| invalid("ntile requires a constant BIGINT buckets argument"))?;
+    work.flush().map_err(compile_failure)?;
+    let buckets = constant
+        .int64_observed(CompilePhase::FunctionSpecialization, work.control())
+        .map_err(FunctionBindingError::from)
+        .map_err(binding_failure)?
+        .ok_or_else(|| invalid("ntile buckets constant must be non-NULL BIGINT"))?;
+    let positive = buckets > 0;
+    work.step().map_err(compile_failure)?;
+    if !positive {
+        return Err(invalid("ntile buckets must be positive"));
+    }
+    // The legacy algorithm ignores frames and IGNORE NULLS. Options stay exact;
+    // the host's original frame author remains responsible for full membership.
+    Ok(buckets)
 }
 
-impl WindowValueOwner {
+impl WindowNtileOwner {
     fn refine_core(
         &self,
         input: CallEffectInput<'_>,
@@ -341,7 +322,7 @@ impl WindowValueOwner {
             work.step().map_err(FunctionEffectOwnerError::Control)?;
             if !exact_scope {
                 return Err(FunctionBindingError::InvalidBinding(
-                    "window_value has no environment dependencies and requires an exact proof scope"
+                    "window_ntile has no environment dependencies and requires an exact proof scope"
                         .into(),
                 )
                 .into());
@@ -380,22 +361,20 @@ impl WindowValueOwner {
             work.step().map_err(compile_failure)?;
             if !exact_call {
                 return Err(invalid(
-                    "window_value preparation differs from its exact checked call",
+                    "window_ntile preparation differs from its exact checked call",
                 ));
             }
             work.flush().map_err(compile_failure)?;
             validate().map_err(|error| match error {
                 FunctionBindingError::Control(error) => compile_failure(error),
-                _ => invalid("window_value preparation has a stale selected binding"),
+                _ => invalid("window_ntile preparation has a stale selected binding"),
             })?;
-            canonical_call(input, *contract.options(), &mut work)?;
+            let buckets = canonical_call(input, *contract.options(), &mut work)?;
             work.flush().map_err(compile_failure)?;
             // The prepared object retains the same canonical contract. Its body is
             // a static pure implementation and needs no live resolver or authority.
-            let prepared = Arc::new(PreparedValue {
-                contract,
-                operation: self.operation,
-            }) as Arc<dyn PreparedWindowKernel>;
+            let prepared =
+                Arc::new(PreparedNtile { contract, buckets }) as Arc<dyn PreparedWindowKernel>;
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

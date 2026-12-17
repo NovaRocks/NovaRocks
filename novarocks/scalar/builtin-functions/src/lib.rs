@@ -50,6 +50,7 @@ pub fn contribute_builtin_functions(
     JsonFunctions.contribute(builder)?;
     novarocks_system_functions::SystemFunctions.contribute(builder)?;
     novarocks_mv_functions::MvFunctions.contribute(builder)?;
+    novarocks_window_functions::WindowFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }

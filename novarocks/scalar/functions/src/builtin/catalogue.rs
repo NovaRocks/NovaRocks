@@ -34,10 +34,8 @@ use crate::{
 };
 use arrow_schema::DataType;
 
-use super::registry;
 use crate::authoring::fixed::request_types_with_constants;
 use crate::binding_control;
-use crate::scalar_construction::{borrow_creator, with_binding_creation};
 
 use crate::FunctionVolatility;
 #[cfg(test)]
@@ -919,176 +917,6 @@ fn builtin_aggregate_declarations() -> Vec<AggregateDeclaration> {
     declarations
 }
 
-pub(super) const BUILTIN_UNNEST_FUNCTION_ID: &str = "builtin.table/unnest/v1";
-pub(super) const BUILTIN_UNNEST_OVERLOAD_ID: &str = "builtin.table/unnest/array-variadic-v1";
-
-pub(super) struct BuiltinUnnestResolver;
-
-fn bind_builtin_unnest_with_creation<H>(
-    request: FunctionBindingRequest<'_>,
-    original_overload: Option<&FunctionOverloadId>,
-    mut creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<FunctionBindingSelection, crate::FunctionBindingCreationFailure<H>> {
-    if request.logical_argument_count != request.arguments.len() || request.arguments.is_empty() {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    }
-    with_binding_creation(borrow_creator(&mut creation), work, |c| {
-        c.array::<FunctionArgumentType>(request.arguments.len())
-    })?;
-    let mut argument_types = Vec::with_capacity(request.arguments.len());
-    with_binding_creation(borrow_creator(&mut creation), work, |c| {
-        c.array::<FunctionValueType>(request.arguments.len())
-    })?;
-    let mut result_columns = Vec::with_capacity(request.arguments.len());
-    for argument in request.arguments {
-        work.step()?;
-        let FunctionArgument::Value { value_type, .. } = argument else {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
-        };
-        let DataType::List(_) = value_type.data_type() else {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
-        };
-        argument_types.push(FunctionArgumentType::Value(value_type.clone()));
-        // The current UNNEST operator exposes nullable output slots so a
-        // lateral left join can null-extend them without changing its binding.
-        if value_type.logical_type() != ValueLogicalType::Physical {
-            return Err(FunctionBindingError::NoMatchingOverload.into());
-        }
-        let mut result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-            c.child(value_type, 0)
-        })?
-        .ok_or(FunctionBindingError::NoMatchingOverload)?;
-        result = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-            c.nullable(&result, true)
-        })?;
-        result_columns.push(result);
-    }
-    let overload = match original_overload {
-        None => FunctionOverloadId::try_new(BUILTIN_UNNEST_OVERLOAD_ID)
-            .map_err(|error| FunctionBindingError::InvalidBinding(error.to_string().into()))?,
-        // The actual immutable declaration, never the selected binding, owns
-        // this label. Validation creates no replacement identity backing.
-        Some(original) => original.clone_observed(|| work.step())?,
-    };
-    let argument_types = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-        c.publish_arguments(argument_types)
-    })?;
-    let result_columns = with_binding_creation(borrow_creator(&mut creation), work, |c| {
-        c.publish_facts(result_columns)
-    })?;
-    Ok(FunctionBindingSelection {
-        overload,
-        argument_types,
-        result_type: FunctionResultType::Relation(result_columns),
-        aggregate: None,
-    })
-}
-
-fn bind_builtin_unnest(
-    request: FunctionBindingRequest<'_>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<FunctionBindingSelection, FunctionBindingError> {
-    bind_builtin_unnest_with_creation::<std::convert::Infallible>(request, None, None, work)
-        .map_err(crate::FunctionBindingCreationFailure::into_pure)
-}
-
-impl BuiltinUnnestResolver {
-    fn selection_at_overload_with_creation<H>(
-        &self,
-        overload: &FunctionOverloadId,
-        request: FunctionBindingRequest<'_>,
-        original_overload: Option<&FunctionOverloadId>,
-        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<FunctionBindingSelection, crate::FunctionBindingCreationFailure<H>> {
-        request_types_with_constants(request, work)?;
-        if overload.as_str() != BUILTIN_UNNEST_OVERLOAD_ID {
-            return Err(FunctionBindingError::UnknownOverload(overload.clone()).into());
-        }
-        bind_builtin_unnest_with_creation(request, original_overload, creation, work)
-    }
-    pub(crate) fn validate_selected_with_creator_in<H>(
-        &self,
-        selected: &FunctionBindingSelection,
-        request: FunctionBindingRequest<'_>,
-        original_overload: &FunctionOverloadId,
-        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
-        self.validate_selected_with_creation(
-            selected,
-            request,
-            Some(original_overload),
-            Some(creation),
-            control,
-        )
-    }
-    fn validate_selected_with_creation<H>(
-        &self,
-        selected: &FunctionBindingSelection,
-        request: FunctionBindingRequest<'_>,
-        original_overload: Option<&FunctionOverloadId>,
-        creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
-        binding_control::created_scope(control, |work| {
-            let expected = self.selection_at_overload_with_creation(
-                &selected.overload,
-                request,
-                original_overload,
-                creation,
-                work,
-            )?;
-            if binding_control::same_selection(selected, &expected, work)? {
-                Ok(())
-            } else {
-                Err(FunctionBindingError::InvalidBinding(
-                    "selected UNNEST binding differs from its declared overload".into(),
-                )
-                .into())
-            }
-        })
-    }
-}
-
-impl FunctionBindingResolver for BuiltinUnnestResolver {
-    fn resolve(
-        &self,
-        request: FunctionBindingRequest<'_>,
-        control: &dyn PureCompileControl,
-    ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        binding_control::scope(control, |work| {
-            request_types_with_constants(request, work)?;
-            bind_builtin_unnest(request, work)
-        })
-    }
-    fn select_at_overload_observed(
-        &self,
-        overload: &FunctionOverloadId,
-        request: FunctionBindingRequest<'_>,
-        control: &dyn PureCompileControl,
-    ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        binding_control::scope(control, |work| {
-            self.selection_at_overload_with_creation::<std::convert::Infallible>(
-                overload, request, None, None, work,
-            )
-            .map_err(crate::FunctionBindingCreationFailure::into_pure)
-        })
-    }
-    fn validate_selected(
-        &self,
-        selected: &FunctionBindingSelection,
-        request: FunctionBindingRequest<'_>,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), FunctionBindingError> {
-        self.validate_selected_with_creation::<std::convert::Infallible>(
-            selected, request, None, None, control,
-        )
-        .map_err(crate::FunctionBindingCreationFailure::into_pure)
-    }
-}
-
 fn owned_public_signatures(forms: &[(&str, &str)]) -> Vec<FunctionPublicSignature> {
     forms
         .iter()
@@ -1124,7 +952,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
     for name in ["group_concat", "string_agg"] {
         builder.register_name_diagnostic(name, crate::NameDiagnostic::AnalyzeLambdaArgument)?;
     }
-    registry::register_windows(builder)?;
     super::mv_numeric_owner::register(builder)?;
     super::mv_extremum_owner::register(builder)?;
     super::mv_sketch_owner::register(builder)?;
@@ -1426,46 +1253,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             Some(resolver as Arc<dyn crate::AggregateSignatureResolver>),
         )?)?;
     }
-    let unnest_declaration = FunctionBindingDeclaration::try_new(
-        FunctionId::try_new(BUILTIN_UNNEST_FUNCTION_ID).map_err(|error| {
-            FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin table function",
-                value: error.to_string().into(),
-            }
-        })?,
-        FunctionKind::Table,
-        [FunctionOverloadDeclaration {
-            effects: Some(super::table_unnest_owner::effects()),
-            semantics: FunctionSemantics {
-                volatility: FunctionVolatility::Immutable,
-                argument_evaluation: FunctionArgumentEvaluation::Eager,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
-            },
-            identity: FunctionOverloadId::try_new(BUILTIN_UNNEST_OVERLOAD_ID).map_err(|error| {
-                FunctionCatalogError::InvalidStableIdentity {
-                    subject: "builtin table function overload",
-                    value: error.to_string().into(),
-                }
-            })?,
-            argument_pattern: "(Array<T>...)".into(),
-            result_pattern: "Relation<T...>".into(),
-            aggregate: None,
-        }],
-    )
-    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-        subject: "builtin table function binding declaration",
-        value: error.to_string().into(),
-    })?;
-    let unnest_signature = FunctionPublicSignature::new("array(T)...", "relation(T...)", "");
-    let unnest_id = unnest_declaration.overloads()[0].identity.clone();
-    let unnest_declaration = unnest_declaration
-        .with_public_signatures([(unnest_id, vec![unnest_signature])])
-        .map_err(public_signature_error)?;
-    builder.register(super::table_unnest_owner::definition(
-        unnest_declaration,
-        BuiltinUnnestResolver,
-    )?)?;
     Ok(())
 }
 
@@ -1610,60 +1397,6 @@ mod tests {
                 .is_err()
             );
         }
-    }
-
-    #[test]
-    fn exact_table_binding_freezes_unnest_relation_columns() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
-        let list = DataType::List(Arc::new(arrow_schema::Field::new(
-            "item",
-            DataType::Int64,
-            false,
-        )));
-        let arguments = [value_argument(list.clone(), false, None)];
-        let binding = catalog
-            .resolve_bound_user(
-                "unnest",
-                FunctionKind::Table,
-                FunctionBindingRequest {
-                    expected_result_type: None,
-                    arguments: &arguments,
-                    logical_argument_count: 1,
-                },
-                crate::binding_test_control(),
-            )
-            .expect("UNNEST binding");
-        assert_eq!(binding.function_id.as_str(), BUILTIN_UNNEST_FUNCTION_ID);
-        assert_eq!(binding.kind, FunctionKind::Table);
-        assert_eq!(
-            binding.semantics.intrinsic_row_error,
-            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
-        );
-        catalog
-            .validate_bound(
-                &binding,
-                FunctionBindingRequest {
-                    expected_result_type: None,
-                    arguments: &arguments,
-                    logical_argument_count: 1,
-                },
-                crate::binding_test_control(),
-            )
-            .expect("exact installed table binding");
-        assert_eq!(
-            binding.selected.argument_types.as_ref(),
-            &[FunctionArgumentType::Value(
-                FunctionValueType::from_legacy_declared_projection(list, false)
-            )]
-        );
-        assert_eq!(
-            binding.selected.result_type,
-            FunctionResultType::Relation(
-                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
-                    vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
-                )
-            )
-        );
     }
 
     #[test]

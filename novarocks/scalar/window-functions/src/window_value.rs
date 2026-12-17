@@ -18,13 +18,13 @@
 //! FIRST/LAST value selection from the original complete frame table.
 //! Input/geometry and immutable contract backing remain under their host owners.
 
-use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::EvaluationCheckpoints;
-use crate::{
+use arrow_array::{ArrayRef, UInt64Array};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
     WindowCallContract, WindowKernelPartition, WindowPartitionInput,
 };
-use arrow_array::{ArrayRef, UInt64Array};
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +58,7 @@ fn reserve<T>(rows: usize, work: &mut EvaluationCheckpoints<'_>) -> Result<Vec<T
 }
 
 fn copy_plan(
-    input: crate::EvaluatedArgument<'_>,
+    input: novarocks_functions::EvaluatedArgument<'_>,
     indices: &[Option<u64>],
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
@@ -73,9 +73,13 @@ fn copy_plan(
         / 8;
     Layout::array::<u8>(bitmap).map_err(|_| KernelFailure::ResourceExhausted)?;
     work.flush()?;
-    match crate::selected_copy::preflight_take(input.array().as_ref(), indices, |opaque| {
-        if opaque { work.flush() } else { work.step() }
-    }) {
+    match novarocks_functions::selected_copy::preflight_take(
+        input.array().as_ref(),
+        indices,
+        |opaque| {
+            if opaque { work.flush() } else { work.step() }
+        },
+    ) {
         Ok(()) => work.flush(),
         Err(source) => Err(source.into_kernel()),
     }
@@ -130,7 +134,7 @@ impl PreparedWindowKernel for PreparedValue {
                     ValueOperation::First => {
                         for row in (0..rows).rev() {
                             let address = source.value_row(row, row);
-                            if !crate::kernel_input::logical_is_null(
+                            if !novarocks_functions::kernel_input::logical_is_null(
                                 source.array().as_ref(),
                                 address,
                                 1,
@@ -145,7 +149,7 @@ impl PreparedWindowKernel for PreparedValue {
                     ValueOperation::Last => {
                         for (row, slot) in nearest.iter_mut().take(rows).enumerate() {
                             let address = source.value_row(row, row);
-                            if !crate::kernel_input::logical_is_null(
+                            if !novarocks_functions::kernel_input::logical_is_null(
                                 source.array().as_ref(),
                                 address,
                                 1,

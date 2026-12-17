@@ -345,7 +345,7 @@ impl novarocks_failure_types::FailureProjection for InvalidParameter {
 }
 impl novarocks_failure_types::OuterFailureProjection for InvalidParameter {}
 
-pub(crate) fn invalid_function_argument(message: &'static str) -> KernelFailure {
+pub fn invalid_function_argument(message: &'static str) -> KernelFailure {
     KernelFailure::from_domain(InvalidParameter(message))
 }
 

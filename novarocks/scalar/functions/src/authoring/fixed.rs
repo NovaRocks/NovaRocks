@@ -49,8 +49,15 @@ pub type CheckInputs = fn(
     &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError>;
 
+pub type WindowArguments = fn(
+    &[FunctionArgument],
+    &mut CompileCheckpoints<'_>,
+) -> Result<Option<Vec<FunctionArgument>>, FunctionBindingError>;
+
 #[derive(Default)]
 pub struct FixedRules {
+    /// Initial syntax binding only. Frozen calls already carry converted arguments.
+    pub window_arguments: Option<WindowArguments>,
     pub nullable: Nullability,
     pub domain: Option<ValueLogicalType>,
     pub physical: Option<DataType>,
@@ -59,7 +66,7 @@ pub struct FixedRules {
 
 pub struct FixedResolver {
     kind: FunctionKind,
-    rules: FixedRules,
+    pub(crate) rules: FixedRules,
     behavior: Option<FunctionNullBehavior>,
     signatures: Vec<(FunctionOverloadId, Signature, String)>,
 }
@@ -166,7 +173,7 @@ pub(crate) fn request_types_with_constants(
     Ok(())
 }
 
-pub(crate) use crate::authoring::relation::constant_source;
+pub use crate::authoring::relation::constant_source;
 
 fn nullable_arguments(
     indices: impl Iterator<Item = usize>,

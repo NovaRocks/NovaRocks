@@ -980,7 +980,7 @@ impl CheckedPureInstallation {
 
 #[derive(Clone)]
 pub(crate) struct PureFunctionAttachment {
-    implementations: Arc<[PureImplementationDeclaration]>,
+    pub(super) implementations: Arc<[PureImplementationDeclaration]>,
     owner: Arc<dyn InstalledPureOwner>,
     metadata_owner: Arc<dyn PureFunctionMetadataOwner>,
     declared_only: Arc<[FunctionOverloadId]>,
@@ -3444,10 +3444,6 @@ mod typed_tests;
 #[cfg(test)]
 #[path = "pure_catalogue/selected_fresh_tests.rs"]
 mod selected_fresh_tests;
-
-#[cfg(test)]
-#[path = "pure_overload_declaration_tests.rs"]
-mod pure_overload_declaration_tests;
 
 #[cfg(test)]
 #[path = "pure_catalogue/checked_selection_tests.rs"]

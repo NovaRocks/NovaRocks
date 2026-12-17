@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::window_ntile_owner::{effects, operation};
+use super::super::window_ntile_owner::effects;
 use super::*;
-use crate::{
+use arrow_array::{Int32Array, Int64Array};
+use arrow_schema::DataType;
+use novarocks_functions::{
     CallEffectInput, ConstantPolicy, ConstantPool, ConstantValue, EngineFunctionCatalog,
     EngineFunctionCatalogBuilder, EvaluatedArgument, FullPartitionWindowInput, FunctionArgument,
     FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
@@ -26,8 +28,6 @@ use crate::{
     PureKernelAbi, PurePreparationSource, ScopedRelationalEffects, WindowCallOptions,
     WindowEvaluationPartition, WindowRowRange,
 };
-use arrow_array::{Int32Array, Int64Array};
-use arrow_schema::DataType;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
@@ -142,7 +142,7 @@ impl Fixture {
         source: FunctionValueType,
         policy: DecimalOverflowPolicy,
     ) -> Self {
-        let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
         let arguments = vec![FunctionArgument::Value {
             value_type: source,
             constant: value,
@@ -175,7 +175,7 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: crate::CallArgumentUses::SelectedChannels(&ARGUMENT_USES),
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&ARGUMENT_USES),
             function_id: &self.id,
             kind: FunctionKind::Window,
             selected: &self.selected,
@@ -327,9 +327,11 @@ fn ntile_independent_quotient_remainder_oracles_policies_and_exact_installed_con
             part.finish(&Control::default()).unwrap();
         }
     }
-    assert_eq!(operation("ntile"), Some(()));
+    let mut family = novarocks_functions::EngineFunctionCatalogBuilder::new();
+    super::super::window_ntile_owner::register(&mut family).unwrap();
+    assert!(family.definition("ntile", FunctionKind::Window).is_some());
     for name in ["NTILE", "session_number", "rank"] {
-        assert_eq!(operation(name), None);
+        assert!(!family.definitions().any(|d| d.canonical_name() == name));
     }
 }
 
@@ -583,7 +585,7 @@ fn ntile_null_dynamic_nonpositive_and_uncast_sources_are_explicit_prepare_refusa
     );
     // Original resolver may select a coercion, but CPU prepare never casts raw source.
     assert!(
-        matches!(&f.selected.argument_types[0],crate::FunctionArgumentType::Value(ty) if ty.data_type()==&DataType::Int64)
+        matches!(&f.selected.argument_types[0],novarocks_functions::FunctionArgumentType::Value(ty) if ty.data_type()==&DataType::Int64)
     );
     assert!(
         f.prepare(options(None, false), &CompileControl::default())
@@ -853,7 +855,11 @@ fn ntile_complete_required_inputs_foreign_contract_and_host_capacity_fail_before
         Selection::all(3),
         nulls.data_type(),
         nulls.clone(),
-        vec![crate::RowDataError::new(2, "required bucket input")].into_boxed_slice(),
+        vec![novarocks_functions::RowDataError::new(
+            2,
+            "required bucket input",
+        )]
+        .into_boxed_slice(),
     )
     .unwrap();
     let arguments = [EvaluatedArgument::SelectedColumn(&errors)];

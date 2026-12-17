@@ -18,8 +18,6 @@
 //! Pure builtin signature resolution and source-audited declaration inventory.
 //! SQL syntax and the application catalogue stay with their respective owners.
 
-mod registry;
-
 pub mod catalogue;
 
 use crate::temporal_output;
@@ -75,23 +73,6 @@ pub use approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixe
 mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
-mod table_unnest;
-mod table_unnest_owner;
-pub(crate) use table_unnest_owner::Owner as UnnestOwner;
-#[cfg(test)]
-mod table_unnest_tests;
-mod window_default;
-mod window_ntile;
-mod window_ntile_owner;
-mod window_offset;
-pub(crate) mod window_offset_owner;
-mod window_ranking;
-mod window_ranking_owner;
-
-mod window_value;
-mod window_value_owner;
-#[cfg(test)]
-mod window_value_tests;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

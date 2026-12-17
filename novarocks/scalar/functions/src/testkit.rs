@@ -216,8 +216,7 @@ pub fn identity_scalar(
 }
 
 /// A strict scalar for framework tests that need both offset and View carriers.
-#[cfg(test)]
-pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
+pub fn text_identity_definition() -> crate::FunctionDefinition {
     use crate::{
         FunctionBindingRequest, FunctionFailureBehavior, FunctionIntrinsicRowError,
         FunctionVolatility, KernelFailure, PureImplementationId, ScalarCallContract,
@@ -263,7 +262,7 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
         }
     }
 
-    let definition = AuthoredScalar::fixture(
+    AuthoredScalar::fixture(
         ScalarPartialDefinition {
             facts: ScalarFunctionFacts {
                 name: "test_text_identity",
@@ -296,7 +295,12 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
             }],
         },
         false,
-    );
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
+    let definition = text_identity_definition();
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
     crate::authoring::control::tests::register_controls(&mut builder);
@@ -332,4 +336,47 @@ pub fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
         panic!("expected a scalar kernel")
     };
     kernel.contract().clone()
+}
+
+/// Build binary JSON cells for tests using the shared document format.
+pub fn json_array(values: &[Option<&str>]) -> arrow_array::LargeBinaryArray {
+    struct Fixture;
+    impl crate::json_value::JsonWork for Fixture {
+        type Reservation = ();
+        fn step(&mut self) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+        fn reserve(&mut self, _: usize) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+        fn reserve_output(&mut self, _: usize) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+    }
+    values
+        .iter()
+        .map(|v| v.map(|text| crate::json_value::parse(text, &mut Fixture).unwrap()))
+        .collect()
+}
+
+/// Inspect the original implementation backing without creating new records.
+pub fn attached_implementations(
+    definition: &crate::FunctionDefinition,
+) -> &[crate::PureImplementationDeclaration] {
+    &definition
+        .binding
+        .as_ref()
+        .unwrap()
+        .pure
+        .as_ref()
+        .unwrap()
+        .implementations
+}
+
+/// Keep the original resolver and declaration, with no executable attachment.
+pub fn without_implementation(
+    mut definition: crate::FunctionDefinition,
+) -> crate::FunctionDefinition {
+    definition.binding.as_mut().unwrap().pure = None;
+    definition
 }

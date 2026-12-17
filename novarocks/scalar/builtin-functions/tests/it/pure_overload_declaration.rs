@@ -15,7 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use novarocks_functions::*;
+use novarocks_scalar_types::{
+    ArgumentControl, CompilePhase, FunctionEffectDeclaration, FunctionInstanceState,
+    FunctionNullBehavior, ObservableEffects, PureCompileControl,
+};
+
 use novarocks_scalar_types::{
     CompileControlError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVolatility,
 };
@@ -48,7 +53,18 @@ impl PureCompileControl for DeclarationControl {
     }
 }
 fn catalog() -> EngineFunctionCatalog {
-    crate::testkit::catalog_with_text_identity()
+    let product = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    for name in ["if", "coalesce", "count", "row_number", "unnest"] {
+        let (kind, _, _) = expected(name);
+        builder
+            .register(product.definition(name, kind).unwrap().clone())
+            .unwrap();
+    }
+    builder
+        .register(testkit::text_identity_definition())
+        .unwrap();
+    builder.seal_bound().unwrap()
 }
 fn declaration<'a>(
     catalog: &'a EngineFunctionCatalog,
@@ -227,18 +243,17 @@ fn pure_declaration_borrows_original_frozen_records_stably_without_new_effect_ba
     ] {
         let (kind, _, _) = expected(name);
         let definition = catalog.definition(name, kind).unwrap();
-        let binding = definition.binding.as_ref().unwrap();
-        let attachment = binding.pure.as_ref().unwrap();
-        for overload in binding.declaration.overloads() {
-            let implementation = attachment
-                .implementations
+        let declaration = definition.binding_declaration().unwrap();
+        let implementations = testkit::attached_implementations(definition);
+        for overload in declaration.overloads() {
+            let implementation = implementations
                 .iter()
                 .find(|implementation| implementation.overload == overload.identity)
                 .unwrap();
             let control = DeclarationControl::default();
             let first = catalog
                 .pure_overload_declaration_observed(
-                    binding.declaration.function_id(),
+                    declaration.function_id(),
                     kind,
                     &overload.identity,
                     &control,
@@ -246,7 +261,7 @@ fn pure_declaration_borrows_original_frozen_records_stably_without_new_effect_ba
                 .unwrap();
             let second = catalog
                 .pure_overload_declaration_observed(
-                    binding.declaration.function_id(),
+                    declaration.function_id(),
                     kind,
                     &overload.identity,
                     &control,
@@ -267,13 +282,13 @@ fn pure_declaration_borrows_original_frozen_records_stably_without_new_effect_ba
 }
 
 fn metadata_only(catalog: &EngineFunctionCatalog) -> EngineFunctionCatalog {
-    let mut definition = catalog
+    let definition = catalog
         .definition("test_text_identity", FunctionKind::Scalar)
         .unwrap()
         .clone();
     // Keep the exact original complete binding/resolver but remove CPU attachment.
     // This models the metadata-only registration surface, not a fake pure owner.
-    definition.binding.as_mut().unwrap().pure = None;
+    let definition = testkit::without_implementation(definition);
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder.register(definition).unwrap();
     builder.seal().unwrap()

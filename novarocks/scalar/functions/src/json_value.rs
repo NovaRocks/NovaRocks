@@ -266,4 +266,4 @@ impl<T, R> std::ops::DerefMut for Scratch<T, R> {
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::test_array;
+pub(crate) use crate::testkit::json_array as test_array;

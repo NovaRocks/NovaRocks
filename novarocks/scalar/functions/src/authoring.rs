@@ -48,6 +48,7 @@ mod diagnostic;
 pub mod dynamic;
 pub mod fixed;
 pub mod struct_field_resolution;
+pub mod table;
 pub use registration::unavailable_scalar;
 mod protocol;
 pub use protocol::{Implementation, ProtocolOverload, RegisteredOverloads, register_overloads};

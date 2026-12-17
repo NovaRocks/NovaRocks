@@ -16,11 +16,11 @@
 // under the License.
 
 //! Borrowed longest-zip UNNEST cursor. The host owns outer/LEFT assembly.
-use crate::kernel_control::{compile_failure, internal, invalid};
-use crate::kernel_input::EvaluationCheckpoints;
-use crate::*;
 use arrow_array::{Array, ArrayRef, ListArray, make_array};
 use arrow_data::transform::MutableArrayData;
+use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::*;
 use novarocks_scalar_types::CompileCheckpoints;
 use std::{alloc::Layout, sync::Arc};
 
@@ -105,7 +105,8 @@ fn finish<T>(
     result: Result<T, KernelFailure>,
 ) -> Result<T, KernelFailure> {
     if result.as_ref().is_err_and(|cause| {
-        cause.is_interruption() || crate::collection_arrow::is_extension_failure(cause)
+        cause.is_interruption()
+            || novarocks_functions::collection_arrow::is_extension_failure(cause)
     }) {
         return result;
     }
@@ -237,7 +238,7 @@ impl Cursor<'_> {
             let nulls = rows - copied;
             work.step()?;
             work.flush()?;
-            let preflight = crate::selected_copy::preflight_extend(
+            let preflight = novarocks_functions::selected_copy::preflight_extend(
                 list.values().as_ref(),
                 copy_start,
                 copied,
@@ -268,9 +269,9 @@ impl Cursor<'_> {
                 mutable
                     .try_extend(0, position, position + count)
                     .map_err(|source| {
-                        crate::collection_arrow::arrow_failure(
+                        novarocks_functions::collection_arrow::arrow_failure(
                             "unnest",
-                            crate::collection_arrow::ArrowSite::Extend,
+                            novarocks_functions::collection_arrow::ArrowSite::Extend,
                             source,
                         )
                     })?;
@@ -285,9 +286,9 @@ impl Cursor<'_> {
                 let count = remaining_nulls.min(256);
                 work.flush()?;
                 mutable.try_extend_nulls(count).map_err(|source| {
-                    crate::collection_arrow::arrow_failure(
+                    novarocks_functions::collection_arrow::arrow_failure(
                         "unnest",
-                        crate::collection_arrow::ArrowSite::Extend,
+                        novarocks_functions::collection_arrow::ArrowSite::Extend,
                         source,
                     )
                 })?;
@@ -376,9 +377,9 @@ mod extension_failure_tests {
         let data = values.to_data();
         let mut mutable = MutableArrayData::new(vec![&data], true, 1);
         let source = mutable.try_extend(0, 0, 2).unwrap_err();
-        let cause = crate::collection_arrow::arrow_failure(
+        let cause = novarocks_functions::collection_arrow::arrow_failure(
             "unnest",
-            crate::collection_arrow::ArrowSite::Extend,
+            novarocks_functions::collection_arrow::ArrowSite::Extend,
             source,
         );
         let control = RefuseCompletion(AtomicUsize::new(0));

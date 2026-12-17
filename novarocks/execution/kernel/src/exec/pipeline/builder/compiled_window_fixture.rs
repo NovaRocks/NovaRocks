@@ -77,6 +77,7 @@ pub(super) fn window_catalog(definitions: &[(&str, FunctionKind)]) -> PureEngine
     let actual = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
         &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_window_functions::WindowFunctions,
     ]);
     window_catalog_from_actual(definitions, &actual)
 }
@@ -377,6 +378,7 @@ pub(super) fn package_typed(
     let complete = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
         &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_window_functions::WindowFunctions,
     ]);
     // Constants: one non-null BIGINT pool, one ordinal per constant argument.
     let constants = shape

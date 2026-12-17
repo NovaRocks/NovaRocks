@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::kernel_control::{internal, invalid};
-use crate::*;
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, ListArray, StringArray, StructArray,
     types::Int8Type,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
@@ -109,7 +109,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new(types: &[FunctionValueType]) -> Self {
-        let original = super::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let original =
+            novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -162,7 +163,7 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: crate::CallArgumentUses::SelectedChannels(&self.uses),
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&self.uses),
             function_id: &self.function,
             kind: FunctionKind::Table,
             selected: self.selected.as_ref(),
@@ -210,7 +211,7 @@ fn lists(offsets: Vec<i32>, values: Vec<Option<i32>>, validity: Option<Vec<bool>
         Arc::new(Int32Array::from(values)),
         validity.map(NullBuffer::from),
     ));
-    crate::test_value_ingress::array_for_binding(
+    novarocks_functions::test_value_ingress::array_for_binding(
         &raw,
         &FunctionValueType::new(raw.data_type().clone(), true),
     )
@@ -296,7 +297,7 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
     let installed = installed.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.overload.as_str(),
-        "builtin.table/unnest/array-variadic-v1"
+        "builtin.table/unnest/(array(T)...)->relation(T...)"
     );
     assert_eq!(
         installed.implementation.implementation.as_str(),
@@ -378,7 +379,7 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
                 fixture.input(),
                 fixture.selected.clone(),
                 PureCallPreparation::Scalar {
-                    arguments: crate::ScopedExpressionEffects::pure_value(
+                    arguments: novarocks_functions::ScopedExpressionEffects::pure_value(
                         ExpressionEffectContext {
                             use_id: ExpressionUseId::new(900),
                             region: EvaluationRegionId::new(901),
@@ -658,8 +659,12 @@ fn explicit_dictionary_plain_ingress_and_nested_values_keep_padding_semantics() 
         structs,
         None,
     ));
-    let array = crate::test_value_ingress::array_for_binding(&array, &ty(&array, true)).unwrap();
-    let nested = crate::test_value_ingress::array_for_binding(&nested, &ty(&nested, true)).unwrap();
+    let array =
+        novarocks_functions::test_value_ingress::array_for_binding(&array, &ty(&array, true))
+            .unwrap();
+    let nested =
+        novarocks_functions::test_value_ingress::array_for_binding(&nested, &ty(&nested, true))
+            .unwrap();
     let fixture = Fixture::new(&[ty(&array, true), ty(&nested, true)]);
     let kernel = fixture.kernel();
     let args = [
@@ -746,8 +751,11 @@ fn union_padding_passes_full_page_contract_while_run_encoded_input_is_refused() 
         )
         .is_err()
     );
-    let union_list =
-        crate::test_value_ingress::array_for_binding(&union_list, &ty(&union_list, true)).unwrap();
+    let union_list = novarocks_functions::test_value_ingress::array_for_binding(
+        &union_list,
+        &ty(&union_list, true),
+    )
+    .unwrap();
     let fixture = Fixture::new(&[ty(&union_list, true), ty(&longest, true)]);
     let kernel = fixture.kernel();
     let args = [
@@ -1068,8 +1076,10 @@ fn unnest_view_children_keep_bounded_pages_and_null_padding_for_selected_parents
     let mut types = kernel.contract().argument_types();
     let source_type = types.next().expect("first selected List channel");
     let shorter_type = types.next().expect("second selected List channel");
-    let source = crate::test_value_ingress::array_for_binding(&source, source_type).unwrap();
-    let shorter = crate::test_value_ingress::array_for_binding(&shorter, shorter_type).unwrap();
+    let source =
+        novarocks_functions::test_value_ingress::array_for_binding(&source, source_type).unwrap();
+    let shorter =
+        novarocks_functions::test_value_ingress::array_for_binding(&shorter, shorter_type).unwrap();
     let args = [
         EvaluatedArgument::Column(&source),
         EvaluatedArgument::Column(&shorter),

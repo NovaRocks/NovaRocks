@@ -18,21 +18,21 @@
 //! LEAD/LAG selected values from one complete original partition.
 //! Offsets come from the exact BIGINT argument or the default of one.
 
-use crate::control_values::{
+use arrow_array::{Array, ArrayRef, Int64Array, UInt64Array};
+use novarocks_functions::control_values::{
     AssemblyPlan, assemble_indexed_values_in, assemble_values, normalize_indexed_value_in,
     visit_indexed_value_offsets,
 };
-use crate::kernel_control::{
+use novarocks_functions::kernel_control::{
     KernelControlObservation, internal, invalid, invalid_function_argument,
 };
-use crate::kernel_input::EvaluationCheckpoints;
-use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
-use crate::{
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
+use novarocks_functions::{
     AggregateStateAllocator, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
     PreparedWindowKernel, SelectedValues, Selection, WindowCallContract, WindowEvaluationFailure,
     WindowInvocationContext, WindowKernelPartition, WindowPartitionInput, WindowPartitionRetention,
 };
-use arrow_array::{Array, ArrayRef, Int64Array, UInt64Array};
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,7 +110,7 @@ fn copy_plan(
         / 8;
     Layout::array::<u8>(bitmap).map_err(|_| KernelFailure::ResourceExhausted)?;
     work.flush()?;
-    match crate::selected_copy::preflight_take(input.as_ref(), indices, |opaque| {
+    match novarocks_functions::selected_copy::preflight_take(input.as_ref(), indices, |opaque| {
         if opaque { work.flush() } else { work.step() }
     }) {
         Ok(()) => work.flush(),
@@ -246,7 +246,7 @@ impl PreparedOffset {
                 for row in 0..rows {
                     let address = source.value_row(row, row);
                     // Encoded values use the same logical NULL rule as plain values.
-                    if !crate::kernel_input::logical_is_null(
+                    if !novarocks_functions::kernel_input::logical_is_null(
                         source.array().as_ref(),
                         address,
                         1,

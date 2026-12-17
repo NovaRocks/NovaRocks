@@ -18,15 +18,15 @@
 //! Selected ranking emission from the original complete partition geometry.
 //! Borrowed peer/frame storage remains host-owned; these Layout facts are not grants.
 
-use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::EvaluationCheckpoints;
-use crate::{
-    KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowKernelPartition, WindowPartitionInput,
-};
 use arrow_array::{
     ArrayRef, PrimitiveArray,
     types::{ArrowPrimitiveType, Float64Type, Int64Type},
+};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::{
+    KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
+    WindowCallContract, WindowKernelPartition, WindowPartitionInput,
 };
 use std::{alloc::Layout, sync::Arc};
 
@@ -109,7 +109,7 @@ impl PreparedWindowKernel for PreparedRanking {
 /// Forward peer traversal is reset for each selected batch: repeated and split
 /// output demand is legal and never mutates the input's peer/frame facts.
 struct PeerCursor<'a> {
-    peers: &'a [crate::WindowRowRange],
+    peers: &'a [novarocks_functions::WindowRowRange],
     group: usize,
     float_rank: f64,
 }
@@ -118,7 +118,7 @@ impl PeerCursor<'_> {
         &mut self,
         row: usize,
         work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<crate::WindowRowRange, KernelFailure> {
+    ) -> Result<novarocks_functions::WindowRowRange, KernelFailure> {
         loop {
             let peer = self.peers.get(self.group).copied();
             work.step()?;

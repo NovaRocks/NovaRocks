@@ -15,43 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Each installed ranking Window function shares its binding, effects and CPU preparation owner.
+//! Each installed FIRST/LAST Window function shares its binding, effects and CPU preparation owner.
 
-use arrow_schema::DataType;
 use std::sync::Arc;
 
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
-    PureCompileControl, ValueLogicalType,
+    PureCompileControl,
 };
 
-use super::window_ranking::{PreparedRanking, RankingOperation};
-use crate::authoring::fixed::FixedResolver;
-use crate::kernel_control::{compile_failure, invalid};
-use crate::{
-    CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
-    FunctionBindingResolver, FunctionBindingSelection, FunctionCatalogError, FunctionDefinition,
-    FunctionEffectOwner, FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId,
-    FunctionIntrinsicRowError, FunctionKind, FunctionResultType, FunctionVisibility,
-    FunctionVolatility, KernelFailure, PreparedWindowKernel, PureFunctionMetadataOwner,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi, PureWindowImplementation,
-    WindowCallContract, WindowCallOptions,
+use super::window_value::{PreparedValue, ValueOperation};
+use novarocks_functions::authoring::fixed::FixedResolver;
+use novarocks_functions::kernel_control::{compile_failure, invalid};
+use novarocks_functions::{
+    CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,
+    FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
+    FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
+    FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
+    FunctionKind, FunctionResultType, FunctionVisibility, FunctionVolatility, KernelFailure,
+    PreparedWindowKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
+    PureWindowImplementation, WindowCallContract, WindowCallOptions,
 };
 
-/// Only the five actual installed ranking Window declarations have an owner.
-pub(super) fn operation(name: &str) -> Option<RankingOperation> {
-    match name {
-        "row_number" => Some(RankingOperation::RowNumber),
-        "rank" => Some(RankingOperation::Rank),
-        "dense_rank" => Some(RankingOperation::DenseRank),
-        "cume_dist" => Some(RankingOperation::CumeDist),
-        "percent_rank" => Some(RankingOperation::PercentRank),
-        _ => None,
-    }
-}
-
-/// Complete partition input is required; no scalar row-error or NULL mask applies.
+/// Only the two actual installed FIRST/LAST Window declarations have an owner.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -65,70 +52,43 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
     }
 }
 
-pub(super) fn definition(
-    name: &str,
-    declaration: FunctionBindingDeclaration,
-    resolver: FixedResolver,
-) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let owner = Arc::new(WindowRankingOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin window_ranking pure owner",
-            value: error.to_string().into(),
-        },
-    )
+pub(super) fn register(
+    builder: &mut novarocks_functions::EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    use novarocks_functions::authoring::{Signature, TypeSpec::*};
+    for (name, operation) in [
+        ("first_value", ValueOperation::First),
+        ("last_value", ValueOperation::Last),
+    ] {
+        let registration = super::registration(
+            name,
+            [Signature::new(vec![Any("T")], Any("T"))],
+            effects(),
+            None,
+        )?;
+        let owner = Arc::new(WindowValueOwner {
+            resolver: Arc::new(registration.resolver),
+            declaration: registration.declaration,
+            implementations: registration.implementations.into(),
+            operation,
+        });
+        builder.register(
+            FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner)
+                .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                    subject: "builtin window implementation",
+                    value: error.to_string().into(),
+                })?,
+        )?;
+    }
+    Ok(())
 }
-
-pub(super) struct WindowRankingOwner {
+pub(super) struct WindowValueOwner {
     resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
-    operation: RankingOperation,
+    operation: ValueOperation,
 }
-impl WindowRankingOwner {
-    fn new(
-        name: &str,
-        declaration: FunctionBindingDeclaration,
-        resolver: FixedResolver,
-    ) -> Result<Self, FunctionCatalogError> {
-        let operation =
-            operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
-                subject: "uninstalled window_ranking",
-                value: name.into(),
-            })?;
-        let function = format!("builtin.window/{name}/v1");
-        let expected = effects();
-        if declaration.function_id().as_str() != function
-            || declaration.kind() != FunctionKind::Window
-            || declaration.overloads().len() != 1
-            || declaration.overloads().iter().any(|overload| {
-                overload.aggregate.is_some() || overload.effects.as_ref() != Some(&expected)
-            })
-        {
-            return Err(FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin window_ranking pure declaration",
-                value: declaration.function_id().as_str().into(),
-            });
-        }
-        let implementation =
-            PureImplementationId::try_new(format!("builtin.window/{name}/selected-v1"))?;
-        let implementations = declaration
-            .overloads()
-            .iter()
-            .map(|overload| PureImplementationDeclaration {
-                overload: overload.identity.clone(),
-                implementation: implementation.clone(),
-                abi: PureKernelAbi::WindowV1,
-            })
-            .collect();
-        Ok(Self {
-            resolver: Arc::new(resolver),
-            declaration,
-            implementations,
-            operation,
-        })
-    }
-
+impl WindowValueOwner {
     fn call_effects(&self, scope: CallProofScope) -> CallEffects {
         let base = effects();
         CallEffects {
@@ -145,7 +105,7 @@ impl WindowRankingOwner {
     }
 }
 
-impl FunctionBindingResolver for WindowRankingOwner {
+impl FunctionBindingResolver for WindowValueOwner {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
@@ -156,7 +116,7 @@ impl FunctionBindingResolver for WindowRankingOwner {
 
     fn select_at_overload_observed(
         &self,
-        overload: &crate::FunctionOverloadId,
+        overload: &novarocks_functions::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
@@ -174,9 +134,11 @@ impl FunctionBindingResolver for WindowRankingOwner {
     }
 }
 
-impl PureFunctionMetadataOwner for WindowRankingOwner {
-    fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
-        crate::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
+impl PureFunctionMetadataOwner for WindowValueOwner {
+    fn binding_resolver_owner(
+        self: Arc<Self>,
+    ) -> novarocks_functions::FunctionBindingResolverOwner {
+        novarocks_functions::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
@@ -188,8 +150,8 @@ impl PureFunctionMetadataOwner for WindowRankingOwner {
     }
 }
 
-impl FunctionEffectOwner for WindowRankingOwner {
-    crate::register_checked_effect_refinement!();
+impl FunctionEffectOwner for WindowValueOwner {
+    novarocks_functions::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
 
@@ -216,19 +178,21 @@ impl FunctionEffectOwner for WindowRankingOwner {
     fn validate_and_refine_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         control: &dyn PureCompileControl,
-    ) -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>>
-    {
+    ) -> Result<
+        CallEffects,
+        novarocks_functions::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>,
+    > {
         self.refine_core(input, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
-impl PureWindowImplementation for WindowRankingOwner {
-    crate::register_checked_pure_preparation!(window, "window-ranking-profile-v1");
+impl PureWindowImplementation for WindowValueOwner {
+    novarocks_functions::register_checked_pure_preparation!(window, "window-value-profile-v1");
 
     fn prepare_window(
         &self,
@@ -243,44 +207,72 @@ impl PureWindowImplementation for WindowRankingOwner {
     fn prepare_window_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedWindowKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
+    ) -> Result<
+        Arc<dyn PreparedWindowKernel>,
+        novarocks_functions::CheckedOwnerFailure<KernelFailure>,
+    > {
         self.prepare_core(input, contract, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
 fn canonical_call(
     input: CallEffectInput<'_>,
     options: WindowCallOptions,
-    operation: RankingOperation,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
-    let empty = input.request.arguments.is_empty()
-        && input.request.logical_argument_count == 0
-        && input.selected.argument_types.is_empty();
+    let one = input.request.arguments.len() == 1
+        && input.request.logical_argument_count == 1
+        && input.selected.argument_types.len() == 1;
     work.step().map_err(compile_failure)?;
-    if !empty {
+    if !one {
         return Err(invalid(
-            "ranking preparation requires its canonical zero-argument signature",
+            "FIRST/LAST preparation requires exactly one canonical value argument",
         ));
     }
-    let carrier = match operation {
-        RankingOperation::RowNumber | RankingOperation::Rank | RankingOperation::DenseRank => {
-            DataType::Int64
-        }
-        RankingOperation::CumeDist | RankingOperation::PercentRank => DataType::Float64,
-    };
-    let exact = matches!(&input.selected.result_type, FunctionResultType::Scalar(ty)
-        if *ty.data_type() == carrier && ty.logical_type() == ValueLogicalType::Physical && ty.nullable());
-    work.step().map_err(compile_failure)?;
-    if !exact {
+    let (
+        FunctionArgument::Value {
+            value_type: actual, ..
+        },
+        FunctionArgumentType::Value(source),
+    ) = (
+        &input.request.arguments[0],
+        &input.selected.argument_types[0],
+    )
+    else {
         return Err(invalid(
-            "ranking preparation differs from its canonical full result type",
+            "FIRST/LAST preparation requires its canonical value channel",
+        ));
+    };
+    if !actual
+        .exactly_equals_observed::<KernelFailure>(source, || work.step().map_err(compile_failure))?
+    {
+        return Err(invalid(
+            "FIRST/LAST request differs from its complete selected source type",
+        ));
+    }
+    let FunctionResultType::Scalar(result) = &input.selected.result_type else {
+        return Err(invalid("FIRST/LAST preparation requires a scalar result"));
+    };
+    let exact = result.nullable()
+        && result.same_value_domain_observed::<KernelFailure>(source, || {
+            work.step().map_err(compile_failure)
+        })?;
+    work.step().map_err(compile_failure)?;
+    if !exact
+        || !novarocks_scalar_types::arrow_data_types_exact_observed::<KernelFailure>(
+            source.data_type(),
+            result.data_type(),
+            || work.step().map_err(compile_failure),
+        )?
+    {
+        return Err(invalid(
+            "FIRST/LAST result differs from its complete nullable source domain",
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
@@ -289,15 +281,15 @@ fn canonical_call(
     work.step().map_err(compile_failure)?;
     if !supported {
         return Err(invalid(
-            "ranking requires the existing contiguous NO OTHERS geometry ABI",
+            "FIRST/LAST requires the existing contiguous NO OTHERS geometry ABI",
         ));
     }
-    // Legacy ranking ignores frame membership and NULL treatment. Preserve the
-    // exact options; this is not a default frame or an input comparer.
+    // SQL's original frame/peer owner already normalizes and authors membership.
+    // Preserve options verbatim; this owner does not derive defaults or ordering.
     Ok(())
 }
 
-impl WindowRankingOwner {
+impl WindowValueOwner {
     fn refine_core(
         &self,
         input: CallEffectInput<'_>,
@@ -319,7 +311,7 @@ impl WindowRankingOwner {
             work.step().map_err(FunctionEffectOwnerError::Control)?;
             if !exact_scope {
                 return Err(FunctionBindingError::InvalidBinding(
-                    "window_ranking has no environment dependencies and requires an exact proof scope"
+                    "window_value has no environment dependencies and requires an exact proof scope"
                         .into(),
                 )
                 .into());
@@ -358,19 +350,19 @@ impl WindowRankingOwner {
             work.step().map_err(compile_failure)?;
             if !exact_call {
                 return Err(invalid(
-                    "window_ranking preparation differs from its exact checked call",
+                    "window_value preparation differs from its exact checked call",
                 ));
             }
             work.flush().map_err(compile_failure)?;
             validate().map_err(|error| match error {
                 FunctionBindingError::Control(error) => compile_failure(error),
-                _ => invalid("window_ranking preparation has a stale selected binding"),
+                _ => invalid("window_value preparation has a stale selected binding"),
             })?;
-            canonical_call(input, *contract.options(), self.operation, &mut work)?;
+            canonical_call(input, *contract.options(), &mut work)?;
             work.flush().map_err(compile_failure)?;
             // The prepared object retains the same canonical contract. Its body is
             // a static pure implementation and needs no live resolver or authority.
-            let prepared = Arc::new(PreparedRanking {
+            let prepared = Arc::new(PreparedValue {
                 contract,
                 operation: self.operation,
             }) as Arc<dyn PreparedWindowKernel>;

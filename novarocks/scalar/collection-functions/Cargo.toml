@@ -34,6 +34,7 @@ hashbrown = { workspace = true, features = ["raw", "allocator-api2"] }
 novarocks-value-arrays.workspace = true
 arrow-array.workspace = true
 arrow-select.workspace = true
+arrow-data.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 novarocks-failure-types.workspace = true
@@ -42,7 +43,6 @@ novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
 arrow-cast.workspace = true
-arrow-data.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

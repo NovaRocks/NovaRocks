@@ -16,11 +16,12 @@
 // under the License.
 
 //! Installed UNNEST binding, effects and selected table lifecycle owner.
-use super::catalogue::{
-    BUILTIN_UNNEST_FUNCTION_ID, BUILTIN_UNNEST_OVERLOAD_ID, BuiltinUnnestResolver,
+use novarocks_functions::authoring::{
+    Implementation, ProtocolOverload, register_overloads,
+    table::{ProjectedColumn, TableProjection},
 };
-use crate::kernel_control::{compile_failure, invalid};
-use crate::*;
+use novarocks_functions::kernel_control::{compile_failure, invalid};
+use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
@@ -40,28 +41,50 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
         environment_dependencies: Box::default(),
     }
 }
-pub(super) fn definition(
-    declaration: FunctionBindingDeclaration,
-    resolver: BuiltinUnnestResolver,
-) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let expected = effects();
-    if declaration.function_id().as_str() != BUILTIN_UNNEST_FUNCTION_ID
-        || declaration.kind() != FunctionKind::Table
-        || declaration.overloads().len() != 1
-        || declaration.overloads()[0].identity.as_str() != BUILTIN_UNNEST_OVERLOAD_ID
-        || declaration.overloads()[0].effects.as_ref() != Some(&expected)
-        || declaration.overloads()[0].aggregate.is_some()
+fn element_column(source: &FunctionValueType) -> Result<ProjectedColumn, FunctionBindingError> {
+    if source.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
+        || !matches!(source.data_type(), arrow_schema::DataType::List(_))
     {
-        return Err(FunctionCatalogError::InvalidStableIdentity {
-            subject: "UNNEST declaration",
-            value: declaration.function_id().as_str().into(),
-        });
+        return Err(FunctionBindingError::NoMatchingOverload);
     }
-    let implementations = Box::from([PureImplementationDeclaration {
-        overload: declaration.overloads()[0].identity.clone(),
-        implementation: PureImplementationId::try_new("builtin.table/unnest/selected-v1")?,
-        abi: PureKernelAbi::TableV1,
-    }]);
+    // The longest zip and lateral LEFT join can both extend an input with NULL.
+    Ok(ProjectedColumn {
+        child: 0,
+        nullable: true,
+    })
+}
+pub(super) fn definition() -> Result<FunctionDefinition, FunctionCatalogError> {
+    let signature = "(array(T)...)->relation(T...)";
+    let registered = register_overloads(
+        "unnest",
+        FunctionKind::Table,
+        FunctionVisibility::Public,
+        [ProtocolOverload {
+            signature: signature.into(),
+            result_pattern: signature.into(),
+            aggregate: None,
+            variant: element_column,
+            display: vec![FunctionPublicSignature::new(
+                "array(T)...",
+                "relation(T...)",
+                "",
+            )],
+            implementation: Implementation::Installed {
+                effects: effects(),
+                implementation: PureImplementationId::try_new("builtin.table/unnest/selected-v1")?,
+                abi: PureKernelAbi::TableV1,
+            },
+        }],
+        None,
+    )?;
+    let (overload, project) = registered
+        .variants
+        .into_iter()
+        .next()
+        .expect("one array projection");
+    let resolver = Arc::new(TableProjection { overload, project });
+    let declaration = registered.declaration;
+    let implementations = registered.implementations.into();
     FunctionDefinition::try_new_pure_table(
         "unnest",
         FunctionVisibility::Public,
@@ -78,25 +101,8 @@ pub(super) fn definition(
 }
 pub(crate) struct Owner {
     declaration: FunctionBindingDeclaration,
-    resolver: BuiltinUnnestResolver,
+    resolver: Arc<TableProjection>,
     implementations: Box<[PureImplementationDeclaration]>,
-}
-impl Owner {
-    pub(crate) fn validate_selected_with_creator_in<H>(
-        &self,
-        selected: &FunctionBindingSelection,
-        request: FunctionBindingRequest<'_>,
-        creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), crate::FunctionBindingCreationFailure<H>> {
-        self.resolver.validate_selected_with_creator_in(
-            selected,
-            request,
-            &self.declaration.overloads()[0].identity,
-            creation,
-            control,
-        )
-    }
 }
 impl FunctionBindingResolver for Owner {
     fn resolve(
@@ -108,7 +114,7 @@ impl FunctionBindingResolver for Owner {
     }
     fn select_at_overload_observed(
         &self,
-        overload: &crate::FunctionOverloadId,
+        overload: &novarocks_functions::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
@@ -126,8 +132,12 @@ impl FunctionBindingResolver for Owner {
     }
 }
 impl PureFunctionMetadataOwner for Owner {
-    fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
-        crate::FunctionBindingResolverOwner::unnest(self)
+    fn binding_resolver_owner(
+        self: Arc<Self>,
+    ) -> novarocks_functions::FunctionBindingResolverOwner {
+        novarocks_functions::FunctionBindingResolverOwner::table_projection(Arc::clone(
+            &self.resolver,
+        ))
     }
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
         &self.declaration
@@ -137,7 +147,7 @@ impl PureFunctionMetadataOwner for Owner {
     }
 }
 impl FunctionEffectOwner for Owner {
-    crate::register_checked_effect_refinement!();
+    novarocks_functions::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
     fn declaration(
@@ -162,18 +172,20 @@ impl FunctionEffectOwner for Owner {
     fn validate_and_refine_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         control: &dyn PureCompileControl,
-    ) -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>>
-    {
+    ) -> Result<
+        CallEffects,
+        novarocks_functions::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>,
+    > {
         self.refine_selected_core(input, control, || {
-            checked.require_binding_author(self, input)
+            checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 impl PureTableImplementation for Owner {
-    crate::register_checked_pure_preparation!(table, "table-unnest-profile-v1");
+    novarocks_functions::register_checked_pure_preparation!(table, "table-unnest-profile-v1");
 
     fn prepare_table(
         &self,
@@ -208,19 +220,22 @@ impl PureTableImplementation for Owner {
     fn prepare_table_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         contract: Arc<TableCallContract>,
         control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedTableKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
-        checked.require_binding_author(self, input).map_err(|_| {
-            crate::CheckedOwnerFailure::Original(invalid(
-                "UNNEST preparation borrows a different checked author",
-            ))
-        })?;
+    ) -> Result<Arc<dyn PreparedTableKernel>, novarocks_functions::CheckedOwnerFailure<KernelFailure>>
+    {
+        checked
+            .require_binding_author(self.resolver.as_ref(), input)
+            .map_err(|_| {
+                novarocks_functions::CheckedOwnerFailure::Original(invalid(
+                    "UNNEST preparation borrows a different checked author",
+                ))
+            })?;
         // The original table preparation validates its exact immutable call;
         // it never reconstructs an expected selected type.
         self.prepare_table(input, contract, control)
-            .map_err(crate::CheckedOwnerFailure::Original)
+            .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 

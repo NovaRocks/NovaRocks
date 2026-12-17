@@ -18,13 +18,13 @@
 //! Selected NTILE emission from the original complete partition length.
 //! Geometry and input backing stay borrowed under their original host owners.
 
-use crate::kernel_control::{internal, invalid};
-use crate::kernel_input::EvaluationCheckpoints;
-use crate::{
+use arrow_array::{ArrayRef, Int64Array};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
     WindowCallContract, WindowKernelPartition, WindowPartitionInput,
 };
-use arrow_array::{ArrayRef, Int64Array};
 use std::{alloc::Layout, sync::Arc};
 
 #[derive(Debug)]

@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::kernel_control::{internal, invalid};
-use crate::*;
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Float64Array, Int8Array, Int32Array, StringArray,
     StringViewArray, StructArray, types::Int8Type,
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
@@ -105,7 +105,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new(name: &str, source: FunctionValueType, policy: DecimalOverflowPolicy) -> Self {
-        let catalog = super::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
         let arguments = vec![FunctionArgument::Value {
             value_type: source,
             constant: None,
@@ -134,7 +134,7 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: crate::CallArgumentUses::SelectedChannels(&ARGUMENT_USES),
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&ARGUMENT_USES),
             function_id: &self.function,
             kind: FunctionKind::Window,
             selected: &self.selected,
@@ -435,7 +435,9 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
         vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
         Some(NullBuffer::from(vec![true, false, true])),
     ));
-    let values = crate::test_value_ingress::array_for_binding(&values, &ty(&values, true)).unwrap();
+    let values =
+        novarocks_functions::test_value_ingress::array_for_binding(&values, &ty(&values, true))
+            .unwrap();
     let arguments = [EvaluatedArgument::Column(&values)];
     let peers = [WindowRowRange { start: 0, end: 3 }];
     let frames = [

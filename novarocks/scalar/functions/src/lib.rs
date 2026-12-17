@@ -140,8 +140,8 @@ pub mod percentile_input;
 pub use operator_functions::{OperatorFunctionCatalogError, validate_installed_operator_functions};
 mod pure_catalogue;
 mod scalar_copy_geometry;
-#[cfg(test)]
-mod test_value_ingress;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_value_ingress;
 pub use frozen_writer_preparation::{
     FrozenWriterAggregatePreparation, prepare_frozen_writer_aggregate,
     prepare_frozen_writer_aggregate_with_creator_in,

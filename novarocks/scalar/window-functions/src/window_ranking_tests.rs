@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::window_ranking_owner::{effects, operation};
+use super::super::window_ranking_owner::effects;
 use super::*;
-use crate::{
+use arrow_array::{Float64Array, Int64Array};
+use arrow_schema::DataType;
+use novarocks_functions::{
     CallEffectInput, EngineFunctionCatalog, EngineFunctionCatalogBuilder, FullPartitionWindowInput,
     FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind,
     FunctionOverloadId, FunctionResultType, FunctionSpecializationFailure, InstalledPureKernel,
@@ -25,8 +27,6 @@ use crate::{
     PureImplementationId, PureKernelAbi, PurePreparationSource, ScopedRelationalEffects,
     WindowCallOptions, WindowEvaluationPartition, WindowRowRange,
 };
-use arrow_array::{Float64Array, Int64Array};
-use arrow_schema::DataType;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, EvaluationRegionId, ExpressionEffectContext, ExpressionUseId,
@@ -103,14 +103,14 @@ fn context() -> novarocks_scalar_types::RelationEffectContext {
 }
 struct Fixture {
     catalog: EngineFunctionCatalog,
-    id: crate::FunctionId,
+    id: novarocks_functions::FunctionId,
     selected: Arc<FunctionBindingSelection>,
     parameters: SemanticParameters,
     policy: DecimalOverflowPolicy,
 }
 impl Fixture {
     fn new(name: &str, policy: DecimalOverflowPolicy) -> Self {
-        let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
         let bound = catalog
             .resolve_bound_user(
                 name,
@@ -137,7 +137,7 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: crate::CallArgumentUses::SelectedChannels(&[]),
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&[]),
             function_id: &self.id,
             kind: FunctionKind::Window,
             selected: &self.selected,
@@ -232,8 +232,10 @@ fn installed_five_rankings_preserve_independent_peer_values_and_exact_effects_un
         WindowRowRange { start: 3, end: 6 },
     ];
     let frames = [WindowRowRange { start: 0, end: 6 }; 6];
+    let mut family = novarocks_functions::EngineFunctionCatalogBuilder::new();
+    super::super::window_ranking_owner::register(&mut family).unwrap();
     for name in NAMES {
-        assert!(operation(name).is_some());
+        assert!(family.definition(name, FunctionKind::Window).is_some());
         for policy in [
             DecimalOverflowPolicy::OutputNull,
             DecimalOverflowPolicy::ReportError,
@@ -274,7 +276,7 @@ fn installed_five_rankings_preserve_independent_peer_values_and_exact_effects_un
             partition.finish(&Control::default()).unwrap();
         }
     }
-    assert!(operation("ntile").is_none());
+    assert!(family.definition("ntile", FunctionKind::Window).is_none());
 }
 
 #[test]
@@ -563,7 +565,7 @@ fn frozen_owner_uses_exact_same_selected_signature_policy_and_rejects_stale_argu
         );
         assert_eq!(*frozen.contract().options(), options);
         let arguments = [FunctionArgument::Value {
-            value_type: crate::FunctionValueType::new(DataType::Int64, false),
+            value_type: novarocks_functions::FunctionValueType::new(DataType::Int64, false),
             constant: None,
         }];
         let mut input = fixture.input();
@@ -584,8 +586,9 @@ fn frozen_owner_uses_exact_same_selected_signature_policy_and_rejects_stale_argu
                 .is_err()
         );
         let mut selected = fixture.selected.as_ref().clone();
-        selected.result_type =
-            FunctionResultType::Scalar(crate::FunctionValueType::new(DataType::Int64, false));
+        selected.result_type = FunctionResultType::Scalar(
+            novarocks_functions::FunctionValueType::new(DataType::Int64, false),
+        );
         let selected = Arc::new(selected);
         let mut input = fixture.input();
         input.selected = &selected;
@@ -849,11 +852,13 @@ fn original_contract_geometry_and_host_capacity_are_required_without_replacement
             fixture.input(),
             fixture.selected.clone(),
             PureCallPreparation::Scalar {
-                arguments: crate::ScopedExpressionEffects::pure_value(ExpressionEffectContext {
-                    use_id: ExpressionUseId::new(900),
-                    region: EvaluationRegionId::new(901),
-                    demand: EvaluationDemand::Value
-                })
+                arguments: novarocks_functions::ScopedExpressionEffects::pure_value(
+                    ExpressionEffectContext {
+                        use_id: ExpressionUseId::new(900),
+                        region: EvaluationRegionId::new(901),
+                        demand: EvaluationDemand::Value
+                    }
+                )
             },
             &CompileControl::default()
         ),

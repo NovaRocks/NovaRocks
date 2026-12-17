@@ -805,7 +805,7 @@ enum BindingResolverOwnerKind {
     AuthoredScalar(Arc<crate::authoring::registration::AuthoredScalar>),
     FixedScalar(Arc<crate::authoring::fixed::FixedResolver>),
     DynamicScalar(Arc<crate::authoring::dynamic::DynamicResolver>),
-    Unnest(Arc<crate::builtin::UnnestOwner>),
+    TableProjection(Arc<crate::authoring::table::TableProjection>),
     Borrowed(Arc<dyn BorrowedBindingResolver>),
     ParametricAggregate(Arc<ParametricAggregateBindingResolver>),
     Original(Arc<dyn FunctionBindingResolver>),
@@ -827,8 +827,8 @@ impl FunctionBindingResolverOwner {
     pub fn dynamic_scalar(resolver: Arc<crate::authoring::dynamic::DynamicResolver>) -> Self {
         Self(BindingResolverOwnerKind::DynamicScalar(resolver))
     }
-    pub(crate) fn unnest(owner: Arc<crate::builtin::UnnestOwner>) -> Self {
-        Self(BindingResolverOwnerKind::Unnest(owner))
+    pub fn table_projection(owner: Arc<crate::authoring::table::TableProjection>) -> Self {
+        Self(BindingResolverOwnerKind::TableProjection(owner))
     }
     pub fn borrowed<O: BorrowedBindingResolver + 'static>(owner: Arc<O>) -> Self {
         Self(BindingResolverOwnerKind::Borrowed(owner))
@@ -879,7 +879,7 @@ impl FunctionBindingResolverOwner {
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     BindingResolverOwnerKind::DynamicScalar(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
-                    BindingResolverOwnerKind::Unnest(owner) => owner
+                    BindingResolverOwnerKind::TableProjection(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     // These exact original validators match borrowed recipes;
                     // they create no expected FVT or collection backing.
@@ -900,7 +900,7 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::AuthoredScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::FixedScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::DynamicScalar(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::Unnest(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::TableProjection(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Borrowed(owner) => owner.as_ref(),
             BindingResolverOwnerKind::ParametricAggregate(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Original(owner) => owner.as_ref(),
@@ -1426,11 +1426,14 @@ impl EngineFunctionCatalog {
                 // selected target will require a conversion.
                 validate_request(kind, request, &mut work)?;
                 let binding = exact_definition(definition)?;
-                crate::builtin::window_offset_owner::binding_arguments(
-                    binding.declaration.function_id(),
-                    request.arguments,
-                    &mut work,
-                )?
+                match &binding.resolver.0 {
+                    BindingResolverOwnerKind::FixedScalar(author)
+                        if let Some(adjust) = author.rules.window_arguments =>
+                    {
+                        adjust(request.arguments, &mut work)?
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };

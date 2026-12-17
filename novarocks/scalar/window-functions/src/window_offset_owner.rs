@@ -29,41 +29,25 @@ use novarocks_scalar_types::{
 
 use super::window_default::supports_common_offset_type;
 use super::window_offset::{OffsetOperation, PreparedOffset};
-use crate::authoring::fixed::FixedResolver;
-use crate::kernel_control::{compile_failure, invalid};
-use crate::{
+use novarocks_functions::authoring::fixed::FixedResolver;
+use novarocks_functions::kernel_control::{compile_failure, invalid};
+use novarocks_functions::{
     CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,
     FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,
     FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
     FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
     FunctionKind, FunctionResultType, FunctionVisibility, FunctionVolatility, KernelFailure,
     PreparedWindowKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi, PureWindowImplementation, WindowCallContract,
-    WindowCallOptions,
+    PureWindowImplementation, WindowCallContract, WindowCallOptions,
 };
 
 /// Only the two actual installed LEAD/LAG Window declarations have an owner.
-pub(super) fn operation(name: &str) -> Option<OffsetOperation> {
-    match name {
-        "lead" => Some(OffsetOperation::Lead),
-        "lag" => Some(OffsetOperation::Lag),
-        _ => None,
-    }
-}
-
 /// Initial selection for the original offset overload. Exact rebind consumes
 /// the converted argument declarations and never reselects a window by name.
 pub(crate) fn binding_arguments(
-    function: &FunctionId,
     arguments: &[FunctionArgument],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<Vec<FunctionArgument>>, FunctionBindingError> {
-    if !matches!(
-        function.as_str(),
-        "builtin.window/lead/v1" | "builtin.window/lag/v1"
-    ) {
-        return Ok(None);
-    }
     let [value, offset, rest @ ..] = arguments else {
         return Ok(None);
     };
@@ -145,20 +129,40 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
     }
 }
 
-pub(super) fn definition(
-    name: &str,
-    declaration: FunctionBindingDeclaration,
-    resolver: FixedResolver,
-) -> Result<FunctionDefinition, FunctionCatalogError> {
-    let owner = Arc::new(WindowOffsetOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin window_offset pure owner",
-            value: error.to_string().into(),
-        },
-    )
+pub(super) fn register(
+    builder: &mut novarocks_functions::EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    use novarocks_functions::authoring::{Signature, TypeSpec::*};
+    for (name, operation) in [
+        ("lag", OffsetOperation::Lag),
+        ("lead", OffsetOperation::Lead),
+    ] {
+        let registration = super::registration(
+            name,
+            [
+                Signature::new(vec![Any("T")], Any("T")),
+                Signature::new(vec![Any("T"), Int64], Any("T")),
+                Signature::new(vec![Any("T"), Int64, Any("D")], Any("T")),
+            ],
+            effects(),
+            Some(binding_arguments),
+        )?;
+        let owner = Arc::new(WindowOffsetOwner {
+            resolver: Arc::new(registration.resolver),
+            declaration: registration.declaration,
+            implementations: registration.implementations.into(),
+            operation,
+        });
+        builder.register(
+            FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner)
+                .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                    subject: "builtin window implementation",
+                    value: error.to_string().into(),
+                })?,
+        )?;
+    }
+    Ok(())
 }
-
 pub(super) struct WindowOffsetOwner {
     resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
@@ -166,49 +170,6 @@ pub(super) struct WindowOffsetOwner {
     operation: OffsetOperation,
 }
 impl WindowOffsetOwner {
-    fn new(
-        name: &str,
-        declaration: FunctionBindingDeclaration,
-        resolver: FixedResolver,
-    ) -> Result<Self, FunctionCatalogError> {
-        let operation =
-            operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
-                subject: "uninstalled window_offset",
-                value: name.into(),
-            })?;
-        let function = format!("builtin.window/{name}/v1");
-        let expected = effects();
-        if declaration.function_id().as_str() != function
-            || declaration.kind() != FunctionKind::Window
-            || declaration.overloads().len() != 3
-            || declaration.overloads().iter().any(|overload| {
-                overload.aggregate.is_some() || overload.effects.as_ref() != Some(&expected)
-            })
-        {
-            return Err(FunctionCatalogError::InvalidStableIdentity {
-                subject: "builtin window_offset pure declaration",
-                value: declaration.function_id().as_str().into(),
-            });
-        }
-        let implementation =
-            PureImplementationId::try_new(format!("builtin.window/{name}/selected-v1"))?;
-        let implementations = declaration
-            .overloads()
-            .iter()
-            .map(|overload| PureImplementationDeclaration {
-                overload: overload.identity.clone(),
-                implementation: implementation.clone(),
-                abi: PureKernelAbi::WindowV1,
-            })
-            .collect();
-        Ok(Self {
-            resolver: Arc::new(resolver),
-            declaration,
-            implementations,
-            operation,
-        })
-    }
-
     fn call_effects(&self, scope: CallProofScope) -> CallEffects {
         let base = effects();
         CallEffects {
@@ -236,7 +197,7 @@ impl FunctionBindingResolver for WindowOffsetOwner {
 
     fn select_at_overload_observed(
         &self,
-        overload: &crate::FunctionOverloadId,
+        overload: &novarocks_functions::FunctionOverloadId,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
@@ -255,8 +216,10 @@ impl FunctionBindingResolver for WindowOffsetOwner {
 }
 
 impl PureFunctionMetadataOwner for WindowOffsetOwner {
-    fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
-        crate::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
+    fn binding_resolver_owner(
+        self: Arc<Self>,
+    ) -> novarocks_functions::FunctionBindingResolverOwner {
+        novarocks_functions::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
     }
 
     fn binding_declaration(&self) -> &FunctionBindingDeclaration {
@@ -270,7 +233,7 @@ impl PureFunctionMetadataOwner for WindowOffsetOwner {
         &self,
         selected: &FunctionBindingSelection,
         logical_argument_count: usize,
-        _lifecycle: crate::PureCallLifecycle,
+        _lifecycle: novarocks_functions::PureCallLifecycle,
         is_unresolved: &dyn Fn(usize) -> bool,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
@@ -325,7 +288,7 @@ impl PureFunctionMetadataOwner for WindowOffsetOwner {
 }
 
 impl FunctionEffectOwner for WindowOffsetOwner {
-    crate::register_checked_effect_refinement!();
+    novarocks_functions::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
 
@@ -352,19 +315,21 @@ impl FunctionEffectOwner for WindowOffsetOwner {
     fn validate_and_refine_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         control: &dyn PureCompileControl,
-    ) -> Result<CallEffects, crate::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>>
-    {
+    ) -> Result<
+        CallEffects,
+        novarocks_functions::CheckedOwnerFailure<FunctionEffectOwnerError<Self::Error>>,
+    > {
         self.refine_core(input, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
 impl PureWindowImplementation for WindowOffsetOwner {
-    crate::register_checked_pure_preparation!(window, "window-offset-profile-v1");
+    novarocks_functions::register_checked_pure_preparation!(window, "window-offset-profile-v1");
 
     fn prepare_window(
         &self,
@@ -379,14 +344,17 @@ impl PureWindowImplementation for WindowOffsetOwner {
     fn prepare_window_checked(
         &self,
         input: CallEffectInput<'_>,
-        checked: &crate::CheckedCallEffectInput<'_>,
+        checked: &novarocks_functions::CheckedCallEffectInput<'_>,
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedWindowKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
+    ) -> Result<
+        Arc<dyn PreparedWindowKernel>,
+        novarocks_functions::CheckedOwnerFailure<KernelFailure>,
+    > {
         self.prepare_core(input, contract, control, || {
             checked.require_binding_author(self.resolver.as_ref(), input)
         })
-        .map_err(crate::CheckedOwnerFailure::Original)
+        .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
 
@@ -482,9 +450,11 @@ fn canonical_call(
         _ => invalid("LEAD/LAG offset constant differs from its checked source"),
     };
     work.flush().map_err(compile_failure)?;
-    let Some(value) =
-        crate::authoring::fixed::constant_source(input.request.arguments.get(1), work)
-            .map_err(binding_failure)?
+    let Some(value) = novarocks_functions::authoring::fixed::constant_source(
+        input.request.arguments.get(1),
+        work,
+    )
+    .map_err(binding_failure)?
     else {
         return Ok(None);
     };

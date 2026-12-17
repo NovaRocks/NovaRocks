@@ -3301,6 +3301,7 @@ dependencies = [
  "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
@@ -3665,6 +3666,7 @@ dependencies = [
  "novarocks-test-compile-to-execute",
  "novarocks-value-arrays",
  "novarocks-value-functions",
+ "novarocks-window-functions",
  "novarocks-workload-control",
  "once_cell",
  "prometheus",
@@ -3952,6 +3954,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -3966,6 +3969,7 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-scalar-types",
  "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
@@ -4106,6 +4110,7 @@ dependencies = [
  "novarocks-transport-io",
  "novarocks-value-arrays",
  "novarocks-value-functions",
+ "novarocks-window-functions",
  "novarocks-worker",
  "novarocks-worker-decisions",
  "once_cell",
@@ -4917,6 +4922,21 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
  "rand 0.8.8",
+]
+
+[[package]]
+name = "novarocks-window-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-schema",
+ "arrow-select",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]

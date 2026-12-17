@@ -29,6 +29,10 @@ mod array_struct_subfield_owner_tests;
 mod array_struct_subfield_port;
 mod array_struct_subfield_selected;
 mod projection;
+mod table_unnest;
+mod table_unnest_owner;
+#[cfg(test)]
+mod table_unnest_tests;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
     FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
@@ -61,6 +65,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
         projection::register(builder)?;
+        builder.register(table_unnest_owner::definition()?)?;
         for name in ["none_match", "reduce", "zip_with", "map_zip_with"] {
             let id = novarocks_functions::FunctionOverloadId::try_new(format!(
                 "builtin.scalar/{name}/lambda-v1"

@@ -16,11 +16,11 @@
 // under the License.
 
 //! Installed UNNEST binding, effects and selected table lifecycle owner.
-use crate::{
+use arrow_schema::{DataType, Field};
+use novarocks_functions::{
     FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
     FunctionResultType,
 };
-use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueKind,
     ValueLayout, ValueLogicalType, ValueSchemaCreationScope, ValueTypeRef, ValueTypeStorageHold,
@@ -142,7 +142,7 @@ fn request(arguments: &[FunctionArgument]) -> FunctionBindingRequest<'_> {
 }
 #[test]
 fn unnest_created_validation_retains_original_json_child_and_temporary_exit() {
-    let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
     let args = arguments();
     let control = Control::default();
     let bound = catalog
@@ -175,7 +175,7 @@ fn unnest_created_validation_retains_original_json_child_and_temporary_exit() {
         .unwrap();
     let events = facts.events.lock().unwrap().clone();
     assert!(
-        matches!(events.first(),Some(Event::Exact(bytes,_)) if *bytes==std::mem::size_of::<crate::FunctionArgumentType>())
+        matches!(events.first(),Some(Event::Exact(bytes,_)) if *bytes==std::mem::size_of::<novarocks_functions::FunctionArgumentType>())
     );
     assert!(
         matches!(events.get(1),Some(Event::Exact(bytes,_)) if *bytes==std::mem::size_of::<FunctionValueType>())
@@ -191,7 +191,7 @@ fn unnest_created_validation_retains_original_json_child_and_temporary_exit() {
 }
 #[test]
 fn unnest_created_validation_preserves_every_first_h_and_control_prefix() {
-    let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
     let args = arguments();
     let bound = catalog
         .resolve_bound_user(
@@ -229,7 +229,7 @@ fn unnest_created_validation_preserves_every_first_h_and_control_prefix() {
             &mut scope,
             &control,
         ) {
-            Err(crate::FunctionBindingCreationFailure::Creator(actual)) => {
+            Err(novarocks_functions::FunctionBindingCreationFailure::Creator(actual)) => {
                 assert!(Arc::ptr_eq(&actual, &expected))
             }
             other => panic!("first H lost: {other:?}"),
@@ -253,7 +253,7 @@ fn unnest_created_validation_preserves_every_first_h_and_control_prefix() {
                 ..Default::default()
             };
             assert!(
-                matches!(catalog.validate_frozen_selection_with_creator_in(&bound.function_id,bound.kind,&bound.selected,request(&args),&mut scope,&control),Err(crate::FunctionBindingCreationFailure::Binding(FunctionBindingError::Control(actual))) if actual==cause)
+                matches!(catalog.validate_frozen_selection_with_creator_in(&bound.function_id,bound.kind,&bound.selected,request(&args),&mut scope,&control),Err(novarocks_functions::FunctionBindingCreationFailure::Binding(FunctionBindingError::Control(actual))) if actual==cause)
             );
             assert_eq!(*control.calls.lock().unwrap(), calls[..at]);
             let observed = facts.events.lock().unwrap().clone();
@@ -265,7 +265,7 @@ fn unnest_created_validation_preserves_every_first_h_and_control_prefix() {
 }
 #[test]
 fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_domain() {
-    let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
     let args = arguments();
     let bound = catalog
         .resolve_bound_user(
@@ -276,7 +276,7 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
         )
         .unwrap();
     let mut wrong = bound.selected.clone();
-    wrong.overload = crate::FunctionOverloadId::try_new("foreign/unnest/v1").unwrap();
+    wrong.overload = novarocks_functions::FunctionOverloadId::try_new("foreign/unnest/v1").unwrap();
     let (facts, mut scope) = Scope::new(Some(1));
     assert!(matches!(
         catalog.validate_frozen_selection_with_creator_in(
@@ -287,9 +287,11 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
             &mut scope,
             &Control::default()
         ),
-        Err(crate::FunctionBindingCreationFailure::Binding(
-            FunctionBindingError::UnknownOverload(_)
-        ))
+        Err(
+            novarocks_functions::FunctionBindingCreationFailure::Binding(
+                FunctionBindingError::UnknownOverload(_)
+            )
+        )
     ));
     assert!(facts.events.lock().unwrap().is_empty());
     let (facts, mut scope) = Scope::new(Some(1));
@@ -306,7 +308,7 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
             &mut scope,
             &Control::default()
         ),
-        Err(crate::FunctionBindingCreationFailure::Binding(_))
+        Err(novarocks_functions::FunctionBindingCreationFailure::Binding(_))
     ));
     assert!(facts.events.lock().unwrap().is_empty());
     let mut wrong = bound.selected.clone();
@@ -325,8 +327,10 @@ fn unnest_created_validation_rejects_foreign_identity_arity_and_same_carrier_dom
             &mut scope,
             &Control::default()
         ),
-        Err(crate::FunctionBindingCreationFailure::Binding(
-            FunctionBindingError::InvalidBinding(_)
-        ))
+        Err(
+            novarocks_functions::FunctionBindingCreationFailure::Binding(
+                FunctionBindingError::InvalidBinding(_)
+            )
+        )
     ));
 }

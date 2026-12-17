@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::kernel_control::{internal, invalid};
-use crate::*;
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Int8Array, Int32Array, Int64Array, StringArray,
     StringViewArray, StructArray, types::Int8Type,
@@ -25,6 +23,8 @@ use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
 use novarocks_failure_types::FailureProjection;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+use novarocks_functions::kernel_control::{internal, invalid};
+use novarocks_functions::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     ExpressionUseId, FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior,
@@ -145,7 +145,7 @@ impl Fixture {
         arguments: Vec<FunctionArgument>,
         policy: DecimalOverflowPolicy,
     ) -> Self {
-        let catalog = super::super::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let catalog = novarocks_functions::testkit::bundle_metadata(&[&crate::WindowFunctions]);
         let resolved = catalog
             .resolve_bound_user(
                 name,
@@ -170,7 +170,7 @@ impl Fixture {
     fn input(&self) -> CallEffectInput<'_> {
         CallEffectInput {
             context: (context()).into(),
-            argument_uses: crate::CallArgumentUses::SelectedChannels(
+            argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(
                 &ARGUMENT_USES[..self.arguments.len()],
             ),
             function_id: &self.function,
@@ -600,7 +600,9 @@ fn exact_nested_source_fresh_and_frozen_keep_same_installed_attachment_and_metad
         vec![Arc::new(Int32Array::from(vec![1, 2, 3]))],
         Some(NullBuffer::from(vec![true, false, true])),
     ));
-    let values = crate::test_value_ingress::array_for_binding(&values, &ty(&values, true)).unwrap();
+    let values =
+        novarocks_functions::test_value_ingress::array_for_binding(&values, &ty(&values, true))
+            .unwrap();
     let offset = cv(Some(0), false);
     let arguments = [
         EvaluatedArgument::Column(&values),
@@ -1217,7 +1219,8 @@ fn original_contract_full_input_capacity_and_unsupported_copy_refuse_without_fal
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert_eq!(
         error.failure_fact(),
-        crate::selected_copy::CopyError::Invalid("independent copy contract oracle").failure_fact(),
+        novarocks_functions::selected_copy::CopyError::Invalid("independent copy contract oracle")
+            .failure_fact(),
     );
     assert!(std::error::Error::source(&error).is_some());
 }
@@ -1928,7 +1931,7 @@ fn admit_offset_profile(
     fixture: &Fixture,
     control: &dyn PureCompileControl,
 ) -> Result<(), FunctionBindingError> {
-    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = novarocks_functions::testkit::installed_bundles(&[&crate::WindowFunctions]);
     let declaration = catalog
         .installed_overload_observed(
             &fixture.function,
@@ -2130,7 +2133,7 @@ fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset
         DecimalOverflowPolicy::ReportError,
     );
     let control = CompileControl::default();
-    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = novarocks_functions::testkit::installed_bundles(&[&crate::WindowFunctions]);
     let entry = catalog
         .installed_overload_observed(
             &fixture.function,
@@ -2167,8 +2170,8 @@ fn lead_lag_partial_profile_checks_the_known_default_independently_of_the_offset
 
 #[test]
 fn installed_lead_lag_select_json_defaults_and_preserve_sql_null() {
-    use crate::json_value::test_array;
     use arrow_array::LargeBinaryArray;
+    use novarocks_functions::testkit::json_array as test_array;
     use novarocks_scalar_types::ValueLogicalType;
 
     let json = FunctionValueType::try_with_logical_type(

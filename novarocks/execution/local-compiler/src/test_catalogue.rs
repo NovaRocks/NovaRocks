@@ -46,8 +46,13 @@ pub(super) fn predicate(operator: OperatorFunction) -> PureEngineFunctionCatalog
 }
 
 pub(super) fn relational_metadata() -> &'static EngineFunctionCatalog {
-    static METADATA: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&LegacyBuiltinFunctions]));
+    static METADATA: LazyLock<EngineFunctionCatalog> = LazyLock::new(|| {
+        bundle_metadata(&[
+            &LegacyBuiltinFunctions,
+            &novarocks_window_functions::WindowFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+        ])
+    });
     &METADATA
 }
 
