@@ -117,6 +117,18 @@ pub(crate) fn query_connector_request_context_on_runtime(
     .map_err(|error| error.to_string())
 }
 
+pub(crate) fn background_request_context(
+    stop: novarocks_connector_api::connector::ConnectorStopView,
+) -> Result<ConnectorRequestContext, ConnectorError> {
+    ConnectorRequestContext::try_new(
+        ungoverned_connector_deadline(),
+        stop,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::OperationIdentity::Background,
+    )
+}
+
 #[cfg(test)]
 pub fn connector_request_context(
     stop: novarocks_connector_api::connector::ConnectorStopView,

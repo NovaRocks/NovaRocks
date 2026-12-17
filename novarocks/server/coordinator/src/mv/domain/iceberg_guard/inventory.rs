@@ -246,6 +246,10 @@ impl PublicMvViewCursor {
         }
     }
 
+    pub(crate) fn has_next_page(&self) -> bool {
+        self.inventory.request.is_some()
+    }
+
     /// A background reader creates a fresh context for every page, even
     /// when the previous page contained no names.
     pub(crate) async fn next_page(
