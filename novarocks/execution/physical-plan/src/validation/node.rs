@@ -3497,11 +3497,10 @@ pub(crate) fn validate_encoded_payload(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if payload.payload().is_empty() || payload.payload().len() > MAX_PROVIDER_PRIVATE_PAYLOAD_BYTES
-    {
+    if payload.payload().is_empty() {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload must be bounded and non-empty",
+            "provider-private payload must be non-empty",
         ));
     }
     if !allowed_categories.contains(&payload.header().category()) {

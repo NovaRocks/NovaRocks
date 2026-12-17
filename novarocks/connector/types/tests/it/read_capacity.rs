@@ -28,11 +28,11 @@ use novarocks_connector_types::{
 
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_connector_types::{
-    ConnectorErrorKind, ConnectorExpression, ConnectorReadArtifactCoverage,
-    ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadProperties,
-    ConnectorReadPublicFacts, ConnectorReadStaticFacts, ConnectorValueType, FrozenConnectorRead,
-    FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES, ScanColumnId, StaticConnectorScanError,
-    StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
+    ConnectorExpression, ConnectorReadArtifactCoverage, ConnectorReadDistribution,
+    ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadPublicFacts,
+    ConnectorReadStaticFacts, ConnectorValueType, FrozenConnectorRead, FrozenConnectorScan,
+    ScanColumnId, StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
+    TupleDomain,
 };
 use novarocks_scalar_types::ValueLogicalType;
 use std::sync::Arc;
@@ -46,24 +46,24 @@ fn recipe(bytes: usize) -> ConnectorReadRelationRecipeDraft {
         },
         CatalogHandle::new(instance, CatalogVersion::from_bytes([1; 32])),
     );
-    let payload = |category, size| {
+    let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
                 binding.descriptor().provider_id.clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
-            Bytes::from(vec![1; size]),
+            Bytes::from(vec![byte; bytes]),
         )
     };
     ConnectorReadRelationRecipeDraft::try_new(
         binding.clone(),
         ConnectorReadRelationPayload::new(
             ConnectorReadRelationKind::Table,
-            payload(ConnectorCodecCategory::ReadTable, bytes),
-            payload(ConnectorCodecCategory::ReadView, 1),
+            payload(ConnectorCodecCategory::ReadTable, 1),
+            payload(ConnectorCodecCategory::ReadView, 2),
         ),
-        vec![payload(ConnectorCodecCategory::ReadColumn, 1)],
+        vec![payload(ConnectorCodecCategory::ReadColumn, 3)],
     )
     .unwrap()
 }
@@ -112,44 +112,28 @@ fn public() -> ConnectorReadPublicFacts {
 }
 
 #[test]
-fn scan_and_complete_read_enforce_their_own_retained_sizes() {
-    // Vary just one payload byte at each boundary so the test is independent
-    // of Rust struct sizes and of the schema's allocation layout.
-    let small = scan(1).unwrap();
-    let scan_max = MAX_STATIC_SCAN_RETAINED_BYTES - small.retained_bytes() + 1;
-    let read = FrozenConnectorRead::try_new(small, public()).unwrap();
-    let read_max = MAX_STATIC_SCAN_RETAINED_BYTES - read.retained_bytes() + 1;
-    assert!(read_max < scan_max);
-    for gap in [1, 0] {
-        assert_eq!(
-            scan(scan_max - gap).unwrap().retained_bytes(),
-            MAX_STATIC_SCAN_RETAINED_BYTES - gap
-        );
-        let complete =
-            FrozenConnectorRead::try_new(scan(read_max - gap).unwrap(), public()).unwrap();
-        assert_eq!(
-            complete.retained_bytes(),
-            MAX_STATIC_SCAN_RETAINED_BYTES - gap
-        );
-        let canonical = read
-            .with_canonical_private_recipe(recipe(read_max - gap))
-            .unwrap();
-        assert_eq!(canonical.retained_bytes(), complete.retained_bytes());
+fn large_distinct_payloads_remain_ordered_and_accounted_after_canonicalization() {
+    let small = FrozenConnectorRead::try_new(scan(1).unwrap(), public()).unwrap();
+    let size = 22 * 1024 * 1024;
+    let large = FrozenConnectorRead::try_new(scan(size).unwrap(), public()).unwrap();
+    let actual = large.scan().recipe();
+    assert_eq!(actual.payload_bytes(), size * 3);
+    for (payload, byte) in [
+        (actual.relation().table(), 1),
+        (actual.relation().view(), 2),
+        (&actual.columns()[0], 3),
+    ] {
+        assert_eq!(payload.payload().len(), size);
+        assert!(payload.payload().iter().all(|v| *v == byte));
     }
-    assert!(matches!(
-        scan(scan_max + 1),
-        Err(StaticConnectorScanError::TooManyRetainedBytes)
-    ));
     assert_eq!(
-        FrozenConnectorRead::try_new(scan(read_max + 1).unwrap(), public())
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::ResourceExhausted
+        large.retained_bytes(),
+        small.retained_bytes() + 3 * (size - 1)
     );
     assert_eq!(
-        read.with_canonical_private_recipe(recipe(read_max + 1))
-            .unwrap_err()
-            .kind(),
-        ConnectorErrorKind::ResourceExhausted
+        large.scan().retained_bytes(),
+        small.scan().retained_bytes() + 3 * (size - 1)
     );
+    let canonical = small.with_canonical_private_recipe(actual.clone()).unwrap();
+    assert_eq!(canonical, large);
 }

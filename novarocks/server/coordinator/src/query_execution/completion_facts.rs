@@ -87,12 +87,25 @@ use crate::query_execution::provider_read_facts::{
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
 
+/// Only the FE's ordinary Apply envelope is known before placement. The actual
+/// operation and the peer's receive limit remain transport responsibilities.
+pub(crate) fn read_apply_operations_bytes(
+    limits: novarocks_rpc_codec::TransportMessageLimits,
+) -> Result<usize, &'static str> {
+    crate::rpc::transport::apply_operations_max_bytes(
+        limits,
+        crate::rpc::task_transport::wire::apply_method(false),
+    )
+    .ok_or("Apply request limit cannot hold its response limit field")
+}
+
 /// The owners in this process that can answer a compilation question, and the
 /// lane their synchronous calls are admitted through.
 ///
 /// One value per process: nothing here is statement-scoped.
 #[derive(Clone)]
 pub(crate) struct CompletionFactOwners {
+    apply_operations_bytes: usize,
     #[cfg(test)]
     pub(crate) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     view_service: Arc<dyn novarocks_query::view::ViewService>,
@@ -143,6 +156,7 @@ impl CompletionFactOwners {
         reason = "Completion keeps each original fact owner and the required constant interpreter explicit."
     )]
     pub(crate) const fn new(
+        apply_operations_bytes: usize,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<ConnectorControlHost>,
@@ -156,6 +170,7 @@ impl CompletionFactOwners {
         required_constants: Arc<crate::RequiredConstantInterpreter>,
     ) -> Self {
         Self {
+            apply_operations_bytes,
             view_service,
             system_relations,
             runtime_metadata: None,
@@ -598,6 +613,7 @@ pub(crate) fn install_coordinator_fact_source(
     });
     let provider = Arc::new(
         CoordinatorProviderReadFacts::binding_only(
+            owners.apply_operations_bytes,
             Arc::clone(&owners.connector_control),
             Arc::clone(&scope.bindings),
             session,

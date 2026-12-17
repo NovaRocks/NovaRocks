@@ -550,16 +550,9 @@ fn scan_expression_depth_and_retained_bytes_keep_original_contract_law() {
         ));
         i
     };
-    assert_eq!(
-        plain(make_large()).unwrap_err(),
-        StaticConnectorScanError::TooManyRetainedBytes
-    );
-    assert!(matches!(
-        observed(make_large(), &Control::default()),
-        Err(PureProviderCompileError::Provider(
-            ReadScanOwnedError::Contract(StaticConnectorScanError::TooManyRetainedBytes)
-        ))
-    ));
+    let large = plain(make_large()).unwrap();
+    assert!(large.retained_bytes() >= 32 * 1024 * 1024);
+    assert_eq!(observed(make_large(), &Control::default()).unwrap(), large);
 }
 
 #[test]

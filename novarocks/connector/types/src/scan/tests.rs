@@ -90,7 +90,7 @@ fn frozen_expression_trims_unused_call_capacity() {
 }
 
 #[test]
-fn rejects_aggregate_predicate_backing_over_scan_cap() {
+fn counts_large_aggregate_predicate_backing() {
     let values = (0..512u16)
         .map(|index| {
             let mut bytes = vec![0u8; 32 * 1024];
@@ -104,20 +104,19 @@ fn rejects_aggregate_predicate_backing_over_scan_cap() {
     );
     let predicate =
         TupleDomain::with_column_domains(BTreeMap::from([(ScanColumnId::new(0), domain)])).unwrap();
-    assert!(matches!(
-        FrozenConnectorScan::try_new(
-            recipe(),
-            vec![StaticScanAssignment::new(
-                Arc::from("v"),
-                ConnectorValueType::Varbinary,
-            )],
-            predicate,
-            TupleDomain::all(),
-            None,
-            vec![],
-        ),
-        Err(StaticConnectorScanError::TooManyRetainedBytes)
-    ));
+    let scan = FrozenConnectorScan::try_new(
+        recipe(),
+        vec![StaticScanAssignment::new(
+            Arc::from("v"),
+            ConnectorValueType::Varbinary,
+        )],
+        predicate,
+        TupleDomain::all(),
+        None,
+        vec![],
+    )
+    .unwrap();
+    assert!(scan.retained_bytes() > 16 * 1024 * 1024);
 }
 
 #[test]

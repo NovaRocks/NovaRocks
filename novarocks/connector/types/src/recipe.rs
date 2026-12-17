@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded, provider-validated relation recipes and Task split inputs.
+//! Provider-validated relation recipes and Task split inputs.
 //!
 //! The neutral carrier never interprets private bytes. An exact provider codec
 //! decodes every field of a draft, checks its private facts, and re-encodes a
@@ -32,8 +32,6 @@ use crate::{
     ConnectorReadBinding, ConnectorReadRelationPayload,
 };
 
-pub const MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_CONNECTOR_RECIPE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONNECTOR_RECIPE_ADDRESSES: usize = 256;
 pub const MAX_CONNECTOR_RECIPE_AFFINITY_BYTES: usize = 4_096;
 pub const MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT: u64 = 100_000_000;
@@ -45,8 +43,7 @@ pub enum ConnectorReadRelationRecipeError {
     BindingMismatch,
     PublicFactsMismatch,
     InvalidSplitFacts,
-    PayloadTooLarge,
-    RecipeTooLarge,
+    RetainedSizeOverflow,
 }
 
 impl fmt::Display for ConnectorReadRelationRecipeError {
@@ -58,8 +55,7 @@ impl fmt::Display for ConnectorReadRelationRecipeError {
                 "connector read recipe public facts changed during canonicalization"
             }
             Self::InvalidSplitFacts => "connector read recipe split facts are invalid",
-            Self::PayloadTooLarge => "connector read recipe payload exceeds the hard limit",
-            Self::RecipeTooLarge => "connector read recipe exceeds the retained byte limit",
+            Self::RetainedSizeOverflow => "connector read recipe retained size overflow",
         })
     }
 }
@@ -127,7 +123,6 @@ impl ConnectorReadRecipeSplitFacts {
                 .is_some_and(|value| value.len() > MAX_CONNECTOR_RECIPE_AFFINITY_BYTES)
             || split_weight == 0
             || split_weight > MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT
-            || retained_size_in_bytes > MAX_CONNECTOR_RECIPE_BYTES as u64
         {
             return Err(ConnectorReadRelationRecipeError::InvalidSplitFacts);
         }
@@ -410,14 +405,14 @@ fn validate_read_recipe_payloads<E>(
     let initial = (|| {
         let charged_bytes = std::mem::size_of::<ConnectorReadRelationRecipeDraft>()
             .checked_add(RECIPE_IDENTITY_AND_ALLOCATION_CHARGE)
-            .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?
+            .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?
             .checked_add(
                 columns
                     .len()
                     .checked_mul(std::mem::size_of::<ConnectorEncodedPayload>())
-                    .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?,
+                    .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?,
             )
-            .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+            .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
         Ok::<usize, ConnectorReadRelationRecipeError>(charged_bytes)
     })();
     observe().map_err(ReadRecipeValidationError::Observer)?;
@@ -442,17 +437,10 @@ fn validate_read_recipe_payloads<E>(
             .map_err(ConnectorReadRelationRecipeError::Header);
         observe().map_err(ReadRecipeValidationError::Observer)?;
         header.map_err(ReadRecipeValidationError::Contract)?;
-        let oversized = payload.payload().len() > MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES;
-        observe().map_err(ReadRecipeValidationError::Observer)?;
-        if oversized {
-            return Err(ReadRecipeValidationError::Contract(
-                ConnectorReadRelationRecipeError::PayloadTooLarge,
-            ));
-        }
         let charge = (|| {
             let next_payload_bytes = payload_bytes
                 .checked_add(payload.payload().len())
-                .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+                .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
             let next_charged_bytes = charged_bytes
                 .checked_add(payload.payload().len())
                 .and_then(|bytes| bytes.checked_add(payload.header().provider_id().as_str().len()))
@@ -460,16 +448,11 @@ fn validate_read_recipe_payloads<E>(
                     bytes.checked_add(payload.header().catalog().catalog_name().as_str().len())
                 })
                 .and_then(|bytes| bytes.checked_add(2 * std::mem::size_of::<usize>()))
-                .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+                .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
             Ok::<_, ConnectorReadRelationRecipeError>((next_payload_bytes, next_charged_bytes))
         })();
         observe().map_err(ReadRecipeValidationError::Observer)?;
         (payload_bytes, charged_bytes) = charge.map_err(ReadRecipeValidationError::Contract)?;
-        if charged_bytes > MAX_CONNECTOR_RECIPE_BYTES {
-            return Err(ReadRecipeValidationError::Contract(
-                ConnectorReadRelationRecipeError::RecipeTooLarge,
-            ));
-        }
     }
     Ok((payload_bytes, charged_bytes))
 }

@@ -277,9 +277,12 @@ impl DmlExecutionKernel {
     pub(crate) fn completion_fact_owners(
         &self,
     ) -> Result<crate::query_execution::completion_facts::CompletionFactOwners, String> {
-        let (blocking, _) = self.write_runtime()?;
+        let (blocking, data) = self.write_runtime()?;
         Ok(
             crate::query_execution::completion_facts::CompletionFactOwners::new(
+                crate::query_execution::completion_facts::read_apply_operations_bytes(
+                    data.task_message_limits(),
+                )?,
                 Arc::clone(&self.catalog_service),
                 self.catalog_application.clone(),
                 Arc::clone(&self.typed_connector_control),

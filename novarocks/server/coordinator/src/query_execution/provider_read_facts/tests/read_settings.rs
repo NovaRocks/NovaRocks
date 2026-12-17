@@ -36,7 +36,7 @@ use novarocks_query::sql::session::registry::CatalogPropertyIdentity;
 use std::time::SystemTime;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct ReadSettingColumn;
+struct ReadSettingColumn(u32);
 
 impl ColumnHandle for ReadSettingColumn {}
 
@@ -78,6 +78,24 @@ impl ProviderReadRuntime for ReadSettingRuntime {
     ) -> Result<Option<Self::Execution>, ConnectorError> {
         Ok(Some(session.clone()))
     }
+}
+
+pub(super) fn negotiation_handles() -> (ConnectorReadTableHandle, [ConnectorReadColumnHandle; 2]) {
+    let instance = ConnectorInstanceId::parse("fixture").unwrap();
+    let adapter = ReadRuntimeAdapter::new(Arc::new(ReadSettingRuntime {
+        descriptor: ConnectorInstanceDescriptor {
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            instance_id: instance.clone(),
+        },
+        catalog: CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+    }));
+    (
+        adapter.wrap_table(()),
+        [
+            adapter.wrap_column(ReadSettingColumn(0)),
+            adapter.wrap_column(ReadSettingColumn(1)),
+        ],
+    )
 }
 
 #[test]

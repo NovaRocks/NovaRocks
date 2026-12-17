@@ -143,7 +143,12 @@ fn offer_of(need: &ProviderReadNeed) -> OfferedOps {
         ops.push(ReadPushdownOp::Limit { rows });
         ops.len() - 1
     });
-    OfferedOps { ops, filter, limit }
+    OfferedOps {
+        ops,
+        filter,
+        limit,
+        relaxed: false,
+    }
 }
 
 /// One answer per offered operation, in the offered order.
@@ -320,3 +325,5 @@ fn a_limit_is_residual_unless_the_provider_took_it_on() {
 }
 
 mod read_settings;
+
+mod domain_selection;

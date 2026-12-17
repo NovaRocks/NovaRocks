@@ -19,8 +19,7 @@
 use crate::owned_copy::{ObservedCopy, OwnedCopy, PlainCopy};
 use crate::{
     ConnectorError, ConnectorErrorKind, ConnectorReadArtifactCoverage, ConnectorReadDistribution,
-    ConnectorReadMetadataKind, ConnectorReadStaticFacts, MAX_STATIC_SCAN_RETAINED_BYTES,
-    ScanColumnId,
+    ConnectorReadMetadataKind, ConnectorReadStaticFacts, ScanColumnId,
 };
 use crate::{PureProviderCompileError, WriterOwnedResourceFacts};
 use arrow_schema::{DataType, Field, Schema};
@@ -328,9 +327,6 @@ struct SchemaBudget {
 impl SchemaBudget {
     fn add(&mut self, bytes: usize) -> Result<(), ConnectorError> {
         self.bytes = self.bytes.checked_add(bytes).ok_or_else(exhausted)?;
-        if self.bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
-            return Err(exhausted());
-        }
         Ok(())
     }
     fn metadata(&mut self, metadata: &arrow_schema::Metadata) -> Result<(), ConnectorError> {
@@ -457,7 +453,7 @@ fn value_type_error(error: novarocks_scalar_types::ValueTypeError) -> ConnectorE
 fn exhausted() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::ResourceExhausted,
-        "read public schema exceeds the frozen structural byte limit",
+        "read public schema retained size overflow",
     )
 }
 
@@ -558,47 +554,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn aggregate_schema_retention_accepts_exact_limit_and_refuses_one_extra_byte() {
-        let mut fields = (0..4096)
+    fn aggregate_schema_retention_counts_large_metadata() {
+        let fields = (0..1025)
             .map(|index| {
                 Field::new(format!("v{index}"), DataType::Int64, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
                         "k".into(),
-                        String::new(),
+                        "x".repeat(16 * 1024),
                     )]),
                 )
             })
             .collect::<Vec<_>>();
-        let baseline = physical_schema(Schema::new(fields.clone())).unwrap();
-        let mut remaining = MAX_STATIC_SCAN_RETAINED_BYTES - baseline.charged_bytes();
-        for field in &mut fields {
-            let value_bytes = remaining.min(16 * 1024);
-            *field =
-                field
-                    .clone()
-                    .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        "k".into(),
-                        "x".repeat(value_bytes),
-                    )]));
-            remaining -= value_bytes;
-        }
+        let large = physical_schema(Schema::new(fields)).unwrap();
+        assert!(large.charged_bytes() > 1025 * 16 * 1024);
         assert_eq!(
-            remaining, 0,
-            "individual metadata limits permit the aggregate boundary"
-        );
-        let exact = physical_schema(Schema::new(fields.clone())).unwrap();
-        assert_eq!(exact.charged_bytes(), MAX_STATIC_SCAN_RETAINED_BYTES);
-        let last = fields.last_mut().unwrap();
-        assert!(last.metadata()["k"].is_empty());
-        *last = last
-            .clone()
-            .with_metadata(std::collections::HashMap::<String, String>::from([(
-                "k".into(),
-                "x".into(),
-            )]));
-        assert_eq!(
-            physical_schema(Schema::new(fields)).unwrap_err().kind(),
-            ConnectorErrorKind::ResourceExhausted
+            large.schema().fields()[1024].metadata()["k"].len(),
+            16 * 1024
         );
     }
     #[test]

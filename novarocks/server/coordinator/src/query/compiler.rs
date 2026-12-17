@@ -121,6 +121,7 @@ impl From<String> for CoordinatorQueryCompilerError {
 
 #[derive(Clone)]
 pub(crate) struct CoordinatorQueryCompiler {
+    apply_operations_bytes: usize,
     #[cfg(test)]
     pub(super) catalog_requests: Option<Arc<std::sync::atomic::AtomicUsize>>,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -183,6 +184,7 @@ impl CoordinatorQueryCompiler {
     }
 
     pub(crate) fn new(
+        apply_operations_bytes: usize,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         query: QueryPreparationKernel,
         view: ViewExecutionKernel,
@@ -198,6 +200,7 @@ impl CoordinatorQueryCompiler {
     ) -> Self {
         let (dispatch_executor, connector_blocking_io) = executors;
         Self {
+            apply_operations_bytes,
             functions,
             sealed_functions,
             constant_policy,
@@ -348,6 +351,7 @@ impl CoordinatorQueryCompiler {
         &self,
     ) -> crate::query_execution::completion_facts::CompletionFactOwners {
         let owners = crate::query_execution::completion_facts::CompletionFactOwners::new(
+            self.apply_operations_bytes,
             Arc::new(query_catalog_service_snapshot(&self.query)),
             self.query.catalog_application().cloned(),
             Arc::clone(self.query.typed_connector_control()),

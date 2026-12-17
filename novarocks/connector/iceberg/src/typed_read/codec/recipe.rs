@@ -30,7 +30,6 @@ use novarocks_connector_types::{
 use novarocks_connector_types::{
     ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
     ConnectorReadRecipeSplitKind, ConnectorReadRelationRecipeDraft,
-    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
 };
 
 use crate::PROVIDER_ID;
@@ -162,13 +161,6 @@ fn decode_with_binding<T>(
         &mut ConnectorDecodeContext<'_>,
     ) -> Result<T, ConnectorCodecError>,
 ) -> Result<T, ConnectorCodecError> {
-    if payload.payload().len() > MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES {
-        return Err(ConnectorCodecError::new(
-            ConnectorFieldPath::root("provider_payload"),
-            ConnectorCodecErrorKind::Capacity,
-            "private payload exceeds the recipe hard limit",
-        ));
-    }
     payload.header().validate_expected::<ConnectorCodecError>(
         &binding.descriptor().provider_id,
         binding.catalog_handle(),

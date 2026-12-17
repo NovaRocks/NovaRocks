@@ -85,7 +85,6 @@ pub use recipe::{
     ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts, ConnectorReadRecipeSplitKind,
     ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ConnectorRecipeHostAddress,
     MAX_CONNECTOR_RECIPE_ADDRESSES, MAX_CONNECTOR_RECIPE_AFFINITY_BYTES,
-    MAX_CONNECTOR_RECIPE_BYTES, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
     MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT, ReadRecipeOwnedError,
 };
 pub use source_schema_facts::{
@@ -108,9 +107,8 @@ pub use write_recipe::{ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BY
 pub use write_schema::*;
 
 pub use scan::{
-    ConnectorScan, FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES, ReadScanOwnedError,
-    ScanColumnId, ScanConstructionInput, StaticConnectorScanError, StaticScanAssignment,
-    StaticScanDynamicFilter,
+    ConnectorScan, FrozenConnectorScan, ReadScanOwnedError, ScanColumnId, ScanConstructionInput,
+    StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };
 
 pub use pure_compile::PureProviderCompileError;

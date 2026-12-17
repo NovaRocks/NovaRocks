@@ -55,6 +55,7 @@ use novarocks_query::cpu::DispatchExecutor;
 /// no command execution, durable job, or maintenance capability.
 #[derive(Clone)]
 pub(crate) struct QueryCompilerPorts {
+    apply_operations_bytes: usize,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -79,6 +80,7 @@ impl QueryCompilerPorts {
         reason = "This constructor binds distinct FE capability owners; a second configuration aggregate would duplicate the authoritative capability shape."
     )]
     pub(crate) fn new(
+        apply_operations_bytes: usize,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
@@ -97,6 +99,7 @@ impl QueryCompilerPorts {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
+            apply_operations_bytes,
             functions,
             sealed_functions,
             constant_policy,
@@ -142,6 +145,7 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
     );
     let system_tables = domain::SystemTableQueryKernel::new(ports.system_relations.clone());
     CoordinatorQueryCompiler::new(
+        ports.apply_operations_bytes,
         ports.functions,
         query,
         view,

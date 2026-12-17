@@ -655,32 +655,6 @@ fn range_capacity_skips_whole_occurrences_and_keeps_later_ordinals() {
 }
 
 #[test]
-fn complement_charges_both_text_endpoints_before_offering_the_root() {
-    use novarocks_scalar_types::FunctionValueType;
-    let ty = FunctionValueType::new(DataType::Utf8, false);
-    let mut probe = column_ref();
-    probe.value_type = ty.clone();
-    for (count, expected) in [(255, vec![0, 1]), (256, vec![1])] {
-        let values = (0..count).map(|i| TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String(format!("{i:032768}"))),
-            value_type: ty.clone(),
-        });
-        let mut s = scan(vec![excluded(probe.clone(), values)]);
-        s.columns[0].value_type = ty.clone();
-        s.table.columns[0].data_type = DataType::Utf8;
-        let mut map = other_key(&mut s);
-        map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
-        assert_eq!(
-            offered(&s, &map)
-                .iter()
-                .map(|p| p.occurrence().get())
-                .collect::<Vec<_>>(),
-            expected
-        );
-    }
-}
-
-#[test]
 fn mutation_necessary_domain_keeps_every_match_and_does_not_authorize_mismatched_pairs() {
     use crate::common::{BooleanOp, binary_operator::test_operator};
     use novarocks_scalar_types::DecimalOverflowPolicy;
@@ -728,10 +702,9 @@ fn mutation_necessary_domain_keeps_every_match_and_does_not_authorize_mismatched
 }
 
 #[test]
-fn mandatory_domain_bytes_gate_individual_and_combined_offers_at_the_exact_limit() {
-    use crate::common::{BooleanOp, binary_operator::test_operator};
-    use novarocks_connector_types::{MAX_STATIC_SCAN_RETAINED_BYTES, ScanColumnId};
-    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+fn long_text_domains_reach_negotiation_individually_and_in_a_conjunction() {
+    use crate::common::binary_operator::test_predicate;
+    use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
     let ty = FunctionValueType::new(DataType::Utf8, false);
     let mut probe = column_ref();
@@ -740,62 +713,44 @@ fn mandatory_domain_bytes_gate_individual_and_combined_offers_at_the_exact_limit
         kind: ExprKind::Literal(LiteralValue::String(value)),
         value_type: ty.clone(),
     };
-    let entry = size_of::<ScanColumnId>() + size_of::<Domain>();
-    for combined in [false, true] {
-        // A separate Int32 equality adds a column, one range and two finite bounds.
-        let prefix = if combined {
-            entry + size_of::<Range>() + 8
+    let width = 60 * 1024;
+    for negated in [false, true] {
+        let points = (0..600).map(|i| text(format!("{i:0width$}")));
+        let predicate = if negated {
+            excluded(probe.clone(), points)
         } else {
-            0
+            test_predicate(
+                OperatorFunction::InList,
+                std::iter::once(probe.clone()).chain(points).collect(),
+            )
         };
-        // Excluding 256 points above one finite lower bound contributes 257
-        // ranges. Each excluded string is charged twice, the lower bound once.
-        let fixed =
-            size_of::<TupleDomain<ScanColumnId>>() + prefix + entry + 257 * size_of::<Range>();
-        let remaining = MAX_STATIC_SCAN_RETAINED_BYTES - fixed;
-        let width = remaining / 513;
-        for bytes in [remaining - 1, remaining, remaining + 1] {
-            let mut s = scan(vec![]);
-            s.columns[0].value_type = ty.clone();
-            s.table.columns[0].data_type = DataType::Utf8;
-            let mut map = if combined {
-                other_key(&mut s)
-            } else {
-                columns()
-            };
-            map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
-            let points = (1..=256).map(|i| text(format!("{i:0width$}")));
-            s.predicates.push(test_operator(
-                BooleanOp::And,
-                excluded(probe.clone(), points),
-                comparison(
-                    BinOp::Gt,
-                    probe.clone(),
-                    text("!".repeat(bytes - width * 512)),
-                ),
-                DecimalOverflowPolicy::OutputNull,
-            ));
-            s.predicates
-                .push(comparison(BinOp::Eq, probe.clone(), text("x".into())));
-            let mut expected = Vec::new();
-            if combined {
-                expected.push(0);
-            }
-            let position = u32::from(combined);
-            if bytes <= remaining {
-                expected.push(position);
-            }
-            expected.push(position + 1);
-            for mutation in [false, true] {
-                assert_eq!(
-                    offered_for(&s, &map, mutation)
-                        .iter()
-                        .map(|p| p.occurrence().get())
-                        .collect::<Vec<_>>(),
-                    expected,
-                    "combined={combined} bytes={bytes} mutation={mutation}"
-                );
-            }
+        let mut s = scan(vec![predicate]);
+        s.columns[0].value_type = ty.clone();
+        s.table.columns[0].data_type = DataType::Utf8;
+        let mut map = columns();
+        map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
+        let single = offered(&s, &map);
+        assert_eq!(single.len(), 1);
+        let domain = single[0].constraint().summary().domain_for(&0).unwrap();
+        assert_eq!(
+            domain.values().ranges().len(),
+            if negated { 601 } else { 600 }
+        );
+        assert!(!domain.null_allowed());
+
+        s.predicates
+            .push(comparison(BinOp::Gt, probe.clone(), text("!".into())));
+        let mut map = other_key(&mut s);
+        map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
+        for mutation in [false, true] {
+            let combined = offered_for(&s, &map, mutation);
+            assert_eq!(
+                combined
+                    .iter()
+                    .map(|p| p.occurrence().get())
+                    .collect::<Vec<_>>(),
+                vec![0, 1, 2]
+            );
         }
     }
 }

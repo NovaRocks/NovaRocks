@@ -18,7 +18,7 @@
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload,
     ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRelationRecipeDraft,
-    ConnectorReadRelationRecipeError, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
+    ConnectorReadRelationRecipeError,
 };
 use std::{error::Error, fmt};
 
@@ -55,11 +55,7 @@ impl ConnectorReadRecipeSplit {
                     binding.catalog_handle(),
                     ConnectorCodecCategory::ReadSplit,
                 )
-                .map_err(ConnectorReadRelationRecipeError::Header)?;
-            if candidate.payload().payload().len() > MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES {
-                return Err(ConnectorReadRelationRecipeError::PayloadTooLarge);
-            }
-            Ok::<(), ConnectorReadRelationRecipeError>(())
+                .map_err(ConnectorReadRelationRecipeError::Header)
         };
         check_header(draft).map_err(ConnectorReadRelationRecipeCompileError::Contract)?;
         let canonical = compiler
@@ -322,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_rejects_cross_generation_and_oversized_payload() {
+    fn draft_rejects_cross_generation() {
         let original = draft();
         let other = binding(2);
         let relation = ConnectorReadRelationPayload::new(
@@ -340,25 +336,10 @@ mod tests {
                 ConnectorCodecContractError::CatalogMismatch
             ))
         );
-        let current = binding(1);
-        let oversized = payload(
-            &current,
-            ConnectorCodecCategory::ReadTable,
-            Bytes::from(vec![0; MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES + 1]),
-        );
-        let relation = ConnectorReadRelationPayload::new(
-            ConnectorReadRelationKind::Table,
-            oversized,
-            payload(&current, ConnectorCodecCategory::ReadView, Bytes::new()),
-        );
-        assert_eq!(
-            ConnectorReadRelationRecipeDraft::try_new(current, relation, vec![]),
-            Err(ConnectorReadRelationRecipeError::PayloadTooLarge)
-        );
     }
 
     #[test]
-    fn split_facts_have_hard_bounds() {
+    fn split_weight_has_a_bound_but_retained_size_is_a_fact() {
         assert_eq!(
             ConnectorReadRecipeSplitFacts::try_new(
                 true,
@@ -369,15 +350,8 @@ mod tests {
             ),
             Err(ConnectorReadRelationRecipeError::InvalidSplitFacts)
         );
-        assert_eq!(
-            ConnectorReadRecipeSplitFacts::try_new(
-                true,
-                vec![],
-                None::<&str>,
-                1,
-                MAX_CONNECTOR_RECIPE_BYTES as u64 + 1,
-            ),
-            Err(ConnectorReadRelationRecipeError::InvalidSplitFacts)
+        assert!(
+            ConnectorReadRecipeSplitFacts::try_new(true, vec![], None::<&str>, 1, u64::MAX).is_ok()
         );
     }
 }

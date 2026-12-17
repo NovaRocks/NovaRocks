@@ -130,7 +130,7 @@ fn observed_read_recipe_preserves_ordered_bytes_and_detaches_short_sliced_backin
     );
 }
 #[test]
-fn observed_read_recipe_retains_original_header_and_limit_errors_without_string_reclassification() {
+fn observed_read_recipe_retains_original_header_errors_without_string_reclassification() {
     let (binding, input, columns) = fixture();
     let other = super::tests::binding(2);
     let wrong = ConnectorReadRelationPayload::new(
@@ -138,15 +138,12 @@ fn observed_read_recipe_retains_original_header_and_limit_errors_without_string_
         input.table().clone(),
         super::tests::payload(&other, ConnectorCodecCategory::ReadView, Bytes::new()),
     );
-    let oversized = relation(
-        &binding,
-        Bytes::from(vec![0; MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES + 1]),
-        Bytes::new(),
-    );
     let wide = vec![columns[0].clone(); 4097];
     let recipe = invoke(&binding, input, wide, &Control::default(), &mut |_| Ok(())).unwrap();
     assert_eq!(recipe.columns().len(), 4097);
-    for (input, columns) in [(wrong, vec![]), (oversized, vec![])] {
+    {
+        let input = wrong;
+        let columns = vec![];
         let expected = ConnectorReadRelationRecipeDraft::try_new(
             binding.clone(),
             input.clone(),

@@ -4020,28 +4020,6 @@ fn provider_constraint_dynamic_bytes(
     ])
 }
 
-/// Mandatory backing alone can already exclude a candidate. Other scan
-/// charges (notably the private recipe) remain the frozen read's responsibility.
-pub(super) fn provider_domain_fits_scan(
-    summary: &novarocks_connector_types::TupleDomain<u32>,
-) -> Result<bool, CompletionProtocolError> {
-    let Some(domains) = summary.domains() else {
-        return Ok(true);
-    };
-    let required = checked_sum([
-        checked_mul(
-            domains.len(),
-            size_of::<novarocks_connector_types::ScanColumnId>()
-                + size_of::<novarocks_connector_types::Domain>(),
-        ),
-        checked_sum(domains.values().map(provider_domain_dynamic_bytes)),
-        checked_size(size_of::<
-            novarocks_connector_types::TupleDomain<novarocks_connector_types::ScanColumnId>,
-        >()),
-    ])?;
-    Ok(required <= checked_size(novarocks_connector_types::MAX_STATIC_SCAN_RETAINED_BYTES)?)
-}
-
 fn provider_domain_dynamic_bytes(
     domain: &novarocks_connector_types::Domain,
 ) -> Result<u64, CompletionProtocolError> {

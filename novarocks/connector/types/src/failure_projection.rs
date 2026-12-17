@@ -33,7 +33,7 @@ enum ContractReason {
     RecipeFacts = 111,
     RecipeSplits = 112,
     // Code 113 was the retired fixed read-recipe column count.
-    RecipePayload = 114,
+    // Code 114 was the fixed per-payload limit.
     RecipeBytes = 115,
     ScanEmpty = 120,
     // Code 121 was the retired fixed scan assignment count.
@@ -55,14 +55,14 @@ fn fact(reason: ContractReason, class: FailureClass) -> FailureFact {
         FailureReason::new(domain::CONNECTOR, NonZeroU16::new(reason as u16).unwrap()),
     )
 }
-fn bound(reason: ContractReason, dimension: ResourceDimension, limit: usize) -> FailureFact {
+fn overflow(reason: ContractReason) -> FailureFact {
     fact(reason, FailureClass::Resource).with_resource(ResourceFacts {
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Request),
-        dimension,
+        dimension: ResourceDimension::Bytes,
         requested: None,
         required_growth: None,
-        limit: u64::try_from(limit).ok(),
+        limit: None,
         live: None,
         committed: None,
     })
@@ -84,20 +84,7 @@ impl FailureProjection for ConnectorReadRelationRecipeError {
             Self::BindingMismatch => ContractReason::RecipeBinding,
             Self::PublicFactsMismatch => ContractReason::RecipeFacts,
             Self::InvalidSplitFacts => ContractReason::RecipeSplits,
-            Self::PayloadTooLarge => {
-                return bound(
-                    ContractReason::RecipePayload,
-                    ResourceDimension::Bytes,
-                    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
-                );
-            }
-            Self::RecipeTooLarge => {
-                return bound(
-                    ContractReason::RecipeBytes,
-                    ResourceDimension::Bytes,
-                    MAX_CONNECTOR_RECIPE_BYTES,
-                );
-            }
+            Self::RetainedSizeOverflow => return overflow(ContractReason::RecipeBytes),
         };
         fact(reason, FailureClass::Invariant)
     }
@@ -116,13 +103,7 @@ impl FailureProjection for StaticConnectorScanError {
             Self::ExpressionTypeMismatch => ContractReason::ScanExpressionType,
             Self::DuplicateDynamicFilter => ContractReason::ScanDuplicateFilter,
             Self::UnknownDynamicFilterVariable => ContractReason::ScanFilterVariable,
-            Self::TooManyRetainedBytes => {
-                return bound(
-                    ContractReason::ScanBytes,
-                    ResourceDimension::Bytes,
-                    MAX_STATIC_SCAN_RETAINED_BYTES,
-                );
-            }
+            Self::RetainedSizeOverflow => return overflow(ContractReason::ScanBytes),
         };
         fact(reason, FailureClass::Invariant)
     }
