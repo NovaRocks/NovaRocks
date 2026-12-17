@@ -192,10 +192,12 @@ impl NodeHostRefusal {
         use novarocks_control_runtime_core::{capacity::CapacityError, scope::ScopeError};
 
         self.original
-            .downcast_ref::<(ControlRequestAdmissionRefusal, ControlInput)>()
-            .is_some_and(|(admission, command)| {
-                matches!(command, ControlInput::Abort { .. })
-                    && admission.partial.is_none()
+            .downcast_ref::<(
+                ControlRequestAdmissionRefusal,
+                novarocks_execution_types::ParticipationCreationHeader,
+            )>()
+            .is_some_and(|(admission, _)| {
+                admission.partial.is_none()
                     && matches!(
                         &admission.error,
                         ControlRequestError::Runtime(

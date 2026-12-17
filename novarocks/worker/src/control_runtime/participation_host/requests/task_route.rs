@@ -499,8 +499,9 @@ impl TaskRequestRoute {
         if original.submitted {
             self.capture_delivery(original, task)?;
             if self.delivery.is_some() {
-                // Preserve both prefix and event receipts before either real
-                // runtime header can disappear. This grants no physical exit.
+                // Sample the request first. A commit seen here must also
+                // reach the causal inbox before the header can retire.
+                original.observe_core()?;
                 task.causal()
                     .observe_core(self.cut)
                     .map_err(ParticipationRequestError::Causal)?;

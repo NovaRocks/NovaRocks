@@ -1591,7 +1591,12 @@ impl ParticipationRequestCustody {
             }
         } else {
             if !self.input_retired && !abandoned_before_fill {
-                if !self.observe_core()? {
+                // A routed request must use the receipt paired with its
+                // causal observation in prepare, even if Core just advanced.
+                if route.is_none() {
+                    self.observe_core()?;
+                }
+                if self.core_receipt == CoreReceipt::Pending {
                     return Ok(false);
                 }
                 match self.runtime.retire_input(self.actor, self.request().token) {

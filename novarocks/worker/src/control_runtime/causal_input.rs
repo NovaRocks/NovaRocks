@@ -1167,10 +1167,20 @@ mod tests {
         assert_eq!(delivery.cut, f.custody.cut());
         assert!(delivery.prefix.is_none());
         assert!(!f.inbox.event_core_consumed(delivery.cut).unwrap());
+        // Commit after the summary probe and retire the real header as
+        // soon as the event probe succeeds, before the next inbox turn.
+        assert_eq!(
+            f.inbox.observe_core(delivery.cut).unwrap(),
+            Consumption::Pending
+        );
         f.runtime.runtime.poll_one(Tick(1)).unwrap();
         assert!(!f.runtime.runtime.snapshot(actor()).unwrap().failed);
-        f.inbox.observe_core(delivery.cut).unwrap();
+        assert!(f.inbox.event_core_consumed(delivery.cut).unwrap());
         let effects = f.runtime.drain(delivery.event);
+        assert_eq!(
+            f.inbox.observe_core(delivery.cut).unwrap(),
+            Consumption::Consumed
+        );
         assert!(effects.iter().any(|effect| matches!(effect,
             WorkerAction::Participation(ParticipationEffect::PublishTask { state, convergence, .. })
                 if *state == novarocks_execution_types::TaskState::Running && !convergence.actual_stopped())));
