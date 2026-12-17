@@ -1,0 +1,753 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Each send references its original operation, including after an unknown reply.
+use super::*;
+use crate::dispatch::Flight;
+use crate::operation::OperationDispatchResult as D;
+use crate::port_projection::abort_worker_closure;
+
+impl Core {
+    fn send(
+        &mut self,
+        operations: Vec<OperationIntent>,
+        cleanup: Option<Time>,
+    ) -> Result<Action, Error> {
+        let (send, _) = self.issue()?;
+        let batch = self.dispatch.batch(self.now, send, operations, cleanup)?;
+        if let Some(OperationIntent::CreationHeader { participation, .. }) = batch.header() {
+            let p = *participation;
+            let id = self.headers[&p].operation;
+            self.execution
+                .owner_mut(p)
+                .ok_or(Error::UnknownOperation)?
+                .dispatch(id, send)?;
+            self.port(Output::HeaderDispatch {
+                send,
+                participation: p,
+                operation_id: id,
+                settlement: Settlement::TransportOwned,
+            })?;
+        }
+        for item in batch.items() {
+            match item {
+                OperationIntent::CreateTask { identity, .. } => {
+                    let p = self
+                        .execution
+                        .task(identity.task_id())
+                        .unwrap()
+                        .participation();
+                    self.execution
+                        .owner_mut(p)
+                        .unwrap()
+                        .counts
+                        .insert(*identity);
+                }
+                OperationIntent::UpdateTask { .. } => {
+                    self.execution.note_split_released(item.operation_id())
+                }
+                _ => {}
+            }
+        }
+        self.effects.push(AttemptEffect {
+            id: send,
+            class: if cleanup.is_some() {
+                EffectClass::Cleanup
+            } else {
+                EffectClass::Business
+            },
+            body: EffectBody::SendBatch { batch },
+        });
+        Ok(send)
+    }
+    pub(super) fn create(&mut self, p: Part) -> Result<(), Error> {
+        if self.closed_business || self.closure_started.contains_key(&p) {
+            return Ok(());
+        }
+        let confirmed = self
+            .execution
+            .owner(p)
+            .ok_or(Error::UnknownOperation)?
+            .acknowledged();
+        let header = self.headers.get_mut(&p).ok_or(Error::UnknownOperation)?;
+        let mut pending = std::mem::take(&mut header.pending);
+        let mut batches = Vec::new();
+        if !confirmed {
+            let id = header.operation;
+            let mut size = Geometry::ordinary(self.limits);
+            size.add(header.material.size)?;
+            let replay = header.replay.is_some();
+            let candidates = header
+                .replay
+                .take()
+                .unwrap_or_else(|| pending.iter().copied().collect());
+            let mut chosen = Vec::new();
+            let mut eligible = false;
+            for task in candidates {
+                let row = self
+                    .execution
+                    .task(task.task_id())
+                    .ok_or(Error::UnknownOperation)?;
+                if let Some(cost) = row.creation_size() {
+                    eligible = true;
+                    if size.add(cost).is_ok() {
+                        chosen.push(task);
+                        pending.remove(&task);
+                    }
+                }
+            }
+            if !eligible && !replay {
+                return Ok(());
+            }
+            if !eligible && pending.is_empty() && !self.execution.requires_task_observation(p) {
+                return Ok(());
+            }
+            let mut members = vec![OperationIntent::CreationHeader {
+                envelope: OperationEnvelope::new(
+                    id,
+                    Kind::CreationHeader,
+                    self.caps.for_kind(Kind::CreationHeader),
+                ),
+                participation: p,
+                material: header.material.material,
+            }];
+            for &task in &chosen {
+                members.push(
+                    self.execution
+                        .task_by_identity(task)
+                        .unwrap()
+                        .release_create()?,
+                );
+            }
+            header.replay = Some(chosen);
+            header.pending = pending;
+            batches.push(members);
+        } else {
+            // A late header success may arrive after its first items reported
+            // unknown. Reconsider those same items without duplicating sends
+            // still awaiting a reply or items with a definitive receipt.
+            pending.extend(header.replay.take().into_iter().flatten());
+            let mut size = Geometry::ordinary(self.limits);
+            let mut members = Vec::new();
+            for identity in pending {
+                let mut task = self
+                    .execution
+                    .task_by_identity(identity)
+                    .ok_or(Error::UnknownOperation)?;
+                let Some(cost) = task.creation_size() else {
+                    continue;
+                };
+                if size.add(cost).is_err() {
+                    if !members.is_empty() {
+                        batches.push(std::mem::take(&mut members));
+                    }
+                    size = Geometry::ordinary(self.limits);
+                    size.add(cost)?;
+                }
+                members.push(task.release_create()?);
+            }
+            if !members.is_empty() {
+                batches.push(members);
+            }
+        }
+        for members in batches {
+            self.send(members, None)?;
+        }
+        Ok(())
+    }
+    pub(super) fn drive_dirty(&mut self) -> Result<(), Error> {
+        for task in self.execution.take_dirty() {
+            let mut row = self
+                .execution
+                .task_by_identity(task)
+                .ok_or(Error::UnknownOperation)?;
+            let p = row.participation();
+            let possible = row.may_contribute();
+            let create = row.create_operation();
+            let payload = row.take_released_payload();
+            let terminal = row.is_terminal();
+            let withdrawn = row.normally_stood_down();
+            drop(row);
+            if let Some(payload) = payload {
+                self.emit(
+                    EffectClass::Cleanup,
+                    EffectBody::ReleaseCreationPayload { task, payload },
+                )?;
+                self.dispatch.finish(create);
+                self.retries.remove(&create);
+            }
+            if !possible {
+                self.execution.owner_mut(p).unwrap().counts.remove(&task);
+            }
+            if terminal || withdrawn {
+                self.info_candidates.insert(p);
+            }
+            if self.closed_business || self.closure_started.contains_key(&p) {
+                continue;
+            }
+            if withdrawn && !self.execution.requires_task_observation(p) {
+                self.close_part(p)?;
+                continue;
+            }
+            for intent in self.execution.next_intents(task)? {
+                let id = intent.operation_id();
+                if !self.retries.contains_key(&id) {
+                    self.send(vec![intent], None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn cleanup_end(&mut self, p: Part) -> Time {
+        let deadline = self.now.saturating_add(self.budget);
+        let deadline = self
+            .convergence
+            .end
+            .map_or(deadline, |end| end.min(deadline));
+        *self.closure_started.entry(p).or_insert(deadline)
+    }
+    fn close_part(&mut self, p: Part) -> Result<(), Error> {
+        if self.closure_started.contains_key(&p) {
+            return Ok(());
+        }
+        self.dispatch.finish(self.headers[&p].operation);
+        self.retries.remove(&self.headers[&p].operation);
+        for &task in self.execution.participants_tasks(p) {
+            let create = self
+                .execution
+                .task(task.task_id())
+                .unwrap()
+                .create_operation();
+            self.dispatch.finish(create);
+            self.retries.remove(&create);
+        }
+        let row = self.execution.owner(p).ok_or(Error::UnknownOperation)?;
+        let admitted = row.acknowledged();
+        if !row.may_have_started() {
+            self.cleanup_end(p);
+            if self.headers[&p].material.has_runtime_filter {
+                self.execution
+                    .diagnostic_sources
+                    .observe_info(p, true, None)?;
+            }
+            return Ok(());
+        }
+        let id = self.execution.issue_operation_id();
+        let op = if admitted {
+            OperationIntent::ReleaseParticipation(ReleaseParticipation::new(id, p))
+        } else {
+            OperationIntent::AbortParticipation(AbortParticipation::new(
+                id,
+                p,
+                AbortCause::QueryFailed,
+            ))
+        };
+        let end = self.cleanup_end(p);
+        self.send(vec![op], Some(end))?;
+        Ok(())
+    }
+    pub(super) fn actor_abort(
+        &mut self,
+        action: Action,
+        request: AbortParticipation,
+    ) -> Result<(), Error> {
+        let p = request.participation();
+        let id = request.envelope().operation_id();
+        if !self.headers.contains_key(&p) || self.aborts.contains_key(&id) {
+            return Err(Error::UnknownOperation);
+        }
+        let end = self.cleanup_end(p);
+        let send = match self.send(
+            vec![OperationIntent::AbortParticipation(request)],
+            Some(end),
+        ) {
+            Ok(send) => send,
+            Err(e) => {
+                let (generation, _) = self.issue()?;
+                self.port(Output::AbortSettlement {
+                    abort_action: action,
+                    generation,
+                    receipt_generation: None,
+                    participation: p,
+                    operation_id: id,
+                    settlement: AbortIssueSettlement::DefinitelyUnsent,
+                })?;
+                self.diagnostic_failure.get_or_insert(protocol(e));
+                return Ok(());
+            }
+        };
+        debug_assert_eq!(self.dispatch.active[&id].generation, send);
+        self.aborts.insert(id, action);
+        Ok(())
+    }
+    pub(super) fn stop_business(&mut self, success: bool) -> Result<(), Error> {
+        if self.closed_business {
+            return Ok(());
+        }
+        self.closed_business = true;
+        self.dispatch.stop_business();
+        self.execution.stop_split_deliveries(success);
+        if !success {
+            self.execution.begin_terminal_cleanup();
+            self.close_counter_observation()?;
+        }
+        for effect in self.dispatch.withdrawable().collect::<Vec<_>>() {
+            self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
+        }
+        for p in self.headers.keys().copied().collect::<Vec<_>>() {
+            if success && let Err(error) = self.close_part(p) {
+                self.diagnostic_failure.get_or_insert(protocol(error));
+            }
+            for task in self.execution.participants_tasks(p).to_vec() {
+                let mut row = self.execution.task_by_identity(task).unwrap();
+                row.discard_creation_after_attempt_failure();
+                let op = row.create_operation();
+                let payload = row.take_released_payload();
+                drop(row);
+                self.dispatch.finish(op);
+                if let Some(payload) = payload {
+                    self.emit(
+                        EffectClass::Cleanup,
+                        EffectBody::ReleaseCreationPayload { task, payload },
+                    )?;
+                }
+            }
+            self.info_candidates.insert(p);
+        }
+        self.retries.retain(|_, op| {
+            matches!(
+                op.kind(),
+                Kind::AbortParticipation | Kind::ReleaseParticipation
+            )
+        });
+        Ok(())
+    }
+    pub(super) fn tick_sends(&mut self) -> Result<(), Error> {
+        while let Some((id, err)) = self.dispatch.expire(self.now) {
+            self.retries.remove(&id);
+            let header = self.header_owner.get(&id).copied();
+            if let Some(p) = header
+                && self
+                    .execution
+                    .owner(p)
+                    .is_some_and(|o| o.may_have_started())
+            {
+                self.fail(protocol(Error::PreReadyHeaderTransportUnknown {
+                    backend: p.worker_process_id(),
+                }));
+            } else if matches!(
+                err,
+                Error::OperationDeadlineExpired {
+                    kind: Kind::AbortParticipation | Kind::ReleaseParticipation,
+                    ..
+                }
+            ) {
+                self.diagnostic_failure.get_or_insert(protocol(err));
+            } else {
+                self.fail(protocol(err));
+            }
+        }
+        if self.failure.is_some() {
+            return Ok(());
+        }
+        while let Some(id) = self.dispatch.retry_due(self.now) {
+            let Some(op) = self.retries.remove(&id) else {
+                continue;
+            };
+            let cleanup = match &op {
+                OperationIntent::CreationHeader { participation, .. } => {
+                    self.create(*participation)?;
+                    continue;
+                }
+                OperationIntent::ReleaseParticipation(r) => {
+                    Some(self.closure_started[&r.participation()])
+                }
+                OperationIntent::AbortParticipation(r) => {
+                    Some(self.closure_started[&r.participation()])
+                }
+                _ if self.closed_business => continue,
+                OperationIntent::CreateTask { identity, .. } => {
+                    let mut t = self.execution.task_by_identity(*identity).unwrap();
+                    if t.creation_size().is_none() {
+                        continue;
+                    }
+                    let p = t.participation();
+                    if self.closure_started.contains_key(&p) {
+                        continue;
+                    }
+                    let next = t.release_create()?;
+                    drop(t);
+                    self.send(vec![next], None)?;
+                    continue;
+                }
+                OperationIntent::UpdateTask { identity, .. } => {
+                    let mut t = self.execution.task_by_identity(*identity).unwrap();
+                    if !t.update_request_matches(id)
+                        || t.is_terminal()
+                        || self.closure_started.contains_key(&t.participation())
+                    {
+                        continue;
+                    }
+                    t.resume_update_receipt(id);
+                    None
+                }
+                OperationIntent::CancelTask(r) => {
+                    let mut t = self.execution.task_by_identity(r.identity()).unwrap();
+                    if t.is_terminal() || self.closure_started.contains_key(&t.participation()) {
+                        continue;
+                    }
+                    if t.tracks_unknown_cancel(id) {
+                        t.resume_cancel_receipt(id);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            self.send(vec![op], cleanup)?;
+        }
+        Ok(())
+    }
+    fn activate_participation(&mut self, p: Part) -> Result<(), Error> {
+        if !self.closed_business && !self.closure_started.contains_key(&p) {
+            self.subscriptions.activate(self.now, p)?;
+            self.confirmed_headers.insert(p);
+        }
+        Ok(())
+    }
+    pub(super) fn receive(
+        &mut self,
+        send: Action,
+        id: Op,
+        reply: Option<OperationReply>,
+    ) -> Result<(), Error> {
+        let Some(flight) = self.dispatch.take(send, id) else {
+            if let Some(reply) = reply
+                && (reply.is_applied()
+                    || matches!(
+                        reply.kind,
+                        Kind::ReleaseParticipation | Kind::AbortParticipation
+                    ) && reply.worker_outcome().is_some())
+                && let Some(op) = self.dispatch.late(send, id)
+            {
+                self.late_receipt(send, op, &reply)?;
+            }
+            return Ok(());
+        };
+        let op = &flight.operation;
+        if reply
+            .as_ref()
+            .is_some_and(|r| r.kind != op.kind() || r.operation_id != id)
+        {
+            return Err(Error::UnknownOperation);
+        }
+        let unknown = reply
+            .as_ref()
+            .is_some_and(|r| r.dispatch_result() == D::TransportUnknown);
+        let mut retry = reply.is_none() || unknown;
+        match op {
+            OperationIntent::CreationHeader {
+                participation: p, ..
+            } => {
+                let already = self.execution.owner(*p).unwrap().acknowledged();
+                let settlement = self
+                    .execution
+                    .owner_mut(*p)
+                    .unwrap()
+                    .settle(send, reply.as_ref());
+                self.port(Output::HeaderDispatch {
+                    send,
+                    participation: *p,
+                    operation_id: id,
+                    settlement: settlement.clone().unwrap_or(Settlement::TransportUnknown),
+                })?;
+                let _ = settlement?;
+                if already {
+                    retry = false;
+                } else if let Some(r) = &reply
+                    && !unknown
+                {
+                    if r.is_applied() {
+                        self.activate_participation(*p)?;
+                    } else if let Some(rejection) = r.worker_header() {
+                        return Err(Error::PreReadyHeaderRejected {
+                            participation: *p,
+                            operation_id: id,
+                            rejection,
+                        });
+                    } else {
+                        return Err(crate::error::dispatch_rejection(r, r.kind));
+                    }
+                }
+            }
+            OperationIntent::AbortParticipation(_) | OperationIntent::ReleaseParticipation(_) => {
+                let p = self
+                    .execution
+                    .graph()
+                    .participation_on_backend(op.worker_process_id())
+                    .ok_or(Error::UnknownOperation)?;
+                let closure = reply.as_ref().and_then(|r| closure(p, r));
+                if self.execution.owner(p).unwrap().closed() {
+                    retry = false;
+                }
+                if closure.is_some() {
+                    self.execution.owner_mut(p).unwrap().confirm_closure();
+                    self.convergence.ack(p);
+                    self.info_candidates.insert(p);
+                }
+                if let Some(action) = self.aborts.remove(&id) {
+                    if unknown {
+                        self.late_aborts.insert((send, id), action);
+                        self.dispatch.remember_unknown(Flight {
+                            generation: send,
+                            operation: op.clone(),
+                        });
+                    }
+                    let settlement = if let Some(verdict) = closure {
+                        AbortIssueSettlement::Worker(verdict)
+                    } else if unknown {
+                        AbortIssueSettlement::TransportUnknown
+                    } else if reply.is_none()
+                        || reply
+                            .as_ref()
+                            .is_some_and(|r| matches!(r.dispatch_result(), D::IngressRejected(_)))
+                    {
+                        AbortIssueSettlement::DefinitelyUnsent
+                    } else {
+                        AbortIssueSettlement::FailedClosed
+                    };
+                    self.port(Output::AbortSettlement {
+                        abort_action: action,
+                        generation: send,
+                        receipt_generation: closure.map(|_| send),
+                        participation: p,
+                        operation_id: id,
+                        settlement,
+                    })?;
+                    retry = false;
+                }
+                if !retry
+                    && closure.is_none()
+                    && let Some(r) = &reply
+                    && !unknown
+                {
+                    self.diagnostic_failure.get_or_insert_with(|| {
+                        protocol(crate::error::dispatch_rejection(r, r.kind))
+                    });
+                }
+            }
+            _ => {
+                let task = target(op).ok_or(Error::UnknownOperation)?;
+                let p = self.execution.task(task.task_id()).unwrap().participation();
+                if let Some(r) = &reply {
+                    let result = self.execution.acknowledge_task_reply(
+                        task.stage_id(),
+                        task.task_id(),
+                        r,
+                        false,
+                    );
+                    if r.kind == Kind::UpdateTask {
+                        self.execution.note_split_reply(r);
+                    }
+                    if r.kind == Kind::CreateTask {
+                        self.reconcile_contributor(task, p)?;
+                    }
+                    result?;
+                    retry |= r.kind == Kind::CreateTask
+                        && r.worker_outcome() == Some(OperationOutcome::NotReady);
+                } else {
+                    self.execution
+                        .task_by_identity(task)
+                        .unwrap()
+                        .rollback_unsent(id);
+                    if op.kind() == Kind::CreateTask {
+                        self.reconcile_contributor(task, p)?;
+                    }
+                    if self.closed_business && op.kind() == Kind::UpdateTask {
+                        self.execution.finish_split_no_more_input(id);
+                    }
+                }
+                if self.closure_started.contains_key(&p) || self.closed_business {
+                    retry = false;
+                }
+                if op.kind() == Kind::CreateTask && !self.execution.owner(p).unwrap().acknowledged()
+                {
+                    // Header and item share a physical send. Replay is driven by that header.
+                    if retry {
+                        if unknown {
+                            self.dispatch.remember_unknown(flight);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if retry
+            && (!self.closed_business
+                || matches!(
+                    op.kind(),
+                    Kind::ReleaseParticipation | Kind::AbortParticipation
+                ))
+        {
+            self.retries.insert(id, op.clone());
+            self.dispatch.backoff(self.now, flight, unknown);
+        } else {
+            self.dispatch.finish(id);
+        }
+        Ok(())
+    }
+    fn reconcile_contributor(&mut self, task: Task, p: Part) -> Result<(), Error> {
+        if !self
+            .execution
+            .task(task.task_id())
+            .unwrap()
+            .may_contribute()
+        {
+            self.execution.owner_mut(p).unwrap().counts.remove(&task);
+            if self.expected_sent {
+                self.emit(
+                    EffectClass::Publication,
+                    EffectBody::Publish(Publication::Counter(CounterObservation::NotTaken(task))),
+                )?;
+                self.execution.with_diagnostics(|c, _| c.unavailable(task));
+            }
+            self.info_candidates.insert(p);
+        }
+        Ok(())
+    }
+    fn late_receipt(
+        &mut self,
+        send: Action,
+        op: OperationIntent,
+        reply: &OperationReply,
+    ) -> Result<(), Error> {
+        let id = op.operation_id();
+        if let OperationIntent::CreationHeader {
+            participation: p, ..
+        } = op
+        {
+            let owner = self.execution.owner_mut(p).ok_or(Error::UnknownOperation)?;
+            let already = owner.acknowledged();
+            let settlement = owner.record_reply(reply)?;
+            self.port(Output::HeaderDispatch {
+                send,
+                participation: p,
+                operation_id: id,
+                settlement,
+            })?;
+            self.retries.remove(&id);
+            self.dispatch.finish(id);
+            if !already {
+                self.activate_participation(p)?;
+            }
+        } else if matches!(
+            op.kind(),
+            Kind::ReleaseParticipation | Kind::AbortParticipation
+        ) {
+            let p = self
+                .execution
+                .graph()
+                .participation_on_backend(op.worker_process_id())
+                .ok_or(Error::UnknownOperation)?;
+            if reply.kind != op.kind() || reply.operation_id != id {
+                return Err(Error::UnknownOperation);
+            }
+            let Some(verdict) = closure(p, reply) else {
+                return Ok(());
+            };
+            self.execution.owner_mut(p).unwrap().confirm_closure();
+            self.convergence.ack(p);
+            self.info_candidates.insert(p);
+            self.retries.remove(&id);
+            self.dispatch.finish(id);
+            if let Some(action) = self.late_aborts.remove(&(send, id)) {
+                self.port(Output::AbortSettlement {
+                    abort_action: action,
+                    generation: send,
+                    receipt_generation: Some(send),
+                    participation: p,
+                    operation_id: id,
+                    settlement: AbortIssueSettlement::Worker(verdict),
+                })?;
+            }
+            if let Some(current) = self.dispatch.active.get(&id).map(|s| s.generation) {
+                self.emit(
+                    EffectClass::Cleanup,
+                    EffectBody::Withdraw { effect: current },
+                )?;
+            }
+        } else if let Some(task) = target(&op) {
+            let row = self
+                .execution
+                .task(task.task_id())
+                .ok_or(Error::UnknownOperation)?;
+            if reply.kind != op.kind() {
+                return Err(Error::UnknownOperation);
+            }
+            let active = self.dispatch.active.get(&id).map(|f| f.generation);
+            match op.kind() {
+                Kind::CreateTask if row.create_result_is_unresolved() => {}
+                Kind::UpdateTask if row.update_request_matches(id) => self
+                    .execution
+                    .task_by_identity(task)
+                    .unwrap()
+                    .resume_update_receipt(id),
+                Kind::CancelTask if row.tracks_unknown_cancel(id) => self
+                    .execution
+                    .task_by_identity(task)
+                    .unwrap()
+                    .resume_cancel_receipt(id),
+                _ => return Ok(()),
+            }
+            self.execution.acknowledge_task_reply(
+                task.stage_id(),
+                task.task_id(),
+                reply,
+                active.is_none(),
+            )?;
+            self.execution.note_split_reply(reply);
+            self.retries.remove(&id);
+            self.dispatch.finish(id);
+            if let Some(send) = active {
+                self.dispatch.take(send, id);
+                if self.dispatch.members(send).is_empty() {
+                    self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect: send })?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+fn target(op: &OperationIntent) -> Option<Task> {
+    match op {
+        OperationIntent::CreateTask { identity, .. }
+        | OperationIntent::UpdateTask { identity, .. } => Some(*identity),
+        OperationIntent::CancelTask(r) => Some(r.identity()),
+        _ => None,
+    }
+}
+
+fn closure(p: Part, r: &OperationReply) -> Option<OperationOutcome> {
+    let verdict = r.worker_outcome()?;
+    let receipt = match r.payload() {
+        AckPayload::Participation(receipt) if r.kind == Kind::AbortParticipation => receipt,
+        AckPayload::Release { receipt, .. } if r.kind == Kind::ReleaseParticipation => receipt,
+        _ => return None,
+    };
+    abort_worker_closure(p, verdict, receipt)
+        .ok()
+        .map(|_| verdict)
+}

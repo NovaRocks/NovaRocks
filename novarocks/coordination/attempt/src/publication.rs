@@ -37,7 +37,7 @@ pub struct ProtocolTaskChange {
     pub identity: TaskIdentity,
     pub create_ownership_proven: bool,
     pub create_rejected: bool,
-    pub convergence: Option<novarocks_execution_types::TaskConvergenceReceipt>,
+    pub counters: Option<novarocks_execution_types::TaskFinalCounters>,
     pub status: Option<TaskStatus>,
     pub first_writer_witness: Option<TaskStatus>,
 }

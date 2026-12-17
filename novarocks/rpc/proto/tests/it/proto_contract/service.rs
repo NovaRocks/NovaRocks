@@ -90,3 +90,32 @@ fn fetch_result_response_uses_pre_release_reset_tags() {
         "pre-release reset must not keep the old eos tag"
     );
 }
+
+#[test]
+fn final_participation_info_is_a_separate_unary_method() {
+    use novarocks_proto::novarocks::get_final_participation_info_response::Result;
+    let request = novarocks::GetFinalParticipationInfoRequest {
+        participation: Some(Default::default()),
+        max_wait_millis: 5000,
+        response_max_bytes: 65536,
+    };
+    assert_eq!(encoded_field_numbers(&request), [1, 2, 3]);
+    for (result, tag) in [
+        (Result::RuntimeFilter(Default::default()), 2),
+        (
+            Result::Unavailable(novarocks::TaskOperationOutcome::Gone as i32),
+            3,
+        ),
+    ] {
+        let response = novarocks::GetFinalParticipationInfoResponse {
+            participation: request.participation.clone(),
+            result: Some(result),
+        };
+        assert_eq!(encoded_field_numbers(&response), [1, tag]);
+        assert_eq!(
+            novarocks::GetFinalParticipationInfoResponse::decode(&*response.encode_to_vec())
+                .unwrap(),
+            response
+        );
+    }
+}

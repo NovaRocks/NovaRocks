@@ -45,7 +45,7 @@ pub fn admission(
 ) -> Option<SplitDeliverySettlement> {
     use SplitDeliverySettlement as S;
     match result {
-        Ok(UpdateAdmission::Queued | UpdateAdmission::Preparing) => None,
+        Ok(UpdateAdmission::Queued) => None,
         Ok(UpdateAdmission::DiscardedNoLongerNeeded) => Some(S::DestinationFinished(format!(
             "the original owner no longer needs input for task {}",
             task.task_id()

@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure participation cleanup. Worker admission closure, physical resource
-//! evidence and finite observation retirement remain separate facts.
-
-use crate::{
-    StepBudget, establish::EstablishStandDownFact, input::RegistryParticipationConvergence,
-};
+//! Header dispatch and cleanup share one record per original participation.
+//! Closure acknowledges that no new work can enter. Local exit is observed separately.
+use crate::input::RegistryParticipationConvergence;
+use novarocks_coordination_types::AttemptIssueSettlement as Dispatch;
 use novarocks_coordination_types::{
     ABORT_RETRY_BACKOFF, AttemptActionId, AttemptActivationIdentity, MonotonicInstant,
     OperationIds,
@@ -29,12 +27,10 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::{
     AbortCause, AbortParticipation, OperationOutcome, ParticipationRef, TaskOperationId,
 };
+use novarocks_execution_types::{OperationKind, OperationWaitCaps};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    num::NonZeroUsize,
-    ops::Bound::{Excluded, Unbounded},
-    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,32 +59,32 @@ pub(crate) enum StandDownMode {
 pub enum ParticipationClosureState {
     NoRemoteResponsibility,
     AbortPending,
-    AbortIssueExhausted,
+    AbortFailed,
     Aborting,
     Releasing,
     TerminalRetained,
     Gone,
-    WorkerStoppedAndParticipationFenced,
+    ClosureAcknowledged,
     WorkerProcessReplaced,
     RemoteTrackingEnded,
 }
 
 impl ParticipationClosureState {
-    pub const fn stand_down_responsibility_settled(self) -> bool {
-        !matches!(self, Self::AbortPending | Self::AbortIssueExhausted)
-    }
-
-    pub const fn residual_resource_settled(self) -> bool {
+    pub const fn closure_confirmed(self) -> bool {
         matches!(
             self,
             Self::NoRemoteResponsibility
-                | Self::WorkerStoppedAndParticipationFenced
+                | Self::ClosureAcknowledged
+                | Self::Aborting
+                | Self::Releasing
+                | Self::TerminalRetained
+                | Self::Gone
                 | Self::WorkerProcessReplaced
         )
     }
 
     const fn tracking_complete(self) -> bool {
-        self.residual_resource_settled() || matches!(self, Self::RemoteTrackingEnded)
+        self.closure_confirmed() || matches!(self, Self::RemoteTrackingEnded)
     }
 }
 
@@ -99,7 +95,6 @@ pub enum AbortParticipationIssueState {
     TransportUnknown,
     WorkerSettled,
     FailedClosed,
-    AuthorizationExhausted,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,18 +110,15 @@ pub(crate) struct ParticipationStandDownSnapshot {
     pub closure: ParticipationClosureState,
     pub identity: Option<AbortParticipationIssueIdentity>,
     pub issue_state: Option<AbortParticipationIssueState>,
-    pub authorizations: usize,
     pub current_action: Option<AttemptActionId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ParticipationStandDownError {
-    DuplicateParticipation,
     ActivationExecutionMismatch,
     UnknownParticipation,
     StandDownAlreadyStarted,
     StandDownNotStarted,
-    InitializationIncomplete,
     WrongState,
     IdentityMismatch,
     UnknownAction,
@@ -138,21 +130,15 @@ pub(crate) enum ParticipationStandDownError {
 impl fmt::Display for ParticipationStandDownError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::DuplicateParticipation => "stand-down contains a duplicate participation",
             Self::ActivationExecutionMismatch => {
                 "stand-down activation and participation name different executions"
             }
             Self::UnknownParticipation => "stand-down names an unknown participation",
             Self::StandDownAlreadyStarted => "participation stand-down was already started",
             Self::StandDownNotStarted => "participation stand-down has not started",
-            Self::InitializationIncomplete => {
-                "stand-down requires every original participation fact"
-            }
             Self::WrongState => "stand-down action is illegal in the current state",
-            Self::IdentityMismatch => {
-                "stand-down settlement does not match its original Abort issue"
-            }
-            Self::UnknownAction => "stand-down settlement names an unissued Abort action",
+            Self::IdentityMismatch => "settlement does not match the original operation",
+            Self::UnknownAction => "settlement names an unissued action",
             Self::ConflictingWorkerSettlement => {
                 "Abort issue received conflicting Worker closure branches"
             }
@@ -172,13 +158,10 @@ impl novarocks_execution_types::failure::FailureProjection for ParticipationStan
             FailureClass, FailureFact, FailureReason, domain,
         };
         let (class, code) = match self {
-            Self::DuplicateParticipation
-            | Self::ActivationExecutionMismatch
+            Self::ActivationExecutionMismatch
             | Self::UnknownParticipation
             | Self::IdentityMismatch => (FailureClass::Invariant, 84),
-            Self::StandDownNotStarted | Self::InitializationIncomplete | Self::WrongState => {
-                (FailureClass::Control, 85)
-            }
+            Self::StandDownNotStarted | Self::WrongState => (FailureClass::Control, 85),
             Self::StandDownAlreadyStarted => (FailureClass::Control, 86),
             Self::UnknownAction => (FailureClass::Invariant, 87),
             Self::ConflictingWorkerSettlement
@@ -198,12 +181,74 @@ enum WorkerBranch {
     Releasing,
 }
 
+#[derive(Debug, Default)]
+struct Header {
+    operation: Option<TaskOperationId>,
+    // Only sends without a definite disposition need to survive a replay.
+    unresolved: BTreeMap<AttemptActionId, Dispatch>,
+    acknowledged: Option<AttemptActionId>,
+    withdrawn: bool,
+    lost: bool,
+}
+
+impl Header {
+    fn possible(&self) -> bool {
+        self.acknowledged.is_some() || self.lost || !self.unresolved.is_empty()
+    }
+    fn ready(&self) -> bool {
+        self.acknowledged.is_some() || self.withdrawn
+    }
+    fn observe(
+        &mut self,
+        send: AttemptActionId,
+        operation: TaskOperationId,
+        fact: Dispatch,
+    ) -> Result<(), ParticipationStandDownError> {
+        if self.operation.is_some_and(|id| id != operation) {
+            return Err(ParticipationStandDownError::IdentityMismatch);
+        }
+        if self.acknowledged == Some(send) {
+            return match fact {
+                Dispatch::Worker(OperationOutcome::Accepted | OperationOutcome::Idempotent) => {
+                    Ok(())
+                }
+                _ => Err(ParticipationStandDownError::WrongState),
+            };
+        }
+        if fact == Dispatch::TransportOwned {
+            self.operation = Some(operation);
+            self.unresolved.entry(send).or_insert(fact);
+            return Ok(());
+        }
+        let previous = self
+            .unresolved
+            .get(&send)
+            .ok_or(ParticipationStandDownError::UnknownAction)?;
+        match fact {
+            Dispatch::TransportOwned => unreachable!(),
+            Dispatch::TransportUnknown | Dispatch::Worker(OperationOutcome::OwnerFailed) => {
+                self.unresolved.insert(send, Dispatch::TransportUnknown);
+            }
+            Dispatch::Worker(OperationOutcome::Accepted | OperationOutcome::Idempotent) => {
+                self.acknowledged = Some(send);
+                self.unresolved.remove(&send);
+            }
+            Dispatch::DefinitelyUnsent | Dispatch::PreWorkerRejected | Dispatch::Worker(_) => {
+                if *previous == Dispatch::TransportOwned {
+                    self.unresolved.remove(&send);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct Record {
     closure: ParticipationClosureState,
     identity: Option<AbortParticipationIssueIdentity>,
     issue_state: Option<AbortParticipationIssueState>,
-    authorizations: usize,
+    header: Header,
     current_action: Option<AttemptActionId>,
     retry_at: Option<MonotonicInstant>,
     worker_branch: Option<WorkerBranch>,
@@ -227,59 +272,65 @@ pub(crate) enum AbortPoll {
     Issued(AbortDispatch),
     Progressed,
     Idle,
-    Yielded,
 }
 
-/// Only this ledger owns the per-participation remote truth. Aggregate counters
-/// avoid rescanning N rows from the core's retirement/deadline accessors.
+/// Index changes when a send settles, a worker closes, or the original deadline expires.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RemoteProgress {
-    pub initialized: bool,
-    pub responsibility_settled: bool,
-    pub positive_resource_closure: bool,
+    pub closure_confirmed: bool,
     pub tracking_complete: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct ParticipationStandDownLedger {
     activation: AttemptActivationIdentity,
-    required: Arc<BTreeSet<ParticipationRef>>,
-    limit: NonZeroUsize,
+    caps: OperationWaitCaps,
+    pending_headers: usize,
     mode: Option<StandDownMode>,
-    initialized: bool,
     remote_deadline: Option<MonotonicInstant>,
     records: BTreeMap<ParticipationRef, Record>,
     issued: BTreeMap<AttemptActionId, IssuedAction>,
     ready: BTreeSet<ParticipationRef>,
     retry: BTreeSet<(MonotonicInstant, ParticipationRef)>,
-    last_issued: Option<ParticipationRef>,
-    settled_count: usize,
     positive_count: usize,
     tracking_count: usize,
 }
 
 impl ParticipationStandDownLedger {
-    /// The original frozen set is shared without traversing/copying it here.
     pub fn new(
         activation: AttemptActivationIdentity,
-        required: Arc<BTreeSet<ParticipationRef>>,
-        limit: NonZeroUsize,
+        required: &[ParticipationRef],
+        caps: OperationWaitCaps,
     ) -> Self {
         Self {
             activation,
-            required,
-            limit,
+            pending_headers: required.len(),
+            caps,
             mode: None,
-            initialized: false,
             remote_deadline: None,
-            records: BTreeMap::new(),
+            records: required
+                .iter()
+                .map(|&p| {
+                    (
+                        p,
+                        Record {
+                            header: Header::default(),
+                            closure: ParticipationClosureState::NoRemoteResponsibility,
+                            identity: None,
+                            issue_state: None,
+                            current_action: None,
+                            retry_at: None,
+                            worker_branch: None,
+                            registry_fenced: false,
+                        },
+                    )
+                })
+                .collect(),
             issued: BTreeMap::new(),
             ready: BTreeSet::new(),
             retry: BTreeSet::new(),
-            last_issued: None,
-            settled_count: 0,
-            positive_count: 0,
-            tracking_count: 0,
+            positive_count: required.len(),
+            tracking_count: required.len(),
         }
     }
 
@@ -293,119 +344,113 @@ impl ParticipationStandDownLedger {
         }
         self.mode = Some(mode);
         self.remote_deadline = Some(remote_deadline);
-        Ok(())
-    }
-
-    /// Call once per charged frozen row; duplicate detection precedes insertion.
-    pub fn initialize_participation(
-        &mut self,
-        p: ParticipationRef,
-        fact: EstablishStandDownFact,
-    ) -> Result<(), ParticipationStandDownError> {
-        self.require_started()?;
-        if self.initialized {
-            return Err(ParticipationStandDownError::WrongState);
-        }
-        self.check_participation(p)?;
-        if self.records.contains_key(&p) {
-            return Err(ParticipationStandDownError::DuplicateParticipation);
-        }
-        let closure = match fact {
-            EstablishStandDownFact::NoGrant | EstablishStandDownFact::TicketExpires => {
-                ParticipationClosureState::NoRemoteResponsibility
+        for (&p, record) in &mut self.records {
+            if record.header.possible() && !record.registry_fenced {
+                record.closure = ParticipationClosureState::AbortPending;
+                self.positive_count -= 1;
+                self.tracking_count -= 1;
+                if matches!(mode, StandDownMode::Abort(_)) {
+                    self.ready.insert(p);
+                }
             }
-            EstablishStandDownFact::AbortRequired => ParticipationClosureState::AbortPending,
-        };
-        self.records.insert(
-            p,
-            Record {
-                closure,
-                identity: None,
-                issue_state: None,
-                authorizations: 0,
-                current_action: None,
-                retry_at: None,
-                worker_branch: None,
-                registry_fenced: false,
-            },
-        );
-        self.reindex(p, None);
-        Ok(())
-    }
-
-    pub fn finish_initialization(&mut self) -> Result<(), ParticipationStandDownError> {
-        self.require_started()?;
-        if self.records.len() != self.required.len() {
-            return Err(ParticipationStandDownError::InitializationIncomplete);
         }
-        self.initialized = true;
         Ok(())
     }
 
-    /// NoGrant or ticket expiry never erases prior possible Worker effects. Authoritative
-    /// registry fencing remains stronger than a late Establish projection.
-    pub fn refresh_establish_fact(
+    pub fn contains(&self, p: ParticipationRef) -> bool {
+        self.records.contains_key(&p)
+    }
+
+    pub fn headers_ready(&self) -> bool {
+        self.pending_headers == 0
+    }
+
+    pub fn withdraw(&mut self, p: ParticipationRef) -> Result<(), ParticipationStandDownError> {
+        let record = self
+            .records
+            .get_mut(&p)
+            .ok_or(ParticipationStandDownError::UnknownParticipation)?;
+        self.pending_headers -= usize::from(!record.header.ready());
+        record.header.withdrawn = true;
+        Ok(())
+    }
+
+    pub fn observe_dispatch(
         &mut self,
         p: ParticipationRef,
-        fact: EstablishStandDownFact,
+        send: AttemptActionId,
+        operation: TaskOperationId,
+        fact: Dispatch,
     ) -> Result<(), ParticipationStandDownError> {
-        self.require_initialized()?;
-        let old = self.record_flags(p)?;
-        let record = self.records.get_mut(&p).unwrap();
-        if !record.registry_fenced
-            && fact == EstablishStandDownFact::AbortRequired
-            && record.closure == ParticipationClosureState::NoRemoteResponsibility
-        {
-            record.closure = ParticipationClosureState::AbortPending;
-        }
-        self.reindex(p, Some(old));
-        Ok(())
+        let record = self
+            .records
+            .get_mut(&p)
+            .ok_or(ParticipationStandDownError::UnknownParticipation)?;
+        let ready = record.header.ready();
+        record.header.observe(send, operation, fact)?;
+        self.pending_headers -= usize::from(!ready && record.header.ready());
+        self.refresh(p)
     }
 
-    /// One call examines at most one due retry or one ready participation.
-    /// Promotion/exhaustion are explicit progress, never an uncharged N scan.
+    pub fn mark_lost(&mut self, p: ParticipationRef) -> Result<(), ParticipationStandDownError> {
+        self.records
+            .get_mut(&p)
+            .ok_or(ParticipationStandDownError::UnknownParticipation)?
+            .header
+            .lost = true;
+        self.refresh(p)
+    }
+
+    fn refresh(&mut self, p: ParticipationRef) -> Result<(), ParticipationStandDownError> {
+        if self.mode.is_none() {
+            return Ok(());
+        }
+        let old = self.record_flags(p)?;
+        let r = self.records.get_mut(&p).unwrap();
+        if !r.registry_fenced && r.identity.is_none() {
+            r.closure = if r.header.possible() {
+                ParticipationClosureState::AbortPending
+            } else {
+                ParticipationClosureState::NoRemoteResponsibility
+            };
+            self.reindex(p, Some(old));
+        }
+        Ok(())
+    }
     pub fn poll_next_abort(
         &mut self,
         now: MonotonicInstant,
         action: AttemptActionId,
         ids: &mut OperationIds,
-        budget: &mut dyn StepBudget,
     ) -> Result<AbortPoll, ParticipationStandDownError> {
-        self.require_initialized()?;
+        self.require_started()?;
         if self.mode == Some(StandDownMode::SuccessfulCleanup) {
             return Ok(AbortPoll::Idle);
         }
+        let deadline = self.remote_deadline.unwrap();
+        let Some(wait) = self.caps.remaining(
+            OperationKind::AbortParticipation,
+            deadline.saturating_duration_since(now),
+        ) else {
+            self.ready.clear();
+            self.retry.clear();
+            return Ok(AbortPoll::Idle);
+        };
         if let Some(&(at, p)) = self.retry.first().filter(|(at, _)| *at <= now) {
-            if !budget.charge(1) {
-                return Ok(AbortPoll::Yielded);
-            }
             let old = self.record_flags(p)?;
             self.retry.remove(&(at, p));
             self.records.get_mut(&p).unwrap().retry_at = None;
             self.reindex(p, Some(old));
             return Ok(AbortPoll::Progressed);
         }
-        let candidate = self
-            .last_issued
-            .and_then(|p| self.ready.range((Excluded(p), Unbounded)).next().copied())
-            .or_else(|| self.ready.first().copied());
-        let Some(p) = candidate else {
+        let Some(p) = self.ready.first().copied() else {
             return Ok(AbortPoll::Idle);
         };
-        if !budget.charge(1) {
-            return Ok(AbortPoll::Yielded);
-        }
         if self.issued.contains_key(&action) {
             return Err(ParticipationStandDownError::IdentityMismatch);
         }
         let old = self.record_flags(p)?;
         let record = self.records.get_mut(&p).unwrap();
-        if record.authorizations == self.limit.get() {
-            record.issue_state = Some(AbortParticipationIssueState::AuthorizationExhausted);
-            record.closure = ParticipationClosureState::AbortIssueExhausted;
-            self.reindex(p, Some(old));
-            return Ok(AbortPoll::Progressed);
-        }
         let Some(StandDownMode::Abort(cause)) = self.mode else {
             unreachable!("only Abort mode has ready work")
         };
@@ -417,7 +462,6 @@ impl ParticipationStandDownLedger {
                 participation: p,
                 cause,
             });
-        record.authorizations += 1;
         record.current_action = Some(action);
         record.issue_state = Some(AbortParticipationIssueState::AwaitingSettlement);
         record.retry_at = None;
@@ -428,11 +472,11 @@ impl ParticipationStandDownLedger {
                 operation: identity.operation_id,
             },
         );
-        self.last_issued = Some(p);
         self.reindex(p, Some(old));
         Ok(AbortPoll::Issued(AbortDispatch {
             action,
-            request: AbortParticipation::new(identity.operation_id, p, cause.abort_cause()),
+            request: AbortParticipation::new(identity.operation_id, p, cause.abort_cause())
+                .with_max_wait(wait),
         }))
     }
 
@@ -445,7 +489,7 @@ impl ParticipationStandDownLedger {
         operation: TaskOperationId,
         settlement: AbortIssueSettlement,
     ) -> Result<(), ParticipationStandDownError> {
-        self.require_initialized()?;
+        self.require_started()?;
         if activation != self.activation {
             return Err(ParticipationStandDownError::ActivationExecutionMismatch);
         }
@@ -469,7 +513,6 @@ impl ParticipationStandDownLedger {
                     OperationOutcome::Accepted
                         | OperationOutcome::Idempotent
                         | OperationOutcome::ParticipationTerminalReceipt
-                        | OperationOutcome::LeaseExpired
                         | OperationOutcome::Gone
                 ) {
                     return Err(ParticipationStandDownError::InvalidWorkerSettlement);
@@ -483,7 +526,7 @@ impl ParticipationStandDownLedger {
             AbortIssueSettlement::FailedClosed
                 if record.issue_state != Some(AbortParticipationIssueState::WorkerSettled) =>
             {
-                record.closure = ParticipationClosureState::AbortIssueExhausted;
+                record.closure = ParticipationClosureState::AbortFailed;
                 record.issue_state = Some(AbortParticipationIssueState::FailedClosed);
                 record.retry_at = None;
             }
@@ -502,10 +545,7 @@ impl ParticipationStandDownLedger {
                         record.retry_at = Some(now.saturating_add(ABORT_RETRY_BACKOFF));
                     }
                     Some(existing) if existing == next => {} // Replay cannot renew the original retry deadline.
-                    Some(
-                        AbortParticipationIssueState::FailedClosed
-                        | AbortParticipationIssueState::AuthorizationExhausted,
-                    ) => {}
+                    Some(AbortParticipationIssueState::FailedClosed) => {}
                     _ => return Err(ParticipationStandDownError::WrongState),
                 }
             }
@@ -515,22 +555,38 @@ impl ParticipationStandDownLedger {
         Ok(())
     }
 
+    pub fn validate_registry(
+        &self,
+        now: MonotonicInstant,
+        p: ParticipationRef,
+        fact: RegistryParticipationConvergence,
+    ) -> Result<(), ParticipationStandDownError> {
+        if fact == RegistryParticipationConvergence::RemoteTrackingEnded
+            && self.remote_deadline.is_none_or(|at| now < at)
+        {
+            return Err(ParticipationStandDownError::WrongState);
+        }
+        let record = self
+            .records
+            .get(&p)
+            .ok_or(ParticipationStandDownError::UnknownParticipation)?;
+        if fact == RegistryParticipationConvergence::NeverEstablished && record.header.possible() {
+            return Err(ParticipationStandDownError::ClosureRegression);
+        }
+        Ok(())
+    }
+
     pub fn observe_registry(
         &mut self,
         now: MonotonicInstant,
         p: ParticipationRef,
         fact: RegistryParticipationConvergence,
     ) -> Result<(), ParticipationStandDownError> {
-        self.require_initialized()?;
-        if fact == RegistryParticipationConvergence::RemoteTrackingEnded
-            && self.remote_deadline.is_some_and(|at| now < at)
-        {
-            return Err(ParticipationStandDownError::WrongState);
-        }
+        self.validate_registry(now, p, fact)?;
         let old = self.record_flags(p)?;
         let record = self.records.get_mut(&p).unwrap();
         if fact == RegistryParticipationConvergence::RemoteTrackingEnded
-            && record.closure.residual_resource_settled()
+            && record.closure.closure_confirmed()
         {
             return Ok(());
         }
@@ -538,8 +594,8 @@ impl ParticipationStandDownLedger {
             RegistryParticipationConvergence::NeverEstablished => {
                 ParticipationClosureState::NoRemoteResponsibility
             }
-            RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced => {
-                ParticipationClosureState::WorkerStoppedAndParticipationFenced
+            RegistryParticipationConvergence::ClosureAcknowledged => {
+                ParticipationClosureState::ClosureAcknowledged
             }
             RegistryParticipationConvergence::WorkerProcessReplaced => {
                 ParticipationClosureState::WorkerProcessReplaced
@@ -559,7 +615,7 @@ impl ParticipationStandDownLedger {
     }
 
     pub fn next_abort_at(&self, now: MonotonicInstant) -> Option<MonotonicInstant> {
-        if !self.initialized || self.mode == Some(StandDownMode::SuccessfulCleanup) {
+        if !matches!(self.mode, Some(StandDownMode::Abort(_))) {
             return None;
         }
         if !self.ready.is_empty() {
@@ -576,27 +632,21 @@ impl ParticipationStandDownLedger {
                 closure: r.closure,
                 identity: r.identity,
                 issue_state: r.issue_state,
-                authorizations: r.authorizations,
                 current_action: r.current_action,
             })
     }
 
     pub fn progress(&self) -> RemoteProgress {
-        let n = self.required.len();
+        let n = self.records.len();
+        let started = self.mode.is_some();
         RemoteProgress {
-            initialized: self.initialized,
-            responsibility_settled: self.initialized && self.settled_count == n,
-            positive_resource_closure: self.initialized && self.positive_count == n,
-            tracking_complete: self.initialized && self.tracking_count == n,
+            closure_confirmed: started && self.positive_count == n,
+            tracking_complete: started && self.tracking_count == n,
         }
     }
 
-    #[cfg(test)]
-    pub fn responsibility_settled(&self) -> bool {
-        self.progress().responsibility_settled
-    }
-    pub fn residual_resource_settled(&self) -> bool {
-        self.progress().positive_resource_closure
+    pub fn closure_confirmed(&self) -> bool {
+        self.progress().closure_confirmed
     }
     pub fn remote_tracking_ended(&self) -> bool {
         self.progress().tracking_complete
@@ -608,23 +658,6 @@ impl ParticipationStandDownLedger {
         } else {
             Err(ParticipationStandDownError::StandDownNotStarted)
         }
-    }
-    fn require_initialized(&self) -> Result<(), ParticipationStandDownError> {
-        self.require_started()?;
-        if self.initialized {
-            Ok(())
-        } else {
-            Err(ParticipationStandDownError::InitializationIncomplete)
-        }
-    }
-    fn check_participation(&self, p: ParticipationRef) -> Result<(), ParticipationStandDownError> {
-        if p.query_execution_id() != self.activation.execution() {
-            return Err(ParticipationStandDownError::ActivationExecutionMismatch);
-        }
-        if !self.required.contains(&p) {
-            return Err(ParticipationStandDownError::UnknownParticipation);
-        }
-        Ok(())
     }
     fn record_flags(
         &self,
@@ -642,8 +675,7 @@ impl ParticipationStandDownLedger {
         old: Option<(ParticipationClosureState, Option<MonotonicInstant>)>,
     ) {
         if let Some((closure, retry)) = old {
-            self.settled_count -= usize::from(closure.stand_down_responsibility_settled());
-            self.positive_count -= usize::from(closure.residual_resource_settled());
+            self.positive_count -= usize::from(closure.closure_confirmed());
             self.tracking_count -= usize::from(closure.tracking_complete());
             if let Some(at) = retry {
                 self.retry.remove(&(at, p));
@@ -651,8 +683,7 @@ impl ParticipationStandDownLedger {
         }
         self.ready.remove(&p);
         let record = &self.records[&p];
-        self.settled_count += usize::from(record.closure.stand_down_responsibility_settled());
-        self.positive_count += usize::from(record.closure.residual_resource_settled());
+        self.positive_count += usize::from(record.closure.closure_confirmed());
         self.tracking_count += usize::from(record.closure.tracking_complete());
         if self
             .mode
@@ -694,7 +725,7 @@ fn worker_transition(
     };
     let closure = match (record.closure, next) {
         (current, next) if current == next => current,
-        (C::AbortPending | C::AbortIssueExhausted, next) => next,
+        (C::AbortPending | C::AbortFailed, next) => next,
         (C::Aborting | C::Releasing, C::TerminalRetained | C::Gone)
         | (C::TerminalRetained, C::Gone) => next,
         (C::TerminalRetained, C::Aborting | C::Releasing)

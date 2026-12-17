@@ -286,17 +286,6 @@ impl TaskGraph {
     pub fn tasks(&self) -> impl ExactSizeIterator<Item = &TaskNode> {
         self.tasks.values()
     }
-    /// Ordered cursor over the original frozen table; never rescans a prefix.
-    pub(crate) fn task_after(&self, after: Option<TaskId>) -> Option<&TaskNode> {
-        match after {
-            Some(after) => self
-                .tasks
-                .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
-                .next(),
-            None => self.tasks.first_key_value(),
-        }
-        .map(|(_, task)| task)
-    }
     pub fn stage(&self, id: StageId) -> Option<&StageNode> {
         self.stages.get(&id)
     }
@@ -312,25 +301,6 @@ impl TaskGraph {
             .into_iter()
             .flatten()
             .copied()
-    }
-    pub(crate) fn producer_stage_after(
-        &self,
-        consumer: StageId,
-        after: Option<StageId>,
-    ) -> Option<StageId> {
-        let producers = self.producer_stages.get(&consumer)?;
-        match after {
-            Some(after) => producers
-                .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
-                .next()
-                .copied(),
-            None => producers.first().copied(),
-        }
-    }
-    pub(crate) fn is_producer_stage(&self, consumer: StageId, producer: StageId) -> bool {
-        self.producer_stages
-            .get(&consumer)
-            .is_some_and(|producers| producers.contains(&producer))
     }
     /// Resolve only an existing frozen row. Validation fixed one coordinator
     /// for this graph, so this key lookup needs no backend-wide scan and

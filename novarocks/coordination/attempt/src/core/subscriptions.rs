@@ -18,7 +18,6 @@
 //! Route independent read-state inputs and drive original covered subscriptions.
 
 use crate::{
-    capacity::StepContext,
     effect::{AttemptEffect, EffectBody, EffectClass},
     error::{ParticipantObservationFailure, TaskExecutionError},
     execution::QueryTaskExecution,
@@ -74,7 +73,6 @@ pub(super) struct Subscriptions {
 )]
 pub(crate) enum SubscriptionStep {
     Idle,
-    Yield,
     Effect(AttemptEffect),
 }
 
@@ -150,15 +148,6 @@ impl Subscriptions {
                 participation,
                 state,
             })
-    }
-
-    #[cfg(test)]
-    pub(super) fn phase_for_test(
-        &self,
-        participation: ParticipationRef,
-    ) -> (SubscriptionStatus, Option<MonotonicInstant>) {
-        let original = &self.rows[&participation];
-        (original.controller.status(), original.deadline)
     }
 
     pub(super) fn activate(
@@ -261,16 +250,12 @@ impl Subscriptions {
         now: MonotonicInstant,
         action: AttemptActionId,
         token: AttemptRequestToken,
-        context: &mut dyn StepContext,
     ) -> Result<SubscriptionStep, TaskExecutionError> {
         let Some((at, participation)) = self.due.first().copied() else {
             return Ok(SubscriptionStep::Idle);
         };
         if !now.has_reached(at) {
             return Ok(SubscriptionStep::Idle);
-        }
-        if !context.charge(1) {
-            return Ok(SubscriptionStep::Yield);
         }
         let minimum = execution.next_covered_generation(participation)?;
         let directive = self

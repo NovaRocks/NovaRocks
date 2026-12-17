@@ -18,7 +18,6 @@
 //! Neutral effect values. Captures, permits, SDK carriers and their destructors
 //! stay in the host. Completing an effect means handoff, never actual exit.
 
-use crate::capacity::ReservationToken;
 use crate::config::DispatchLane;
 use crate::failure::AttemptFailure;
 use crate::port_output::AttemptToLogical;
@@ -26,11 +25,9 @@ use crate::start::PayloadRef;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
 use novarocks_execution_types::{
-    AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId, CancelTask,
-    ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion, EdgeOpenVersion,
-    ExchangeEdgeId, LeaseSequence, LeaseValidFor, OperationEnvelope, ParticipationRef, PlanNodeId,
-    QuiesceParticipation, ReleaseParticipation, RenewParticipationLease, SplitOffer, TaskIdentity,
-    TaskOperationId, TaskStatusVersion,
+    AbortParticipation, CancelTask, ContentFingerprint, CredentialDomainId, CredentialEpoch,
+    DomainVersion, EdgeOpenVersion, ExchangeEdgeId, OperationEnvelope, ParticipationRef,
+    PlanNodeId, ReleaseParticipation, SplitOffer, TaskIdentity, TaskOperationId, TaskStatusVersion,
 };
 use std::num::NonZeroU64;
 
@@ -90,21 +87,15 @@ pub enum ParticipationDomainIntent {
 /// only by the executor, which keeps the same allocation for exact replay.
 #[derive(Clone, Debug)]
 pub enum OperationIntent {
-    AcquireParticipationAdmissionTicket(AcquireParticipationAdmissionTicket),
-    EstablishParticipation {
+    CreationHeader {
         envelope: OperationEnvelope,
         participation: ParticipationRef,
-        ticket: AdmissionTicketId,
-        initial_lease_sequence: LeaseSequence,
-        initial_lease_valid_for: LeaseValidFor,
         material: PayloadRef,
-        queued_bytes: usize,
     },
     CreateTask {
         envelope: OperationEnvelope,
         identity: TaskIdentity,
         creation: PayloadRef,
-        queued_bytes: usize,
     },
     UpdateTask {
         envelope: OperationEnvelope,
@@ -116,9 +107,7 @@ pub enum OperationIntent {
         participation: ParticipationRef,
         domain: ParticipationDomainIntent,
     },
-    RenewParticipationLease(RenewParticipationLease),
     CancelTask(CancelTask),
-    QuiesceParticipation(QuiesceParticipation),
     AbortParticipation(AbortParticipation),
     ReleaseParticipation(ReleaseParticipation),
 }
@@ -129,9 +118,8 @@ pub struct DispatchBatch {
     pub lane: DispatchLane,
     pub control_progress: bool,
     pub operations: Box<[OperationIntent]>,
-    pub queued_bytes: usize,
-    pub queued_at: MonotonicInstant,
-    pub queued_inputs: Box<[crate::input::QueuedInputGrantRef]>,
+    /// Includes both no-progress and statement bounds. Recheck before writing.
+    pub deadline: MonotonicInstant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,6 +140,7 @@ pub enum PumpKind {
 #[derive(Clone, Debug)]
 pub enum Publication {
     ProtocolBatch(crate::publication::ProtocolPublication),
+    Counter(novarocks_coordination_types::CounterObservation),
     FinalTaskInfo(crate::input::FinalTaskInfoRef),
     TaskSummary(TaskSummaryPublication),
     Diagnostics(crate::publication::DiagnosticPublication),
@@ -174,26 +163,10 @@ pub enum TaskSummaryPublication {
     },
 }
 
-/// Payload component of one queued-input quote. The Source prices its
-/// exact original allocation and verifies custody before publishing a grant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum QueuedInputPayload {
-    NewCreation(PayloadRef),
-    NewTaskUpdate(PayloadRef),
-    AlreadyRetained,
-}
-
 #[derive(Clone, Debug)]
 pub enum EffectBody {
     SendBatch {
         batch: DispatchBatch,
-        reservation: Option<ReservationToken>,
-    },
-    AdmitQueuedInput {
-        operation: OperationIntent,
-        generation: crate::input::SendGeneration,
-        payload: QueuedInputPayload,
-        lane: DispatchLane,
     },
     Withdraw {
         effect: AttemptEffectId,
@@ -239,10 +212,15 @@ pub enum EffectBody {
         version: DomainVersion,
         feedback: PayloadRef,
     },
+    CollectParticipationInfo {
+        request: AttemptRequestToken,
+        participation: ParticipationRef,
+        deadline: MonotonicInstant,
+    },
     CollectDiagnostics {
         request: AttemptRequestToken,
         task: TaskIdentity,
-        stop_version: novarocks_execution_types::TaskConvergenceVersion,
+        stop_version: novarocks_execution_types::TaskStopVersion,
         deadline: Option<MonotonicInstant>,
     },
     /// Resolve the original late/rejected diagnostic object for credentialed
@@ -252,19 +230,9 @@ pub enum EffectBody {
         task: TaskIdentity,
         information: crate::input::FinalTaskInfoRef,
     },
-    ReleaseQueuedInput {
-        grant: crate::input::QueuedInputGrantRef,
-    },
     ReleaseCreationPayload {
         task: TaskIdentity,
         payload: PayloadRef,
-    },
-    /// First freeze the exact original Establish allocation in the canonical
-    /// host record, then forward its matching authorization request. The same
-    /// allocation is resolved by RPC transport after the logical reply.
-    EstablishAuthorization {
-        operation: OperationIntent,
-        request: AttemptToLogical<AttemptFailure>,
     },
     Port(AttemptToLogical<AttemptFailure>),
     Publish(Publication),
@@ -329,21 +297,56 @@ impl ParticipationDomainIntent {
     }
 }
 
-pub const OPERATION_FIXED_BYTES: usize = 256;
-
 impl OperationIntent {
     pub fn envelope(&self) -> OperationEnvelope {
         match self {
-            Self::AcquireParticipationAdmissionTicket(r) => r.envelope(),
-            Self::EstablishParticipation { envelope, .. }
+            Self::CreationHeader { envelope, .. }
             | Self::CreateTask { envelope, .. }
             | Self::UpdateTask { envelope, .. }
             | Self::AdvanceParticipationDomain { envelope, .. } => *envelope,
-            Self::RenewParticipationLease(r) => r.envelope(),
             Self::CancelTask(r) => r.envelope(),
-            Self::QuiesceParticipation(r) => r.envelope(),
             Self::AbortParticipation(r) => r.envelope(),
             Self::ReleaseParticipation(r) => r.envelope(),
+        }
+    }
+    pub fn with_max_wait(self, wait: novarocks_execution_types::MaxWait) -> Self {
+        let new = OperationEnvelope::new(self.operation_id(), self.kind(), wait);
+        match self {
+            Self::CreationHeader {
+                participation,
+                material,
+                ..
+            } => Self::CreationHeader {
+                envelope: new,
+                participation,
+                material,
+            },
+            Self::CreateTask {
+                identity, creation, ..
+            } => Self::CreateTask {
+                envelope: new,
+                identity,
+                creation,
+            },
+            Self::UpdateTask {
+                identity, domains, ..
+            } => Self::UpdateTask {
+                envelope: new,
+                identity,
+                domains,
+            },
+            Self::AdvanceParticipationDomain {
+                participation,
+                domain,
+                ..
+            } => Self::AdvanceParticipationDomain {
+                envelope: new,
+                participation,
+                domain,
+            },
+            Self::CancelTask(r) => Self::CancelTask(r.with_max_wait(wait)),
+            Self::AbortParticipation(r) => Self::AbortParticipation(r.with_max_wait(wait)),
+            Self::ReleaseParticipation(r) => Self::ReleaseParticipation(r.with_max_wait(wait)),
         }
     }
     pub fn operation_id(&self) -> TaskOperationId {
@@ -352,97 +355,39 @@ impl OperationIntent {
     pub fn kind(&self) -> novarocks_execution_types::OperationKind {
         self.envelope().kind()
     }
-    pub fn shape(&self) -> novarocks_execution_types::OperationShape {
-        use novarocks_execution_types::OperationShape as S;
-        match self {
-            Self::AcquireParticipationAdmissionTicket(_) => S::AcquireParticipationAdmissionTicket,
-            Self::EstablishParticipation { .. } => S::EstablishParticipation,
-            Self::CreateTask { .. } => S::CreateTask,
-            Self::UpdateTask { .. } => S::UpdateTask,
-            Self::AdvanceParticipationDomain { .. } => S::AdvanceParticipationDomain,
-            Self::RenewParticipationLease(_) => S::RenewParticipationLease,
-            Self::CancelTask(_) => S::CancelTask,
-            Self::QuiesceParticipation(_) => S::QuiesceParticipation,
-            Self::AbortParticipation(_) => S::AbortParticipation,
-            Self::ReleaseParticipation(_) => S::ReleaseParticipation,
-        }
-    }
     pub fn lane(&self) -> DispatchLane {
         if self.requires_control_progress() {
             DispatchLane::Control
         } else {
-            crate::config::DispatchBudget::lane_of(self.shape())
+            DispatchLane::Ordinary
         }
     }
     pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {
-            Self::AcquireParticipationAdmissionTicket(r) => r.participation().worker_process_id(),
-            Self::EstablishParticipation { participation, .. }
+            Self::CreationHeader { participation, .. }
             | Self::AdvanceParticipationDomain { participation, .. } => {
                 participation.worker_process_id()
             }
             Self::CreateTask { identity, .. } | Self::UpdateTask { identity, .. } => {
                 identity.worker_process_id()
             }
-            Self::RenewParticipationLease(r) => r.participation().worker_process_id(),
             Self::CancelTask(r) => r.identity().worker_process_id(),
-            Self::QuiesceParticipation(r) => r.participation().worker_process_id(),
             Self::AbortParticipation(r) => r.participation().worker_process_id(),
             Self::ReleaseParticipation(r) => r.participation().worker_process_id(),
         }
     }
-    // Design: ADR-0328 (docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)
     pub fn requires_control_progress(&self) -> bool {
         match self {
-            Self::AcquireParticipationAdmissionTicket(_)
-            | Self::EstablishParticipation { .. }
-            | Self::CreateTask { .. }
-            | Self::AdvanceParticipationDomain { .. } => false,
             Self::UpdateTask { domains, .. } => {
                 !domains.is_empty()
-                    && domains.iter().all(|domain| {
-                        matches!(domain, TaskDomainIntent::CloseExchangeDestination { .. })
-                    })
+                    && domains
+                        .iter()
+                        .all(|d| matches!(d, TaskDomainIntent::CloseExchangeDestination { .. }))
             }
-            Self::RenewParticipationLease(_)
-            | Self::CancelTask(_)
-            | Self::QuiesceParticipation(_)
-            | Self::AbortParticipation(_)
-            | Self::ReleaseParticipation(_) => true,
-        }
-    }
-    pub fn queued_bytes(&self) -> usize {
-        let payload = match self {
-            Self::CreateTask { queued_bytes, .. }
-            | Self::EstablishParticipation { queued_bytes, .. } => return *queued_bytes,
-            Self::UpdateTask { domains, .. } => {
-                domains.iter().map(TaskDomainIntent::queued_bytes).sum()
+            Self::CancelTask(_) | Self::AbortParticipation(_) | Self::ReleaseParticipation(_) => {
+                true
             }
-            Self::AdvanceParticipationDomain { domain, .. } => domain.queued_bytes(),
-            _ => 0,
-        };
-        payload.saturating_add(OPERATION_FIXED_BYTES)
-    }
-}
-
-impl TaskDomainIntent {
-    /// Payload-side queue charge before the operation fixed allowance.
-    pub fn queued_bytes(&self) -> usize {
-        match self {
-            Self::SplitAssignment { queued_bytes, .. } => *queued_bytes,
-            Self::TaskDynamicFilter { payload, .. } => payload.queued_bytes,
-            Self::OpenExchangeEdges { edges, .. } => edges.len() * size_of::<u32>(),
-            Self::CloseExchangeDestination { .. } => size_of::<TaskIdentity>() + size_of::<u32>(),
-        }
-    }
-}
-impl ParticipationDomainIntent {
-    pub const fn queued_bytes(&self) -> usize {
-        match self {
-            Self::CatalogBinding { payload, .. } | Self::SharedDynamicFilter { payload, .. } => {
-                payload.queued_bytes
-            }
-            Self::Credential { queued_bytes, .. } => *queued_bytes,
+            _ => false,
         }
     }
 }

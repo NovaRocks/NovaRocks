@@ -24,27 +24,21 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptRequestToken, LogicalToAttempt, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    CreateTaskReceipt, OperationKind, ParticipationAdmissionTicketReceipt,
-    ParticipationConvergenceReceipt, ParticipationReceipt, ParticipationRef,
-    QuiesceParticipationReceipt, ReleaseOutcome, TaskConvergenceReceipt, TaskIdentity,
-    TaskOperationId, TaskStatus, UpdateTaskReceipt,
+    CreateTaskReceipt, OperationKind, ParticipationReceipt, ParticipationRef, ReleaseOutcome,
+    TaskFinalCounters, TaskIdentity, TaskOperationId, TaskStatus, UpdateTaskReceipt,
 };
 use std::num::NonZeroU64;
-use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub enum AckPayload {
     None,
-    AdmissionTicket(ParticipationAdmissionTicketReceipt),
     Create(Box<CreateTaskReceipt>),
     Update(UpdateTaskReceipt),
     Participation(ParticipationReceipt),
-    Quiesce(Arc<QuiesceParticipationReceipt>),
     Release {
         receipt: ParticipationReceipt,
         outcome: ReleaseOutcome,
-        runtime_filter: Option<PayloadRef>,
     },
 }
 
@@ -52,6 +46,7 @@ pub enum AckPayload {
 pub enum LocalDispatchResult {
     IngressRejected(IngressRejection),
     NonWorkerRejected,
+    ApplyReplyContractViolation,
     TransportUnknown,
 }
 
@@ -96,9 +91,7 @@ pub struct ObservationFailure {
 )]
 pub enum ObservationFact {
     Status(TaskStatus),
-    ParticipationConvergence(ParticipationConvergenceReceipt),
-    TaskConvergence(TaskConvergenceReceipt),
-    Quiesce(Arc<QuiesceParticipationReceipt>),
+    FinalCounters(TaskFinalCounters),
     CatchUpComplete {
         generation: u64,
         initial_cut: u64,
@@ -153,18 +146,12 @@ pub struct ObservationBatch(Box<[ReceivedObservation]>);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObservationBatchError {
     Empty,
-    TooMany,
 }
 
 impl ObservationBatch {
-    /// Original TaskRound per-turn observation budget.
-    pub const MAX_ITEMS: usize = 256;
     pub fn new(items: Vec<ReceivedObservation>) -> Result<Self, ObservationBatchError> {
         if items.is_empty() {
             return Err(ObservationBatchError::Empty);
-        }
-        if items.len() > Self::MAX_ITEMS {
-            return Err(ObservationBatchError::TooMany);
         }
         Ok(Self(items.into_boxed_slice()))
     }
@@ -239,68 +226,14 @@ pub struct ReadProgressSnapshot {
     pub resume_revision: NonZeroU64,
 }
 
-/// One physical-send generation, identified by its original AdmitQueuedInput
-/// effect. Exact replay retains the operation identity and creates a new
-/// generation. This is neither a Scope nor a subscription generation, and
-/// grants no capacity or right to reuse a prior WC input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct SendGeneration(AttemptActionId);
-impl SendGeneration {
-    pub const fn new(admission_effect: AttemptActionId) -> Self {
-        Self(admission_effect)
-    }
-    pub const fn admission_effect(self) -> AttemptActionId {
-        self.0
-    }
-}
-
-/// Original Source record correlation for exactly one physical-send input.
-/// The record and its generation travel together; neither creates a grant.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct QueuedInputGrantRef {
-    record: NonZeroU64,
-    funded: bool,
-    generation: SendGeneration,
-    encoded_bytes: usize,
-}
-impl QueuedInputGrantRef {
-    pub const fn new(record: NonZeroU64, generation: SendGeneration, encoded_bytes: usize) -> Self {
-        Self {
-            record,
-            funded: true,
-            generation,
-            encoded_bytes,
-        }
-    }
-    /// A control input names the original measurement, never a WC grant.
-    pub fn control(generation: SendGeneration, encoded_bytes: usize) -> Self {
-        Self {
-            record: NonZeroU64::new(generation.admission_effect().get()).expect("nonzero action"),
-            funded: false,
-            generation,
-            encoded_bytes,
-        }
-    }
-    pub const fn funded(self) -> bool {
-        self.funded
-    }
-    /// Exact one-item method length authored by the original host codec.
-    pub const fn encoded_bytes(self) -> usize {
-        self.encoded_bytes
-    }
-    pub const fn record(self) -> NonZeroU64 {
-        self.record
-    }
-    pub const fn generation(self) -> SendGeneration {
-        self.generation
-    }
-}
-
 /// The original physical send record supplies this correlation around the
 /// pure decoded reply. Receipt projection itself does not invent a generation.
 #[derive(Clone, Debug)]
 pub struct OperationObservation {
-    pub generation: SendGeneration,
+    /// The batch violated its reply contract even if this exact operation
+    /// has a verifiable receipt. Keep both facts on the same original input.
+    pub reply_contract_violation: bool,
+    pub generation: AttemptActionId,
     pub reply: OperationReply,
 }
 
@@ -338,38 +271,18 @@ pub enum ExecutorFact {
         effect: AttemptActionId,
         started_at: MonotonicInstant,
     },
-    /// Produced only when this exact Establish unary future is first polled.
-    EstablishRpcStarted {
-        effect: AttemptActionId,
-        operation: TaskOperationId,
-        participation: ParticipationRef,
-        started_at: MonotonicInstant,
-    },
     Withdrawn {
         effect: AttemptActionId,
         outcome: WithdrawalOutcome,
     },
-    /// Positive result from the same original AdmitQueuedInput job, after
-    /// unused exit. This carries no grant and settles only this generation.
-    QueuedInputWithdrawn {
-        operation: TaskOperationId,
-        generation: SendGeneration,
-    },
     /// The original local convergence owner has consumed all its actual
     /// work/capture exits. Individual effect completion cannot author this.
     LocalConvergenceExited,
+    /// The original graph's counter consumer has closed its observation window.
+    /// This signal does not decide execution, diagnostics or local work exit.
+    CounterObservationClosed,
     ActualExit {
         effect: AttemptActionId,
-    },
-    QueuedInputGranted {
-        operation: TaskOperationId,
-        grant: QueuedInputGrantRef,
-        queued_bytes: usize,
-    },
-    QueuedInputFailed {
-        operation: TaskOperationId,
-        generation: SendGeneration,
-        failure: AttemptFailure,
     },
     SubscriptionProgress(SubscriptionPhaseSnapshot),
     /// Authored by the original open job's actual exit, independently of
@@ -422,6 +335,11 @@ pub enum ExecutorFact {
         request: AttemptRequestToken,
         task: TaskIdentity,
         result: Result<(), AttemptFailure>,
+    },
+    ParticipationInfoFinished {
+        request: AttemptRequestToken,
+        participation: ParticipationRef,
+        result: Result<PayloadRef, DiagnosticReadFailure>,
     },
     DiagnosticsFinished {
         request: AttemptRequestToken,
@@ -481,7 +399,6 @@ pub enum AttemptInput {
     Executor(ExecutorFact),
     Port(LogicalToAttempt),
     Membership(MembershipView),
-    CapacityReleased,
     Timer,
 }
 
@@ -491,7 +408,6 @@ pub struct SplitDeliveryRef(pub NonZeroU64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateAdmission {
-    Preparing,
     Queued,
     DiscardedNoLongerNeeded,
     DiscardedTerminal,
@@ -571,6 +487,7 @@ impl OperationReply {
             OperationReplyResult::Local { result, .. } => match result {
                 LocalDispatchResult::IngressRejected(reason) => D::IngressRejected(*reason),
                 LocalDispatchResult::NonWorkerRejected => D::NonWorkerRejected,
+                LocalDispatchResult::ApplyReplyContractViolation => D::ApplyReplyContractViolation,
                 LocalDispatchResult::TransportUnknown => D::TransportUnknown,
             },
         }
@@ -642,4 +559,10 @@ impl OperationReply {
             _ => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiagnosticReadFailure {
+    Unavailable(novarocks_execution_types::OperationOutcome),
+    Failed(HostFailureRef),
 }

@@ -21,16 +21,14 @@
 //! concrete passive facts; host object references remain with their owner.
 
 use crate::{
-    AttemptActionId, AttemptActivationIdentity, AttemptAuthorizationDecision,
-    AttemptAuthorizationRef, AttemptComputationCut, AttemptConvergenceClosure,
+    AttemptActionId, AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceClosure,
     AttemptConvergenceMode, AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection,
     AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultParticipationWithdrawal,
     RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{
-    AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId,
-    EstablishSemanticIdentity, OperationOutcome, ParticipationAdmissionTicketReceipt,
-    ParticipationRef, ParticipationState, TaskIdentity, TaskOperationId,
+    AbortParticipation, OperationOutcome, ParticipationRef, ParticipationState, TaskIdentity,
+    TaskOperationId,
 };
 
 /// Only Worker states proving admission closure can cross this settlement port.
@@ -80,42 +78,6 @@ pub enum AttemptTerminal {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptAuthorization {
-    BeginAdmission(AcquireParticipationAdmissionTicket),
-    SettleAdmission {
-        /// Correlate the same core-issued admission identity.
-        issue: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        outcome: Option<OperationOutcome>,
-        receipt: Option<ParticipationAdmissionTicketReceipt>,
-        prior_transport_unknown: bool,
-    },
-    /// The original request allocation is held by the host under this exact identity.
-    Establish {
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        ticket_id: AdmissionTicketId,
-        semantics: EstablishSemanticIdentity,
-    },
-    ReauthorizeEstablish {
-        participation: ParticipationRef,
-        /// Expected original request, checked against the returned submission.
-        operation_id: TaskOperationId,
-    },
-}
-
-/// Independent typed ledger verdict. The attempt gate retains its own
-/// exact-operation transport history when interpreting budget exhaustion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AttemptAuthorizationFailure {
-    Rejected(ExecutionFailure),
-    /// The logical ledger exhausted this original operation's issue budget.
-    /// The attempt gate independently retains its transport-unknown history.
-    EstablishBudgetExhausted(ExecutionFailure),
-}
-
 /// Each envelope is checked against the registered activation before application.
 #[derive(Clone, Debug)]
 pub struct LogicalToAttempt {
@@ -125,17 +87,6 @@ pub struct LogicalToAttempt {
 
 #[derive(Clone, Debug)]
 pub enum LogicalToAttemptBody {
-    AuthorizationReply {
-        token: AttemptRequestToken,
-        decision: Result<AttemptAuthorizationDecision, AttemptAuthorizationFailure>,
-    },
-    /// The logical core applied or rejected the exact ledger settlement.
-    /// Host handoff and actual exit cannot replace this reply.
-    EstablishSettlementReply {
-        token: AttemptRequestToken,
-        authorization: AttemptAuthorizationRef,
-        result: Result<(), ExecutionFailure>,
-    },
     Abort {
         action: AttemptActionId,
         request: AbortParticipation,
@@ -167,14 +118,10 @@ pub struct AttemptToLogical {
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody {
-    AuthorizationRequest {
-        token: AttemptRequestToken,
-        request: AttemptAuthorization,
-    },
-    EstablishSettlement {
-        token: AttemptRequestToken,
-        /// AP selects current/oldest-late/all-late order, not the host lookup.
-        authorization: AttemptAuthorizationRef,
+    /// Report dispatch before the first possible write, then settle that same send.
+    /// A later refusal cannot erase an earlier uncertain delivery.
+    HeaderDispatch {
+        send: AttemptActionId,
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         settlement: AttemptIssueSettlement,
@@ -202,6 +149,9 @@ pub enum AttemptToLogicalBody {
         unknown_participations: Box<[ParticipationRef]>,
         unresolved_actions: Box<[AttemptActionId]>,
     },
+    /// The original computation profile has been published. Lifecycle RF
+    /// telemetry has its own observers and is not this acknowledgement.
+    DiagnosticsPublished,
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,

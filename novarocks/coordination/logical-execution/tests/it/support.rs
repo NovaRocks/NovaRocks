@@ -28,12 +28,9 @@ pub use novarocks_execution_types::{
 };
 pub use novarocks_logical_execution::{
     EffectSink, LogicalActionId, LogicalExecutionCore, LogicalRequestToken, LogicalSourceId,
-    StepBudget, effect::*, input::*, start::*,
+    effect::*, input::*, start::*,
 };
-use std::{
-    num::{NonZeroU64, NonZeroUsize},
-    time::Duration,
-};
+use std::{num::NonZeroU64, time::Duration};
 pub fn activation(n: u64) -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(
         71,
@@ -90,9 +87,7 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
-            admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
-            establish_per_participation: NonZeroUsize::new(2).unwrap(),
-            abort_per_participation: NonZeroUsize::new(2).unwrap(),
+            operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
             observation: ObservationBudgets {
                 diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
@@ -107,17 +102,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         statement_deadline: None,
         id_seed: IdSeed::new(7, 100),
         started_at: MonotonicInstant::ORIGIN,
-    }
-}
-pub struct Budget(pub usize);
-impl StepBudget for Budget {
-    fn charge(&mut self, n: usize) -> bool {
-        if self.0 < n {
-            false
-        } else {
-            self.0 -= n;
-            true
-        }
     }
 }
 #[derive(Default)]
@@ -135,7 +119,6 @@ pub struct Fixture {
     pub run: Option<LogicalActionId>,
     token: u64,
     port_action: u64,
-    pub budget: usize,
     pub steps: usize,
 }
 impl Fixture {
@@ -152,7 +135,6 @@ impl Fixture {
             run: None,
             token: 1,
             port_action: 1,
-            budget: 32,
             steps: 0,
         }
     }
@@ -165,30 +147,14 @@ impl Fixture {
     pub fn send(&mut self, input: LogicalInput) {
         let mut out = Sink::default();
         self.steps += 1;
-        self.core
-            .handle(self.now, input, &mut Budget(self.budget), &mut out)
-            .unwrap();
-        assert!(out.0.len() <= self.budget);
+        self.core.handle(self.now, input, &mut out).unwrap();
         self.effects.extend(out.0);
-        for _ in 0..8192 {
-            self.core.check_invariants().unwrap();
-            if self.core.next_deadline() != Some(self.now) {
-                return;
-            }
-            let mut out = Sink::default();
-            self.steps += 1;
-            self.core
-                .handle(
-                    self.now,
-                    LogicalInput::Timer,
-                    &mut Budget(self.budget),
-                    &mut out,
-                )
-                .unwrap();
-            assert!(out.0.len() <= self.budget);
-            self.effects.extend(out.0);
-        }
-        panic!("immediate work did not quiesce under finite turn budgets")
+        self.core.check_invariants().unwrap();
+        assert_ne!(
+            self.core.next_deadline(),
+            Some(self.now),
+            "immediate work was not drained"
+        );
     }
     pub fn take(&mut self, predicate: impl Fn(&LogicalEffectBody) -> bool) -> LogicalEffect {
         let i = self
@@ -344,15 +310,5 @@ impl Fixture {
             token,
             result: Ok(std::sync::Arc::from([])),
         });
-    }
-    pub fn send_once(&mut self, input: LogicalInput, budget: usize) {
-        let mut out = Sink::default();
-        self.steps += 1;
-        self.core
-            .handle(self.now, input, &mut Budget(budget), &mut out)
-            .unwrap();
-        self.core.check_invariants().unwrap();
-        assert!(out.0.len() <= budget);
-        self.effects.extend(out.0);
     }
 }

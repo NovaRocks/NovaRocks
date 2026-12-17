@@ -1087,6 +1087,9 @@ mod owner_cut_tests {
             .task(root.task_id())
             .unwrap()
             .participation();
+        execution
+            .begin_covered_subscription(participation, generation(1))
+            .unwrap();
         let mut subscription = controller(participation);
         let mut control = RootControl::new(
             AttemptActivationIdentity::from_parts(1, root.query_execution_id(), 1),
@@ -1129,6 +1132,9 @@ mod owner_cut_tests {
             .task(root.task_id())
             .unwrap()
             .participation();
+        execution
+            .begin_covered_subscription(participation, generation(1))
+            .unwrap();
         let mut subscription = controller(participation);
         let mut control = RootControl::new(
             AttemptActivationIdentity::from_parts(1, root.query_execution_id(), 1),
@@ -1162,6 +1168,9 @@ mod owner_cut_tests {
             .unwrap();
         let other_identity = other.identity();
         let other_participation = other.participation();
+        execution
+            .begin_covered_subscription(other_participation, generation(1))
+            .unwrap();
         let mut other_subscription = controller(other_participation);
         let detail = TerminationDetail::Failed(TaskFailure::new_in_phase(
             FailureFact::new(

@@ -21,17 +21,16 @@
 use crate::config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy};
 use crate::ids::IdSeed;
 use crate::input::AttemptSourceId;
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_cluster_types::UniqueId;
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{
-    AdmissionEpochCapability, ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef,
-    PlanNodeId, TaskIdentity,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_result_types::PerKind;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroU64;
 
 /// Opaque original host resource identity. Copying this reference retains no
 /// bytes, permits or captures and cannot create a second resource author.
@@ -41,7 +40,7 @@ pub struct PayloadRef(pub NonZeroU64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrozenCreation {
     pub resource: PayloadRef,
-    pub queued_bytes: usize,
+    pub size: OperationSize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -76,26 +75,24 @@ pub struct FrozenTaskGraph {
     pub edges: BTreeMap<ExchangeEdgeId, FrozenExchangeEdge>,
 }
 
-/// Original Establish carrier quote, frozen by its host allocation author.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FrozenEstablish {
+pub struct FrozenHeader {
     pub material: PayloadRef,
-    pub queued_bytes: usize,
+    pub has_runtime_filter: bool,
+    pub size: OperationSize,
 }
 
 #[derive(Clone, Debug)]
 pub struct FrozenAttemptPlan {
     pub graph: FrozenTaskGraph,
-    /// Same activation's original QA limit, used only to preprice/preallocate
-    /// retained authorization refs. It grants no authorization or retry right.
-    pub authorization_limits: novarocks_coordination_types::AttemptAuthorizationLimits,
     pub writers: BTreeSet<TaskIdentity>,
     /// Independent obligations per summary kind; never collapse their union.
     pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
-    pub admission_epochs: BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
-    pub deployment_window: NonZeroUsize,
     /// Frozen original binding material, resolved only by the host executor.
-    pub establish_material: BTreeMap<ParticipationRef, FrozenEstablish>,
+    pub headers: BTreeMap<ParticipationRef, FrozenHeader>,
+    pub wait_caps: novarocks_execution_types::OperationWaitCaps,
+    pub max_error_duration: std::time::Duration,
+    pub statement_deadline: Option<MonotonicInstant>,
     pub coordination: CoordinationBudgets,
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
@@ -103,8 +100,6 @@ pub struct FrozenAttemptPlan {
     /// Successful drain waits for the original split pump when its completion
     /// is part of the caller's result obligations.
     pub require_split_completion: bool,
-    pub initial_lease: std::time::Duration,
-    pub steady_lease: std::time::Duration,
 }
 
 #[derive(Debug)]
@@ -120,38 +115,27 @@ pub struct AttemptStart {
     pub observe_lifecycle_diagnostics: bool,
 }
 
-impl AttemptStart {
-    /// Fit the largest indivisible primary input or dispatch continuation.
-    /// Each dispatch wake charges its Timer and round-tail entry separately.
-    pub fn minimum_core_step_units(&self) -> Option<usize> {
-        let batch = self.plan.transport.max_batch_items;
-        let dispatch =
-            crate::dispatch::BatchDispatchPass::max_batch_units(batch)?.checked_add(2)?;
-        Some(
-            dispatch
-                .max(batch.checked_mul(2)?)
-                .max(self.plan.establish_material.len())
-                .max(3),
-        )
-    }
-}
-
 /// Fixed roles from the original actor registration. These identities and
 /// mailbox geometry are metadata, with no admission or access authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttemptSources {
     pub actor: AttemptSourceId,
     /// Exact logical owner producer, independent of the attempt actor identity.
-    /// It may share the QA port producer; this field grants no authority.
     pub owner: AttemptSourceId,
     pub publication: AttemptSourceId,
-    pub qa: AttemptSourceId,
     pub process: AttemptSourceId,
     pub backend_source: AttemptSourceId,
     pub transport: AttemptSourceId,
     pub subscription: AttemptSourceId,
     pub observation: AttemptSourceId,
-    pub capacity: AttemptSourceId,
     pub membership: AttemptSourceId,
     pub mailbox: [usize; 4],
+}
+
+/// The codec includes the enclosing repeated/optional field prefix in each size.
+/// Only the outer response limit field is charged once per request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationSize {
+    pub request: usize,
+    pub reply: usize,
 }

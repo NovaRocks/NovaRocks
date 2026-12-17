@@ -295,7 +295,6 @@ fn foreign_actor_or_generation_failure_cannot_install_a_local_canonical_cause() 
                     original_failure("foreign author cannot set local cause"),
                 )),
             })),
-            &mut Budget(32),
             &mut NoEffects,
         );
         assert_eq!(result, Err(CoreFault::ForeignActivation));

@@ -99,7 +99,7 @@ fn positive(
             activation,
             participation,
             convergence: if i == 0 {
-                RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced
+                RegistryParticipationConvergence::ClosureAcknowledged
             } else {
                 RegistryParticipationConvergence::WorkerProcessReplaced
             },
@@ -117,7 +117,7 @@ fn positive(
                 .unwrap()
                 .closure,
             if i == 0 {
-                ParticipationClosureState::WorkerStoppedAndParticipationFenced
+                ParticipationClosureState::ClosureAcknowledged
             } else {
                 ParticipationClosureState::WorkerProcessReplaced
             }
@@ -184,24 +184,18 @@ fn finish_positive(
 fn established_completion() -> (Fixture, Vec<ParticipationRef>) {
     let (mut f, participants) = with_roster(2);
     for (i, p) in participants.iter().copied().enumerate() {
-        let ticket = grant(&mut f, p, i as u8 + 1, Duration::from_secs(1));
-        let (reference, operation) = issue(&mut f, p, ticket, i as u8 + 1);
-        settle(
+        header(
             &mut f,
-            reference,
             p,
-            operation,
+            i as u64 + 1,
             AttemptIssueSettlement::TransportOwned,
-        )
-        .unwrap();
-        settle(
+        );
+        header(
             &mut f,
-            reference,
             p,
-            operation,
+            i as u64 + 1,
             AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-        )
-        .unwrap();
+        );
     }
     (f, participants)
 }
@@ -223,7 +217,7 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
     f.send(LogicalInput::RegistryParticipation {
         activation: activation(1),
         participation: participants[0],
-        convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
+        convergence: RegistryParticipationConvergence::ClosureAcknowledged,
     });
     assert!(!attempt(&f, activation(1)).all_participations_closed);
     no_resolve_or_finish(&f, activation(1));
@@ -244,7 +238,7 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
     assert!(f.core.facts().supervision_failure().is_none());
 }
 
-fn initial_worker_closure_still_requires_residual_proofs(
+fn initial_worker_closure_still_requires_local_exit(
     closure: AbortWorkerClosure,
     expected: ParticipationClosureState,
 ) {
@@ -269,16 +263,13 @@ fn initial_worker_closure_still_requires_residual_proofs(
         }
         assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
         assert_eq!(f.core.facts().failure(), Some(original.error()));
-        assert!(!attempt(&f, activation(1)).all_participations_closed);
+        assert!(attempt(&f, activation(1)).all_participations_closed);
         assert!(!attempt(&f, activation(1)).cleanup_complete);
-        no_resolve_or_finish(&f, activation(1));
         if local_first {
             local_exit(&mut f, activation(1));
-            assert!(!attempt(&f, activation(1)).all_participations_closed);
+            assert!(attempt(&f, activation(1)).all_participations_closed);
             assert!(!attempt(&f, activation(1)).cleanup_complete);
-            no_resolve_or_finish(&f, activation(1));
         }
-        positive(&mut f, activation(1), &participants);
         finish_positive(&mut f, activation(1), local_first);
         assert_eq!(
             attempt(&f, activation(1)).accepted_failure,
@@ -288,15 +279,15 @@ fn initial_worker_closure_still_requires_residual_proofs(
     }
 }
 #[test]
-fn initial_terminal_retained_worker_receipt_preserves_residual_until_positive_and_actual_exit() {
-    initial_worker_closure_still_requires_residual_proofs(
+fn initial_terminal_retained_worker_receipt_acknowledges_closure_and_requires_local_exit() {
+    initial_worker_closure_still_requires_local_exit(
         AbortWorkerClosure::TerminalRetained,
         ParticipationClosureState::TerminalRetained,
     );
 }
 #[test]
-fn initial_gone_worker_receipt_preserves_residual_until_positive_and_actual_exit() {
-    initial_worker_closure_still_requires_residual_proofs(
+fn initial_gone_worker_receipt_acknowledges_closure_and_requires_local_exit() {
+    initial_worker_closure_still_requires_local_exit(
         AbortWorkerClosure::Gone,
         ParticipationClosureState::Gone,
     );

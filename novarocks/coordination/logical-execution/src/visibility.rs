@@ -241,13 +241,13 @@ impl VisibilityState {
     }
 
     /// Four independent gates: Finished, exact consumed End, delivered frontier,
-    /// and the Establish ledger. A success seal is additionally required.
+    /// and the original header acknowledgements. A success seal is additionally required.
     pub(crate) fn request_end_slot(
         &mut self,
         activation: AttemptActivationIdentity,
         root_finished: bool,
         success_sealed: bool,
-        establish_ready: bool,
+        headers_ready: bool,
     ) -> Result<bool, ResultPathRefusal> {
         let open = self.open.as_mut().ok_or(ResultPathRefusal::NotOpened)?;
         if open.activation != activation {
@@ -259,7 +259,7 @@ impl VisibilityState {
         if self.output != LogicalOutputMode::ResultStream
             || !root_finished
             || !success_sealed
-            || !establish_ready
+            || !headers_ready
             || self.schema != SchemaState::Done
         {
             return Ok(false);

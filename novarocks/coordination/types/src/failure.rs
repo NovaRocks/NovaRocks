@@ -93,7 +93,7 @@ impl ExecutionFailureInput {
             TerminationDetail::Aborted(cause) => {
                 let reason = match cause {
                     AbortCause::PeerTaskFailed => return None,
-                    AbortCause::LeaseExpired => QueryFailureReason::TaskLeaseExpired,
+                    AbortCause::Abandoned => QueryFailureReason::TaskAbandoned,
                     AbortCause::QueryFailed => QueryFailureReason::TaskAborted,
                 };
                 (
@@ -229,7 +229,7 @@ pub enum QueryFailureReason {
     PreparationProtocol,
     CommitUnknown,
     TaskAborted,
-    TaskLeaseExpired,
+    TaskAbandoned,
     TaskCancelled,
     BackendFuturePanicked,
     InternalConsumerPanicked,
@@ -258,7 +258,7 @@ impl FailureProjection for QueryFailureReason {
             Self::PreparationProtocol => (FailureClass::Invariant, 9),
             Self::CommitUnknown => (FailureClass::Unexpected, 10),
             Self::TaskAborted => (FailureClass::Control, 11),
-            Self::TaskLeaseExpired => (FailureClass::Control, 12),
+            Self::TaskAbandoned => (FailureClass::Control, 12),
             Self::TaskCancelled => (FailureClass::Control, 27),
             Self::BackendFuturePanicked => (FailureClass::Unexpected, 33),
             Self::InternalConsumerPanicked => (FailureClass::Unexpected, 175),

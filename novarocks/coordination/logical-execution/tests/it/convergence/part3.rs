@@ -49,7 +49,12 @@ fn abort_result(
 fn contacted_two() -> (Fixture, Vec<novarocks_execution_types::ParticipationRef>) {
     let (mut f, participants) = with_roster(2);
     for (i, p) in participants.iter().copied().enumerate() {
-        grant(&mut f, p, i as u8 + 1, Duration::from_secs(1));
+        header(
+            &mut f,
+            p,
+            i as u64 + 1,
+            novarocks_coordination_types::AttemptIssueSettlement::TransportOwned,
+        );
     }
     (f, participants)
 }
@@ -104,15 +109,14 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
     for (action, request) in replay {
         let (old, original) = by_participation[&request.participation()];
         assert_ne!(action, old);
-        assert_eq!(request.envelope(), original.envelope());
+        assert_eq!(
+            request.envelope().operation_id(),
+            original.envelope().operation_id()
+        );
         assert_eq!(request.cause(), original.cause());
         assert_eq!(
-            f.core
-                .facts()
-                .participation(activation(1), request.participation())
-                .unwrap()
-                .abort_authorizations,
-            2
+            request.envelope().max_wait().get(),
+            Duration::from_millis(50)
         );
     }
     assert!(!f.effects.iter().any(|e| matches!(
@@ -179,12 +183,12 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation(
         Some(LogicalConclusion::Cancelled)
     );
     assert!(f.core.facts().supervision_failure().is_none());
-    no_finish(&f);
+    assert!(f.core.facts().attempt().all_participations_closed);
     for (_, request) in held {
         f.send(LogicalInput::RegistryParticipation {
             activation: activation(1),
             participation: request.participation(),
-            convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
+            convergence: RegistryParticipationConvergence::ClosureAcknowledged,
         });
     }
     assert!(f.effects.iter().any(|e| matches!(
@@ -199,10 +203,8 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     let mut initial = start(LogicalOutputMode::CompletionOnly);
     initial.first_attempt.participations = participants.clone().into_boxed_slice();
     let mut f = Fixture::with_start(initial);
-    // Only registration was emitted. Cancellation discards activation before
-    // any attempt host exists, but the initial dormant preparation still owns
-    // actual local resources and needs its original cleanup/exit facts.
-    f.send_once(LogicalInput::Started, 1);
+    // Hold the original activation result across cancellation.
+    f.send(LogicalInput::Started);
     let register = f.take(|b| {
         matches!(
             b,
@@ -232,9 +234,7 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     }
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Backend(
-            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
-        )
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
     )));
     assert!(aborts(&mut f).is_empty());
     let resolve = f.take(|b| {
@@ -277,6 +277,9 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
             novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
         ));
         for (action, request) in aborts(&mut f) {
+            if request.participation() != participants[0] {
+                continue;
+            }
             abort_result(
                 &mut f,
                 action,
@@ -290,7 +293,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         f.send(LogicalInput::RegistryParticipation {
             activation: activation(1),
             participation: participants[0],
-            convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
+            convergence: RegistryParticipationConvergence::ClosureAcknowledged,
         });
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
@@ -415,7 +418,6 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
                     participation: unknown,
                     convergence: RegistryParticipationConvergence::WorkerProcessReplaced
                 },
-                &mut Budget(32),
                 &mut sink
             ),
             Err(expected)
@@ -464,16 +466,13 @@ fn nonempty_convergence_closure_rejects_missing_duplicate_and_foreign_members() 
                     lifecycle_runtime_filters: None,
                 },
             })),
-            &mut Budget(256),
             &mut Sink,
         );
         for _ in 0..16 {
             if result.is_err() {
                 break;
             }
-            result = f
-                .core
-                .handle(f.now, LogicalInput::Timer, &mut Budget(256), &mut Sink);
+            result = f.core.handle(f.now, LogicalInput::Timer, &mut Sink);
         }
         assert_eq!(
             result,

@@ -21,11 +21,11 @@ use crate::{
     creation::{AdmissionRefusal, PayloadId},
     proposal_summary::{ConclusionState, Diagnostics, ProposalSummary},
 };
-use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId};
 use novarocks_execution_types::{
     DynamicFilterAdvertisement, OperatorStatistics, TaskResourceFacts, TaskStatus, TaskWriterFacts,
 };
 use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskOutputFacts, TaskState};
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CreationPhase {
@@ -39,17 +39,14 @@ pub struct TaskRecord {
     pub identity: TaskIdentity,
     pub phase: CreationPhase,
     pub payload: PayloadId,
-    pub preparation_reservation: Option<ReservationId>,
-    pub waiting_replies: std::collections::BTreeSet<InputId>,
+    pub preparation_reservation: Option<NonZeroU64>,
+    pub waiting_replies: std::collections::BTreeSet<NonZeroU64>,
     pub pending_reply_outcome: Option<OperationOutcome>,
     /// Original entity decision time, shared only by its actual Create waiters.
-    pub creation_decided_at: Option<crate::lease::MonotonicInstant>,
+    pub creation_decided_at: Option<crate::retention::MonotonicInstant>,
     pub creation_reply: Option<std::sync::Arc<crate::participation::ParticipationReplyBody>>,
     pub initial_domain_receipts: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub creation_refusal: Option<AdmissionRefusal>,
-    /// The original Participation self-source observed physical rejection disposal;
-    /// identity remains owned until its bounded neutral inventory drain ends.
-    pub(crate) rejected_retirement_observed: bool,
     pub(crate) initial_creation: Option<crate::participation::InitialCreation>,
     pub state: TaskState,
     pub version: u64,
@@ -85,7 +82,7 @@ pub struct TaskRecord {
     pub completion_success_pending: bool,
     /// An original rollback observation may precede its Task's Abort cut.
     /// Keep that exact close generation without granting a success or exit.
-    pub(crate) completion_termination_generation: Option<Generation>,
+    pub(crate) completion_termination_generation: Option<NonZeroU64>,
     pub preparation_exit_holds: [bool; 4],
     pub output_released: bool,
     pub output: TaskOutputFacts,
@@ -93,12 +90,9 @@ pub struct TaskRecord {
     pub resources_converged: bool,
     pub root_idle: bool,
     pub root_transferred: bool,
-    pub applied_close_generation: Generation,
+    pub applied_close_generation: NonZeroU64,
     /// A scheduled protocol cut, not an additional Work/exit authority.
-    pub scheduled_close_generation: Option<Generation>,
-    /// Normal close is a separate once-only causal author, including after Abort starts.
-    pub scheduled_quiesce_generation: Option<Generation>,
-    pub applied_quiesce_generation: Option<Generation>,
+    pub scheduled_close_generation: Option<NonZeroU64>,
     pub conclusion: ConclusionState,
     pub diagnostics: Diagnostics,
     pub proposals: ProposalSummary,
@@ -111,8 +105,8 @@ impl TaskRecord {
     pub fn loading(
         identity: TaskIdentity,
         payload: PayloadId,
-        request: InputId,
-        generation: Generation,
+        request: NonZeroU64,
+        generation: NonZeroU64,
     ) -> Self {
         Self {
             identity,
@@ -125,7 +119,6 @@ impl TaskRecord {
             creation_reply: None,
             initial_domain_receipts: std::sync::Arc::new(Vec::new()),
             creation_refusal: None,
-            rejected_retirement_observed: false,
             initial_creation: None,
             state: TaskState::Planned,
             version: 1,
@@ -163,8 +156,6 @@ impl TaskRecord {
             root_transferred: false,
             applied_close_generation: generation,
             scheduled_close_generation: None,
-            scheduled_quiesce_generation: None,
-            applied_quiesce_generation: None,
             conclusion: ConclusionState::default(),
             diagnostics: Diagnostics::default(),
             proposals: ProposalSummary::default(),
@@ -210,6 +201,7 @@ impl TaskRecord {
         self,
         status: TaskStatus,
         final_info: Option<crate::retention::FrozenFinalTaskInfo>,
+        applied_watermarks: Option<crate::domain::TaskWatermarks>,
     ) -> Result<crate::retention::DecidedTask, crate::participation::CoreError> {
         if !self.accepted()
             || self.phase != CreationPhase::Retained
@@ -218,7 +210,6 @@ impl TaskRecord {
             || !self.proposals.is_empty()
             || self.initial_creation.is_some()
             || self.scheduled_close_generation.is_some()
-            || self.scheduled_quiesce_generation.is_some()
             || !self.operator_statistics.is_empty()
             || self.creation_reply.is_none()
             || self.creation_decided_at.is_none()
@@ -226,6 +217,7 @@ impl TaskRecord {
             return Err(crate::participation::CoreError::IllegalFact);
         }
         Ok(crate::retention::DecidedTask {
+            applied_watermarks,
             custody_payload: self.payload,
             custody_epoch: self.applied_close_generation,
             status,

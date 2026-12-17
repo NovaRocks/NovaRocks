@@ -17,7 +17,7 @@
 
 //! One participation's pure protocol authority. Capacity is synchronously reserved
 //! in the same actor step; host work and publication are ordered effects.
-use crate::control::EstablishSemanticFacts;
+use crate::control::HeaderFacts;
 use crate::creation::RequestReplyTag;
 use crate::domain::{
     CredentialState, ParticipationDomainInput, ParticipationDomains, TaskDomainInput, TaskDomains,
@@ -25,16 +25,15 @@ use crate::domain::{
 use crate::{
     conclusion::{adjudicate, terminal_state, terminating_state},
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId},
-    lease::{InstalledLease, LeaseBounds, LeaseProgression, MonotonicInstant},
+    observation::SubscriptionId,
     proposal_summary::{CutId, Proposal, ProposalSummary, SourceId},
+    retention::MonotonicInstant,
     task::{CreationPhase, TaskRecord},
 };
-use novarocks_control_runtime_core::identity::{Generation, InputId, ReservationId, ScopedWorkRef};
 use novarocks_execution_types::operation::DomainFailureOutcome;
 use novarocks_execution_types::{
-    AbortCause, AdmissionTicketId, LeaseSequence, LeaseValidFor, OperationOutcome,
-    ParticipationRef, ParticipationState, TaskConclusion, TaskIdentity, TaskOperationId, TaskState,
-    TerminationDetail,
+    AbortCause, OperationOutcome, ParticipationRef, ParticipationState, TaskConclusion,
+    TaskFinalCounters, TaskIdentity, TaskOperationId, TaskState, TerminationDetail,
 };
 use novarocks_execution_types::{
     CancelReason, DomainProgression, DomainVersion, ExchangeEdgeId, OperationDomainFailure,
@@ -42,9 +41,10 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{
     DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
-    OperatorStatistics, TaskConvergenceVersion, TaskStatus, TaskWriterFacts,
+    OperatorStatistics, TaskStatus, TaskStopVersion, TaskWriterFacts,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 mod initial_creation;
@@ -55,7 +55,6 @@ mod compact;
 mod domain_waiters;
 mod requests;
 
-pub use compact::ParticipationCore;
 mod reply;
 pub use reply::{
     ParticipationAcknowledgement, ParticipationReplyBody, ParticipationRequestSettlement,
@@ -64,23 +63,20 @@ pub use reply::{
 mod terminal;
 pub use terminal::{TerminalIntent, TerminalObservation, TerminalStatistics};
 
-/// The complete original Establish identity selected by the Root. Mutable
-/// Participation domains never replace this record during replay or lease changes.
+/// Shared creation facts frozen by the process directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ParticipationEstablishment {
+pub struct HeaderClaim {
     pub operation: TaskOperationId,
-    pub ticket: AdmissionTicketId,
     pub payload: PayloadId,
-    pub semantics: EstablishSemanticFacts,
-    /// The Root's actual election time is also the initial lease origin.
+    pub semantics: HeaderFacts,
+    /// Admission starts the first unobserved interval.
     pub elected_at: MonotonicInstant,
 }
 
 /// A finite original Participation-close decision, frozen before its Task prefix is sealed.
-/// Normal quiescence leaves the Participation's abort cause and protocol epoch unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskCloseIntent {
-    Quiesce,
+    Release,
     Abort(AbortCause),
 }
 
@@ -89,14 +85,14 @@ pub enum TaskCloseIntent {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParticipationAbortOrigin {
     RequestOrPolicy { cause: AbortCause },
-    LocalLeaseExpiry,
+    LocalAbandonment,
 }
 
 impl ParticipationAbortOrigin {
     pub const fn cause(self) -> AbortCause {
         match self {
             Self::RequestOrPolicy { cause } => cause,
-            Self::LocalLeaseExpiry => AbortCause::LeaseExpired,
+            Self::LocalAbandonment => AbortCause::Abandoned,
         }
     }
 }
@@ -104,14 +100,20 @@ impl ParticipationAbortOrigin {
 /// The original close decision that requires fencing external admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParticipationClose {
-    NormalQuiesce,
+    Release,
     Abort(ParticipationAbortOrigin),
 }
 
 impl ParticipationClose {
+    fn intent(self) -> TaskCloseIntent {
+        match self {
+            Self::Release => TaskCloseIntent::Release,
+            Self::Abort(origin) => TaskCloseIntent::Abort(origin.cause()),
+        }
+    }
     pub const fn abort_cause(self) -> Option<AbortCause> {
         match self {
-            Self::NormalQuiesce => None,
+            Self::Release => None,
             Self::Abort(origin) => Some(origin.cause()),
         }
     }
@@ -125,22 +127,21 @@ pub struct ParticipationMaterialized {
 
 /// Correlation with the original Root request; this probe creates no new RPC.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EstablishReplayRequest {
+pub struct HeaderReplayRequest {
     pub request: RequestReplyTag,
-    pub ticket: AdmissionTicketId,
     pub payload: PayloadId,
-    pub semantics: EstablishSemanticFacts,
+    pub semantics: HeaderFacts,
 }
 
 /// The credential owner measured material against this exact current resource.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EstablishCredentialComparison {
+pub struct HeaderCredentialComparison {
     pub current: CredentialState,
     pub same_material: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EstablishReplayResult {
+pub enum HeaderReplayResult {
     AwaitMaterialization,
     CompareCredential { expected: CredentialState },
     Decided(ParticipationAcknowledgement),
@@ -148,18 +149,15 @@ pub enum EstablishReplayResult {
 
 #[derive(Clone, Copy, Debug)]
 pub struct ParticipationConfig {
-    /// Maximum charged work in one actor step. This core uses one-record
-    /// continuation slices; the bound includes internal class probes, not storage.
-    pub step_budget: usize,
-    pub lease_bounds: LeaseBounds,
+    pub client_timeout: std::time::Duration,
     pub metric_publish_interval: std::time::Duration,
-    pub request_horizon: crate::lease::RequestHorizon,
+    pub info_max_age: std::time::Duration,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoreError {
     TimeRegressed,
     WrongIdentity,
-    GenerationExhausted,
+    CloseEpochExhausted,
     InvalidConfiguration,
     UnknownTask,
     IllegalFact,
@@ -199,17 +197,13 @@ pub struct TaskShape {
 }
 #[derive(Debug)]
 struct PendingTaskUpdate {
-    request: InputId,
+    request: NonZeroU64,
     payload: PayloadId,
     transaction: crate::domain::TaskDomainTransaction,
-    host_started: bool,
-    completing: bool,
-    refusal: Option<DomainRefusal>,
-    blocked: Option<OperationOutcome>,
 }
 #[derive(Debug)]
 struct PendingParticipationUpdate {
-    request: InputId,
+    request: NonZeroU64,
     payload: PayloadId,
     domains: ParticipationDomains,
     update: ParticipationDomainInput,
@@ -271,7 +265,7 @@ pub enum ParticipationCommand {
     },
     GetFinalInfo {
         task: TaskIdentity,
-        stop_version: TaskConvergenceVersion,
+        stop_version: TaskStopVersion,
     },
     GetDynamicFilters {
         task: TaskIdentity,
@@ -301,11 +295,6 @@ pub enum ParticipationCommand {
     InspectTaskUpdate {
         task: TaskIdentity,
     },
-    Renew {
-        sequence: LeaseSequence,
-        valid_for: LeaseValidFor,
-    },
-    Quiesce,
     Abort {
         cause: AbortCause,
     },
@@ -331,7 +320,7 @@ impl ParticipationCommand {
 #[derive(Clone, Copy, Debug)]
 pub enum TaskReadCommand {
     FinalInfo {
-        stop_version: TaskConvergenceVersion,
+        stop_version: TaskStopVersion,
     },
     DynamicFilters {
         acknowledged: Option<DomainVersion>,
@@ -360,8 +349,26 @@ impl TaskReadCommand {
 )]
 #[derive(Debug)]
 pub enum ParticipationInput {
-    /// Select one currently runnable internal slice; never an RPC request.
-    NextInternal,
+    /// Only actual stream admission and disconnection change the binding.
+    SubscriptionOpened {
+        participation: ParticipationRef,
+        generation: u64,
+        id: SubscriptionId,
+    },
+    SubscriptionEnded {
+        participation: ParticipationRef,
+        generation: u64,
+        id: SubscriptionId,
+    },
+    /// An authenticated access outside the operation RPCs, observed by its original host.
+    Accessed {
+        participation: ParticipationRef,
+    },
+    /// The host now owns an immutable seal result, including explicit unavailability.
+    RuntimeFiltersSealed {
+        participation: ParticipationRef,
+    },
+
     /// The original never-Accepted Task owner has actually destroyed its
     /// captures and returned its payment. Only the Participation self-source emits it.
     RejectedCreationRetired {
@@ -374,7 +381,7 @@ pub enum ParticipationInput {
     /// The host's original paid self-source resumes this same waiting R only
     /// after observing its Task's actual neutral read seal.
     ResumeTaskRead {
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
     },
     /// A channel-locked End ACK already belongs to this original R. Its
@@ -392,23 +399,16 @@ pub enum ParticipationInput {
     /// predecessors. Source/capture actual exit is a separate obligation.
     ApplyTaskClose {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         intent: TaskCloseIntent,
     },
-    ContinueTaskDomain {
-        task: TaskIdentity,
-    },
-    ContinueParticipationDomain,
     ParticipationCredentialCompared {
-        request: InputId,
+        request: NonZeroU64,
         expected: CredentialState,
         result: Result<bool, DomainRefusal>,
     },
-    ContinueRequestReplies {
-        operation: InputId,
-    },
     RequestCompleted {
-        operation: InputId,
+        operation: NonZeroU64,
         outcome: OperationOutcome,
     },
     PreparationBodyFailure {
@@ -416,10 +416,9 @@ pub enum ParticipationInput {
         preparing: Proposal,
         executing: Proposal,
     },
-    ContinueQuiesce,
     Summary {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         cut: Option<CutId>,
         summary: ProposalSummary,
     },
@@ -458,12 +457,12 @@ pub enum ParticipationInput {
         shape: TaskShape,
     },
     TaskUpdateApplied {
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         result: Result<Vec<Option<u64>>, DomainRefusal>,
     },
     ParticipationUpdateApplied {
-        request: InputId,
+        request: NonZeroU64,
         result: Result<(), DomainRefusal>,
     },
     DynamicFilterPublished {
@@ -497,10 +496,10 @@ pub enum ParticipationInput {
     MaterializationWithdrawn,
     /// A pure entity-owner probe. Its original Root R owns waiting, comparison
     /// custody, deadline handling and the single external reply.
-    ProbeEstablish {
+    ProbeHeader {
         participation: ParticipationRef,
-        request: EstablishReplayRequest,
-        comparison: Option<EstablishCredentialComparison>,
+        request: HeaderReplayRequest,
+        comparison: Option<HeaderCredentialComparison>,
     },
     Loaded {
         task: TaskIdentity,
@@ -513,9 +512,6 @@ pub enum ParticipationInput {
         result: Result<CreationCost, AdmissionRefusal>,
         shape: TaskShape,
         initial_domains: Vec<TaskDomainInput>,
-    },
-    ContinueReplies {
-        task: TaskIdentity,
     },
     Installed {
         task: TaskIdentity,
@@ -543,7 +539,7 @@ pub enum ParticipationInput {
     /// Work and callback custody remain outside the pure protocol owner.
     Settle {
         task: TaskIdentity,
-        work: ScopedWorkRef,
+        work: NonZeroU64,
     },
     Finish {
         task: TaskIdentity,
@@ -561,21 +557,18 @@ pub enum ParticipationInput {
     },
     HostReleased,
     /// Actual Task ownership, source/cut reports and captures have retired.
-    /// Only the original P06 custody owner may publish this neutral fact.
+    /// Only the original custody owner may publish this neutral fact.
     TaskExecutionCustodyRetired {
         task: TaskIdentity,
         payload: PayloadId,
-        close_epoch: Generation,
+        close_epoch: NonZeroU64,
     },
     /// Actual execution custody is gone. Visible terminal state or an RPC
     /// deadline cannot supply this independent physical handoff.
     ExecutionCustodyRetired {
         participation: ParticipationRef,
-        close_epoch: Generation,
-        origin: crate::retention::RetentionOrigin,
+        close_epoch: NonZeroU64,
     },
-    ContinueClose,
-    ContinueCompaction,
     Tick,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -584,75 +577,60 @@ pub enum ParticipationEffect {
     /// physical host-removal proof; Control continues its actual cleanup.
     Expired {
         participation: ParticipationRef,
-        close_epoch: Generation,
+        close_epoch: NonZeroU64,
     },
-    /// Coalescible scheduling metadata. The Core retains every actual cursor.
-    WakeInternal,
-    EstablishProbed {
+    HeaderProbed {
         participation: ParticipationRef,
         request: RequestReplyTag,
-        result: EstablishReplayResult,
+        result: HeaderReplayResult,
         /// Time of this owner observation. Only Decided is a final verdict.
         decided_at: MonotonicInstant,
     },
-    /// This is the Participation's actual decision after its lease/close check,
-    /// rather than proof that the materialization host returned successfully.
-    EstablishmentDecided {
+    HeaderDecided {
         participation: ParticipationRef,
         /// Protocol close epoch, not the runtime scope incarnation.
-        close_epoch: Generation,
-        decision: ParticipationEstablishmentDecision,
+        close_epoch: NonZeroU64,
+        decision: HeaderDecision,
     },
     /// Admit one finite Task-close role and order it after this Task's cuts;
     /// another Task's pending predecessor cannot block the participation scan.
     ApplyTaskClose {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         intent: TaskCloseIntent,
     },
     CancelLoader {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
     },
-    ContinueTaskDomain {
-        task: TaskIdentity,
-    },
-    ContinueRequestReplies {
-        operation: InputId,
-    },
-    ContinueQuiesce,
-    WaitQuiesce {
-        request: InputId,
-    },
-    WakeQuiesce,
     SummaryConsumed {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         cut: Option<CutId>,
         diagnostics: crate::proposal_summary::Diagnostics,
     },
-    PublishParticipationConvergence {
-        /// This terminal decision's protocol epoch, carried into the later
-        /// independent observation of actual execution custody retirement.
-        close_epoch: Generation,
-        receipt: novarocks_execution_types::ParticipationConvergenceReceipt,
-        /// The frozen Abort observed after the original HostReleased fact.
-        abort_observation: Option<ParticipationAbortOrigin>,
-    },
-    PublishTaskConvergence {
+
+    /// Publish only the first actual stop. Physical disposal remains local.
+    PublishFinalCounters(TaskFinalCounters),
+    /// A local wake-up for the output and teardown owners. Never sent to the coordinator.
+    LocalTaskProgress {
         task: TaskIdentity,
         version: u64,
         snapshot: crate::convergence::TaskConvergenceSnapshot,
         first_actual_stop: bool,
     },
+    SealRuntimeFilters {
+        participation: ParticipationRef,
+    },
+
     ApplyTaskDomains {
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
         progressions: Arc<Vec<DomainProgression>>,
     },
     WaitTaskDomain {
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
     },
@@ -660,35 +638,35 @@ pub enum ParticipationEffect {
         task: TaskIdentity,
     },
     ApplyParticipationDomain {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         progression: DomainProgression,
     },
     WaitParticipationDomain {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
     },
     WakeParticipationDomains,
     RecompareParticipationCredential {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         expected: CredentialState,
     },
     DomainRequestCompleted {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         task: Option<TaskIdentity>,
     },
     /// Pin the selected version through the original request's paid read role.
     /// This is synchronous metadata preparation, never a getter or wire action.
     PrepareReadPayload {
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         version: DomainVersion,
         payload: PayloadId,
     },
     Subscribe {
-        request: InputId,
+        request: NonZeroU64,
         generation: u64,
         resume_revision: u64,
     },
@@ -713,7 +691,7 @@ pub enum ParticipationEffect {
         measured_bytes: u64,
         task: TaskIdentity,
         payload: PayloadId,
-        reservation: ReservationId,
+        reservation: NonZeroU64,
         initial_progressions: Arc<Vec<DomainProgression>>,
         initial_pending: bool,
     },
@@ -740,7 +718,7 @@ pub enum ParticipationEffect {
     },
     SettlementBarrier {
         task: TaskIdentity,
-        work: ScopedWorkRef,
+        work: NonZeroU64,
     },
     DisposeSource {
         task: TaskIdentity,
@@ -756,50 +734,43 @@ pub enum ParticipationEffect {
     },
     StopTask {
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
     },
     SealRoot {
         participation: ParticipationRef,
-        generation: Generation,
+        generation: NonZeroU64,
         reason: novarocks_execution_types::root_lifetime::RootRetentionClose,
     },
     CloseExternalAdmission {
         participation: ParticipationRef,
-        generation: Generation,
+        generation: NonZeroU64,
         close: ParticipationClose,
     },
-    /// The bounded scan emitted exactly this many original Task close cuts.
-    /// Physical fencing waits for their actual host handoff, not this hint alone.
+    /// All per-Task close decisions have been scheduled.
     CloseFanoutPrepared {
         participation: ParticipationRef,
-        generation: Generation,
+        generation: NonZeroU64,
         reason: Option<AbortCause>,
         targets: usize,
     },
-    ContinueClose {
-        generation: Generation,
-    },
-    ContinueReplies {
-        task: TaskIdentity,
-    },
     ReleaseHost {
         participation: ParticipationRef,
-        generation: Generation,
+        generation: NonZeroU64,
     },
     RetireTask {
         task: TaskIdentity,
         /// The original Task close epoch, independent of a later Participation fence.
-        close_epoch: Generation,
+        close_epoch: NonZeroU64,
         /// Frozen entity decision; Retained alone does not prove non-admission.
         never_accepted: bool,
         payload: PayloadId,
         state: TaskState,
-        preparation: Option<ReservationId>,
+        preparation: Option<NonZeroU64>,
         convergence: crate::convergence::TaskConvergenceSnapshot,
     },
     RetainParticipation {
         participation: ParticipationRef,
-        close_epoch: Generation,
+        close_epoch: NonZeroU64,
         inventory: crate::retention::RetainedParticipationInventory,
     },
 }
@@ -807,23 +778,32 @@ pub enum ParticipationEffect {
 pub struct ParticipationStep {
     // Consumed before this step is handed to the runtime. These are pure
     // decisions, not independently dispatched body-publication actions.
-    decisions: Vec<(InputId, Arc<ParticipationReplyBody>)>,
+    decisions: Vec<(NonZeroU64, Arc<ParticipationReplyBody>)>,
     pub effects: Vec<ParticipationEffect>,
     pub requests: Vec<ParticipationRequestSettlement>,
-    /// Distinct protocol records visited by this slice. Fixed-size summary
-    /// fields and ordered map lookups are local O(1)/O(log N) decisions.
-    pub records_visited: usize,
 }
 impl ParticipationStep {
-    fn reply(&mut self, request: InputId, body: ParticipationReplyBody) {
-        self.decisions.push((request, Arc::new(body)));
+    fn confirmed_access(&self, token: NonZeroU64) -> bool {
+        self.requests.iter().any(|reply| {
+            reply.request.token == token
+                && matches!(
+                    reply.result,
+                    RequestResult::Outcome(
+                        OperationOutcome::Accepted | OperationOutcome::Idempotent
+                    )
+                )
+        }) || self.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                ParticipationEffect::ApplyParticipationDomain { request, .. }
+                    | ParticipationEffect::ApplyTaskDomains { request, .. }
+                    if *request == token
+            )
+        })
     }
-    /// Total admission/verification cost, including each output. A runtime
-    /// adapter that calls Turn::effect for each effect/reply separately charges
-    /// only `records_visited` as additional pure work; never charge this total
-    /// and then debit the same outputs a second time.
-    pub fn charged_work(&self) -> usize {
-        self.effects.len() + self.requests.len() + self.records_visited
+
+    fn reply(&mut self, request: NonZeroU64, body: ParticipationReplyBody) {
+        self.decisions.push((request, Arc::new(body)));
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -859,86 +839,47 @@ pub enum RequestResult {
 /// The actual Participation step authors both lifecycle state and the complete
 /// operation decision. Host success alone is never evidence of Active.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParticipationEstablishmentDecision {
+pub struct HeaderDecision {
     pub state: ParticipationState,
     pub outcome: Result<OperationOutcome, DomainRefusal>,
     pub acknowledgement: Option<ParticipationAcknowledgement>,
     pub decided_at: MonotonicInstant,
 }
-#[derive(Clone, Debug)]
-struct PendingReply {
-    body: Arc<ParticipationReplyBody>,
-    settled_at: MonotonicInstant,
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FilterSeal {
+    Open,
+    Requested,
+    Sealed,
 }
+
 #[derive(Debug)]
-struct PendingQuiesce {
-    request: InputId,
-    generation: Generation,
-    cursor: Option<TaskIdentity>,
-    scheduled: usize,
-}
-#[derive(Debug)]
-struct QuiesceDecision {
-    receipt: Arc<novarocks_execution_types::QuiesceParticipationReceipt>,
-    decided_at: MonotonicInstant,
-}
-#[derive(Clone, Copy, Debug)]
-struct Closing {
-    cursor: Option<TaskIdentity>,
-    origin: ParticipationAbortOrigin,
-    request: Option<InputId>,
-    scan_finished: bool,
-    scheduled: usize,
-}
-#[derive(Clone, Copy, Debug)]
-enum InternalClass {
-    TaskDomain,
-    RequestReplies,
-    CreationReplies,
-    Quiesce,
-    Close,
-    Maintenance,
-    Compaction,
-}
-impl InternalClass {
-    const ALL: [Self; 7] = [
-        Self::TaskDomain,
-        Self::RequestReplies,
-        Self::CreationReplies,
-        Self::Quiesce,
-        Self::Close,
-        Self::Maintenance,
-        Self::Compaction,
-    ];
-    const fn index(self) -> usize {
-        self as usize
-    }
-}
-#[derive(Debug)]
-struct LiveParticipationCore {
+pub struct ParticipationCore {
     identity: ParticipationRef,
-    generation: Generation,
-    establishment: ParticipationEstablishment,
+    generation: NonZeroU64,
+    header: HeaderClaim,
     config: ParticipationConfig,
     state: ParticipationState,
     now: MonotonicInstant,
-    lease: InstalledLease,
+
+    last_generation: u64,
+    subscription: Option<SubscriptionId>,
+    unobserved_since: Option<MonotonicInstant>,
+    producers: BTreeSet<TaskIdentity>,
+    filter_seal: FilterSeal,
+    detail_deadlines: BTreeSet<(MonotonicInstant, TaskIdentity)>,
+
     tasks: BTreeMap<TaskIdentity, TaskRecord>,
     decided_tasks: BTreeMap<TaskIdentity, crate::retention::DecidedTask>,
-    custody_retired: BTreeSet<TaskIdentity>,
-    retirement_origin: Option<crate::retention::RetentionOrigin>,
+    custody_retired: bool,
+    compact: bool,
+    retention_origin: Option<crate::retention::RetentionOrigin>,
     retention_expired: bool,
     materialization_decided: bool,
-    accepted_count: u64,
-    live_accepted: BTreeSet<TaskIdentity>,
     unretired_tasks: usize,
-    closing: Option<Closing>,
-    close_applied: bool,
-    close_decision: Option<(ParticipationAcknowledgement, MonotonicInstant)>,
+    closing: Option<ParticipationClose>,
     scheduled_closes: usize,
-    abort_waiters: BTreeSet<InputId>,
     host_releasing: bool,
-    release_request: Option<InputId>,
     task_domains: BTreeMap<TaskIdentity, TaskDomains>,
     pending_task_updates: BTreeMap<TaskIdentity, PendingTaskUpdate>,
     participation_domains: ParticipationDomains,
@@ -948,82 +889,51 @@ struct LiveParticipationCore {
     participation_domain_waiters:
         std::collections::VecDeque<domain_waiters::ParticipationDomainWaiter>,
     participation_domain_comparison: Option<domain_waiters::ParticipationDomainComparison>,
-    prefer_participation_domain: bool,
     dynamic_filters: BTreeMap<TaskIdentity, (DomainVersion, PayloadId)>,
     final_info: BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>,
     metrics: BTreeMap<TaskIdentity, TaskResourceFacts>,
     metric_deadlines: BTreeSet<(MonotonicInstant, TaskIdentity)>,
     metric_due: BTreeMap<TaskIdentity, MonotonicInstant>,
-    pending_quiesce: Option<PendingQuiesce>,
-    quiesce_waiters: BTreeSet<InputId>,
-    quiesce_decision: Option<QuiesceDecision>,
     replies: requests::RequestState,
-    // Ready indexes contain only keys into the original protocol owners.
-    // Awaiting host returns never occupy a runnable class. Task identities
-    // are cumulative for the Participation lifetime; each rotating cursor is one
-    // key, not a lazy queue of stale membership or a second Task owner.
     runnable_task_domains: BTreeSet<TaskIdentity>,
-    creation_reply_tasks: BTreeSet<TaskIdentity>,
-    internal_cursor: usize,
-    domain_cursor: Option<TaskIdentity>,
-    creation_reply_cursor: Option<TaskIdentity>,
 }
-impl LiveParticipationCore {
-    /// One slice visits at most one task/domain member/request/catch-up member.
-    /// A conclusion cut has at most two candidates and four diagnostics. Its
-    /// largest batch is the two-cut Summary input: 3 lease-close effects +
-    /// 5 predecessor effects + 5 supplied-summary effects + 1 cut receipt +
-    /// 1 record visit = 15. Request-producing inputs have only one such cut;
-    /// reply fanout and every variable-size traversal use a continuation.
-    pub const MAX_BODY_WORK: usize = 15;
-    /// One body output batch plus the actual representation-swap notice.
-    /// Class probes need no output slots.
-    pub const MAX_STEP_ACTIONS: usize = 15 + 1;
-    pub const INTERNAL_CLASSES: usize = InternalClass::ALL.len();
-    /// One existing body, each internal-class probe, and the actual swap's
-    /// record visit plus its one notice effect. The public wrapper and this
-    /// live constructor validate the same complete step budget.
-    pub const MAX_STEP_WORK: usize = Self::MAX_BODY_WORK + Self::INTERNAL_CLASSES + 2;
-
+impl ParticipationCore {
     pub fn new(
         identity: ParticipationRef,
-        generation: Generation,
-        establishment: ParticipationEstablishment,
+        generation: NonZeroU64,
+        header: HeaderClaim,
         config: ParticipationConfig,
     ) -> Result<Self, CoreError> {
-        if config.step_budget != Self::MAX_STEP_WORK {
+        if config.client_timeout.is_zero() || config.info_max_age <= config.client_timeout {
             return Err(CoreError::InvalidConfiguration);
         }
-        let now = establishment.elected_at;
-        let lease = InstalledLease::install_initial(
-            establishment.semantics.initial_lease_valid_for,
-            config.lease_bounds,
-            now,
-        );
+        let now = header.elected_at;
         Ok(Self {
             identity,
             generation,
-            establishment,
+            header,
             config,
             state: ParticipationState::Establishing,
             now,
-            lease,
+
+            last_generation: 0,
+            subscription: None,
+            unobserved_since: Some(now),
+            producers: BTreeSet::new(),
+            filter_seal: FilterSeal::Open,
+            detail_deadlines: BTreeSet::new(),
+
             tasks: BTreeMap::new(),
             decided_tasks: BTreeMap::new(),
-            custody_retired: BTreeSet::new(),
-            retirement_origin: None,
+            custody_retired: false,
+            compact: false,
+            retention_origin: None,
             retention_expired: false,
             materialization_decided: false,
-            accepted_count: 0,
-            live_accepted: BTreeSet::new(),
             unretired_tasks: 0,
             closing: None,
-            close_applied: false,
-            close_decision: None,
             scheduled_closes: 0,
-            abort_waiters: BTreeSet::new(),
             host_releasing: false,
-            release_request: None,
             task_domains: BTreeMap::new(),
             pending_task_updates: BTreeMap::new(),
             participation_domains: ParticipationDomains::default(),
@@ -1031,21 +941,13 @@ impl LiveParticipationCore {
             task_domain_waiters: BTreeMap::new(),
             participation_domain_waiters: std::collections::VecDeque::new(),
             participation_domain_comparison: None,
-            prefer_participation_domain: false,
             dynamic_filters: BTreeMap::new(),
             final_info: BTreeMap::new(),
             metrics: BTreeMap::new(),
             metric_deadlines: BTreeSet::new(),
             metric_due: BTreeMap::new(),
-            pending_quiesce: None,
-            quiesce_waiters: BTreeSet::new(),
-            quiesce_decision: None,
             replies: requests::RequestState::default(),
             runnable_task_domains: BTreeSet::new(),
-            creation_reply_tasks: BTreeSet::new(),
-            internal_cursor: 0,
-            domain_cursor: None,
-            creation_reply_cursor: None,
         })
     }
     /// Accepted neutral domain facts, never host material or an access right.
@@ -1058,117 +960,44 @@ impl LiveParticipationCore {
             .or_else(|| self.decided_tasks.get(&task).map(|record| &record.status))
     }
     pub fn next_deadline(&self) -> Option<MonotonicInstant> {
-        matches!(
-            self.state,
-            ParticipationState::Establishing
-                | ParticipationState::Active
-                | ParticipationState::Quiescing
-        )
-        .then_some(self.lease.expires_at())
-        .into_iter()
-        .chain(self.metric_deadlines.first().map(|(at, _)| *at))
-        .chain(self.replies.request_deadlines.first().map(|(at, _)| *at))
-        .chain(
-            self.retirement_origin
-                .filter(|_| !self.retention_expired)
-                .map(|origin| origin.expires_at()),
-        )
-        .min()
+        self.abandonment_deadline()
+            .into_iter()
+            .chain(self.metric_deadlines.first().map(|(at, _)| *at))
+            .chain(self.replies.request_deadlines.first().map(|(at, _)| *at))
+            .chain(
+                self.retention_origin
+                    .filter(|_| !self.retention_expired)
+                    .map(|origin| origin.expires_at()),
+            )
+            .chain(self.detail_deadlines.first().map(|(at, _)| *at))
+            .min()
     }
-    /// Pure readiness, not permission to start a host job or to consume a reply.
-    /// Future deadlines and owners awaiting a host return do not cause a wake.
-    pub fn has_internal_work(&self) -> bool {
-        !self.custody_retired.is_empty()
-            || self.participation_domain_runnable()
-            || !self.runnable_task_domains.is_empty()
-            || !self.replies.pending_replies.is_empty()
-            || !self.creation_reply_tasks.is_empty()
-            || self.pending_quiesce.is_some()
-            || (self.quiesce_decision.is_some() && !self.quiesce_waiters.is_empty())
-            || self.closing.is_some_and(|closing| {
-                !closing.scan_finished || (self.close_applied && !self.abort_waiters.is_empty())
-            })
-            || self.next_deadline().is_some_and(|at| at <= self.now)
+
+    pub fn abandonment_deadline(&self) -> Option<MonotonicInstant> {
+        self.unobserved_since
+            .map(|at| at.saturating_add(self.config.client_timeout))
     }
-    fn next_internal(&mut self) -> (ParticipationInput, usize) {
-        use std::ops::Bound::{Excluded, Unbounded};
-        for offset in 0..Self::INTERNAL_CLASSES {
-            let class =
-                InternalClass::ALL[(self.internal_cursor + offset) % Self::INTERNAL_CLASSES];
-            let input = match class {
-                InternalClass::TaskDomain => {
-                    let task = self
-                        .domain_cursor
-                        .and_then(|cursor| {
-                            self.runnable_task_domains
-                                .range((Excluded(cursor), Unbounded))
-                                .next()
-                        })
-                        .or_else(|| self.runnable_task_domains.first())
-                        .copied();
-                    if self.participation_domain_runnable()
-                        && (self.prefer_participation_domain || task.is_none())
-                    {
-                        self.prefer_participation_domain = false;
-                        Some(ParticipationInput::ContinueParticipationDomain)
-                    } else {
-                        self.prefer_participation_domain = true;
-                        task.map(|task| ParticipationInput::ContinueTaskDomain { task })
-                    }
-                }
-                // Original tokens, not wire operation IDs. Always select the
-                // lowest ready token; higher-token churn cannot pass it.
-                InternalClass::RequestReplies => self
-                    .replies
-                    .pending_replies
-                    .first_key_value()
-                    .map(
-                        |(&operation, _)| ParticipationInput::ContinueRequestReplies { operation },
-                    ),
-                InternalClass::CreationReplies => self
-                    .creation_reply_cursor
-                    .and_then(|cursor| {
-                        self.creation_reply_tasks
-                            .range((Excluded(cursor), Unbounded))
-                            .next()
-                    })
-                    .or_else(|| self.creation_reply_tasks.first())
-                    .map(|&task| ParticipationInput::ContinueReplies { task }),
-                InternalClass::Quiesce => (self.pending_quiesce.is_some()
-                    || (self.quiesce_decision.is_some() && !self.quiesce_waiters.is_empty()))
-                .then_some(ParticipationInput::ContinueQuiesce),
-                InternalClass::Close => self
-                    .closing
-                    .filter(|closing| {
-                        !closing.scan_finished
-                            || (self.close_applied && !self.abort_waiters.is_empty())
-                    })
-                    .map(|_| ParticipationInput::ContinueClose),
-                InternalClass::Maintenance => self
-                    .next_deadline()
-                    .is_some_and(|at| at <= self.now)
-                    .then_some(ParticipationInput::Tick),
-                InternalClass::Compaction => (!self.custody_retired.is_empty())
-                    .then_some(ParticipationInput::ContinueCompaction),
-            };
-            if let Some(input) = input {
-                self.internal_cursor = (class.index() + 1) % Self::INTERNAL_CLASSES;
-                match input {
-                    ParticipationInput::ContinueTaskDomain { task } => {
-                        self.domain_cursor = Some(task)
-                    }
-                    ParticipationInput::ContinueReplies { task } => {
-                        self.creation_reply_cursor = Some(task)
-                    }
-                    _ => {}
-                }
-                return (input, offset + 1);
-            }
+    pub fn unobserved_since(&self) -> Option<MonotonicInstant> {
+        self.unobserved_since
+    }
+    pub fn current_subscription(&self) -> Option<(u64, SubscriptionId)> {
+        self.subscription.map(|id| (self.last_generation, id))
+    }
+    pub fn filter_seal(&self) -> FilterSeal {
+        self.filter_seal
+    }
+    pub fn close(&self) -> Option<ParticipationClose> {
+        self.closing
+    }
+    pub fn retention_origin(&self) -> Option<crate::retention::RetentionOrigin> {
+        self.retention_origin
+    }
+    fn accessed(&mut self) {
+        if self.unobserved_since.is_some() {
+            self.unobserved_since = Some(self.now);
         }
-        (ParticipationInput::NextInternal, Self::INTERNAL_CLASSES)
     }
-    /// RPC entry used by the actor consuming this exact admitted input.
-    /// Entity/domain rules decide replay; operation IDs never join reply roles.
+
     pub fn handle_request(
         &mut self,
         now: MonotonicInstant,
@@ -1202,7 +1031,7 @@ impl LiveParticipationCore {
             _ => None,
         };
         if self
-            .retirement_origin
+            .retention_origin
             .is_some_and(|origin| origin.has_expired(now))
         {
             let mut step = ParticipationStep::default();
@@ -1213,21 +1042,18 @@ impl LiveParticipationCore {
                 RequestResult::Outcome(OperationOutcome::Gone),
             ));
             step.effects.extend(refused_domain);
-            step.records_visited = 1;
             return Ok(step);
         }
         if now.has_reached(request.deadline) {
+            let mut step = self.handle(now, ParticipationInput::Tick, capacity)?;
             let body = answers::AnswerView::from_live(self).expired_request(&command);
-            return Ok(ParticipationStep {
-                records_visited: 1,
-                requests: vec![ParticipationRequestSettlement::new(
-                    request,
-                    task,
-                    Arc::new(body),
-                )],
-                effects: refused_domain.into_iter().collect(),
-                ..ParticipationStep::default()
-            });
+            step.requests.push(ParticipationRequestSettlement::new(
+                request,
+                task,
+                Arc::new(body),
+            ));
+            step.effects.extend(refused_domain);
+            return Ok(step);
         }
         if let Some(task) = task {
             self.replies.request_tasks.insert(request.token, task);
@@ -1236,13 +1062,27 @@ impl LiveParticipationCore {
         self.replies
             .request_deadlines
             .insert((request.deadline, request.token));
-        self.handle_bound(
+        let eligible = !matches!(
+            command,
+            ParticipationCommand::Subscribe { .. }
+                | ParticipationCommand::GetFinalInfo { .. }
+                | ParticipationCommand::AwaitTaskReadSeal { .. }
+        );
+        let creating = matches!(command, ParticipationCommand::Create { .. });
+        let step = self.handle_bound(
             now,
             ParticipationInput::Request(command),
             Some(request.token),
             None,
             capacity,
-        )
+        )?;
+        // A rejected domain, an invalid target and diagnostics are not visits.
+        // Only a validated request can refresh A at its original arrival time.
+        let pending_create = creating && self.replies.requests.contains_key(&request.token);
+        if eligible && (pending_create || step.confirmed_access(request.token)) {
+            self.accessed();
+        }
+        Ok(step)
     }
     pub fn handle(
         &mut self,
@@ -1284,50 +1124,71 @@ impl LiveParticipationCore {
         &mut self,
         now: MonotonicInstant,
         input: ParticipationInput,
-        request_token: Option<InputId>,
+        request_token: Option<NonZeroU64>,
         root_ack_request: Option<RequestReplyTag>,
         capacity: &mut impl AdmissionPort,
     ) -> Result<ParticipationStep, CoreError> {
         if now < self.now {
             return Err(CoreError::TimeRegressed);
         }
-        if let ParticipationInput::ProbeEstablish { participation, .. } = &input
+        if let ParticipationInput::ProbeHeader { participation, .. } = &input
             && *participation != self.identity
         {
             return Err(CoreError::WrongIdentity);
         }
         self.now = now;
         let mut step = ParticipationStep::default();
-        // A normal quiesce that already won establishment keeps the legacy
-        // completion verdict, even when this return reaches the lease deadline.
-        // A preceding Tick may already have upgraded it; never undo that fact.
-        let quiesced_materialization = self.state == ParticipationState::Quiescing
-            && matches!(
-                &input,
-                ParticipationInput::MaterializationFinished { .. }
-                    | ParticipationInput::MaterializationWithdrawn
-            );
-        // Other inputs still check current time before handling their fact.
-        if !quiesced_materialization
-            && matches!(
-                self.state,
-                ParticipationState::Establishing
-                    | ParticipationState::Active
-                    | ParticipationState::Quiescing
-            )
-            && now.has_reached(self.lease.expires_at())
-        {
-            self.begin_abort(None, ParticipationAbortOrigin::LocalLeaseExpiry, &mut step)?;
+        self.expire_retention(&mut step);
+        if self.abandonment_deadline().is_some_and(|at| now >= at) {
+            self.begin_abort(None, ParticipationAbortOrigin::LocalAbandonment, &mut step)?;
         }
-        // Time and the lease fence are applied once. Selection never recurses
-        // through handle and never repeats the public request admission path.
-        let (input, internal_probes) = if matches!(input, ParticipationInput::NextInternal) {
-            self.next_internal()
-        } else {
-            (input, 0)
-        };
+
         match input {
-            ParticipationInput::NextInternal => {}
+            ParticipationInput::SubscriptionOpened {
+                participation,
+                generation,
+                id,
+            } => {
+                if participation != self.identity {
+                    return Err(CoreError::WrongIdentity);
+                }
+                if !self.retention_expired && generation > self.last_generation {
+                    self.last_generation = generation;
+                    self.subscription = Some(id);
+                    self.unobserved_since = None;
+                }
+            }
+            ParticipationInput::SubscriptionEnded {
+                participation,
+                generation,
+                id,
+            } => {
+                if participation != self.identity {
+                    return Err(CoreError::WrongIdentity);
+                }
+                if self.current_subscription() == Some((generation, id)) {
+                    self.subscription = None;
+                    if self.closing.is_none() {
+                        self.unobserved_since = Some(now);
+                    }
+                }
+            }
+            ParticipationInput::Accessed { participation } => {
+                if participation != self.identity {
+                    return Err(CoreError::WrongIdentity);
+                }
+                self.accessed();
+            }
+            ParticipationInput::RuntimeFiltersSealed { participation } => {
+                if participation != self.identity {
+                    return Err(CoreError::WrongIdentity);
+                }
+                if self.filter_seal == FilterSeal::Open {
+                    return Err(CoreError::IllegalFact);
+                }
+                self.filter_seal = FilterSeal::Sealed;
+            }
+
             ParticipationInput::Request(command) => self.handle_command(
                 now,
                 request_token.ok_or(CoreError::WrongIdentity)?,
@@ -1337,7 +1198,7 @@ impl LiveParticipationCore {
             ParticipationInput::ResumeTaskRead { request, task } => {
                 if let Some((original, command)) = self.replies.take_task_read(request, task) {
                     if self
-                        .retirement_origin
+                        .retention_origin
                         .is_some_and(|origin| origin.has_expired(now))
                     {
                         self.complete_request(
@@ -1370,7 +1231,6 @@ impl LiveParticipationCore {
                     Some(task),
                     Arc::new(body),
                 ));
-                step.records_visited += 1;
             }
             ParticipationInput::RejectedCreationRetired { task, payload } => {
                 self.begin_rejected_creation_retirement(task, payload, &mut step)?;
@@ -1390,39 +1250,21 @@ impl LiveParticipationCore {
                 intent,
             } => {
                 let record = self.tasks.get(&task).ok_or(CoreError::UnknownTask)?;
-                match intent {
-                    TaskCloseIntent::Quiesce => {
-                        if record.scheduled_quiesce_generation != Some(generation)
-                            && record.applied_quiesce_generation != Some(generation)
-                        {
-                            return Err(CoreError::IllegalFact);
-                        }
-                    }
-                    TaskCloseIntent::Abort(cause) => {
-                        if generation != self.generation
-                            || self
-                                .closing
-                                .is_none_or(|closing| closing.origin.cause() != cause)
-                        {
-                            return Err(CoreError::WrongIdentity);
-                        }
-                        if record.scheduled_close_generation != Some(generation)
-                            && record.applied_close_generation != generation
-                        {
-                            return Err(CoreError::IllegalFact);
-                        }
-                    }
+
+                if generation != self.generation
+                    || self.closing.map(ParticipationClose::intent) != Some(intent)
+                {
+                    return Err(CoreError::WrongIdentity);
                 }
+                if record.scheduled_close_generation != Some(generation)
+                    && record.applied_close_generation != generation
+                {
+                    return Err(CoreError::IllegalFact);
+                }
+
                 self.apply_close_to(task, generation, intent, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
-                // Both original close inputs remain independent retirement gates.
                 self.retire_if_ready(task, &mut step)?;
-            }
-            ParticipationInput::ContinueTaskDomain { task } => {
-                self.advance_task_domain(task, capacity, &mut step)?
-            }
-            ParticipationInput::ContinueParticipationDomain => {
-                self.advance_participation_domain_waiter(&mut step)?
             }
             ParticipationInput::ParticipationCredentialCompared {
                 request,
@@ -1439,9 +1281,6 @@ impl LiveParticipationCore {
                     ))),
                     &mut step,
                 );
-            }
-            ParticipationInput::ContinueRequestReplies { operation } => {
-                self.flush_request_replies(operation, &mut step)
             }
             ParticipationInput::PreparationBodyFailure {
                 task,
@@ -1480,7 +1319,6 @@ impl LiveParticipationCore {
                 self.flush(task, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
             }
-            ParticipationInput::ContinueQuiesce => self.advance_quiesce(&mut step)?,
             ParticipationInput::Summary {
                 task,
                 generation,
@@ -1523,7 +1361,15 @@ impl LiveParticipationCore {
                 }
                 t.preparation_exit_holds[preparation_exit_owner as usize] = held;
                 let before = t.convergence.snapshot().version();
-                Self::apply_runtime_exit_receipts(t, &mut self.final_info, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(
+                    &mut self.producers,
+                    &mut self.detail_deadlines,
+                    now.saturating_add(self.config.info_max_age),
+                    t,
+                    &mut self.final_info,
+                    before,
+                    &mut step,
+                )?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
             }
@@ -1587,7 +1433,15 @@ impl LiveParticipationCore {
                     record.pending_execution_counters = Some(counters);
                 }
                 let before = record.convergence.snapshot().version();
-                Self::apply_runtime_exit_receipts(record, &mut self.final_info, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(
+                    &mut self.producers,
+                    &mut self.detail_deadlines,
+                    now.saturating_add(self.config.info_max_age),
+                    record,
+                    &mut self.final_info,
+                    before,
+                    &mut step,
+                )?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
             }
@@ -1803,27 +1657,23 @@ impl LiveParticipationCore {
             ParticipationInput::MaterializationWithdrawn => {
                 if !matches!(
                     self.state,
-                    ParticipationState::Quiescing
-                        | ParticipationState::Aborting
+                    ParticipationState::Aborting
                         | ParticipationState::Releasing
                         | ParticipationState::TerminalRetained
                 ) {
                     return Err(CoreError::IllegalFact);
                 }
                 self.materialization_decided = true;
-                step.effects
-                    .push(ParticipationEffect::EstablishmentDecided {
-                        participation: self.identity,
-                        close_epoch: self.generation,
-                        decision: ParticipationEstablishmentDecision {
-                            state: self.state,
-                            outcome: Ok(self.closed_outcome()),
-                            acknowledgement: Some(
-                                self.establishment_acknowledgement(self.closed_outcome()),
-                            ),
-                            decided_at: self.now,
-                        },
-                    });
+                step.effects.push(ParticipationEffect::HeaderDecided {
+                    participation: self.identity,
+                    close_epoch: self.generation,
+                    decision: HeaderDecision {
+                        state: self.state,
+                        outcome: Ok(self.closed_outcome()),
+                        acknowledgement: Some(self.header_acknowledgement(self.closed_outcome())),
+                        decided_at: self.now,
+                    },
+                });
             }
             ParticipationInput::MaterializationFinished { result } => {
                 if result.as_ref().err().is_some_and(|refusal| {
@@ -1834,74 +1684,75 @@ impl LiveParticipationCore {
                 }) {
                     return Err(CoreError::IllegalFact);
                 }
-                let outcome = if quiesced_materialization {
-                    Ok(OperationOutcome::ParticipationTerminalReceipt)
-                } else {
-                    match result {
-                        Ok(materialized) => {
-                            if self.state == ParticipationState::Establishing {
-                                let initial = self.establishment.semantics;
-                                self.participation_domains = ParticipationDomains::install_initial(
-                                    initial.catalog,
-                                    initial.shared_filter,
-                                    CredentialState {
-                                        credential_domain_id: initial.credential_domain_id,
-                                        epoch: initial.credential_epoch,
-                                        resource: materialized.initial_credential_resource,
-                                    },
-                                );
-                                self.state = ParticipationState::Active;
-                            }
-                            Ok(if self.state == ParticipationState::Active {
-                                OperationOutcome::Accepted
-                            } else {
-                                self.closed_outcome()
-                            })
+                let outcome = match result {
+                    Ok(materialized) => {
+                        if self.state == ParticipationState::Establishing {
+                            let initial = self.header.semantics;
+                            self.participation_domains = ParticipationDomains::install_initial(
+                                initial.catalog,
+                                initial.shared_filter,
+                                CredentialState {
+                                    credential_domain_id: initial.credential_domain_id,
+                                    epoch: initial.credential_epoch,
+                                    resource: materialized.initial_credential_resource,
+                                },
+                            );
+                            self.state = ParticipationState::Active;
                         }
-                        Err(refusal) => {
-                            // Preserve an existing first-wins closing cause.
-                            // The operation's domain facts remain independent.
-                            if self.state != ParticipationState::Releasing {
-                                self.begin_abort(
-                                    None,
-                                    ParticipationAbortOrigin::RequestOrPolicy {
-                                        cause: AbortCause::QueryFailed,
-                                    },
-                                    &mut step,
-                                )?;
-                            }
-                            match refusal {
-                                AdmissionRefusal::Verdict(outcome) => Ok(outcome),
-                                AdmissionRefusal::Domain(outcome, failure) => {
-                                    Err(DomainRefusal { outcome, failure })
-                                }
+                        Ok(if self.state == ParticipationState::Active {
+                            OperationOutcome::Accepted
+                        } else {
+                            self.closed_outcome()
+                        })
+                    }
+                    Err(refusal) => {
+                        // Preserve an existing first-wins closing cause.
+                        // The operation's domain facts remain independent.
+                        if self.state != ParticipationState::Releasing {
+                            self.begin_abort(
+                                None,
+                                ParticipationAbortOrigin::RequestOrPolicy {
+                                    cause: AbortCause::QueryFailed,
+                                },
+                                &mut step,
+                            )?;
+                        }
+                        match refusal {
+                            AdmissionRefusal::Verdict(outcome) => Ok(outcome),
+                            AdmissionRefusal::Domain(outcome, failure) => {
+                                Err(DomainRefusal { outcome, failure })
                             }
                         }
                     }
                 };
                 self.materialization_decided = true;
-                step.effects
-                    .push(ParticipationEffect::EstablishmentDecided {
-                        participation: self.identity,
-                        close_epoch: self.generation,
-                        decision: ParticipationEstablishmentDecision {
-                            state: self.state,
-                            acknowledgement: outcome
-                                .as_ref()
-                                .ok()
-                                .map(|outcome| self.establishment_acknowledgement(*outcome)),
-                            outcome,
-                            decided_at: self.now,
-                        },
-                    });
+                step.effects.push(ParticipationEffect::HeaderDecided {
+                    participation: self.identity,
+                    close_epoch: self.generation,
+                    decision: HeaderDecision {
+                        state: self.state,
+                        acknowledgement: outcome
+                            .as_ref()
+                            .ok()
+                            .map(|outcome| self.header_acknowledgement(*outcome)),
+                        outcome,
+                        decided_at: self.now,
+                    },
+                });
             }
-            ParticipationInput::ProbeEstablish {
+            ParticipationInput::ProbeHeader {
                 participation: _,
                 request,
                 comparison,
             } => {
-                let result = self.probe_establish(request, comparison)?;
-                step.effects.push(ParticipationEffect::EstablishProbed {
+                let result = self.probe_header(request, comparison)?;
+                if let HeaderReplayResult::Decided(ref ack) = result
+                    && ack.outcome == OperationOutcome::Idempotent
+                    && now < request.request.deadline
+                {
+                    self.accessed();
+                }
+                step.effects.push(ParticipationEffect::HeaderProbed {
                     participation: self.identity,
                     request: request.request,
                     result,
@@ -1925,10 +1776,6 @@ impl LiveParticipationCore {
                 initial_domains,
             } => {
                 self.loaded_task(task, result, shape, initial_domains, capacity, &mut step)?;
-            }
-            ParticipationInput::ContinueReplies { task } => {
-                self.reply_creation(task, &mut step)?;
-                self.retire_if_ready(task, &mut step)?;
             }
             ParticipationInput::Installed { task } => {
                 if self
@@ -2051,7 +1898,15 @@ impl LiveParticipationCore {
                         t.output_released = true;
                     }
                 }
-                Self::apply_runtime_exit_receipts(t, &mut self.final_info, before, &mut step)?;
+                Self::apply_runtime_exit_receipts(
+                    &mut self.producers,
+                    &mut self.detail_deadlines,
+                    now.saturating_add(self.config.info_max_age),
+                    t,
+                    &mut self.final_info,
+                    before,
+                    &mut step,
+                )?;
                 self.resume_initial_after_preparation_exit(task, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
@@ -2066,12 +1921,8 @@ impl LiveParticipationCore {
             ParticipationInput::ExecutionCustodyRetired {
                 participation,
                 close_epoch,
-                origin,
             } => {
-                if participation != self.identity
-                    || close_epoch != self.generation
-                    || origin.retired_at() > now
-                {
+                if participation != self.identity || close_epoch != self.generation {
                     return Err(CoreError::WrongIdentity);
                 }
                 if self.state != ParticipationState::TerminalRetained
@@ -2079,80 +1930,62 @@ impl LiveParticipationCore {
                 {
                     return Err(CoreError::IllegalFact);
                 }
-                if origin
-                    != crate::retention::RetentionOrigin::new(
-                        origin.retired_at(),
-                        self.config.request_horizon,
-                    )
-                {
-                    return Err(CoreError::IllegalFact);
-                }
-                if self
-                    .retirement_origin
-                    .is_some_and(|original| original != origin)
-                {
-                    return Err(CoreError::IllegalFact);
-                }
-                self.retirement_origin = Some(origin);
+                self.custody_retired = true;
             }
-            ParticipationInput::ContinueCompaction => self.advance_compaction(&mut step)?,
             ParticipationInput::HostReleased => {
                 if !self.host_releasing || self.unretired_tasks != 0 {
                     return Err(CoreError::IllegalFact);
                 }
                 self.host_releasing = false;
                 self.state = ParticipationState::TerminalRetained;
-                if let Some(request) = self.release_request.take() {
-                    step.reply(
-                        request,
-                        self.release_reply(novarocks_execution_types::ReleaseOutcome::Released),
-                    );
-                }
-                // The original HostReleased fact follows actual Task/host
-                // retirement and the same Participation admission fence.
-                step.effects.push(ParticipationEffect::PublishParticipationConvergence {
-                    close_epoch: self.generation,
-                    receipt: novarocks_execution_types::ParticipationConvergenceReceipt::new(
-                        self.identity,
-                        novarocks_execution_types::ParticipationConvergenceVersion::FIRST,
-                        novarocks_execution_types::ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-                    ),
-                    abort_observation: self.closing.map(|closing| closing.origin),
-                });
             }
-            ParticipationInput::ContinueClose => self.advance_close(&mut step)?,
             ParticipationInput::Tick => {
-                self.expire_requests(&mut step);
-                if !step.requests.is_empty() {
-                    // The request expiry owns this variable-record slice.
-                } else if self.closing.is_some_and(|closing| !closing.scan_finished) {
-                    self.advance_close(&mut step)?;
-                } else {
-                    for _ in 0..1 {
-                        let Some((due, task)) = self.metric_deadlines.first().copied() else {
-                            break;
-                        };
-                        if now < due {
-                            break;
-                        }
-                        self.metric_deadlines.pop_first();
-                        self.flush(task, &mut step)?;
-                        let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
-                        if !record.state.is_terminal() {
-                            record.bump_version();
-                            Self::publish_metrics(record, &mut step)?;
-                            self.metric_due.insert(
-                                task,
-                                now.saturating_add(self.config.metric_publish_interval),
-                            );
-                        }
-                        self.try_finish_completion_intent(task, &mut step)?;
+                while let Some((due, task)) = self.metric_deadlines.first().copied() {
+                    if now < due {
+                        break;
                     }
+                    self.metric_deadlines.pop_first();
+                    self.flush(task, &mut step)?;
+                    let record = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
+                    if !record.state.is_terminal() {
+                        record.bump_version();
+                        Self::publish_metrics(record, &mut step)?;
+                        self.metric_due.insert(
+                            task,
+                            now.saturating_add(self.config.metric_publish_interval),
+                        );
+                    }
+                    self.try_finish_completion_intent(task, &mut step)?;
                 }
             }
         }
-        if self.state == ParticipationState::Aborting
-            && self.close_applied
+
+        // Resolve the affected domain journals before handing unrelated work to the host.
+        while let Some(task) = self.runnable_task_domains.pop_first() {
+            self.advance_task_domain_waiter(task, &mut step)?;
+        }
+        while self.participation_domain_runnable() {
+            self.advance_participation_domain_waiter(&mut step)?;
+        }
+        self.settle_request_decisions(&mut step);
+        self.expire_requests(&mut step);
+        if self.closing.is_some()
+            && self.materialization_decided
+            && self.producers.is_empty()
+            && self.filter_seal == FilterSeal::Open
+            && self.pending_participation_update.is_none()
+            && self.pending_task_updates.is_empty()
+        {
+            self.filter_seal = FilterSeal::Requested;
+            step.effects.push(ParticipationEffect::SealRuntimeFilters {
+                participation: self.identity,
+            });
+        }
+        if matches!(
+            self.state,
+            ParticipationState::Aborting | ParticipationState::Releasing
+        ) && self.filter_seal == FilterSeal::Sealed
+            && self.scheduled_closes == 0
             && self.unretired_tasks == 0
             && !self.host_releasing
             && self.pending_participation_update.is_none()
@@ -2165,19 +1998,28 @@ impl LiveParticipationCore {
                 generation: self.generation,
             });
         }
-        self.expire_retention(&mut step);
-        let decisions_visited = self.settle_request_decisions(&mut step);
-        step.records_visited +=
-            1 + decisions_visited + usize::from(!step.requests.is_empty()) + internal_probes;
+        self.finish_compaction(&mut step);
         Ok(step)
     }
     fn handle_command(
         &mut self,
-        now: MonotonicInstant,
-        request: InputId,
+        _now: MonotonicInstant,
+        request: NonZeroU64,
         mut command: ParticipationCommand,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
+        if let ParticipationCommand::Subscribe { generation, .. } = &command
+            && *generation <= self.last_generation
+        {
+            step.reply(
+                request,
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::InvalidStateOrRequest,
+                )),
+            );
+            return Ok(());
+        }
+
         // Waiting is not a business read, including after Task/Participation
         // compaction. Only a validated continuation may select that read.
         if let ParticipationCommand::AwaitTaskReadSeal { task, command } = command {
@@ -2338,124 +2180,24 @@ impl LiveParticipationCore {
                     ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome)),
                 );
             }
-            ParticipationCommand::Renew {
-                sequence,
-                valid_for,
-            } => {
-                let outcome = if !matches!(
-                    self.state,
-                    ParticipationState::Active | ParticipationState::Quiescing
-                ) {
-                    self.closed_outcome()
-                } else {
-                    match self.lease.classify_renewal(sequence, valid_for) {
-                        LeaseProgression::Apply { .. } => {
-                            self.lease = self.lease.renew(
-                                sequence,
-                                valid_for,
-                                self.config.lease_bounds,
-                                now,
-                            );
-                            OperationOutcome::Accepted
-                        }
-                        LeaseProgression::Idempotent { .. } | LeaseProgression::Stale { .. } => {
-                            OperationOutcome::Idempotent
-                        }
-                        LeaseProgression::Conflict { .. } | LeaseProgression::Gap { .. } => {
-                            OperationOutcome::DomainConflict
-                        }
-                    }
-                };
-                step.reply(
-                    request,
-                    ParticipationReplyBody::Participation(
-                        self.participation_acknowledgement(outcome),
-                    ),
-                );
-            }
-            ParticipationCommand::Quiesce => {
-                if !matches!(
-                    self.state,
-                    ParticipationState::Establishing
-                        | ParticipationState::Active
-                        | ParticipationState::Quiescing
-                ) {
-                    step.reply(
-                        request,
-                        ParticipationReplyBody::Verdict(RequestResult::Outcome(
-                            self.closed_outcome(),
-                        )),
-                    );
-                } else if self.pending_quiesce.is_some() {
-                    // Only the entity owns this membership scan. Each original
-                    // RPC retains a separate bounded reply position.
-                    self.quiesce_waiters.insert(request);
-                } else if self.state == ParticipationState::Quiescing
-                    && let Some(decision) = self.quiesce_decision.as_ref()
-                {
-                    step.reply(
-                        request,
-                        ParticipationReplyBody::Quiesce {
-                            outcome: OperationOutcome::Idempotent,
-                            receipt: decision.receipt.clone(),
-                        },
-                    );
-                } else {
-                    if matches!(
-                        self.state,
-                        ParticipationState::Establishing | ParticipationState::Active
-                    ) {
-                        self.state = ParticipationState::Quiescing;
-                        step.effects
-                            .push(ParticipationEffect::CloseExternalAdmission {
-                                participation: self.identity,
-                                generation: self.generation,
-                                close: ParticipationClose::NormalQuiesce,
-                            });
-                    }
-                    self.pending_quiesce = Some(PendingQuiesce {
-                        request,
-                        generation: self.generation,
-                        cursor: None,
-                        scheduled: 0,
-                    });
-                    step.effects.push(ParticipationEffect::ContinueQuiesce);
-                }
-            }
             ParticipationCommand::Abort { cause } => self.begin_abort(
                 Some(request),
                 ParticipationAbortOrigin::RequestOrPolicy { cause },
                 step,
             )?,
             ParticipationCommand::Release => {
-                if self.state != ParticipationState::Quiescing
-                    || self.closing.is_some()
-                    || self.quiesce_decision.is_none()
-                    || self.pending_quiesce.is_some()
-                    || self.unretired_tasks != 0
-                    || !self.pending_task_updates.is_empty()
-                    || self.pending_participation_update.is_some()
-                    || self.participation_domain_comparison.is_some()
-                    || !self.participation_domain_waiters.is_empty()
-                {
-                    step.reply(
-                        request,
-                        self.release_reply(novarocks_execution_types::ReleaseOutcome::NotReady),
-                    );
-                } else {
-                    self.state = ParticipationState::Releasing;
-                    self.release_request = Some(request);
-                    self.host_releasing = true;
-                    step.effects.push(ParticipationEffect::SealRoot {
-                        participation: self.identity,
-                        generation: self.generation,
-                        reason: novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationReleased,
-                    });
-                    step.effects.push(ParticipationEffect::ReleaseHost {
-                        participation: self.identity,
-                        generation: self.generation,
-                    });
+                let first = self.closing.is_none();
+                if first {
+                    self.begin_close(ParticipationClose::Release, step)?;
                 }
+                step.reply(
+                    request,
+                    self.release_reply(if first {
+                        novarocks_execution_types::ReleaseOutcome::Released
+                    } else {
+                        novarocks_execution_types::ReleaseOutcome::AlreadyTerminal
+                    }),
+                );
             }
         }
         Ok(())
@@ -2515,11 +2257,8 @@ impl LiveParticipationCore {
     ) -> ParticipationAcknowledgement {
         answers::AnswerView::from_live(self).acknowledgement(outcome)
     }
-    fn establishment_acknowledgement(
-        &self,
-        outcome: OperationOutcome,
-    ) -> ParticipationAcknowledgement {
-        answers::AnswerView::from_live(self).establishment_acknowledgement(outcome)
+    fn header_acknowledgement(&self, outcome: OperationOutcome) -> ParticipationAcknowledgement {
+        answers::AnswerView::from_live(self).header_acknowledgement(outcome)
     }
     fn release_reply(
         &self,
@@ -2534,7 +2273,7 @@ impl LiveParticipationCore {
     /// read-only entries. A closed Participation still owes existing Task replays.
     fn replay_creation(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         step: &mut ParticipationStep,
     ) -> Result<bool, CoreError> {
@@ -2578,7 +2317,7 @@ impl LiveParticipationCore {
     }
     fn inspect_creation(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
@@ -2601,7 +2340,7 @@ impl LiveParticipationCore {
     }
     fn create(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
         step: &mut ParticipationStep,
@@ -2670,13 +2409,7 @@ impl LiveParticipationCore {
             Ok(reservation) => {
                 t.phase = CreationPhase::Accepted;
                 t.preparation_reservation = Some(reservation);
-                self.accepted_count = self
-                    .accepted_count
-                    .checked_add(1)
-                    .ok_or(CoreError::IllegalFact)?;
-                if !self.live_accepted.insert(task) {
-                    return Err(CoreError::IllegalFact);
-                }
+                self.producers.insert(task);
                 OperationOutcome::Accepted
             }
             Err(refusal) => {
@@ -2756,7 +2489,7 @@ impl LiveParticipationCore {
         self.retire_if_ready(task, step)?;
         Ok(())
     }
-    fn refusal_reply(request: InputId, refusal: AdmissionRefusal, step: &mut ParticipationStep) {
+    fn refusal_reply(request: NonZeroU64, refusal: AdmissionRefusal, step: &mut ParticipationStep) {
         match refusal {
             AdmissionRefusal::Verdict(outcome) => step.reply(
                 request,
@@ -2776,19 +2509,10 @@ impl LiveParticipationCore {
         let t = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
         t.pending_reply_outcome.ok_or(CoreError::IllegalFact)?;
         let decided_at = t.creation_decided_at.ok_or(CoreError::IllegalFact)?;
-        let reply = t.waiting_replies.pop_first().map(|request| {
-            let body = Self::creation_reply_body(t);
-            (request, body)
-        });
-        if !t.waiting_replies.is_empty() {
-            self.creation_reply_tasks.insert(task);
-            step.effects
-                .push(ParticipationEffect::ContinueReplies { task });
-        } else {
-            self.creation_reply_tasks.remove(&task);
-        }
-        if let Some((request, body)) = reply {
-            self.complete_request_at(request, Arc::new(body), decided_at, step);
+        let waiting = std::mem::take(&mut t.waiting_replies);
+        let body = Arc::new(Self::creation_reply_body(t));
+        for token in waiting {
+            self.complete_request_at(token, body.clone(), decided_at, step);
         }
         Ok(())
     }
@@ -2810,14 +2534,10 @@ impl LiveParticipationCore {
             && !self.task_domain_waiters.contains_key(&task)
             && t.initial_creation.is_none()
             && t.scheduled_close_generation.is_none()
-            && t.scheduled_quiesce_generation.is_none()
         {
             t.convergence.retire().map_err(|_| CoreError::IllegalFact)?;
             t.phase = CreationPhase::Retained;
             self.unretired_tasks -= 1;
-            if t.accepted() && !self.live_accepted.remove(&task) {
-                return Err(CoreError::IllegalFact);
-            }
             step.effects.push(ParticipationEffect::RetireTask {
                 task,
                 close_epoch: t.applied_close_generation,
@@ -2920,12 +2640,10 @@ impl LiveParticipationCore {
             record.bump_version();
             let normally_stopped = record.installed
                 && record.normal_close_validated
-                && self.closing.is_none()
+                && self.state != ParticipationState::Aborting
                 && matches!(
                     self.state,
-                    ParticipationState::Active
-                        | ParticipationState::Quiescing
-                        | ParticipationState::Releasing
+                    ParticipationState::Active | ParticipationState::Releasing
                 )
                 && (record.state == TaskState::Finished
                     || (record.state == TaskState::Canceled && normal_cancellation));
@@ -3004,120 +2722,116 @@ impl LiveParticipationCore {
     }
     fn begin_abort(
         &mut self,
-        request: Option<InputId>,
+        request: Option<NonZeroU64>,
         origin: ParticipationAbortOrigin,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
-        if matches!(
-            self.state,
-            ParticipationState::TerminalRetained | ParticipationState::Gone
-        ) {
-            if let Some(request) = request {
-                step.reply(
-                    request,
-                    ParticipationReplyBody::Participation(self.participation_acknowledgement(
-                        OperationOutcome::ParticipationTerminalReceipt,
-                    )),
-                );
-            }
-            return Ok(());
+        let first = self.closing.is_none();
+        if first {
+            self.begin_close(ParticipationClose::Abort(origin), step)?;
         }
-        if let Some(closing) = self.closing {
-            if let Some(request) = request {
-                if self.close_applied {
-                    step.reply(
-                        request,
-                        ParticipationReplyBody::Participation(
-                            self.participation_acknowledgement(OperationOutcome::Idempotent),
-                        ),
-                    );
-                } else if closing.request != Some(request) && !self.abort_waiters.contains(&request)
-                {
-                    // Only live reply roles contribute a later Abort waiter.
-                    // The RPC admission bound already owns this storage; no
-                    // additional protocol refusal is introduced here.
-                    self.abort_waiters.insert(request);
-                }
-            }
-            return Ok(());
+        if let Some(token) = request {
+            let outcome = if first {
+                OperationOutcome::Accepted
+            } else {
+                OperationOutcome::ParticipationTerminalReceipt
+            };
+            step.reply(
+                token,
+                ParticipationReplyBody::Participation(self.participation_acknowledgement(outcome)),
+            );
         }
+        Ok(())
+    }
+    fn begin_close(
+        &mut self,
+        close: ParticipationClose,
+        step: &mut ParticipationStep,
+    ) -> Result<(), CoreError> {
+        use novarocks_execution_types::root_lifetime::RootRetentionClose;
         self.generation = self
             .generation
-            .next()
-            .ok_or(CoreError::GenerationExhausted)?;
-        // Release has already sealed issuance and owns the pending seal
-        // ticket. A racing drain must not submit a second physical seal.
-        let seal_issued = self.state == ParticipationState::Releasing;
-        self.state = ParticipationState::Aborting;
-        self.closing = Some(Closing {
-            cursor: None,
-            origin,
-            request,
-            scan_finished: false,
-            scheduled: 0,
-        });
-        self.close_applied = false;
+            .checked_add(1)
+            .ok_or(CoreError::CloseEpochExhausted)?;
+        self.closing = Some(close);
+        self.retention_origin = Some(crate::retention::RetentionOrigin::new(
+            self.now,
+            self.config.info_max_age,
+        ));
+        self.unobserved_since = None;
+        self.state = match close {
+            ParticipationClose::Release => ParticipationState::Releasing,
+            ParticipationClose::Abort(_) => ParticipationState::Aborting,
+        };
         step.effects
             .push(ParticipationEffect::CloseExternalAdmission {
                 participation: self.identity,
                 generation: self.generation,
-                close: ParticipationClose::Abort(origin),
+                close,
             });
-        if !seal_issued {
-            step.effects.push(ParticipationEffect::SealRoot {
+        step.effects.push(ParticipationEffect::SealRoot {
             participation: self.identity,
             generation: self.generation,
-            reason: if origin.cause() == AbortCause::LeaseExpired {
-                novarocks_execution_types::root_lifetime::RootRetentionClose::LeaseExpired
-            } else {
-                novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted
+            reason: match close {
+                ParticipationClose::Release => RootRetentionClose::ParticipationReleased,
+                ParticipationClose::Abort(ParticipationAbortOrigin::LocalAbandonment) => {
+                    RootRetentionClose::Abandoned
+                }
+                ParticipationClose::Abort(_) => RootRetentionClose::ParticipationAborted,
             },
         });
+        for (&task, record) in &mut self.tasks {
+            if record.state.is_terminal()
+                || matches!(
+                    record.phase,
+                    CreationPhase::Retained | CreationPhase::Rejected
+                )
+            {
+                continue;
+            }
+            record.scheduled_close_generation = Some(self.generation);
+            self.scheduled_closes += 1;
+            step.effects.push(ParticipationEffect::ApplyTaskClose {
+                task,
+                generation: self.generation,
+                intent: close.intent(),
+            });
         }
-        step.effects.push(ParticipationEffect::ContinueClose {
+        step.effects.push(ParticipationEffect::CloseFanoutPrepared {
+            participation: self.identity,
             generation: self.generation,
+            reason: close.abort_cause(),
+            targets: self.scheduled_closes,
         });
         Ok(())
     }
     fn apply_close_to(
         &mut self,
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         intent: TaskCloseIntent,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         let t = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
-        let conclusion = match intent {
-            TaskCloseIntent::Quiesce => {
-                if t.applied_quiesce_generation == Some(generation) {
-                    return Ok(());
-                }
-                if t.scheduled_quiesce_generation.take() != Some(generation) {
-                    return Err(CoreError::IllegalFact);
-                }
-                t.applied_quiesce_generation = Some(generation);
-                TaskConclusion::Terminated(TerminationDetail::Canceled(
-                    CancelReason::UpstreamNoLongerNeeded,
-                ))
+
+        if t.applied_close_generation == generation {
+            return Ok(());
+        }
+        if t.scheduled_close_generation.take() != Some(generation) {
+            return Err(CoreError::WrongIdentity);
+        }
+        t.applied_close_generation = generation;
+        self.scheduled_closes = self
+            .scheduled_closes
+            .checked_sub(1)
+            .ok_or(CoreError::IllegalFact)?;
+        let conclusion = TaskConclusion::Terminated(match intent {
+            TaskCloseIntent::Release => {
+                TerminationDetail::Canceled(CancelReason::UpstreamNoLongerNeeded)
             }
-            TaskCloseIntent::Abort(cause) => {
-                if let Some(scheduled) = t.scheduled_close_generation.take() {
-                    if scheduled != generation {
-                        return Err(CoreError::WrongIdentity);
-                    }
-                    self.scheduled_closes = self
-                        .scheduled_closes
-                        .checked_sub(1)
-                        .ok_or(CoreError::IllegalFact)?;
-                }
-                if t.applied_close_generation == generation {
-                    self.finish_close_if_ready(step);
-                    return Ok(());
-                }
-                t.applied_close_generation = generation;
-                TaskConclusion::Terminated(TerminationDetail::Aborted(cause))
-            }
-        };
+            TaskCloseIntent::Abort(cause) => TerminationDetail::Aborted(cause),
+        });
+
         if !t.accepted() {
             // Unaccepted loading owns no public Task conclusion or runtime exit.
             if !t.loader_exited {
@@ -3137,116 +2851,11 @@ impl LiveParticipationCore {
             }
             self.flush(task, step)?;
         }
-        self.finish_close_if_ready(step);
-        Ok(())
-    }
-    fn finish_close_if_ready(&mut self, step: &mut ParticipationStep) {
-        let Some(closing) = self.closing.as_mut() else {
-            return;
-        };
-        if self.close_applied || !closing.scan_finished || self.scheduled_closes != 0 {
-            return;
-        }
-        self.close_applied = true;
-        let request = closing.request.take();
-        let acknowledgement = self.participation_acknowledgement(OperationOutcome::Accepted);
-        self.close_decision = Some((acknowledgement.clone(), self.now));
-        if let Some(request) = request {
-            self.complete_request_at(
-                request,
-                Arc::new(ParticipationReplyBody::Participation(acknowledgement)),
-                self.now,
-                step,
-            );
-        }
-        if !self.abort_waiters.is_empty() {
-            step.effects.push(ParticipationEffect::ContinueClose {
-                generation: self.generation,
-            });
-        }
-    }
-    fn advance_close(&mut self, step: &mut ParticipationStep) -> Result<(), CoreError> {
-        use std::ops::Bound::{Excluded, Unbounded};
-        let Some(mut closing) = self.closing else {
-            return Ok(());
-        };
-        if self.close_applied {
-            if let Some(request) = self.abort_waiters.pop_first() {
-                step.reply(
-                    request,
-                    ParticipationReplyBody::Verdict(RequestResult::Outcome(
-                        OperationOutcome::Idempotent,
-                    )),
-                );
-            }
-            if !self.abort_waiters.is_empty() {
-                step.effects.push(ParticipationEffect::ContinueClose {
-                    generation: self.generation,
-                });
-            }
-            return Ok(());
-        }
-        if closing.scan_finished {
-            self.finish_close_if_ready(step);
-            return Ok(());
-        }
-        let next = match closing.cursor {
-            Some(cursor) => self.tasks.range_mut((Excluded(cursor), Unbounded)),
-            None => self.tasks.range_mut(..),
-        }
-        .next();
-        if let Some((task, record)) = next {
-            closing.cursor = Some(*task);
-            if (record.state.is_terminal()
-                || (record.phase == CreationPhase::Retained
-                    && record.convergence.snapshot().retired()))
-                && record.scheduled_close_generation.is_none()
-            {
-                // Its conclusion is already sealed. The Participation fence closes
-                // new business, while original Task summaries and cleanup keep
-                // their actual causal generation until consumed. Do not revive
-                // an exited Task Work or pretend a new close prefix applied.
-                // Participation-retained Root closure is its separate host duty.
-            } else if record.applied_close_generation != self.generation
-                && record.scheduled_close_generation.is_none()
-            {
-                record.scheduled_close_generation = Some(self.generation);
-                self.scheduled_closes += 1;
-                closing.scheduled += 1;
-                step.effects.push(ParticipationEffect::ApplyTaskClose {
-                    task: *task,
-                    generation: self.generation,
-                    intent: TaskCloseIntent::Abort(closing.origin.cause()),
-                });
-            }
-        }
-        let more = closing.cursor.is_some_and(|cursor| {
-            self.tasks
-                .range((Excluded(cursor), Unbounded))
-                .next()
-                .is_some()
-        });
-        closing.scan_finished = !more;
-        if !more {
-            step.effects.push(ParticipationEffect::CloseFanoutPrepared {
-                participation: self.identity,
-                generation: self.generation,
-                reason: Some(closing.origin.cause()),
-                targets: closing.scheduled,
-            });
-        }
-        self.closing = Some(closing);
-        if more {
-            step.effects.push(ParticipationEffect::ContinueClose {
-                generation: self.generation,
-            });
-        }
-        self.finish_close_if_ready(step);
         Ok(())
     }
     fn task_request_cut(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         step: &mut ParticipationStep,
     ) -> Result<bool, CoreError> {
@@ -3278,16 +2887,13 @@ impl LiveParticipationCore {
     }
     fn update_task(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
         updates: Vec<TaskDomainInput>,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
-        if !matches!(
-            self.state,
-            ParticipationState::Active | ParticipationState::Quiescing
-        ) {
+        if !matches!(self.state, ParticipationState::Active) {
             step.reply(
                 request,
                 ParticipationReplyBody::Verdict(RequestResult::Outcome(self.closed_outcome())),
@@ -3348,7 +2954,7 @@ impl LiveParticipationCore {
     }
     fn start_task_domain(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
         updates: Vec<TaskDomainInput>,
@@ -3369,26 +2975,55 @@ impl LiveParticipationCore {
                 });
             return Ok(());
         };
-        self.runnable_task_domains.insert(task);
-        self.pending_task_updates.insert(
-            task,
-            PendingTaskUpdate {
-                request,
-                payload,
-                transaction: crate::domain::TaskDomainTransaction::new(domains, updates),
-                host_started: false,
-                completing: false,
-                refusal: None,
-                blocked: None,
-            },
-        );
+
+        let record = &self.tasks[&task];
+        let refusal = if record.state.is_terminal() || record.conclusion.accepted.is_some() {
+            Some(ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                OperationOutcome::TerminalRejected,
+            )))
+        } else if self.state != ParticipationState::Active {
+            Some(ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                self.closed_outcome(),
+            )))
+        } else {
+            None
+        };
+        let mut transaction = crate::domain::TaskDomainTransaction::new(domains, updates);
+        let refusal = if let Some(blocked) = refusal {
+            blocked
+        } else {
+            match transaction.project() {
+                Ok(()) => {
+                    step.effects.push(ParticipationEffect::ApplyTaskDomains {
+                        request,
+                        task,
+                        payload,
+                        progressions: transaction.progressions(),
+                    });
+                    self.pending_task_updates.insert(
+                        task,
+                        PendingTaskUpdate {
+                            request,
+                            payload,
+                            transaction,
+                        },
+                    );
+                    return Ok(());
+                }
+                Err(conflict) => ParticipationReplyBody::Domain(DomainRefusal::policy(conflict)),
+            }
+        };
+        self.task_domains.insert(task, transaction.rollback());
+        step.reply(request, refusal);
+        self.complete_task_domain_source(task, request, payload);
         step.effects
-            .push(ParticipationEffect::ContinueTaskDomain { task });
+            .push(ParticipationEffect::WakeTaskDomains { task });
         Ok(())
     }
+
     fn task_update_applied(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         task: TaskIdentity,
         result: Result<Vec<Option<u64>>, DomainRefusal>,
         step: &mut ParticipationStep,
@@ -3397,225 +3032,118 @@ impl LiveParticipationCore {
         self.try_finish_completion_intent(task, step)?;
         let pending = self
             .pending_task_updates
-            .get_mut(&task)
+            .get(&task)
             .ok_or(CoreError::IllegalFact)?;
-        if pending.request != request || !pending.host_started || pending.completing {
+        if pending.request != request {
             return Err(CoreError::WrongIdentity);
         }
-        match result {
-            Ok(queued) => {
-                if !pending.transaction.begin_completion(queued) {
-                    return Err(CoreError::IllegalFact);
-                }
-            }
-            Err(refusal) => {
-                pending.refusal = Some(refusal);
-                // The conflict is only a journal state marker; the original
-                // typed host failure remains the externally reported fact.
-                pending
-                    .transaction
-                    .rollback(novarocks_execution_types::DomainConflict::NotMonotonic);
-            }
-        }
-        pending.completing = true;
-        self.runnable_task_domains.insert(task);
-        step.effects
-            .push(ParticipationEffect::ContinueTaskDomain { task });
-        Ok(())
-    }
-    fn advance_task_domain(
-        &mut self,
-        task: TaskIdentity,
-        capacity: &mut impl AdmissionPort,
-        step: &mut ParticipationStep,
-    ) -> Result<(), CoreError> {
-        if self
-            .tasks
-            .get(&task)
-            .is_some_and(|record| record.rejected_retirement_observed)
+        if result
+            .as_ref()
+            .is_ok_and(|q| !pending.transaction.can_commit(q))
         {
-            return self.advance_rejected_creation_retirement(task, step);
-        }
-        if self
-            .tasks
-            .get(&task)
-            .is_some_and(|record| record.initial_creation.is_some())
-        {
-            self.advance_initial_creation(task, capacity, step)?;
-            self.refresh_task_domain_waiter(task);
-            return Ok(());
-        }
-        if !self.pending_task_updates.contains_key(&task) {
-            return self.advance_task_domain_waiter(task, step);
-        }
-        use crate::domain::TaskDomainTransactionProgress as P;
-        self.flush(task, step)?;
-        self.try_finish_completion_intent(task, step)?;
-        let mut pending = self
-            .pending_task_updates
-            .remove(&task)
-            .ok_or(CoreError::IllegalFact)?;
-        if pending.host_started && !pending.completing {
-            self.pending_task_updates.insert(task, pending);
             return Err(CoreError::IllegalFact);
         }
-        self.runnable_task_domains.remove(&task);
-        if !pending.host_started
-            && pending.blocked.is_none()
-            && (!matches!(
-                self.state,
-                ParticipationState::Active | ParticipationState::Quiescing
-            ) || self.tasks[&task].state.is_terminal()
-                || self.tasks[&task].conclusion.accepted.is_some())
-        {
-            pending.blocked = Some(
-                if self.tasks[&task].state.is_terminal()
-                    || self.tasks[&task].conclusion.accepted.is_some()
-                {
-                    OperationOutcome::TerminalRejected
+        let original = self
+            .pending_task_updates
+            .remove(&task)
+            .expect("validated update");
+        let (domains, body) = match result {
+            Ok(queued) => {
+                let (domains, receipts, applied) = original.transaction.commit(queued);
+                let outcome = if applied {
+                    OperationOutcome::Accepted
                 } else {
-                    self.closed_outcome()
-                },
-            );
-            pending
-                .transaction
-                .rollback(novarocks_execution_types::DomainConflict::NotMonotonic);
-        }
-        match pending.transaction.advance() {
-            P::Pending => {
-                self.runnable_task_domains.insert(task);
-                self.pending_task_updates.insert(task, pending);
-                step.effects
-                    .push(ParticipationEffect::ContinueTaskDomain { task });
-            }
-            P::Ready => {
-                pending.host_started = true;
-                step.effects.push(ParticipationEffect::ApplyTaskDomains {
-                    request: pending.request,
-                    task,
-                    payload: pending.payload,
-                    progressions: pending.transaction.progressions(),
-                });
-                self.pending_task_updates.insert(task, pending);
-            }
-            P::RolledBack(conflict) => {
-                let (domains, _, _) = pending.transaction.into_result();
-                self.task_domains.insert(task, domains);
-                let body = match pending.blocked {
-                    Some(outcome) => {
-                        ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome))
-                    }
-                    None => ParticipationReplyBody::Domain(
-                        pending
-                            .refusal
-                            .unwrap_or_else(|| DomainRefusal::policy(conflict)),
-                    ),
+                    OperationOutcome::Idempotent
                 };
-                step.reply(pending.request, body);
-                self.complete_task_domain_source(task, pending.request, pending.payload);
-                step.effects
-                    .push(ParticipationEffect::WakeTaskDomains { task });
-            }
-            P::Complete => {
-                let (domains, receipts, applied) = pending.transaction.into_result();
-                self.task_domains.insert(task, domains);
-                step.reply(
-                    pending.request,
+                (
+                    domains,
                     ParticipationReplyBody::TaskDomain {
-                        outcome: if applied {
-                            OperationOutcome::Accepted
-                        } else {
-                            OperationOutcome::Idempotent
-                        },
+                        outcome,
                         receipts: Arc::new(receipts),
                     },
-                );
-                self.complete_task_domain_source(task, pending.request, pending.payload);
-                step.effects
-                    .push(ParticipationEffect::WakeTaskDomains { task });
+                )
             }
-        }
+            Err(failure) => (
+                original.transaction.rollback(),
+                ParticipationReplyBody::Domain(failure),
+            ),
+        };
+        self.task_domains.insert(task, domains);
+        step.reply(request, body);
+        self.complete_task_domain_source(task, request, original.payload);
+        step.effects
+            .push(ParticipationEffect::WakeTaskDomains { task });
         Ok(())
     }
-    fn probe_establish(
+
+    fn probe_header(
         &self,
-        candidate: EstablishReplayRequest,
-        comparison: Option<EstablishCredentialComparison>,
-    ) -> Result<EstablishReplayResult, CoreError> {
+        candidate: HeaderReplayRequest,
+        comparison: Option<HeaderCredentialComparison>,
+    ) -> Result<HeaderReplayResult, CoreError> {
         if self
-            .retirement_origin
+            .retention_origin
             .is_some_and(|origin| origin.has_expired(self.now))
         {
-            return Ok(EstablishReplayResult::Decided(
-                self.establishment_acknowledgement(OperationOutcome::Gone),
+            return Ok(HeaderReplayResult::Decided(
+                self.header_acknowledgement(OperationOutcome::Gone),
             ));
         }
         // A retained acknowledgement still belongs to the original subject.
         // After expiry the retirement fence above wins over every replay.
-        if candidate.semantics.identity != self.establishment.semantics.identity {
-            return Ok(EstablishReplayResult::Decided(
-                self.establishment_acknowledgement(OperationOutcome::ParticipationConflict),
+        if candidate.semantics.identity != self.header.semantics.identity {
+            return Ok(HeaderReplayResult::Decided(
+                self.header_acknowledgement(OperationOutcome::ParticipationConflict),
             ));
         }
         match self.state {
-            ParticipationState::Quiescing | ParticipationState::TerminalRetained => {
-                return Ok(EstablishReplayResult::Decided(
-                    self.establishment_acknowledgement(
-                        OperationOutcome::ParticipationTerminalReceipt,
-                    ),
-                ));
-            }
-            ParticipationState::Aborting | ParticipationState::Releasing => {
-                return Ok(EstablishReplayResult::Decided(
-                    self.establishment_acknowledgement(OperationOutcome::InvalidStateOrRequest),
-                ));
+            ParticipationState::TerminalRetained
+            | ParticipationState::Aborting
+            | ParticipationState::Releasing => {
+                return Ok(HeaderReplayResult::Decided(self.header_acknowledgement(
+                    OperationOutcome::ParticipationTerminalReceipt,
+                )));
             }
             ParticipationState::Establishing | ParticipationState::Active => {}
             _ => return Err(CoreError::IllegalFact),
         }
-        if candidate.request.operation != self.establishment.operation
-            || candidate.ticket != self.establishment.ticket
-            || candidate.semantics != self.establishment.semantics
+        if candidate.request.operation != self.header.operation
+            || candidate.semantics != self.header.semantics
         {
-            return Ok(EstablishReplayResult::Decided(
-                self.establishment_acknowledgement(OperationOutcome::ParticipationConflict),
+            return Ok(HeaderReplayResult::Decided(
+                self.header_acknowledgement(OperationOutcome::ParticipationConflict),
             ));
         }
         // A new carrier's payload identity is not part of entity equality.
         if self.state == ParticipationState::Establishing {
-            return Ok(EstablishReplayResult::AwaitMaterialization);
+            return Ok(HeaderReplayResult::AwaitMaterialization);
         }
         let current = self
             .participation_domains
             .credential()
             .ok_or(CoreError::IllegalFact)?;
         let Some(comparison) = comparison.filter(|fact| fact.current == current) else {
-            return Ok(EstablishReplayResult::CompareCredential { expected: current });
+            return Ok(HeaderReplayResult::CompareCredential { expected: current });
         };
-        Ok(EstablishReplayResult::Decided(
-            self.establishment_acknowledgement(
-                if candidate.semantics.credential_domain_id == current.credential_domain_id
-                    && candidate.semantics.credential_epoch == current.epoch
-                    && comparison.same_material
-                {
-                    OperationOutcome::Idempotent
-                } else {
-                    OperationOutcome::ParticipationConflict
-                },
-            ),
-        ))
+        Ok(HeaderReplayResult::Decided(self.header_acknowledgement(
+            if candidate.semantics.credential_domain_id == current.credential_domain_id
+                && candidate.semantics.credential_epoch == current.epoch
+                && comparison.same_material
+            {
+                OperationOutcome::Idempotent
+            } else {
+                OperationOutcome::ParticipationConflict
+            },
+        )))
     }
     fn update_participation(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         update: ParticipationDomainInput,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
-        if !matches!(
-            self.state,
-            ParticipationState::Active | ParticipationState::Quiescing
-        ) {
+        if !matches!(self.state, ParticipationState::Active) {
             step.reply(
                 request,
                 ParticipationReplyBody::Verdict(RequestResult::Outcome(self.closed_outcome())),
@@ -3647,7 +3175,7 @@ impl LiveParticipationCore {
     }
     fn start_participation_domain(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         update: ParticipationDomainInput,
         step: &mut ParticipationStep,
@@ -3745,6 +3273,9 @@ impl LiveParticipationCore {
         Ok(ParticipationReplyBody::RootDrain(result))
     }
     fn apply_runtime_exit_receipts(
+        producers: &mut BTreeSet<TaskIdentity>,
+        detail_deadlines: &mut BTreeSet<(MonotonicInstant, TaskIdentity)>,
+        expires_at: MonotonicInstant,
         task: &mut TaskRecord,
         final_info: &mut BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>,
         before: u64,
@@ -3753,6 +3284,7 @@ impl LiveParticipationCore {
         let was_actually_stopped = task.convergence.snapshot().actual_stopped();
         let runtime_unheld = !task.preparation_exit_holds.iter().any(|held| *held);
         if runtime_unheld && task.runtime_actual_stopped_received {
+            // A stop with no measured sample leaves every counter unknown.
             let counters = task.final_execution_counters.unwrap_or_default();
             task.convergence
                 .note_actual_stopped_with_counters(counters)
@@ -3765,12 +3297,15 @@ impl LiveParticipationCore {
                 .map_err(|_| CoreError::IllegalFact)?;
             task.resources_converged = true;
         }
+        if task.actual_stopped && (task.preparation_body_exited || task.preparation_exited) {
+            producers.remove(&task.identity);
+        }
         let snapshot = task.convergence.snapshot();
         if snapshot.version() != before {
             let first_actual_stop = !was_actually_stopped && snapshot.actual_stopped();
             if first_actual_stop {
-                let version = TaskConvergenceVersion::new(snapshot.version())
-                    .map_err(|_| CoreError::IllegalFact)?;
+                let version =
+                    TaskStopVersion::new(snapshot.version()).map_err(|_| CoreError::IllegalFact)?;
                 let key = FinalTaskInfoKey::new(task.identity, version);
                 let info = task
                     .final_operator_statistics
@@ -3783,6 +3318,7 @@ impl LiveParticipationCore {
                     .map_err(|_| CoreError::IllegalFact)?;
                 task.operator_statistics.clear();
                 task.statistics_sealed = true;
+                let info_present = info.is_some();
                 if final_info
                     .insert(
                         task.identity,
@@ -3792,108 +3328,30 @@ impl LiveParticipationCore {
                 {
                     return Err(CoreError::IllegalFact);
                 }
-            }
-            step.effects
-                .push(ParticipationEffect::PublishTaskConvergence {
-                    task: task.identity,
-                    version: snapshot.version(),
-                    snapshot,
-                    first_actual_stop,
-                });
-        }
-        Ok(())
-    }
-    fn advance_quiesce(&mut self, step: &mut ParticipationStep) -> Result<(), CoreError> {
-        let Some(mut pending) = self.pending_quiesce.take() else {
-            if let Some(request) = self.quiesce_waiters.pop_first() {
-                let decision = self
-                    .quiesce_decision
-                    .as_ref()
-                    .ok_or(CoreError::IllegalFact)?;
-                let receipt = decision.receipt.clone();
-                let decided_at = decision.decided_at;
 
-                self.complete_request_at(
-                    request,
-                    Arc::new(ParticipationReplyBody::Quiesce {
-                        outcome: OperationOutcome::Idempotent,
-                        receipt,
-                    }),
-                    decided_at,
-                    step,
-                );
-                if !self.quiesce_waiters.is_empty() {
-                    step.effects.push(ParticipationEffect::ContinueQuiesce);
+                if info_present {
+                    detail_deadlines.insert((expires_at, task.identity));
                 }
+                step.effects.push(ParticipationEffect::PublishFinalCounters(
+                    TaskFinalCounters::actual_stopped(
+                        task.identity,
+                        version,
+                        snapshot.final_counters().ok_or(CoreError::IllegalFact)?,
+                    ),
+                ));
             }
-            return Ok(());
-        };
-        if let Some(identity) = self.next_live_accepted(pending.cursor) {
-            pending.cursor = Some(identity);
-            step.records_visited += 1;
-            let record = self
-                .tasks
-                .get_mut(&identity)
-                .ok_or(CoreError::IllegalFact)?;
-            if self.closing.is_none()
-                && !record.state.is_terminal()
-                && record.scheduled_quiesce_generation.is_none()
-                && record.applied_quiesce_generation.is_none()
-            {
-                record.scheduled_quiesce_generation = Some(self.generation);
-                pending.scheduled += 1;
-                step.effects.push(ParticipationEffect::ApplyTaskClose {
-                    task: identity,
-                    generation: self.generation,
-                    intent: TaskCloseIntent::Quiesce,
-                });
-            }
-        }
-        let more = pending
-            .cursor
-            .is_some_and(|cursor| self.next_live_accepted(Some(cursor)).is_some());
-        if more {
-            self.pending_quiesce = Some(pending);
-            step.effects.push(ParticipationEffect::ContinueQuiesce);
-        } else {
-            step.effects.push(ParticipationEffect::CloseFanoutPrepared {
-                participation: self.identity,
-                generation: pending.generation,
-                reason: None,
-                targets: pending.scheduled,
+            step.effects.push(ParticipationEffect::LocalTaskProgress {
+                task: task.identity,
+                version: snapshot.version(),
+                snapshot,
+                first_actual_stop,
             });
-            let outcome = if self.quiesce_decision.is_some() {
-                OperationOutcome::Idempotent
-            } else {
-                OperationOutcome::Accepted
-            };
-            let receipt = Arc::new(
-                novarocks_execution_types::QuiesceParticipationReceipt::new_pending_fence(
-                    self.identity,
-                    self.accepted_count,
-                    self.state,
-                ),
-            );
-            self.quiesce_decision = Some(QuiesceDecision {
-                receipt: receipt.clone(),
-                decided_at: self.now,
-            });
-
-            self.complete_request_at(
-                pending.request,
-                Arc::new(ParticipationReplyBody::Quiesce { outcome, receipt }),
-                self.now,
-                step,
-            );
-            if !self.quiesce_waiters.is_empty() {
-                step.effects.push(ParticipationEffect::ContinueQuiesce);
-            }
         }
         Ok(())
     }
     fn complete_request(
         &mut self,
-        token: InputId,
+        token: NonZeroU64,
         body: Arc<ParticipationReplyBody>,
         step: &mut ParticipationStep,
     ) {
@@ -3901,7 +3359,7 @@ impl LiveParticipationCore {
     }
     fn complete_request_at(
         &mut self,
-        token: InputId,
+        token: NonZeroU64,
         body: Arc<ParticipationReplyBody>,
         settled_at: MonotonicInstant,
         step: &mut ParticipationStep,
@@ -3915,108 +3373,36 @@ impl LiveParticipationCore {
             self.cleanup_request_membership(reply.request.token, reply.task);
         }
     }
-    fn cleanup_request_membership(&mut self, token: InputId, task: Option<TaskIdentity>) {
-        self.abort_waiters.remove(&token);
-        self.quiesce_waiters.remove(&token);
+    fn cleanup_request_membership(&mut self, token: NonZeroU64, task: Option<TaskIdentity>) {
         if let Some(task) = task
             && let Some(record) = self.tasks.get_mut(&task)
         {
             record.waiting_replies.remove(&token);
-            if record.waiting_replies.is_empty() {
-                self.creation_reply_tasks.remove(&task);
-            }
         }
     }
-    fn flush_request_replies(&mut self, token: InputId, step: &mut ParticipationStep) {
-        let before = step.requests.len();
-        self.replies.flush(token, step);
-        self.cleanup_emitted_request(before, step);
-    }
+
     fn expire_requests(&mut self, step: &mut ParticipationStep) {
-        let Some((at, token)) = self.replies.request_deadlines.first().copied() else {
-            return;
-        };
-        if self.now < at {
-            return;
-        }
-        // A complete body decided before the deadline remains its original
-        // fact even if bounded delivery reaches this token on a later turn.
-        if self
-            .replies
-            .pending_replies
-            .get(&token)
-            .is_some_and(|reply| reply.settled_at < at)
-        {
-            self.flush_request_replies(token, step);
-            return;
-        }
-        // The entity may have decided all its original waiters while bounded
-        // fanout has not yet selected this one. Membership, not same Task or
-        // operation identity, grants access to that original decision time.
-        let creation = self.replies.request_tasks.get(&token).and_then(|task| {
-            let record = self.tasks.get(task)?;
-            if !record.waiting_replies.contains(&token) {
-                return None;
+        while let Some(&(due, token)) = self.replies.request_deadlines.first() {
+            if self.now < due {
+                break;
             }
-            let decided_at = record.creation_decided_at.filter(|decided| *decided < at)?;
-            Some((Self::creation_reply_body(record), decided_at))
-        });
-        let quiesce = || {
-            if !self.quiesce_waiters.contains(&token) {
-                return None;
-            }
-            let decision = self
-                .quiesce_decision
-                .as_ref()
-                .filter(|decision| decision.decided_at < at)?;
-            Some((
-                ParticipationReplyBody::Quiesce {
-                    outcome: OperationOutcome::Idempotent,
-                    receipt: decision.receipt.clone(),
-                },
-                decision.decided_at,
-            ))
-        };
-        let aborted = || {
-            if !self.abort_waiters.contains(&token) {
-                return None;
-            }
-            let (acknowledgement, decided_at) = self
-                .close_decision
-                .as_ref()
-                .filter(|(_, decided_at)| *decided_at < at)?;
-            let mut acknowledgement = acknowledgement.clone();
-            acknowledgement.outcome = OperationOutcome::Idempotent;
-            Some((
-                ParticipationReplyBody::Participation(acknowledgement),
-                *decided_at,
-            ))
-        };
-        if let Some((body, decided_at)) = creation.or_else(quiesce).or_else(aborted) {
-            self.complete_request_at(token, Arc::new(body), decided_at, step);
-            return;
+            self.complete_request(
+                token,
+                Arc::new(ParticipationReplyBody::Verdict(
+                    RequestResult::TimeoutWhileAccepted,
+                )),
+                step,
+            );
         }
-        let before = step.requests.len();
-        self.replies.expire(self.now, step);
-        self.cleanup_emitted_request(before, step);
     }
-    fn settle_request_decisions(&mut self, step: &mut ParticipationStep) -> usize {
+
+    fn settle_request_decisions(&mut self, step: &mut ParticipationStep) {
         let decisions = std::mem::take(&mut step.decisions);
-        let visited = decisions.len();
         for (token, body) in decisions {
             self.complete_request(token, body, step);
         }
-        if let Some((&operation, _)) = self.replies.pending_replies.first_key_value() {
-            step.effects
-                .push(ParticipationEffect::ContinueRequestReplies { operation });
-        }
-        visited
     }
 }
 
 #[cfg(test)]
-#[path = "participation/internal_tests.rs"]
-mod internal_tests;
-
-#[path = "participation/rejected_creation.rs"]
-mod rejected_creation;
+mod tests;

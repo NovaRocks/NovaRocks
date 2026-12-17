@@ -221,16 +221,6 @@ impl StageExecution {
         self.tasks.get(&task_id)
     }
 
-    pub(crate) fn task_after(&self, after: Option<TaskId>) -> Option<&RemoteTask> {
-        match after {
-            Some(after) => self
-                .tasks
-                .range((std::ops::Bound::Excluded(after), std::ops::Bound::Unbounded))
-                .next(),
-            None => self.tasks.first_key_value(),
-        }
-        .map(|(_, task)| task)
-    }
     pub fn task_mut(&mut self, task_id: TaskId) -> Option<TaskMutation<'_>> {
         let task = self.tasks.get_mut(&task_id)?;
         Some(TaskMutation::new(task, &self.counts))
@@ -496,10 +486,6 @@ impl EdgeOpenTracker {
             .get(&destination)?
             .get(index)
             .copied()
-    }
-
-    pub(crate) fn producer_at(&self, edge: ExchangeEdgeId, index: usize) -> Option<TaskIdentity> {
-        self.producers.get(&edge)?.get(index).copied()
     }
 
     /// The caller charges this one member before advancing its graph cursor.

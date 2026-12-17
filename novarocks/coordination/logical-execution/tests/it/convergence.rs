@@ -426,7 +426,7 @@ fn failed_obligation_settlement_retains_the_exact_error_and_never_completes_owne
     assert_eq!(f.core.next_deadline(), None);
 }
 #[test]
-fn cancellation_discards_a_queued_relay_before_any_relay_work_was_issued() {
+fn cancellation_stops_an_issued_relay_before_local_exit() {
     let mut f = Fixture::new(LogicalOutputMode::ResultStream);
     f.begin();
     let status = TaskStatus::try_new(
@@ -437,28 +437,29 @@ fn cancellation_discards_a_queued_relay_before_any_relay_work_was_issued() {
         TaskOutputFacts::new(true),
     )
     .unwrap();
-    f.send_once(
-        LogicalInput::AttemptPort(Box::new(AttemptToLogical {
-            activation: activation(1),
-            action: AttemptActionId::new(std::num::NonZeroU64::new(100).unwrap()),
-            body: AttemptToLogicalBody::RootStatus(Box::new(
-                novarocks_coordination_types::AttemptRootProjection {
-                    status,
-                    failure: novarocks_coordination_types::AttemptRootFailure::None,
-                },
-            )),
-        })),
-        // No remaining effect credit after observing the root.
-        0,
-    );
+    f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
+        activation: activation(1),
+        action: AttemptActionId::new(std::num::NonZeroU64::new(100).unwrap()),
+        body: AttemptToLogicalBody::RootStatus(Box::new(
+            novarocks_coordination_types::AttemptRootProjection {
+                status,
+                failure: novarocks_coordination_types::AttemptRootFailure::None,
+            },
+        )),
+    })));
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
-    assert!(!f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Relay(RelayEffect::Start { .. } | RelayEffect::Stop { .. })
-    )));
-    assert!(!f.core.facts().attempt().relay_started);
+    assert!(
+        f.effects
+            .iter()
+            .any(|e| matches!(e.body, LogicalEffectBody::Relay(RelayEffect::Start { .. })))
+    );
+    assert!(
+        f.effects
+            .iter()
+            .any(|e| matches!(e.body, LogicalEffectBody::Relay(RelayEffect::Stop { .. })))
+    );
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })

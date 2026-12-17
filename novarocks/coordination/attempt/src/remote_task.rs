@@ -52,10 +52,8 @@ use novarocks_execution_types::{
 use super::error::{CapacityBound, TaskExecutionError};
 use crate::effect::{OperationIntent, TaskDomainIntent as TaskDomainUpdate};
 use crate::ids::OperationIds;
-use crate::input::{
-    AckPayload, OperationReply as OperationAcknowledgement, QueuedInputGrantRef, UpdateAdmission,
-};
-use crate::intent::{TaskOperationQueueRequest, TaskUpdateRequest as UpdateTask};
+use crate::input::{AckPayload, OperationReply as OperationAcknowledgement, UpdateAdmission};
+use crate::intent::TaskUpdateRequest as UpdateTask;
 use crate::start::{FrozenCreation, PayloadRef};
 
 /// The three states of one remote task.
@@ -130,19 +128,11 @@ struct ReleasedUpdate {
     /// receipt the other consumed.
     awaiting_outcome: bool,
 }
-
-#[derive(Debug)]
-struct PendingUpdateInput {
-    request: UpdateTask,
-    discarded: Option<UpdateAdmission>,
-}
-
 #[derive(Debug)]
 struct PendingUpdate {
     ordinal: u64,
     request: UpdateTask,
     expected_receipt: TaskDomainReceiptExpectation,
-    queue_permit: QueuedInputGrantRef,
 }
 
 fn is_destination_close(update: &TaskDomainUpdate) -> bool {
@@ -151,39 +141,9 @@ fn is_destination_close(update: &TaskDomainUpdate) -> bool {
 
 #[derive(Debug)]
 enum CreationReplay {
-    Unfrozen(FrozenCreation),
     Frozen(FrozenCreation),
     Settled,
     Closed,
-}
-
-/// One create's admission price, before the create is allowed to exist.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct CreateCandidate {
-    operation_id: TaskOperationId,
-    request: TaskOperationQueueRequest,
-}
-
-impl CreateCandidate {
-    pub(crate) const fn operation_id(self) -> TaskOperationId {
-        self.operation_id
-    }
-
-    pub(crate) const fn request(self) -> TaskOperationQueueRequest {
-        self.request
-    }
-}
-
-/// What the next update send would cost, read without taking it.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct UpdateCandidate {
-    request: TaskOperationQueueRequest,
-}
-
-impl UpdateCandidate {
-    pub(crate) const fn request(self) -> TaskOperationQueueRequest {
-        self.request
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -223,12 +183,10 @@ impl CancelProgress {
 /// The coordinator's owner of one remote task.
 #[derive(Debug)]
 pub struct RemoteTask {
-    pending_input: Option<PendingUpdateInput>,
     released_payloads: Vec<PayloadRef>,
-    released_grants: Vec<QueuedInputGrantRef>,
-    withdrawn_preparations: Vec<TaskOperationId>,
     identity: TaskIdentity,
     participation: ParticipationRef,
+    wait_caps: novarocks_execution_types::OperationWaitCaps,
     create_envelope: OperationEnvelope,
     creation: CreationReplay,
     state: RemoteTaskState,
@@ -237,13 +195,10 @@ pub struct RemoteTask {
     create_ownership_proven: bool,
     normal_stand_down: bool,
     fenced_out: bool,
-    create_waiting_for_establish: bool,
     pending_ordinary: VecDeque<PendingUpdate>,
     pending_control: VecDeque<PendingUpdate>,
     next_pending_ordinal: u64,
-    /// Logically discarded in constant time. Each original grant is returned
     /// separately by charged cleanup, without delaying the accepted terminal.
-    discarded_pending: VecDeque<VecDeque<PendingUpdate>>,
     released_update: Option<ReleasedUpdate>,
     cancel: CancelProgress,
     status: Option<TaskStatus>,
@@ -290,7 +245,7 @@ fn split_regression(
     }
 }
 
-pub(crate) type NextTaskUpdateIntent = Option<(OperationIntent, Option<QueuedInputGrantRef>)>;
+pub(crate) type NextTaskUpdateIntent = Option<OperationIntent>;
 
 impl RemoteTask {
     #[cfg(test)]
@@ -308,6 +263,7 @@ impl RemoteTask {
     pub(crate) fn new(
         seed: &crate::graph::TaskNode,
         creation: FrozenCreation,
+        wait_caps: novarocks_execution_types::OperationWaitCaps,
         outbound_edges: Vec<ExchangeEdgeId>,
         ids: &mut OperationIds,
         outbound_destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
@@ -328,28 +284,25 @@ impl RemoteTask {
             }
         }
         Ok(Self {
-            pending_input: None,
             released_payloads: Vec::new(),
-            released_grants: Vec::new(),
-            withdrawn_preparations: Vec::new(),
             identity,
             participation,
-            create_envelope: OperationEnvelope::with_default_wait(
+            wait_caps,
+            create_envelope: OperationEnvelope::new(
                 ids.issue(),
                 OperationKind::CreateTask,
+                wait_caps.for_kind(OperationKind::CreateTask),
             ),
-            creation: CreationReplay::Unfrozen(creation),
+            creation: CreationReplay::Frozen(creation),
             state: RemoteTaskState::Creating,
             create_in_flight: None,
             create_remote_unknown: false,
             create_ownership_proven: false,
             normal_stand_down: false,
             fenced_out: false,
-            create_waiting_for_establish: false,
             pending_ordinary: VecDeque::new(),
             pending_control: VecDeque::new(),
             next_pending_ordinal: 0,
-            discarded_pending: VecDeque::new(),
             released_update: None,
             cancel: CancelProgress::Unrequested,
             status: None,
@@ -397,18 +350,6 @@ impl RemoteTask {
                     && !self.create_remote_unknown))
     }
 
-    /// A deployment position survives the Accepted RPC and unknown outcomes.
-    /// Runtime installation, terminal evidence or permanent stand-down returns it.
-    pub(crate) fn needs_deployment_window(&self) -> bool {
-        !self.normal_stand_down
-            && !self.fenced_out
-            && !self.installed()
-            && !self.is_terminal()
-            && (self.create_in_flight.is_some()
-                || self.create_remote_unknown
-                || self.create_ownership_proven)
-    }
-
     pub const fn fenced_out(&self) -> bool {
         self.fenced_out
     }
@@ -416,54 +357,29 @@ impl RemoteTask {
     pub(crate) const fn normally_stood_down(&self) -> bool {
         self.normal_stand_down
     }
-    /// This owner has exactly one original Create identity and at most one
-    /// released Update. Normal withdrawal inspects these fixed positions,
-    /// never searches every other Task's dispatcher entries.
-    pub(crate) fn withdrawal_operation_ids(&self) -> [Option<TaskOperationId>; 2] {
-        [
-            Some(self.create_envelope.operation_id()),
-            self.released_update
-                .as_ref()
-                .map(|update| update.operation_id),
-        ]
-    }
-
-    /// Stops new Create and update work while preserving a possible in-flight
-    /// Create receipt and the identity that the Participation fence must classify.
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
-        self.create_waiting_for_establish = false;
-        self.discard_pending_input(false);
         self.discard_pending(false);
+        if !self.create_ownership_proven
+            && self.create_in_flight.is_none()
+            && !self.create_remote_unknown
+        {
+            self.fenced_out = true;
+            self.enter_terminal();
+        }
         if self.released_update.as_ref().is_some_and(|released| {
             !released.awaiting_outcome
                 && !released.request.domains().iter().all(is_destination_close)
         }) {
             self.released_update = None;
         }
-        self.close_creation();
     }
 
     /// Returns coordinator replay backing after the attempt has failed. A sent
     /// transport retains its own carrier until that physical operation exits.
     pub(crate) fn discard_creation_after_attempt_failure(&mut self) {
         self.close_creation();
-        self.create_waiting_for_establish = false;
         self.discard_pending(true);
-        self.discard_pending_input(true);
-        self.withdraw_unsent_preparations();
-    }
-
-    fn pending_front(&self) -> Option<&PendingUpdate> {
-        match (self.pending_ordinary.front(), self.pending_control.front()) {
-            (Some(ordinary), Some(control)) => Some(if ordinary.ordinal < control.ordinal {
-                ordinary
-            } else {
-                control
-            }),
-            (Some(ordinary), None) => Some(ordinary),
-            (None, control) => control,
-        }
     }
 
     fn pop_pending(&mut self) -> Option<PendingUpdate> {
@@ -482,73 +398,12 @@ impl RemoteTask {
     fn discard_pending(&mut self, include_destination_close: bool) {
         if !self.pending_ordinary.is_empty() {
             self.discarded_updates += self.pending_ordinary.len();
-            self.discarded_pending
-                .push_back(std::mem::take(&mut self.pending_ordinary));
+            self.pending_ordinary.clear();
         }
         if include_destination_close && !self.pending_control.is_empty() {
             self.discarded_updates += self.pending_control.len();
-            self.discarded_pending
-                .push_back(std::mem::take(&mut self.pending_control));
+            self.pending_control.clear();
         }
-    }
-
-    fn discard_pending_input(&mut self, include_destination_close: bool) {
-        if self.pending_input.as_ref().is_some_and(|input| {
-            include_destination_close || !is_destination_close(&input.request.domains()[0])
-        }) {
-            let disposition = self
-                .pending_input
-                .as_ref()
-                .and_then(|input| self.update_disposition(&input.request.domains()[0]))
-                .unwrap_or(UpdateAdmission::DiscardedTerminal);
-            let input = self.pending_input.as_mut().expect("checked pending input");
-            if input.discarded.is_none() {
-                self.discarded_updates += 1;
-                input.discarded = Some(disposition);
-                self.withdrawn_preparations
-                    .push(input.request.envelope().operation_id());
-            }
-        }
-    }
-
-    fn withdraw_unsent_preparations(&mut self) {
-        self.discard_pending_input(true);
-    }
-
-    /// Applies the Worker's complete cumulative fence membership.
-    pub(crate) fn on_quiesce_membership(
-        &mut self,
-        accepted: bool,
-    ) -> Result<bool, TaskExecutionError> {
-        self.begin_normal_stand_down();
-        if accepted {
-            if self.fenced_out {
-                return Err(TaskExecutionError::DomainReceipt(format!(
-                    "quiesce membership reclaims fenced-out task {}",
-                    self.identity
-                )));
-            }
-            let became_owned = !self.create_ownership_proven;
-            self.create_ownership_proven = true;
-            if self
-                .status
-                .as_ref()
-                .is_none_or(|status| !status.is_terminal())
-            {
-                self.state = RemoteTaskState::Created;
-            }
-            return Ok(became_owned);
-        }
-        if self.create_ownership_proven {
-            return Err(TaskExecutionError::DomainReceipt(format!(
-                "quiesce omitted previously accepted task {}",
-                self.identity
-            )));
-        }
-        self.fenced_out = true;
-        self.discard_pending(true);
-        self.enter_terminal();
-        Ok(false)
     }
 
     /// The Worker has published the installation fact for this task. An
@@ -585,12 +440,6 @@ impl RemoteTask {
     }
 
     #[cfg(test)]
-    pub(super) fn first_pending_update(&self) -> Option<&TaskDomainUpdate> {
-        self.pending_front()
-            .map(|input| &input.request.domains()[0])
-    }
-
-    #[cfg(test)]
     pub const fn discarded_updates(&self) -> usize {
         self.discarded_updates
     }
@@ -616,21 +465,14 @@ impl RemoteTask {
     pub(crate) fn create_pending(&self) -> bool {
         !self.create_ownership_proven
             && !matches!(self.state, RemoteTaskState::Terminal)
-            && matches!(
-                self.creation,
-                CreationReplay::Unfrozen(_) | CreationReplay::Frozen(_)
-            )
+            && matches!(self.creation, CreationReplay::Frozen(_))
     }
 
     fn create_sendable(&self) -> bool {
         !self.create_ownership_proven
             && self.create_in_flight.is_none()
-            && !self.create_waiting_for_establish
             && !matches!(self.state, RemoteTaskState::Terminal)
-            && matches!(
-                self.creation,
-                CreationReplay::Unfrozen(_) | CreationReplay::Frozen(_)
-            )
+            && matches!(self.creation, CreationReplay::Frozen(_))
     }
 
     /// What sending this task's create would cost, while it still needs to
@@ -639,173 +481,61 @@ impl RemoteTask {
     /// An unfrozen create is measured the first time it is asked for, and the
     /// measurement is kept: a create that waits behind backpressure for many
     /// turns is measured once and never encoded until it is admitted.
-    pub(crate) fn create_candidate(
-        &mut self,
-    ) -> Result<Option<CreateCandidate>, TaskExecutionError> {
-        if !self.create_sendable() {
-            return Ok(None);
-        }
-        let creation = match self.creation {
-            CreationReplay::Unfrozen(creation) | CreationReplay::Frozen(creation) => creation,
-            CreationReplay::Settled | CreationReplay::Closed => return Ok(None),
+    pub(crate) fn release_create(&mut self) -> Result<OperationIntent, TaskExecutionError> {
+        let CreationReplay::Frozen(creation) = self.creation else {
+            return Err(TaskExecutionError::UnknownOperation);
         };
-        Ok(Some(CreateCandidate {
-            operation_id: self.create_envelope.operation_id(),
-            request: TaskOperationQueueRequest::create_task(
-                self.identity.worker_process_id(),
-                creation.queued_bytes,
-            ),
-        }))
-    }
-
-    pub(super) fn begin_input_preparation(
-        &mut self,
-        update: TaskDomainUpdate,
-        ids: &mut OperationIds,
-    ) -> Result<(UpdateAdmission, Option<OperationIntent>), TaskExecutionError> {
-        if let Some(disposition) = self.update_disposition(&update) {
-            return Ok((disposition, None));
-        }
-        if self.pending_input.is_some() {
-            return Err(TaskExecutionError::Schedule(
-                "Task Input preparation already exists".into(),
-            ));
-        }
-        let operation = ids.issue();
-        let request = UpdateTask::try_new(operation, self.identity, vec![update])?;
-        let intent = request.intent();
-        self.pending_input = Some(PendingUpdateInput {
-            request,
-            discarded: None,
-        });
-        Ok((UpdateAdmission::Preparing, Some(intent)))
-    }
-
-    pub(super) fn complete_input_preparation(
-        &mut self,
-        operation: TaskOperationId,
-        grant: QueuedInputGrantRef,
-    ) -> Result<UpdateAdmission, TaskExecutionError> {
-        if self
-            .pending_input
-            .as_ref()
-            .is_none_or(|input| input.request.envelope().operation_id() != operation)
-        {
-            self.released_grants.push(grant);
+        if !self.create_sendable() {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        let input = self.pending_input.take().expect("checked original input");
-        if let Some(disposition) = input.discarded {
-            self.released_grants.push(grant);
-            return Ok(disposition);
-        }
-        self.enqueue_frozen_update(input.request, grant)
+        self.create_in_flight = Some(self.create_operation());
+        Ok(OperationIntent::CreateTask {
+            envelope: self.create_envelope,
+            identity: self.identity,
+            creation: creation.resource,
+        })
     }
-
-    pub(crate) fn input_preparation_pending(&self) -> bool {
-        self.pending_input.is_some()
-    }
-
-    pub(crate) fn abandon_input_preparation(
-        &mut self,
-        operation: TaskOperationId,
-    ) -> Option<UpdateAdmission> {
-        if self
-            .pending_input
-            .as_ref()
-            .is_some_and(|input| input.request.envelope().operation_id() == operation)
+    pub(crate) fn creation_size(&self) -> Option<crate::start::OperationSize> {
+        if let CreationReplay::Frozen(creation) = self.creation
+            && self.create_sendable()
         {
-            return self.pending_input.take().and_then(|input| input.discarded);
-        }
-        None
-    }
-
-    /// Passive Create preview. Only a matching Source grant can confirm that
-    /// the original payload has actually entered retained custody.
-    pub(crate) fn create_admission_intent(
-        &self,
-    ) -> Option<(OperationIntent, crate::effect::QueuedInputPayload)> {
-        use crate::effect::QueuedInputPayload;
-        let (creation, payload) = match self.creation {
-            CreationReplay::Unfrozen(c) => (c, QueuedInputPayload::NewCreation(c.resource)),
-            CreationReplay::Frozen(c) => (c, QueuedInputPayload::AlreadyRetained),
-            CreationReplay::Settled | CreationReplay::Closed => return None,
-        };
-        Some((
-            OperationIntent::CreateTask {
-                envelope: self.create_envelope,
-                identity: self.identity,
-                creation: creation.resource,
-                queued_bytes: creation.queued_bytes,
-            },
-            payload,
-        ))
-    }
-
-    pub(crate) fn note_creation_retained(&mut self) {
-        if let CreationReplay::Unfrozen(creation) = self.creation {
-            self.creation = CreationReplay::Frozen(creation);
+            Some(creation.size)
+        } else {
+            None
         }
     }
-
-    /// Release the already-retained passive Create request into the lane.
-    pub(crate) fn release_retained_create(
-        &mut self,
-    ) -> Result<OperationIntent, TaskExecutionError> {
-        if !self.create_sendable() || !matches!(self.creation, CreationReplay::Frozen(_)) {
-            return Err(TaskExecutionError::Schedule(format!(
-                "task {} has no create to release",
-                self.identity
-            )));
-        }
-        let (intent, _) = self
-            .create_admission_intent()
-            .expect("checked sendable Create");
-        self.create_in_flight = Some(self.create_envelope.operation_id());
-        Ok(intent)
+    pub(crate) fn may_contribute(&self) -> bool {
+        self.create_ownership_proven
+            || self.create_remote_unknown
+            || self.create_in_flight.is_some()
     }
 
-    #[cfg(test)]
-    pub(crate) fn release_create(&mut self) -> Result<OperationIntent, TaskExecutionError> {
-        self.note_creation_retained();
-        self.release_retained_create()
-    }
-
-    /// Records one domain fact for this task.
-    ///
-    /// While the task is `Creating` the fact only enters the local queue. It
-    /// is refused outright when it would move its own domain backwards, so an
-    /// out-of-order producer fails where it is, not on the wire.
     pub fn enqueue_update(
         &mut self,
         operation: TaskOperationId,
         update: TaskDomainUpdate,
-        queue_permit: QueuedInputGrantRef,
     ) -> Result<UpdateAdmission, TaskExecutionError> {
-        let request = match UpdateTask::try_new(operation, self.identity, vec![update]) {
-            Ok(request) => request,
-            Err(error) => {
-                self.released_grants.push(queue_permit);
-                return Err(error.into());
-            }
-        };
-        self.enqueue_frozen_update(request, queue_permit)
+        let request =
+            match UpdateTask::try_new(operation, self.identity, vec![update], self.wait_caps) {
+                Ok(request) => request,
+                Err(error) => {
+                    return Err(error.into());
+                }
+            };
+        self.enqueue_frozen_update(request)
     }
 
     fn enqueue_frozen_update(
         &mut self,
         request: UpdateTask,
-        queue_permit: QueuedInputGrantRef,
     ) -> Result<UpdateAdmission, TaskExecutionError> {
         let update = &request.domains()[0];
         if let Some(disposition) = self.update_disposition(update) {
-            self.released_grants.push(queue_permit);
             return Ok(disposition);
         }
         let expected_receipt = match self.admit_domain(update) {
             Ok(expected) => expected,
             Err(error) => {
-                self.released_grants.push(queue_permit);
                 return Err(error);
             }
         };
@@ -822,7 +552,6 @@ impl RemoteTask {
             ordinal,
             request,
             expected_receipt,
-            queue_permit,
         });
         Ok(UpdateAdmission::Queued)
     }
@@ -1006,42 +735,6 @@ impl RemoteTask {
         admitted.map(|()| self.domains.receipt_expectation(update))
     }
 
-    /// What the next update send would cost, read without taking it.
-    ///
-    /// Admission asks this before it may take anything: an update skipped
-    /// because its target is full must stay exactly where it is, with the
-    /// process reservation it already holds.
-    pub(crate) fn update_candidate(&self) -> Option<UpdateCandidate> {
-        if !matches!(self.state, RemoteTaskState::Created)
-            || !self.installed()
-            || self.awaiting_terminal_status
-        {
-            return None;
-        }
-        if let Some(released) = &self.released_update {
-            if self.normal_stand_down
-                && !released.request.domains().iter().all(is_destination_close)
-            {
-                return None;
-            }
-            if released.awaiting_outcome {
-                return None;
-            }
-            return Some(UpdateCandidate {
-                request: released.request.queue_request(),
-            });
-        }
-        let pending = self.pending_front()?;
-        Some(UpdateCandidate {
-            request: pending.request.queue_request(),
-        })
-    }
-
-    /// The next update to send, if any may be sent right now.
-    ///
-    /// One domain change per request and at most one request in flight. That
-    /// keeps a receipt attributable to exactly one domain and keeps a slow
-    /// task from accumulating unacknowledged work.
     pub fn next_update_intent(&mut self) -> Result<NextTaskUpdateIntent, TaskExecutionError> {
         if !matches!(self.state, RemoteTaskState::Created)
             || !self.installed()
@@ -1059,7 +752,7 @@ impl RemoteTask {
                 return Ok(None);
             }
             released.awaiting_outcome = true;
-            return Ok(Some((released.request.intent(), None)));
+            return Ok(Some(released.request.intent()));
         }
         let Some(pending) = self.pop_pending() else {
             return Ok(None);
@@ -1072,7 +765,7 @@ impl RemoteTask {
             expected_receipt: pending.expected_receipt,
             awaiting_outcome: true,
         });
-        Ok(Some((request.intent(), Some(pending.queue_permit))))
+        Ok(Some(request.intent()))
     }
 
     /// Rolls back a request that never crossed process queue admission.
@@ -1117,9 +810,11 @@ impl RemoteTask {
             return None;
         }
         let (request, prior_unknown) = match self.cancel {
-            CancelProgress::Unrequested => {
-                (CancelTask::new(ids.issue(), self.identity(), reason), false)
-            }
+            CancelProgress::Unrequested => (
+                CancelTask::new(ids.issue(), self.identity(), reason)
+                    .with_max_wait(self.wait_caps.for_kind(OperationKind::CancelTask)),
+                false,
+            ),
             CancelProgress::Replay(request) => (request, true),
             CancelProgress::Awaiting { .. } | CancelProgress::Settled => return None,
         };
@@ -1128,16 +823,6 @@ impl RemoteTask {
             prior_unknown,
         };
         Some(OperationIntent::CancelTask(request))
-    }
-
-    pub(crate) fn cancel_send_is_live(&self, operation: TaskOperationId) -> bool {
-        !self.is_terminal()
-            && !self.awaiting_terminal_status
-            && self.cancel.awaiting(operation).is_some()
-    }
-
-    pub(crate) fn has_unknown_cancel(&self) -> bool {
-        self.cancel.unknown_request().is_some()
     }
 
     pub(crate) fn tracks_unknown_cancel(&self, operation: TaskOperationId) -> bool {
@@ -1173,14 +858,13 @@ impl RemoteTask {
     pub(crate) fn on_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
             || self.create_in_flight != Some(ack.operation_id())
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, participation_established)
+        self.apply_create_ack(ack)
     }
 
     /// Fold a Source-correlated definitive reply while the newer replay is
@@ -1189,7 +873,6 @@ impl RemoteTask {
     pub(crate) fn on_prior_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
             || ack.operation_id() != self.create_envelope.operation_id()
@@ -1199,15 +882,22 @@ impl RemoteTask {
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack, participation_established)
+        self.apply_create_ack(ack)
     }
 
     fn apply_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
-        participation_established: bool,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         self.create_in_flight = None;
+        if matches!(
+            ack.dispatch_result(),
+            OperationDispatchResult::ApplyReplyContractViolation
+        ) || ack.is_applied()
+            || ack.worker_outcome() == Some(OperationOutcome::OwnerFailed)
+        {
+            self.create_remote_unknown = true;
+        }
         if ack.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
             self.stand_down_after_owner_failure();
             return Ok(CreateSettlement::FailedClosed(
@@ -1217,7 +907,7 @@ impl RemoteTask {
         if self.fenced_out {
             if ack.is_applied() {
                 return Err(TaskExecutionError::DomainReceipt(format!(
-                    "accepted Create contradicts the exact Quiesce fence for task {}",
+                    "accepted Create contradicts the proven non-delivery for task {}",
                     self.identity
                 )));
             }
@@ -1252,11 +942,6 @@ impl RemoteTask {
             self.observe_status(receipt.current_status())?;
             return Ok(CreateSettlement::Created);
         }
-        if self.normal_stand_down {
-            // An older refusal cannot restore replay after normal closure;
-            // Quiesce decides whether a prior unknown send was accepted.
-            return Ok(CreateSettlement::Closing);
-        }
         match coordinator_action(ack.dispatch_result()) {
             CoordinatorAction::RetryExactRequest => {
                 if self.create_ownership_proven {
@@ -1265,33 +950,18 @@ impl RemoteTask {
                 self.create_remote_unknown = true;
                 Ok(CreateSettlement::RetryExactRequest)
             }
-            CoordinatorAction::RetryAfterProgress => {
-                let outcome = ack
-                    .worker_outcome()
-                    .ok_or(crate::error::dispatch_rejection(
-                        ack,
-                        OperationKind::CreateTask,
-                    ))?;
-                if self.create_ownership_proven && matches!(outcome, OperationOutcome::NotReady) {
-                    return Ok(CreateSettlement::Created);
-                }
-                match outcome {
-                    OperationOutcome::NotReady => {
-                        self.create_waiting_for_establish = !participation_established;
-                    }
-                    _ => {
-                        self.enter_terminal();
-                        return Ok(CreateSettlement::FailedClosed(outcome));
-                    }
-                }
-                Ok(CreateSettlement::RetryAfterProgress(outcome))
-            }
+            CoordinatorAction::RetryAfterProgress => Ok(CreateSettlement::RetryAfterProgress(
+                OperationOutcome::NotReady,
+            )),
             _ => {
                 let Some(outcome) = ack.worker_outcome() else {
                     // NonWorkerRejected also covers undecodable replies. Only
                     // a typed local refusal proves this preparation was unsent.
-                    if ack.dispatch_result() == OperationDispatchResult::NonWorkerRejected
-                        && ack.local_workload_refusal().is_none()
+                    if matches!(
+                        ack.dispatch_result(),
+                        OperationDispatchResult::NonWorkerRejected
+                            | OperationDispatchResult::ApplyReplyContractViolation
+                    ) && ack.local_workload_refusal().is_none()
                     {
                         self.create_remote_unknown = true;
                     }
@@ -1308,9 +978,7 @@ impl RemoteTask {
                         OperationKind::CreateTask,
                     ));
                 };
-                if outcome != OperationOutcome::ReplyCapacityExceeded
-                    || (!self.create_remote_unknown && !self.create_ownership_proven)
-                {
+                if !self.create_remote_unknown && !self.create_ownership_proven {
                     self.enter_terminal();
                 } else {
                     self.close_creation();
@@ -1318,11 +986,6 @@ impl RemoteTask {
                 Ok(CreateSettlement::FailedClosed(outcome))
             }
         }
-    }
-
-    /// The exact Establish acknowledgement satisfies a prior NotReady reply.
-    pub(crate) fn on_participation_established(&mut self) {
-        self.create_waiting_for_establish = false;
     }
 
     /// Settles one update acknowledgement.
@@ -1413,23 +1076,10 @@ impl RemoteTask {
         Ok(UpdateSettlement::FailedClosed(outcome))
     }
 
-    pub(crate) fn released_update_operation(&self) -> Option<TaskOperationId> {
-        self.released_update.as_ref().map(|row| row.operation_id)
-    }
-
     pub(crate) fn update_request_matches(&self, operation: TaskOperationId) -> bool {
         self.released_update
             .as_ref()
             .is_some_and(|row| row.operation_id == operation)
-    }
-
-    pub(crate) fn update_send_is_live(&self, operation: TaskOperationId) -> bool {
-        !self.is_terminal()
-            && !self.awaiting_terminal_status
-            && self
-                .released_update
-                .as_ref()
-                .is_some_and(|row| row.operation_id == operation && row.awaiting_outcome)
     }
 
     pub(crate) fn resume_update_receipt(&mut self, operation: TaskOperationId) {
@@ -1503,7 +1153,7 @@ impl RemoteTask {
     ) -> Result<StatusObservation, TaskExecutionError> {
         if self.fenced_out {
             return Err(TaskExecutionError::DomainReceipt(format!(
-                "status contradicts the exact Quiesce fence for task {}",
+                "status contradicts the proven non-delivery for task {}",
                 self.identity
             )));
         }
@@ -1568,6 +1218,8 @@ impl RemoteTask {
         }
         if terminal {
             self.enter_terminal();
+        } else if observed.termination().is_some() {
+            self.await_terminal_status();
         }
         Ok(())
     }
@@ -1586,21 +1238,17 @@ impl RemoteTask {
         self.state = RemoteTaskState::Terminal;
         self.awaiting_terminal_status = false;
         self.discard_pending(true);
-        self.discard_pending_input(true);
         // A terminal task is never created again, so neither its seed nor its
         // frozen parts can be needed. A send already in flight keeps its own
         // handle until it settles.
         if !matches!(self.creation, CreationReplay::Settled) {
             self.close_creation();
         }
-        self.withdraw_unsent_preparations();
     }
 
     fn await_terminal_status(&mut self) {
         self.awaiting_terminal_status = true;
         self.discard_pending(true);
-        self.discard_pending_input(true);
-        self.withdraw_unsent_preparations();
     }
 
     fn close_creation(&mut self) {
@@ -1610,9 +1258,7 @@ impl RemoteTask {
         self.retire_creation(CreationReplay::Settled);
     }
     fn retire_creation(&mut self, next: CreationReplay) {
-        if let CreationReplay::Unfrozen(c) | CreationReplay::Frozen(c) =
-            std::mem::replace(&mut self.creation, next)
-        {
+        if let CreationReplay::Frozen(c) = std::mem::replace(&mut self.creation, next) {
             self.released_payloads.push(c.resource);
         }
     }
@@ -1620,35 +1266,6 @@ impl RemoteTask {
         self.released_payloads.pop()
     }
     /// The caller charges one cleanup item before consuming this original ref.
-    pub(crate) fn take_released_grant(&mut self) -> Option<QueuedInputGrantRef> {
-        if let Some(grant) = self.released_grants.pop() {
-            return Some(grant);
-        }
-        let batch = self.discarded_pending.front_mut()?;
-        let grant = batch
-            .pop_front()
-            .expect("discarded batch is nonempty")
-            .queue_permit;
-        if batch.is_empty() {
-            self.discarded_pending.pop_front();
-        }
-        Some(grant)
-    }
-
-    pub(crate) fn has_released_grant(&self) -> bool {
-        !self.released_grants.is_empty() || !self.discarded_pending.is_empty()
-    }
-    pub(crate) fn has_input_cleanup(&self) -> bool {
-        self.has_released_grant()
-            || !self.released_payloads.is_empty()
-            || !self.withdrawn_preparations.is_empty()
-    }
-
-    pub(crate) fn take_withdrawn_preparation(&mut self) -> Option<TaskOperationId> {
-        self.withdrawn_preparations.pop()
-    }
-
-    /// The terminal facts, once this task has them.
     pub fn terminal_report(&self) -> Option<TaskTerminalReport> {
         if self.fenced_out || !matches!(self.state, RemoteTaskState::Terminal) {
             return None;
@@ -1671,179 +1288,4 @@ impl RemoteTask {
 }
 
 #[cfg(test)]
-mod bounded_discard_tests {
-    use super::*;
-    use crate::effect::FrozenContentRef;
-    use novarocks_execution_types::{ContentFingerprint, DomainVersion};
-    use std::num::NonZeroU64;
-
-    fn grant(value: u64) -> QueuedInputGrantRef {
-        QueuedInputGrantRef::new(
-            NonZeroU64::new(value).unwrap(),
-            crate::input::SendGeneration::new(novarocks_coordination_types::AttemptActionId::new(
-                NonZeroU64::new(value).unwrap(),
-            )),
-            64,
-        )
-    }
-    fn operation(value: u64) -> TaskOperationId {
-        OperationIds::new(crate::ids::IdSeed::new(u128::from(value), 1)).issue()
-    }
-    fn filter(version: u64) -> TaskDomainUpdate {
-        TaskDomainUpdate::TaskDynamicFilter {
-            version: DomainVersion::new(version).unwrap(),
-            payload: FrozenContentRef {
-                resource: PayloadRef(NonZeroU64::new(version).unwrap()),
-                fingerprint: ContentFingerprint::from_bytes([7; 16]),
-                queued_bytes: 16,
-            },
-        }
-    }
-    #[test]
-    fn normal_stand_down_preserves_exact_close_and_refunds_original_discarded_grants_once() {
-        let mut task = crate::test_support::remote(1);
-        let destination = crate::test_support::remote(2).identity();
-        let edge = ExchangeEdgeId::new(1).unwrap();
-        task.domains = TaskDomainIntentTracker::new([], [edge])
-            .with_exchange_destinations([(edge, destination)]);
-        assert_eq!(
-            task.enqueue_update(operation(1), filter(1), grant(1))
-                .unwrap(),
-            UpdateAdmission::Queued
-        );
-        let close = TaskDomainUpdate::CloseExchangeDestination {
-            version: DomainVersion::FIRST,
-            edge,
-            destination,
-        };
-        assert_eq!(
-            task.enqueue_update(operation(2), close, grant(2)).unwrap(),
-            UpdateAdmission::Queued
-        );
-        assert_eq!(
-            task.enqueue_update(operation(3), filter(2), grant(3))
-                .unwrap(),
-            UpdateAdmission::Queued
-        );
-        task.begin_normal_stand_down();
-        assert_eq!(task.pending_updates(), 1);
-        assert_eq!(task.discarded_updates(), 2);
-        assert!(is_destination_close(task.first_pending_update().unwrap()));
-        assert_eq!(task.take_released_grant(), Some(grant(1)));
-        assert_eq!(task.take_released_grant(), Some(grant(3)));
-        assert_eq!(task.take_released_grant(), None);
-        task.enter_terminal();
-        assert_eq!(task.discarded_updates(), 3);
-        assert_eq!(task.take_released_grant(), Some(grant(2)));
-        task.enter_terminal();
-        assert_eq!(task.discarded_updates(), 3);
-        assert_eq!(task.take_released_grant(), None);
-    }
-
-    #[test]
-    fn terminal_acceptance_records_all_discards_before_separate_grant_cleanup() {
-        let mut task = crate::test_support::remote(1);
-        for version in 1..=10_000 {
-            task.enqueue_update(operation(version), filter(version), grant(version))
-                .unwrap();
-        }
-        task.enter_terminal();
-        assert_eq!(task.pending_updates(), 0);
-        assert_eq!(task.terminal_report().unwrap().discarded_updates, 10_000);
-        assert!(task.update_candidate().is_none());
-        for value in 1..=10_000 {
-            assert!(task.has_released_grant());
-            assert_eq!(task.take_released_grant(), Some(grant(value)));
-        }
-        assert!(!task.has_released_grant());
-        assert_eq!(task.take_released_grant(), None);
-    }
-
-    #[test]
-    fn input_preparation_and_exact_replay_keep_the_same_update_operation() {
-        use crate::input::{LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_types::{TaskOutputFacts, TaskStatusVersion};
-        let mut task = crate::test_support::remote(1);
-        let status = TaskStatus::try_new(
-            task.identity(),
-            TaskStatusVersion::new(2).unwrap(),
-            TaskState::Running,
-            None,
-            TaskOutputFacts::default(),
-        )
-        .unwrap();
-        task.observe_status(&status).unwrap();
-        let mut ids = OperationIds::new(crate::ids::IdSeed::new(100, 1));
-        let (_, original) = task.begin_input_preparation(filter(1), &mut ids).unwrap();
-        let original = original.unwrap();
-        assert_eq!(
-            task.complete_input_preparation(original.operation_id(), grant(1))
-                .unwrap(),
-            UpdateAdmission::Queued
-        );
-        let (first, held) = task.next_update_intent().unwrap().unwrap();
-        assert_eq!(first.operation_id(), original.operation_id());
-        assert_eq!(held, Some(grant(1)));
-        let (_, next) = task.begin_input_preparation(filter(2), &mut ids).unwrap();
-        assert_eq!(
-            task.complete_input_preparation(next.unwrap().operation_id(), grant(2))
-                .unwrap(),
-            UpdateAdmission::Queued
-        );
-        assert!(task.update_candidate().is_none());
-        assert!(task.next_update_intent().unwrap().is_none());
-        assert_eq!(task.pending_updates(), 1);
-        let reply = OperationAcknowledgement {
-            operation_id: first.operation_id(),
-            kind: OperationKind::UpdateTask,
-            result: OperationReplyResult::Local {
-                result: LocalDispatchResult::TransportUnknown,
-                failure: None,
-                protocol_failure: None,
-                detail: None,
-            },
-        };
-        assert_eq!(
-            task.on_update_ack(&reply).unwrap(),
-            UpdateSettlement::RetryExactRequest
-        );
-        let (replay, held) = task.next_update_intent().unwrap().unwrap();
-        assert_eq!(replay.operation_id(), original.operation_id());
-        assert!(held.is_none());
-        let (
-            OperationIntent::UpdateTask {
-                domains: original, ..
-            },
-            OperationIntent::UpdateTask {
-                domains: replay, ..
-            },
-        ) = (first, replay)
-        else {
-            panic!("exact Update intent");
-        };
-        assert!(Arc::ptr_eq(&original, &replay));
-    }
-
-    #[test]
-    fn late_preparation_grant_retains_the_original_cut_disposition() {
-        let mut task = crate::test_support::remote(1);
-        let mut ids = OperationIds::new(crate::ids::IdSeed::new(100, 1));
-        let (admission, intent) = task.begin_input_preparation(filter(1), &mut ids).unwrap();
-        assert_eq!(admission, UpdateAdmission::Preparing);
-        let operation = intent.unwrap().operation_id();
-        task.begin_normal_stand_down();
-        assert_eq!(task.discarded_updates(), 1);
-        assert_eq!(task.take_withdrawn_preparation(), Some(operation));
-        assert_eq!(
-            task.complete_input_preparation(operation, grant(1))
-                .unwrap(),
-            UpdateAdmission::DiscardedNoLongerNeeded
-        );
-        assert_eq!(task.discarded_updates(), 1);
-        assert_eq!(task.take_released_grant(), Some(grant(1)));
-        assert_eq!(task.take_released_grant(), None);
-    }
-}
-
-#[cfg(test)]
-mod destination_close_tests;
+mod tests;

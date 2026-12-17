@@ -209,7 +209,7 @@ impl InternalReady {
         }
     }
 
-    /// A valid proposal may wait for the exact root/seal/Establish facts.
+    /// A valid proposal may wait for the exact root, seal and header facts.
     pub(crate) fn propose(
         &mut self,
         proposal: ReadyProposal,
@@ -258,7 +258,7 @@ impl InternalReady {
         current: AttemptActivationIdentity,
         root_finished: bool,
         success_sealed: bool,
-        establish_ready: bool,
+        headers_ready: bool,
         consumed_end: Option<RootResultEnd>,
         delivery_failed_or_pending: bool,
         concluded: bool,
@@ -268,7 +268,7 @@ impl InternalReady {
             || delivery_failed_or_pending
             || !root_finished
             || !success_sealed
-            || !establish_ready
+            || !headers_ready
         {
             return Ok(None);
         }

@@ -17,14 +17,14 @@
 
 use std::fmt;
 
-use novarocks_execution_types::{FinalTaskInfoKey, IdentityMismatch, TaskConvergenceVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, IdentityMismatch, TaskStopVersion};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FinalInfoDisagreement {
     Identity(IdentityMismatch),
     StopVersion {
-        observed: TaskConvergenceVersion,
-        carried: TaskConvergenceVersion,
+        observed: TaskStopVersion,
+        carried: TaskStopVersion,
     },
 }
 

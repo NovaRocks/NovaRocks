@@ -32,6 +32,7 @@ pub struct OperationReplyDecodePlan {
     response_max_encoded_bytes: usize,
 }
 impl OperationReplyDecodePlan {
+    /// Count all original operation identities, including the optional creation header.
     pub fn for_response(
         expected_receipts: usize,
         response_max_encoded_bytes: usize,
@@ -397,15 +398,17 @@ mod tests {
         let headers = crate::operation::decode_receipt_batch(
             &decoded,
             &[id],
+            None,
             crate::FieldPath::root("reply"),
         )
         .unwrap();
-        assert_eq!(headers.len(), 1);
+        assert_eq!(headers.receipts.len(), 1);
     }
 
     #[test]
     fn original_count_and_effective_wire_limit_are_checked_before_decode() {
         let raw = wire::ApplyTaskOperationsResponse {
+            header_receipt: None,
             receipts: vec![wire::TaskOperationReceipt::default(); 2],
         }
         .encode_to_vec();
@@ -501,6 +504,7 @@ mod tests {
             crate::operation::decode_receipt_batch(
                 &decoded,
                 &[id],
+                None,
                 crate::FieldPath::root("reply"),
             )
             .unwrap();

@@ -271,6 +271,14 @@ impl ProposalSummary {
     }
 }
 
+/// Delivery of one causal segment to its original decision owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CutConsumption {
+    Pending,
+    Consumed,
+    AbandonedByOwnerFailure,
+}
+
 /// Each cut owns its summary. A consumed cell remains occupied
 /// through effect/capture exit and every declared completion consumer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -289,7 +297,7 @@ pub enum CutError {
 struct CutCell {
     segment: Option<ProposalSummary>,
     filled: bool,
-    core_consumption: novarocks_control_runtime_core::completion::Consumption,
+    core_consumption: CutConsumption,
     captures_exited: bool,
     effects_exited: bool,
     consumers: u64,
@@ -308,7 +316,7 @@ pub struct CausalSegments {
     consuming_cut: Option<ConsumingCut>,
     // This slot owns the open summary until its real publication/disposal
     // captures exit. Core consumption alone permits later cuts, not slot reuse.
-    consuming_open: Option<novarocks_control_runtime_core::completion::Consumption>,
+    consuming_open: Option<CutConsumption>,
     failed: bool,
 }
 impl CausalSegments {
@@ -348,7 +356,7 @@ impl CausalSegments {
             CutCell {
                 segment: None,
                 filled: false,
-                core_consumption: novarocks_control_runtime_core::completion::Consumption::Pending,
+                core_consumption: CutConsumption::Pending,
                 captures_exited: false,
                 effects_exited: false,
                 consumers,
@@ -408,8 +416,7 @@ impl CausalSegments {
     /// until the original publication/disposal captures really exit.
     pub fn begin_open(&mut self) -> Result<ProposalSummary, CutError> {
         self.validate_open()?;
-        self.consuming_open =
-            Some(novarocks_control_runtime_core::completion::Consumption::Pending);
+        self.consuming_open = Some(CutConsumption::Pending);
         Ok(self.open.take_incremental())
     }
     /// Failure teardown takes the actual never-dispatched open segment. All
@@ -423,14 +430,13 @@ impl CausalSegments {
             return Err(CutError::NotReady);
         }
         self.failed = true;
-        self.consuming_open =
-            Some(novarocks_control_runtime_core::completion::Consumption::AbandonedByOwnerFailure);
+        self.consuming_open = Some(CutConsumption::AbandonedByOwnerFailure);
         Ok(std::mem::take(&mut self.open))
     }
     /// Records only the successful Core leg. It neither releases original
     /// source custody nor acknowledges publication/disposal capture exit.
     pub fn observe_open_consumed(&mut self) -> Result<(), CutError> {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         if self.failed || self.consuming_open != Some(Consumption::Pending) {
             return Err(CutError::NotReady);
         }
@@ -442,7 +448,7 @@ impl CausalSegments {
     /// once. Failure teardown never turns a Pending Core leg into Consumed.
     /// An overlapping cut has its own cell and is completely unaffected.
     pub fn finish_open(&mut self) -> Result<(), CutError> {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         let consumption = self.consuming_open.ok_or(CutError::NotReady)?;
         if consumption == Consumption::Pending && !self.failed {
             self.observe_open_consumed()?;
@@ -499,15 +505,11 @@ impl CausalSegments {
         self.cells
             .get_mut(&id)
             .ok_or(CutError::Unknown)?
-            .core_consumption =
-            novarocks_control_runtime_core::completion::Consumption::AbandonedByOwnerFailure;
+            .core_consumption = CutConsumption::AbandonedByOwnerFailure;
         self.consuming_cut = None;
         Ok(())
     }
-    pub fn core_consumption(
-        &self,
-        id: CutId,
-    ) -> Option<novarocks_control_runtime_core::completion::Consumption> {
+    pub fn core_consumption(&self, id: CutId) -> Option<CutConsumption> {
         self.cells.get(&id).map(|c| c.core_consumption)
     }
     pub fn next_cut(&self) -> Option<CutId> {
@@ -517,7 +519,7 @@ impl CausalSegments {
         self.take_cut(id, false)
     }
     fn validate_cut_take(&self, id: CutId, abandoning: bool) -> Result<(), CutError> {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         if self.consuming_cut.is_some() {
             return Err(CutError::Consuming);
         }
@@ -575,7 +577,7 @@ impl CausalSegments {
         self.cells
             .get_mut(&id)
             .ok_or(CutError::Unknown)?
-            .core_consumption = novarocks_control_runtime_core::completion::Consumption::Consumed;
+            .core_consumption = CutConsumption::Consumed;
         self.consuming_cut = None;
         Ok(())
     }
@@ -606,7 +608,7 @@ impl CausalSegments {
     }
     pub fn retire(&mut self, id: CutId) -> Result<(), CutError> {
         let cell = self.cells.get(&id).ok_or(CutError::Unknown)?;
-        if cell.core_consumption == novarocks_control_runtime_core::completion::Consumption::Pending
+        if cell.core_consumption == CutConsumption::Pending
             || !cell.effects_exited
             || !cell.captures_exited
             || cell.consumers != 0
@@ -854,7 +856,7 @@ mod tests {
     }
     #[test]
     fn failed_core_abandons_only_its_consumption_leg() {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         let mut cuts = CausalSegments::default();
         cuts.reserve_cut(CutId(1), 1).unwrap();
         cuts.push(proposal(3, 1));
@@ -943,7 +945,7 @@ mod tests {
     }
     #[test]
     fn finishing_open_custody_never_clears_an_overlapping_cut_or_its_fifo_successor() {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();
@@ -972,7 +974,7 @@ mod tests {
     }
     #[test]
     fn failed_cut_teardown_preserves_open_custody_and_never_acknowledges_a_failed_core() {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();
@@ -1015,7 +1017,7 @@ mod tests {
     }
     #[test]
     fn abandoning_open_metadata_fences_reuse_without_finishing_the_current_cut() {
-        use novarocks_control_runtime_core::completion::Consumption;
+        use crate::proposal_summary::CutConsumption as Consumption;
         let mut cuts = CausalSegments::default();
         cuts.push(proposal(3, 1));
         cuts.begin_open().unwrap();

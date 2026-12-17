@@ -27,13 +27,12 @@ use std::fmt;
 mod paid_reply;
 pub use paid_reply::OperationReplyDecodePlan;
 mod operation_reply;
-pub use operation_reply::check_operation_reply;
+pub use operation_reply::{check_final_participation_reply, check_operation_reply};
 
 use novarocks_execution_types::{
     CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 
-use crate::TransportBudget;
 use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 
 // One ParticipationRef with full-width query IDs, an attempt and two process
@@ -455,8 +454,8 @@ fn scan_status_subscription(raw: &[u8]) -> ScanResult {
     for_fields(raw, |field, value| {
         let position = match (field, value) {
             (1, Value::Bytes(_)) => 0,
-            (4, Value::Varint) => 1,
-            (8, Value::Varint) => 2,
+            (4, Value::Varint(_)) => 1,
+            (8, Value::Varint(_)) => 2,
             _ => return Err(limit("status subscription contains an unexpected field")),
         };
         checked_increment(
@@ -481,17 +480,37 @@ fn checked_increment(count: &mut usize, max: usize, message: &'static str) -> Sc
 }
 
 fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
-    let mut count = 0;
+    let mut descriptors = 0;
+    let mut operations = 0usize;
+    let mut has_header = false;
+    let mut response_limit = None;
     let mut catalog_decode_bytes = 0;
     for_fields(raw, |field, value| {
+        if let (2, Value::Varint(bytes)) = (field, value) {
+            // As in prost, the last scalar occurrence wins.
+            response_limit = Some(bytes);
+        }
+        if !control && let (3, Value::Bytes(header)) = (field, value) {
+            has_header = true;
+            for_fields(header, |field, value| {
+                match (field, value) {
+                    (4, Value::Bytes(credential)) => {
+                        scan_credential_domain(credential, &mut descriptors)?
+                    }
+                    (9, Value::Bytes(assignment)) => {
+                        scan_catalog_assignment(assignment, &mut catalog_decode_bytes)?
+                    }
+                    _ => {}
+                }
+                Ok(())
+            })?;
+
+            return Ok(());
+        }
         if field == 1
             && let Value::Bytes(operation) = value
         {
-            checked_increment(
-                &mut count,
-                TransportBudget::DEFAULT.max_batch_items(),
-                "task operation batch exceeds 32 items",
-            )?;
+            operations += 1;
             if !control {
                 scan_operation(operation, &mut catalog_decode_bytes)?;
             } else {
@@ -514,7 +533,26 @@ fn scan_batch(raw: &[u8], control: bool) -> ScanResult {
             }
         }
         Ok(())
-    })
+    })?;
+    // Each operation on either method needs its own 16-byte UUID. Guard the
+    // repeated DTO allocation against arrays of empty messages before prost.
+    // The header is singular even when its fields are split across occurrences.
+    if operations > raw.len() / 16 {
+        return Err(limit(
+            "Apply message cannot hold the original operation identities",
+        ));
+    }
+    let count = operations + usize::from(has_header);
+    if let Some(bytes) = response_limit {
+        let refusal = crate::operation::wire_size::minimum_reply_capacity_refusal()
+            .map_err(|_| limit("Apply refusal size overflow"))?;
+        if count.checked_mul(refusal).is_none_or(|n| n as u64 > bytes) {
+            return Err(limit(
+                "Apply reply limit cannot hold one minimum refusal per operation",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn scan_operation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
@@ -563,21 +601,6 @@ fn scan_task_domain(raw: &[u8]) -> ScanResult {
 fn scan_update_participation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         match (field, value) {
-            (1, Value::Bytes(establish)) => {
-                let mut descriptors = 0;
-                for_fields(establish, |field, value| {
-                    match (field, value) {
-                        (4, Value::Bytes(credential)) => {
-                            scan_credential_domain(credential, &mut descriptors)?
-                        }
-                        (9, Value::Bytes(assignment)) => {
-                            scan_catalog_assignment(assignment, catalogs)?
-                        }
-                        _ => {}
-                    }
-                    Ok(())
-                })?;
-            }
             (2, Value::Bytes(advance)) => {
                 let mut descriptors = 0;
                 for_fields(advance, |field, value| {
@@ -736,7 +759,7 @@ fn count_repeated_varints(
     for_fields(raw, |field, value| {
         if field == field_number {
             match value {
-                Value::Varint => checked_increment(count, max, message)?,
+                Value::Varint(_) => checked_increment(count, max, message)?,
                 Value::Bytes(packed) => count_packed_varints(packed, count, max, message)?,
                 Value::Other => {}
             }
@@ -761,7 +784,7 @@ fn count_packed_varints(
 
 #[derive(Clone, Copy)]
 enum Value<'a> {
-    Varint,
+    Varint(u64),
     Bytes(&'a [u8]),
     Other,
 }
@@ -808,10 +831,7 @@ impl<'a> Cursor<'a> {
         let tag = self.varint()?;
         let number = u32::try_from(tag >> 3).map_err(|_| ScanError::Malformed)?;
         let value = match tag & 7 {
-            0 => {
-                self.varint()?;
-                Value::Varint
-            }
+            0 => Value::Varint(self.varint()?),
             1 => {
                 self.advance(8)?;
                 Value::Other
@@ -870,375 +890,7 @@ fn for_fields(raw: &[u8], mut visit: impl FnMut(u32, Value<'_>) -> ScanResult) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_proto::novarocks;
-    use prost::Message;
-
-    #[test]
-    fn batch_rejects_33_operations_before_decode() {
-        let raw = novarocks::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![novarocks::TaskOperation::default(); 33],
-        }
-        .encode_to_vec();
-        assert_eq!(
-            check_operation_batch(&raw).unwrap_err().to_string(),
-            "task operation batch exceeds 32 items"
-        );
-        assert!(
-            check_operation_batch(
-                &novarocks::ApplyTaskOperationsRequest {
-                    response_max_bytes: 0,
-                    operations: vec![novarocks::TaskOperation::default(); 32]
-                }
-                .encode_to_vec()
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
-        use crate::creation::take_task_assignment;
-        use crate::descriptor::encode_task_descriptor;
-        use crate::identity::{encode_participation_ref, encode_task_identity};
-        use crate::operation::{DecodedOperation, decode_operation, encode_create_task};
-        use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
-        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-        use novarocks_execution_types::{
-            FrozenBytes, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
-        };
-        use novarocks_proto::common;
-
-        let execution =
-            QueryExecutionId::new(QueryId::new(11, 12), AttemptId::new(3).unwrap()).unwrap();
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let participation = ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            process,
-        );
-        let identity = |stage, task| {
-            TaskIdentity::new(
-                execution,
-                StageId::new(stage).unwrap(),
-                TaskId::new(task).unwrap(),
-                process,
-            )
-        };
-        let unique = |hi, lo| common::UniqueId { hi, lo };
-        let destinations = |node, count| {
-            (1..=count)
-                .map(|id| novarocks::TaskExchangeDestination {
-                    task: Some(encode_task_identity(identity(3, id))),
-                    task_key: Some(unique(3, i64::from(id))),
-                    endpoint: Some(novarocks::QueryControlEndpoint {
-                        host: "127.0.0.1".to_owned(),
-                        port: 9060,
-                    }),
-                    destination_node_id: node,
-                })
-                .collect()
-        };
-        let source = |ordinal| novarocks::TaskExchangeSource {
-            task: Some(encode_task_identity(identity(1, ordinal + 1))),
-            task_key: Some(unique(1, i64::from(ordinal + 1))),
-            sender_ordinal: ordinal,
-        };
-        let topology = novarocks::TaskExchangeTopology {
-            outbound: (1..=257)
-                .map(|edge_id| novarocks::TaskExchangeEdge {
-                    edge_id,
-                    destination_node_id: 20,
-                    partitioning: novarocks::ExchangePartitioning::Hash as i32,
-                    destinations: destinations(20, if edge_id == 1 { 4_097 } else { 1 }),
-                    sender_ordinal: 0,
-                    sender_count: 1,
-                })
-                .collect(),
-            inbound: (30..287)
-                .map(|destination_node_id| {
-                    let mut node = novarocks::TaskExchangeInbound {
-                        destination_node_id,
-                        delivery: novarocks::ExchangeDeliveryRequirement::MustDrain as i32,
-                        sources: vec![source(0)],
-                        position_shard_source_dops: None,
-                    };
-                    if destination_node_id == 30 {
-                        // Carrier order need not match sender ordinal order.
-                        node.sources = (0..4_097).rev().map(source).collect();
-                        node.position_shard_source_dops =
-                            Some(novarocks::TaskPositionShardSourceDops {
-                                sender_dops: (1..=4_097).map(|n| n % 4 + 1).collect(),
-                            });
-                    }
-                    node
-                })
-                .collect(),
-        };
-        let descriptor = novarocks::TaskDescriptor {
-            split_plan_nodes: (0..1_025).collect(),
-            topology: Some(topology),
-            identity: Some(encode_task_identity(identity(2, 3))),
-            task_key: Some(unique(7, 8)),
-            pipeline_dop: 4,
-            catalog_handles: None,
-        };
-        let assignment = novarocks::TaskAssignment {
-            sink_edge_ids: (1..=257).rev().collect(),
-            initial_scan_ranges: (0..1_025)
-                .map(|plan_node_id| novarocks::TaskScanRanges {
-                    plan_node_id,
-                    ..Default::default()
-                })
-                .collect(),
-            instance_ordinal: 0,
-        };
-        let fragment = FrozenBytes::freeze_encoded(
-            novarocks::FrozenFragment {
-                package: prost::bytes::Bytes::from_static(b"opaque fragment package"),
-            }
-            .encode_to_vec(),
-        );
-        let decode = |descriptor, assignment| -> Result<_, ProtocolError> {
-            let metadata = FrozenBytes::freeze_encoded(
-                novarocks::CreationMetadata {
-                    participation: Some(encode_participation_ref(participation)),
-                    descriptor: Some(descriptor),
-                    initial_domains: Vec::new(),
-                    assignment: Some(assignment),
-                }
-                .encode_to_vec(),
-            );
-            let operation = encode_create_task(
-                OperationEnvelope::with_default_wait(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    OperationKind::CreateTask,
-                ),
-                &fragment,
-                &metadata,
-            );
-            match decode_operation(
-                &operation,
-                FieldPath::root("operation"),
-                std::time::Instant::now(),
-            )? {
-                DecodedOperation::CreateTask(create) => Ok(create),
-                other => panic!("expected a create, got {other:?}"),
-            }
-        };
-
-        let accepted = decode(descriptor.clone(), assignment.clone()).unwrap();
-        assert_eq!(encode_task_descriptor(accepted.descriptor()), descriptor);
-        let (_, input) = accepted.into_parts();
-        let (_, content) = input.into_parts();
-        assert_eq!(
-            take_task_assignment(content).unwrap().into_wire().unwrap(),
-            assignment
-        );
-
-        let mut wrong_sink = assignment.clone();
-        wrong_sink.sink_edge_ids[0] = 258;
-        assert_eq!(
-            decode(descriptor.clone(), wrong_sink).err().unwrap().kind(),
-            &ProtocolErrorKind::InconsistentFields
-        );
-        let mut duplicate_sink = assignment.clone();
-        duplicate_sink.sink_edge_ids[0] = 256;
-        assert_eq!(
-            decode(descriptor.clone(), duplicate_sink)
-                .err()
-                .unwrap()
-                .kind(),
-            &ProtocolErrorKind::DuplicateField
-        );
-        let mut duplicate_scan = assignment.clone();
-        duplicate_scan.initial_scan_ranges[1_024].plan_node_id = 1_023;
-        assert_eq!(
-            decode(descriptor.clone(), duplicate_scan)
-                .err()
-                .unwrap()
-                .kind(),
-            &ProtocolErrorKind::DuplicateField
-        );
-        let mut wrong_roster = descriptor;
-        wrong_roster.topology.as_mut().unwrap().inbound[0]
-            .position_shard_source_dops
-            .as_mut()
-            .unwrap()
-            .sender_dops
-            .pop();
-        assert_eq!(
-            decode(wrong_roster, assignment).err().unwrap().kind(),
-            &ProtocolErrorKind::InconsistentFields
-        );
-    }
-
-    #[test]
-    fn catalog_metadata_bounds_decoded_allocations_across_merged_descriptors() {
-        let mut empty_handle = Vec::new();
-        write_bytes_field(&mut empty_handle, 1, &[]);
-        let per_object = 2
-            * (std::mem::size_of::<novarocks_proto::catalog::CatalogHandle>()
-                + std::mem::size_of::<CatalogHandle>())
-            + 2 * std::mem::size_of::<usize>();
-        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES / per_object / 2 + 1;
-        let mut handles = Vec::new();
-        for _ in 0..count {
-            handles.extend_from_slice(&empty_handle);
-        }
-        let mut descriptor = Vec::new();
-        write_bytes_field(&mut descriptor, 7, &handles);
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        assert!(check_creation_metadata(&metadata).is_ok());
-        write_bytes_field(&mut metadata, 2, &descriptor);
-        assert_eq!(
-            check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "catalog metadata exceeds decode capacity"
-        );
-    }
-
-    #[test]
-    fn managed_catalog_domains_share_the_decode_budget_across_batch_items() {
-        let mut development = Vec::new();
-        let count = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-            / (4 * std::mem::size_of::<novarocks_proto::catalog::DevelopmentCatalogDefinition>())
-            / 2
-            + 1;
-        for _ in 0..count {
-            write_bytes_field(&mut development, 2, &[]);
-        }
-        let wrap = |number, body: &[u8]| {
-            let mut encoded = Vec::new();
-            write_bytes_field(&mut encoded, number, body);
-            encoded
-        };
-        let assignment = wrap(2, &development);
-        let establish = wrap(1, &wrap(4, &wrap(1, &wrap(9, &assignment))));
-        let advance = wrap(
-            1,
-            &wrap(4, &wrap(2, &wrap(2, &wrap(1, &wrap(3, &assignment))))),
-        );
-        assert!(check_operation_batch(&establish).is_ok());
-        assert!(check_operation_batch(&advance).is_ok());
-        let batch = [establish, advance].concat();
-        assert_eq!(
-            check_operation_batch(&batch).unwrap_err().to_string(),
-            "catalog metadata exceeds decode capacity"
-        );
-    }
-
-    #[test]
-    fn a_retired_instance_parameter_field_is_no_longer_a_creation_carrier() {
-        // Field 3 is reserved and is not walked. Prost remains the sole
-        // interpreter of unknown fields.
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 3, &[0x5a, 0x00]);
-        assert!(check_creation_metadata(&metadata).is_ok());
-    }
-
-    #[test]
-    fn subscription_preflight_rejects_retired_and_duplicate_fields() {
-        for field in [2, 3, 5, 6, 7] {
-            let mut raw = Vec::new();
-            write_bytes_field(&mut raw, field, &[]);
-            assert_eq!(
-                check_status_subscription(&raw).unwrap_err().to_string(),
-                "status subscription contains an unexpected field"
-            );
-        }
-        let mut identity = Vec::new();
-        write_bytes_field(&mut identity, 1, &[]);
-        assert!(check_status_subscription(&identity).is_ok());
-        write_bytes_field(&mut identity, 1, &[]);
-        assert_eq!(
-            check_status_subscription(&identity)
-                .unwrap_err()
-                .to_string(),
-            "status subscription repeats a field"
-        );
-        let oversized = vec![0; MAX_STATUS_SUBSCRIPTION_BYTES + 1];
-        assert_eq!(
-            check_status_subscription(&oversized)
-                .unwrap_err()
-                .to_string(),
-            "status subscription exceeds fixed envelope"
-        );
-    }
-
-    #[test]
-    fn nested_domain_limits_are_checked_before_prost_expansion() {
-        let mut open = Vec::new();
-        write_bytes_field(&mut open, 2, &vec![0; MAX_OPEN_EDGES + 1]);
-        let mut domain = Vec::new();
-        write_bytes_field(&mut domain, 3, &open);
-        let mut metadata = Vec::new();
-        write_bytes_field(&mut metadata, 4, &domain);
-        assert_eq!(
-            check_creation_metadata(&metadata).unwrap_err().to_string(),
-            "open exchange domain exceeds 256 edges"
-        );
-
-        let mut credential = Vec::new();
-        for _ in 0..=crate::domain::MAX_CREDENTIAL_DESCRIPTORS {
-            write_bytes_field(&mut credential, 3, &[]);
-        }
-        let mut establish = Vec::new();
-        write_bytes_field(&mut establish, 4, &credential);
-        let mut update = Vec::new();
-        write_bytes_field(&mut update, 1, &establish);
-        let mut operation = Vec::new();
-        write_bytes_field(&mut operation, 4, &update);
-        let mut batch = Vec::new();
-        write_bytes_field(&mut batch, 1, &operation);
-        assert_eq!(
-            check_operation_batch(&batch).unwrap_err().to_string(),
-            "query credential domain exceeds 64 descriptors"
-        );
-
-        let mut query_domain = Vec::new();
-        write_bytes_field(&mut query_domain, 3, &credential);
-        let mut advance = Vec::new();
-        write_bytes_field(&mut advance, 2, &query_domain);
-        let mut update = Vec::new();
-        write_bytes_field(&mut update, 2, &advance);
-        let mut operation = Vec::new();
-        write_bytes_field(&mut operation, 4, &update);
-        let mut batch = Vec::new();
-        write_bytes_field(&mut batch, 1, &operation);
-        assert_eq!(
-            check_operation_batch(&batch).unwrap_err().to_string(),
-            "query credential domain exceeds 64 descriptors"
-        );
-    }
-
-    #[test]
-    fn unknown_field_and_noncanonical_varint_follow_prost() {
-        // An unknown length-delimited field and a noncanonical one-byte value
-        // are legal protobuf shapes. The scanner must not enforce canonicality.
-        let raw = [0x98, 0x06, 0x80, 0x00, 0xa2, 0x06, 0x01, 0xff];
-        assert!(check_operation_batch(&raw).is_ok());
-        assert!(novarocks::ApplyTaskOperationsRequest::decode(raw.as_slice()).is_ok());
-        assert!(check_operation_batch(&[0x0a, 0x80]).is_ok());
-        assert!(novarocks::ApplyTaskOperationsRequest::decode(&[0x0a, 0x80][..]).is_err());
-    }
-
-    fn write_bytes_field(destination: &mut Vec<u8>, number: u32, bytes: &[u8]) {
-        encode_varint(destination, u64::from(number << 3 | 2));
-        encode_varint(destination, bytes.len() as u64);
-        destination.extend_from_slice(bytes);
-    }
-
-    fn encode_varint(destination: &mut Vec<u8>, mut value: u64) {
-        while value >= 0x80 {
-            destination.push((value as u8 & 0x7f) | 0x80);
-            value >>= 7;
-        }
-        destination.push(value as u8);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod root_preflight_tests {

@@ -30,15 +30,13 @@ pub enum ParticipationState {
     Establishing,
     /// The context accepts normal task and domain operations.
     Active,
-    /// Normal admission fence is installed while owned work drains.
-    Quiescing,
-    /// Normal release is converging.
+    /// Admission is closed for normal cleanup.
     Releasing,
     /// Forced termination is converging.
     Aborting,
-    /// A terminal receipt and retirement fence remain observable.
+    /// The first closure and retained facts remain observable.
     TerminalRetained,
-    /// Retention ended; the exact identity cannot be recreated.
+    /// The retention period ended.
     Gone,
 }
 
@@ -48,7 +46,6 @@ impl ParticipationState {
             Self::Absent => "ABSENT",
             Self::Establishing => "ESTABLISHING",
             Self::Active => "ACTIVE",
-            Self::Quiescing => "QUIESCING",
             Self::Releasing => "RELEASING",
             Self::Aborting => "ABORTING",
             Self::TerminalRetained => "TERMINAL_RETAINED",
@@ -72,7 +69,6 @@ mod tests {
         assert_eq!(ParticipationState::Absent.as_str(), "ABSENT");
         assert_eq!(ParticipationState::Establishing.as_str(), "ESTABLISHING");
         assert_eq!(ParticipationState::Active.as_str(), "ACTIVE");
-        assert_eq!(ParticipationState::Quiescing.as_str(), "QUIESCING");
         assert_eq!(ParticipationState::Releasing.as_str(), "RELEASING");
         assert_eq!(ParticipationState::Aborting.as_str(), "ABORTING");
         assert_eq!(

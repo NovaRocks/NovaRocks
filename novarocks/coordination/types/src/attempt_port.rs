@@ -17,10 +17,7 @@
 
 //! Neutral messages between logical execution and one physical attempt.
 //!
-//! Tokens and grant references are correlation values, never authorization.
-//! The issuing owner retains the actual permits and rich request allocations.
-//! Correlation identities cannot mint authority. Each request prepays exactly
-//! one reply position; cross-core failure messages live in logical_port.
+//! Operation sends and their eventual outcomes are correlated within the activation.
 
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
 use novarocks_cluster_types::WorkerProcessId;
@@ -44,18 +41,6 @@ impl AttemptRequestToken {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct AttemptActionId(NonZeroU64);
 impl AttemptActionId {
-    pub const fn new(value: NonZeroU64) -> Self {
-        Self(value)
-    }
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
-/// Deterministic correlation identity issued by the original logical core.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct AttemptAuthorizationRef(NonZeroU64);
-impl AttemptAuthorizationRef {
     pub const fn new(value: NonZeroU64) -> Self {
         Self(value)
     }
@@ -119,15 +104,13 @@ pub enum AttemptConvergenceMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttemptParticipationConvergence {
     NeverEstablished,
-    WorkerStoppedAndParticipationFenced,
+    ClosureAcknowledged,
     WorkerProcessReplaced,
 }
 
 /// Unknown means only that finite remote tracking ended, never actual Worker exit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptConvergenceClosure {
-    /// Rows are assembled under the charged original pass. Vec avoids an
-    /// unbounded shrink/copy when the last row transfers to publication.
     Evidence(Vec<(ParticipationRef, AttemptParticipationConvergence)>),
     RemoteTrackingEnded {
         // The same immutable frozen set, not a new per-progress graph copy.
@@ -151,24 +134,6 @@ pub enum AttemptRootFailure {
 pub struct AttemptRootProjection {
     pub status: TaskStatus,
     pub failure: AttemptRootFailure,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptAuthorizationDecision {
-    AdmissionStarted(AttemptAuthorizationRef),
-    AdmissionGranted,
-    AdmissionRetryable,
-    EstablishAuthorized(AttemptAuthorizationRef),
-}
-
-/// Original QA configuration frozen for this activation's metadata pricing.
-/// This is neither capacity nor permission to issue or retry an authorization;
-/// QA remains the sole author of its budget and every authorization decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptAuthorizationLimits {
-    pub activation: AttemptActivationIdentity,
-    pub establish_per_participation: std::num::NonZeroUsize,
-    pub abort_per_participation: std::num::NonZeroUsize,
 }
 
 pub const ABORT_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);

@@ -19,7 +19,7 @@
 //! checked consumer is updated by its original Stage count mutation. Unrelated
 //! changes neither restart the proof nor append an unbounded change journal.
 
-use crate::{capacity::StepContext, error::TaskExecutionError, graph::TaskGraph};
+use crate::{error::TaskExecutionError, graph::TaskGraph};
 use novarocks_execution_types::StageRef;
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use std::{
@@ -82,6 +82,7 @@ struct Checked {
 }
 #[derive(Debug)]
 struct Proof {
+    #[cfg(test)]
     producer: StageId,
     consumers: Arc<[Consumer]>,
     position: usize,
@@ -138,6 +139,7 @@ impl StageDemandObservations {
             TaskExecutionError::Schedule("stage proof generation exhausted".into())
         })?;
         state.proof = Some(Proof {
+            #[cfg(test)]
             producer,
             consumers: Arc::clone(consumers),
             position: 0,
@@ -149,6 +151,7 @@ impl StageDemandObservations {
     pub(crate) fn finish(&self) {
         self.state.borrow_mut().proof = None;
     }
+    #[cfg(test)]
     pub(crate) fn producer(&self) -> Option<StageId> {
         self.state
             .borrow()
@@ -170,13 +173,9 @@ impl StageDemandObservations {
         &self,
         stage: StageId,
         released: bool,
-        context: &mut dyn StepContext,
     ) -> Result<bool, TaskExecutionError> {
         if self.next_consumer() != Some(stage) {
             return Err(TaskExecutionError::UnknownOperation);
-        }
-        if !context.charge(1) {
-            return Ok(false);
         }
         let mut state = self.state.borrow_mut();
         let State { checked, proof, .. } = &mut *state;
@@ -226,256 +225,30 @@ impl StageDemandObservations {
         }
         row.released = released;
     }
-    /// Retain a real coalesced release which arrived while its original
-    /// parent was waiting for admission. This schedules derived work only;
-    /// it does not publish or change any consumer truth in the active proof.
-    pub(crate) fn revisit_parent(&self, parent: StageId) {
-        assert!(
-            self.frozen.stages.contains(&parent),
-            "original frozen parent"
-        );
-        self.state.borrow_mut().pending.insert(parent);
+
+    pub(crate) fn consumers_released(
+        &self,
+        producer: StageId,
+        released: impl Fn(StageId) -> bool,
+    ) -> Result<bool, TaskExecutionError> {
+        self.begin(producer)?;
+        while let Some(stage) = self.next_consumer() {
+            self.check_next(stage, released(stage))?;
+        }
+        let result = self
+            .all_consumers_released()
+            .expect("complete demand proof");
+        self.finish();
+        Ok(result)
     }
     pub(crate) fn next_parent(&self) -> Option<StageId> {
         self.state.borrow_mut().pending.pop_first()
     }
+    #[cfg(test)]
     pub(crate) fn has_pending_parents(&self) -> bool {
         !self.state.borrow().pending.is_empty()
     }
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::{
-        capacity::QueueStage,
-        config::DispatchLane,
-        start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
-    };
-    use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-    use novarocks_execution_types::TaskId;
-    use novarocks_execution_types::descriptor::FragmentNodeId;
-    use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeEdgeId, TaskIdentity};
-    use std::num::NonZeroU64;
-    struct Turn(usize);
-    impl StepContext for Turn {
-        fn charge(&mut self, n: usize) -> bool {
-            if n > self.0 {
-                false
-            } else {
-                self.0 -= n;
-                true
-            }
-        }
-        fn reserve_queue_stage(
-            &mut self,
-            _: DispatchLane,
-            _: bool,
-            _: WorkerProcessId,
-            _: usize,
-            _: usize,
-        ) -> QueueStage {
-            panic!("consumer proof grants no transport capacity")
-        }
-    }
-    fn stage(n: u32) -> StageId {
-        StageId::new(n).unwrap()
-    }
-    pub(crate) fn graph() -> TaskGraph {
-        graph_variant(false, false)
-    }
-    pub(crate) fn graph_variant(strict_producer: bool, root_producer: bool) -> TaskGraph {
-        build_graph(strict_producer, root_producer, false, false)
-    }
-    pub(crate) fn graph_two_task_consumer() -> TaskGraph {
-        build_graph(false, false, true, false)
-    }
-    pub(crate) fn graph_chain() -> TaskGraph {
-        build_graph(false, false, false, true)
-    }
-    fn build_graph(
-        strict_producer: bool,
-        root_producer: bool,
-        multi_consumer: bool,
-        chain: bool,
-    ) -> TaskGraph {
-        let sample = crate::test_support::remote(1);
-        let mut tasks = BTreeMap::new();
-        let mut stages = BTreeMap::<StageId, Vec<TaskIdentity>>::new();
-        let mut identities = Vec::new();
-        for n in 1..=if multi_consumer { 5 } else { 4 } {
-            let id = TaskId::new(n).unwrap();
-            let stage = stage(if n == 5 { 1 } else { n });
-            let identity = TaskIdentity::new(
-                sample.identity().query_execution_id(),
-                stage,
-                id,
-                sample.identity().worker_process_id(),
-            );
-            identities.push(identity);
-            tasks.insert(
-                id,
-                FrozenTask {
-                    initial_splits: Box::new([]),
-                    identity,
-                    participation: sample.participation(),
-                    task_key: UniqueId::new(i64::from(n), 1),
-                    fragment_id: n,
-                    split_plan_nodes: Box::new([]),
-                    creation: FrozenCreation {
-                        resource: PayloadRef(NonZeroU64::new(u64::from(n)).unwrap()),
-                        queued_bytes: 256,
-                    },
-                },
-            );
-            stages.entry(stage).or_default().push(identity);
-        }
-        let mut edges = BTreeMap::new();
-        let edge_specs = if chain {
-            vec![(1, 2, 1), (2, 3, 2)]
-        } else {
-            vec![
-                (1, 2, 1),
-                (2, 2, 3),
-                (3, 2, 1),
-                (4, 4, if strict_producer { 2 } else { 1 }),
-            ]
-        };
-        for (n, producer, consumer) in edge_specs {
-            let edge = ExchangeEdgeId::new(n).unwrap();
-            edges.insert(
-                edge,
-                FrozenExchangeEdge {
-                    edge,
-                    producer_stage: stage(producer),
-                    consumer_stage: stage(consumer),
-                    destination_node: FragmentNodeId::new(n as i32),
-                    delivery: if n == 4 && strict_producer {
-                        ExchangeDeliveryRequirement::MustDrain
-                    } else {
-                        ExchangeDeliveryRequirement::DemandDriven
-                    },
-                    producers: Box::from([identities[producer as usize - 1]]),
-                    destinations: Box::from([identities[consumer as usize - 1]]),
-                },
-            );
-        }
-        TaskGraph::from_frozen(FrozenTaskGraph {
-            root: identities[usize::from(root_producer)],
-            tasks,
-            stages: stages
-                .into_iter()
-                .map(|(id, tasks)| (id, tasks.into_boxed_slice()))
-                .collect(),
-            edges,
-        })
-        .unwrap()
-    }
-    #[test]
-    fn checked_rows_track_current_predicate_while_unchecked_rows_and_unrelated_changes_do_not_restart()
-     {
-        let observations = StageDemandObservations::new(&graph());
-        observations.begin(stage(2)).unwrap();
-        assert_eq!(observations.next_consumer(), Some(stage(1)));
-        assert!(
-            !observations
-                .check_next(stage(1), true, &mut Turn(0))
-                .unwrap()
-        );
-        assert_eq!(observations.next_consumer(), Some(stage(1)));
-        assert!(
-            observations
-                .check_next(stage(1), true, &mut Turn(1))
-                .unwrap()
-        );
-        assert_eq!(observations.all_consumers_released(), None);
-        observations.stage_changed(stage(3), true); // Not checked yet.
-        observations.stage_changed(stage(1), false); // Correct the already checked row.
-        for _ in 0..1000 {
-            observations.stage_changed(stage(4), true);
-            observations.stage_changed(stage(4), false);
-        }
-        assert_eq!(observations.next_consumer(), Some(stage(3)));
-        assert!(
-            observations
-                .check_next(stage(3), true, &mut Turn(1))
-                .unwrap()
-        );
-        assert_eq!(observations.next_consumer(), None); // Repeated edge to C1 did not add a second row.
-        assert_eq!(observations.all_consumers_released(), Some(false));
-        observations.stage_changed(stage(1), true);
-        observations.stage_changed(stage(1), true);
-        assert_eq!(observations.all_consumers_released(), Some(true));
-        observations.stage_changed(stage(3), false);
-        assert_eq!(observations.all_consumers_released(), Some(false));
-        observations.stage_changed(stage(3), true);
-        assert_eq!(observations.all_consumers_released(), Some(true));
-    }
-    #[test]
-    fn finishing_false_proof_allows_independent_producer_and_reuses_fixed_rows_without_stale_truth()
-    {
-        let observations = StageDemandObservations::new(&graph());
-        let allocation = observations.state.borrow().checked.as_ptr();
-        observations.begin(stage(2)).unwrap();
-        observations
-            .check_next(stage(1), false, &mut Turn(1))
-            .unwrap();
-        observations
-            .check_next(stage(3), true, &mut Turn(1))
-            .unwrap();
-        assert_eq!(observations.all_consumers_released(), Some(false));
-        assert!(observations.begin(stage(4)).is_err());
-        assert_eq!(observations.producer(), Some(stage(2)));
-        observations.finish();
-        observations.begin(stage(4)).unwrap();
-        assert_eq!(observations.all_consumers_released(), None);
-        observations
-            .check_next(stage(1), true, &mut Turn(1))
-            .unwrap();
-        assert_eq!(observations.all_consumers_released(), Some(true));
-        observations.finish();
-        observations.begin(stage(2)).unwrap();
-        observations.stage_changed(stage(1), false); // Old epoch's checked row is not adopted.
-        observations
-            .check_next(stage(1), true, &mut Turn(1))
-            .unwrap();
-        observations
-            .check_next(stage(3), true, &mut Turn(1))
-            .unwrap();
-        assert_eq!(observations.all_consumers_released(), Some(true));
-        assert_eq!(observations.state.borrow().checked.as_ptr(), allocation);
-        assert_eq!(observations.state.borrow().checked.len(), 4);
-    }
-    #[test]
-    fn stage_changes_coalesce_and_unknown_producer_or_wrong_row_cannot_authorize_empty_truth() {
-        let observations = StageDemandObservations::new(&graph());
-        for _ in 0..1000 {
-            observations.stage_changed(stage(1), true);
-        }
-        assert!(observations.has_pending_parents());
-        assert_eq!(observations.next_parent(), Some(stage(1)));
-        assert_eq!(observations.next_parent(), None);
-        observations.stage_changed(stage(3), true);
-        observations.stage_changed(stage(3), false);
-        assert!(!observations.has_pending_parents());
-        assert!(observations.begin(stage(1)).is_err()); // Real stage, no frozen consumers.
-        assert!(observations.begin(stage(99)).is_err());
-        assert_eq!(observations.producer(), None);
-        assert_eq!(observations.all_consumers_released(), None);
-        observations.begin(stage(2)).unwrap();
-        assert!(
-            observations
-                .check_next(stage(3), true, &mut Turn(1))
-                .is_err()
-        );
-        assert_eq!(observations.next_consumer(), Some(stage(1)));
-    }
-    #[test]
-    fn exhausted_local_proof_tag_refuses_without_wrapping_or_replacing_original_state() {
-        let observations = StageDemandObservations::new(&graph());
-        observations.state.borrow_mut().next_epoch = u128::MAX;
-        assert!(observations.begin(stage(2)).is_err());
-        assert_eq!(observations.producer(), None);
-        assert_eq!(observations.state.borrow().next_epoch, u128::MAX);
-    }
-}
+pub(crate) mod tests;

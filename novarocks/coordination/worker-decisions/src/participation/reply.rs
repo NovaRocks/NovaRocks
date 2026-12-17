@@ -23,11 +23,11 @@ use crate::creation::{PayloadId, RequestReplyTag};
 use novarocks_execution_types::{
     AbortCause, CreateTaskReceipt, DomainVersion, FinalTaskInfo, OperationOutcome,
     ParticipationDomainReceipt, ParticipationReceipt, ParticipationRef, ParticipationState,
-    QuiesceParticipationReceipt, ReleaseOutcome, TaskDomainReceipt, TaskIdentity, TaskStatus,
+    ReleaseOutcome, TaskDomainReceipt, TaskIdentity, TaskStatus,
 };
 use std::sync::Arc;
 
-/// One actual Participation decision, including its original installed lease and
+/// One actual Participation decision, including its
 /// first-wins termination cause. It is never reconstructed from a host view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParticipationAcknowledgement {
@@ -71,10 +71,6 @@ pub enum ParticipationReplyBody {
         payload: PayloadId,
         outcome: OperationOutcome,
     },
-    Quiesce {
-        outcome: OperationOutcome,
-        receipt: Arc<QuiesceParticipationReceipt>,
-    },
 }
 impl ParticipationReplyBody {
     pub fn matches(&self, result: RequestResult) -> bool {
@@ -89,7 +85,6 @@ impl ParticipationReplyBody {
             Self::Participation(ack) => RequestResult::Outcome(ack.outcome),
             Self::Release { release, .. } => RequestResult::Outcome(match release {
                 ReleaseOutcome::Released => OperationOutcome::Accepted,
-                ReleaseOutcome::NotReady => OperationOutcome::ReleaseNotReady,
                 ReleaseOutcome::AlreadyTerminal => OperationOutcome::ParticipationTerminalReceipt,
             }),
             Self::FinalInfo(_) => RequestResult::Outcome(OperationOutcome::Accepted),
@@ -103,8 +98,7 @@ impl ParticipationReplyBody {
             }),
             Self::TaskDomain { outcome, .. }
             | Self::ParticipationDomain { outcome, .. }
-            | Self::ReadPayload { outcome, .. }
-            | Self::Quiesce { outcome, .. } => RequestResult::Outcome(*outcome),
+            | Self::ReadPayload { outcome, .. } => RequestResult::Outcome(*outcome),
             Self::Domain(refusal) => RequestResult::Outcome(refusal.outcome.outcome()),
         }
     }
@@ -153,20 +147,10 @@ impl ParticipationRequestSettlement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lease::MonotonicInstant;
-    use novarocks_control_runtime_core::identity::{InputId, ScopeId, ScopedWorkRef, WorkId};
+    use crate::retention::MonotonicInstant;
     use novarocks_execution_types::{DomainProgression, TaskOperationId, TaskState};
+    use std::num::NonZeroU64;
     use std::time::Duration;
-
-    // One explicit model process owns these requests. The fixture's non-reused
-    // input issuance ordinal also names its original R Work; this is plain protocol
-    // metadata and cannot create runtime Work, capacity or an InputAuthor proof.
-    fn model_request_author(token: InputId) -> ScopedWorkRef {
-        ScopedWorkRef {
-            scope: ScopeId::new(1).expect("the model process Scope"),
-            work: WorkId::new(token.get()).expect("the original model request ordinal"),
-        }
-    }
 
     fn operation() -> TaskOperationId {
         let mut bytes = [71; 16];
@@ -240,8 +224,7 @@ mod tests {
     #[test]
     fn settlement_result_is_derived_from_its_same_body_and_keeps_the_original_request() {
         let request = RequestReplyTag {
-            author: model_request_author(InputId::new(41).unwrap()),
-            token: InputId::new(41).unwrap(),
+            token: NonZeroU64::new(41).unwrap(),
             operation: operation(),
             deadline: MonotonicInstant::from_origin(Duration::from_nanos(43)),
         };

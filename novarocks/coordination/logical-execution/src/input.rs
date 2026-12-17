@@ -196,7 +196,7 @@ pub enum RegistryClose {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegistryParticipationConvergence {
     NeverEstablished,
-    WorkerStoppedAndParticipationFenced,
+    ClosureAcknowledged,
     WorkerProcessReplaced,
     RemoteTrackingEnded,
 }
