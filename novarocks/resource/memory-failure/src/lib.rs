@@ -88,6 +88,54 @@ impl FailureProjection for ExceededMemoryLimitFailure {
     }
 }
 
+/// Worker protection uses the post-purge sample, independently of any
+/// request or allocation by the selected query.
+#[derive(Debug)]
+pub struct ProcessMemoryLimitFailure {
+    limit_bytes: u64,
+    resident_after_purge_bytes: u64,
+}
+
+impl ProcessMemoryLimitFailure {
+    pub fn new(limit_bytes: u64, resident_after_purge_bytes: u64) -> Option<Self> {
+        (resident_after_purge_bytes >= limit_bytes).then_some(Self {
+            limit_bytes,
+            resident_after_purge_bytes,
+        })
+    }
+}
+
+impl std::fmt::Display for ProcessMemoryLimitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Worker process reached its memory limit of {} bytes (jemalloc resident after purge {} bytes)",
+            self.limit_bytes, self.resident_after_purge_bytes
+        )
+    }
+}
+
+impl std::error::Error for ProcessMemoryLimitFailure {}
+
+impl FailureProjection for ProcessMemoryLimitFailure {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Process),
+            dimension: ResourceDimension::Bytes,
+            requested: None,
+            required_growth: None,
+            limit: Some(self.limit_bytes),
+            live: Some(self.resident_after_purge_bytes),
+            committed: None,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct GrowthFailure(pub novarocks_memory::GrowthError);
 
@@ -184,6 +232,31 @@ impl FailureProjection for CapacityFailureProjection<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_protection_projects_only_the_worker_limit_and_post_purge_sample() {
+        assert!(ProcessMemoryLimitFailure::new(1024, 1023).is_none());
+        for live in [1024, 1025] {
+            let source = ProcessMemoryLimitFailure::new(1024, live).unwrap();
+            assert_eq!(source.resident_after_purge_bytes, live);
+            let fact = source.failure_fact();
+            assert_eq!(fact.class(), FailureClass::Resource);
+            assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+            assert_eq!(
+                fact.resource(),
+                Some(ResourceFacts {
+                    request_scope: None,
+                    constraint_scope: Some(ResourceScope::Process),
+                    dimension: ResourceDimension::Bytes,
+                    requested: None,
+                    required_growth: None,
+                    limit: Some(1024),
+                    live: Some(live),
+                    committed: None,
+                })
+            );
+        }
+    }
 
     #[test]
     fn attempt_cause_projects_the_allocated_and_delta_from_the_original_report() {

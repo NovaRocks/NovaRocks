@@ -61,21 +61,22 @@ uuid = { workspace = true, features = ["v7"] }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "time"] }
 # The process allocator; see `src/memory_observation.rs`.
 tikv-jemalloc-ctl = { workspace = true, optional = true }
+tikv-jemalloc-sys = { workspace = true, optional = true }
 tikv-jemallocator = { workspace = true, optional = true }
 
 # jemalloc runs background purge threads only on Linux. On macOS it is built
 # without them, and enabling them there makes jemalloc fail to initialise, so
 # the crate feature must not reach any other target.
-# Design: ADR-0163 (docs/adr/ADR-0163-jemalloc-process-allocator-and-cgroup-memory-bound.md)
+# On Linux both roles also route ordinary C allocations into the same heap.
 [target.'cfg(target_os = "linux")'.dependencies]
-tikv-jemallocator = { workspace = true, optional = true, features = ["background_threads"] }
+tikv-jemallocator = { workspace = true, optional = true, features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
 
 [features]
 default = ["jemalloc"]
 # jemalloc is the only supported production allocator. Building without this
 # feature keeps the system allocator for same-revision baselines and for tools
 # that require it; such a build is not a supported deployment.
-jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemallocator"]
+jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 [[test]]
 name = "be_type_metadata_funding"
 
@@ -113,6 +114,9 @@ novarocks-test-compile-to-execute.workspace = true
 novarocks-worker = { workspace = true }
 arrow-schema.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+parquet.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

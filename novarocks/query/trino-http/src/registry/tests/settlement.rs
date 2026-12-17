@@ -114,6 +114,34 @@ fn observe_task(
     writer
 }
 
+fn process_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
+    use novarocks_execution_types::failure::{
+        FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope, memory_reason,
+    };
+    let failure = FailureFact::new(
+        FailureClass::Resource,
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+    )
+    .with_resource(ResourceFacts {
+        request_scope: None,
+        constraint_scope: Some(ResourceScope::Process),
+        dimension: ResourceDimension::Bytes,
+        requested: None,
+        required_growth: None,
+        limit: Some(16 << 30),
+        live: Some(17 << 30),
+        committed: None,
+    });
+    QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
+        failure,
+        SafeDetail::truncating("Worker process reached its memory limit"),
+        ExecutionFailureSite::Task {
+            identity: task,
+            phase: novarocks_execution_types::TaskFailurePhase::Execution,
+        },
+    ))
+}
+
 pub(super) fn local_memory_limit_error(task: TaskIdentity, raised: bool) -> QueryServiceError {
     use novarocks_execution_types::{
         TaskFailurePhase,
@@ -1129,6 +1157,140 @@ async fn head_and_replay_do_not_delay_original_deadline_or_require_live_history(
     assert!(!fixture.registry.heartbeat(&entry, 0).await);
     fixture.assert_released().await;
     fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
+    use novarocks_query::api::{PublicationFacts, StatementExternalEffectDisposition::*};
+    use novarocks_query::execution_error::ClusterMemoryFailure;
+    use novarocks_query::session_control::QueryCancelOutcome;
+
+    let task = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    for (process_first, effect, code, name, message) in [
+        (
+            true,
+            KnownCommitted,
+            131_079,
+            "EXCEEDED_LOCAL_MEMORY_LIMIT",
+            "Worker process reached its memory limit of 16GB (jemalloc resident after purge 17GB)",
+        ),
+        (
+            false,
+            CommitUnknown,
+            131_076,
+            "CLUSTER_OUT_OF_MEMORY",
+            "Query killed because the cluster is out of memory.",
+        ),
+    ] {
+        let fixture =
+            Fixture::configured(true, true, OutputMode::Rows, Duration::from_secs(120), None);
+        let (entry, _) = fixture.register();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        *entry.delivery_panic.lock().unwrap() = Some((entered.clone(), release.clone()));
+        // Publish a real nonterminal page while the application holds its return.
+        let prefix = get(&fixture.registry, &entry, 0).await;
+        let prefix_bytes = bytes(&prefix);
+        let token = next(&prefix);
+        let decision = entry.registration().decision().unwrap();
+        let operation = decision.operation().unwrap();
+        assert!(operation.authorize());
+        fixture.release_execute();
+        entered.wait().await;
+        {
+            let production = entry.production.lock().unwrap();
+            assert!(production.delivering && !production.closed && production.outcome.is_none());
+        }
+        let pressure = || {
+            fixture.state.control.cancel_session_statement(
+                fixture.captured().session,
+                QueryCancellationReason::ClusterMemory(ClusterMemoryFailure::Pressure),
+            )
+        };
+        let process = process_memory_limit_error(task);
+        if process_first {
+            assert!(decision.fail(process));
+            assert!(matches!(
+                pressure(),
+                QueryCancelOutcome::AlreadyRequested(_)
+            ));
+        } else {
+            assert_eq!(pressure(), QueryCancelOutcome::Requested);
+            assert!(!decision.fail(process));
+        }
+        // The effect is learned after failure selection but before the cut.
+        operation.observe(
+            PublicationFacts {
+                disposition: Some(effect),
+                confirmed_deletion: false,
+            },
+            true,
+        );
+        let cut = tokio::time::Instant::now() + Duration::from_millis(20);
+        decision.shorten_cleanup(cut);
+        tokio::time::advance(Duration::from_millis(19)).await;
+        fixture.assert_retained_original();
+        assert!(!decision.is_frozen());
+        assert!(Arc::ptr_eq(
+            &prefix,
+            &get(&fixture.registry, &entry, 0).await
+        ));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let terminal = get(&fixture.registry, &entry, token).await;
+        assert_eq!(tokio::time::Instant::now(), cut);
+        assert!(decision.is_frozen());
+        assert_eq!(decision.facts().disposition, Some(effect));
+        let snapshot = fixture.state.host.observation().snapshot();
+        assert_eq!(snapshot.admitted_queries, 0);
+        assert_eq!(snapshot.root_responsibilities, 1);
+        let wire = json(&terminal);
+        assert!(wire.get("nextUri").is_none());
+        assert_eq!(wire["error"]["errorCode"], code);
+        assert_eq!(wire["error"]["errorName"], name);
+        assert_eq!(wire["error"]["errorType"], "INSUFFICIENT_RESOURCES");
+        assert_eq!(
+            wire["error"]["message"],
+            format!(
+                "{message} (external effect disposition={effect:?} do_not_retry=true; do not retry statement)"
+            )
+        );
+        assert!(!decision.protocol_fail(local_memory_limit_error(task, false)));
+        for exited in [false, true] {
+            if exited {
+                release.wait().await;
+                let host = fixture.state.host.observation();
+                host.wait_until_no_root_responsibilities().await;
+                assert_eq!(host.snapshot().root_responsibilities, 0);
+            }
+            assert_eq!(bytes(&prefix), prefix_bytes);
+            assert!(Arc::ptr_eq(
+                &terminal,
+                &get(&fixture.registry, &entry, token).await
+            ));
+            assert_eq!(json(&terminal), wire);
+            let reply = crate::query_detail::response(
+                &fixture.state.control,
+                "root",
+                entry.id.as_str(),
+                false,
+            );
+            let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let detail: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(detail["errorCode"]["code"], code);
+            assert_eq!(detail["failureInfo"]["type"], name);
+            assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);
+        }
+        assert_eq!(fixture.state.opened.load(Ordering::Acquire), 1);
+        drop((prefix, terminal));
+        fixture.registry.finalize().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

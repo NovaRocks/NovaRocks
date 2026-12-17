@@ -1701,11 +1701,17 @@ async fn delivery_deadline_releases_original_permit_and_replays_before_late_driv
     let original = entry.clone();
     let first_get = tokio::spawn(async move { get(&registry, &original, 0).await });
     entered.wait().await;
+    {
+        let production = entry.production.lock().unwrap();
+        assert!(production.delivering && !production.closed && production.outcome.is_none());
+    }
     let decision = entry.registration().decision().unwrap();
     assert!(decision.protocol_fail(fixture.captured().selected_error.unwrap()));
     decision.shorten_cleanup(tokio::time::Instant::now() + Duration::from_millis(20));
     tokio::time::advance(Duration::from_millis(19)).await;
     fixture.assert_retained_original();
+    assert!(!decision.is_frozen());
+    assert!(!first_get.is_finished());
     tokio::time::advance(Duration::from_millis(1)).await;
     let terminal = first_get.await.unwrap();
     let wire = json(&terminal);

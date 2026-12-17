@@ -1339,6 +1339,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn process_limit_interrupts_result_delivery_with_the_original_task_fact() {
+        let id = execution_id(3);
+        let (transport, schema_receipt, failure_sender, mut stream) =
+            QueryResultStream::try_channel(id.query_id(), result_schema(), carrier(), 1).unwrap();
+        stream.begin_schema().unwrap().complete();
+        assert_eq!(
+            schema_receipt.await.unwrap(),
+            ResultDeliveryDisposition::Completed
+        );
+        let (eof, receipt) = EndDelivery::success_eof(id, ResultPacketSequence::new(0));
+        let slot = transport.reserve_owned().await.unwrap();
+        transport.enqueue(slot, ResultDelivery::End(eof));
+        let input =
+            crate::execution_error::boundary_tests::selected_process_limit(id, Some(17 << 30));
+        failure_sender.send_replace(Some(QueryExecutionError::from_execution(input.clone())));
+        let error = match stream.next().await {
+            Err(error) => error,
+            Ok(_) => panic!("the selected failure must interrupt the pending EOF"),
+        };
+        assert_eq!(error.execution_failure(), Some(&input));
+        assert_eq!(receipt.await.unwrap(), ResultDeliveryDisposition::Dropped);
+        assert!(stream.next().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn owner_loss_drops_queued_success_eof() {
         let id = execution_id(4);
         let (transport, schema_receipt, failure_sender, mut stream) =

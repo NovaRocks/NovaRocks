@@ -149,6 +149,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         fixture.at(4),
     );
     assert_eq!(settle, Some(ClientQueryConclusion::Failed(USER_CANCELED)));
+    registration.retain_public_failure(USER_CANCELED, "original public message");
     assert_eq!(
         window.retained_payload_bytes(),
         0,
@@ -171,6 +172,10 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     assert_eq!(request_pruned.attempts[0].stages[0].output_number, 1);
     drop(request_pruned);
     let original = detail(false, 5);
+    assert_eq!(
+        original.failure_message.as_ref().unwrap().as_str(),
+        "original public message"
+    );
     assert!(!original.pruned);
     assert_eq!(original.attempts.len(), 1);
     let full_stages = &original.attempts[0].stages;
@@ -233,6 +238,8 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         2
     );
     let pruned = detail(false, 7);
+    assert_eq!(pruned.observation.error, Some(USER_CANCELED));
+    assert!(pruned.failure_message.is_none());
     assert!(pruned.pruned);
     assert!(!pruned.storage_unavailable);
     assert!(pruned.attempts.is_empty());
@@ -277,6 +284,72 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     assert_eq!(backing.strong_count(), 1);
     drop(ready);
     assert!(backing.upgrade().is_none());
+}
+
+#[test]
+fn local_memory_history_retains_only_the_authorized_original_public_message() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(5),
+    }));
+    fixture.control.lock().client_queries.access = Box::new(Restricted);
+    let failure = ClientQueryFailure {
+        code: 131079,
+        name: "EXCEEDED_LOCAL_MEMORY_LIMIT",
+        error_type: "INSUFFICIENT_RESOURCES",
+    };
+    let query = "Query exceeded per-node memory limit of 100kB [Allocated: 90kB, Delta: 20kB]";
+    let process =
+        "Worker process reached its memory limit of 16GB (jemalloc resident after purge 17GB)";
+    for (original, late) in [(query, process), (process, query)] {
+        let registration = fixture.post(None);
+        let id = registration.id().as_str();
+        let conclusion = ClientQueryConclusion::Failed(failure);
+        assert_eq!(
+            fixture
+                .service
+                .settle_client_query(&registration, conclusion.clone(), fixture.at(1)),
+            Some(conclusion)
+        );
+        registration.retain_public_failure(failure, original);
+        registration.retain_public_failure(failure, late);
+        let read = |user, pruned, at| {
+            fixture
+                .service
+                .observe_client_query_detail(user, id, pruned, fixture.at(at))
+        };
+        assert!(matches!(
+            read("guest", false, 2),
+            ClientQueryDetailLookup::Forbidden
+        ));
+        for pruned in [false, true] {
+            let ClientQueryDetailLookup::Found(row) = read("monitor", pruned, 2) else {
+                panic!("authorized reader lost the original detail");
+            };
+            assert_eq!(row.observation.error, Some(failure));
+            assert_eq!(
+                row.failure_message.as_ref().map(ClientQueryText::as_str),
+                (!pruned).then_some(original)
+            );
+        }
+        let expired = fixture
+            .service
+            .evict_client_query_history(fixture.at(6).monotonic);
+        assert_eq!(expired.rows, 0);
+        assert!(matches!(
+            read("root", false, 7),
+            ClientQueryDetailLookup::Missing
+        ));
+        assert_eq!(
+            fixture
+                .service
+                .client_query_history_status()
+                .unwrap()
+                .failure_messages
+                .backings,
+            0
+        );
+    }
 }
 
 #[test]

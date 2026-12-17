@@ -40,4 +40,7 @@ pub mod physical;
 
 pub use allocator::{AllocatorSnapshot, CountingAllocator, SHARD_COUNT};
 pub use coverage::{BlindSpot, CoverageDescriptor, CoverageReport, MeasuredSource, SourceReading};
-pub use physical::{AllocatorInternalsReading, PhysicalMemoryReading};
+pub use physical::{
+    AllocatorInternalsReading, AllocatorSample, AllocatorUnavailable, JemallocStats,
+    PhysicalMemoryReading,
+};
