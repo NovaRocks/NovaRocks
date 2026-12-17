@@ -25,6 +25,22 @@ pub use novarocks_dev_controls::{
     ROLE_METRICS_GATHER_HEADER as METRICS_GATHER_HEADER,
 };
 
+pub(crate) fn has_point(scope: &SessionScope, point: &str) -> bool {
+    scope
+        .grants_for(DOMAIN)
+        .iter()
+        .any(|g| g.parameters().get("point").and_then(|p| p.as_str()) == Some(point))
+}
+
+pub async fn release_shared_panic(scope: &SessionScope) -> Result<bool, String> {
+    let point = novarocks_dev_controls::ROLE_SHARED_PANIC;
+    if !has_point(scope, point) {
+        return Ok(false);
+    }
+    hold(scope, point).await?;
+    Ok(true)
+}
+
 pub async fn hold(scope: &SessionScope, point: &'static str) -> Result<(), String> {
     hold_matching(scope, point, None).await
 }

@@ -497,9 +497,6 @@ impl BackendExecutor {
     fn causes(&self, execution: QueryExecutionId, kind: u8) -> Arc<FutureCauses> {
         Arc::clone(self.lock().causes.entry((execution, kind)).or_default())
     }
-    fn absolute(&self, deadline: MonotonicInstant) -> Instant {
-        absolute_deadline(self.clock.as_ref(), deadline)
-    }
     pub(crate) fn take_rows(
         &self,
         activation: AttemptActivationIdentity,
@@ -816,7 +813,10 @@ impl BackendExecutor {
         if let Some(original) = dormant.convergence_failure().cloned() {
             let detail = original.detail();
             drop(body);
-            self.registry.record_process_failure(original);
+            if let Some(source) = self.original_exit.upgrade() {
+                source.report_failure(protocol(detail));
+                source.retain_original(self.registry.recovery(), Some(Box::new(original)));
+            }
             return failed(
                 execution,
                 QueryExecutionError::new(QueryExecutionErrorKind::Failed, detail),
@@ -1112,8 +1112,8 @@ impl BackendExecutor {
                 .clone();
             if let Some(failure) = received_failure {
                 let detail = failure.detail();
+                original.retain_unclosed(failure);
                 drop(original);
-                self.registry.record_process_failure(failure);
                 return failed(
                     activation.execution(),
                     QueryExecutionError::new(QueryExecutionErrorKind::Failed, detail),
@@ -1293,7 +1293,7 @@ fn start_activation<'a>(
 }
 fn absolute_deadline(clock: &dyn MonotonicClock, deadline: MonotonicInstant) -> Instant {
     let observed = clock.now();
-    let now = Instant::now();
+    let now = tokio::time::Instant::now().into_std();
     if deadline >= observed {
         now.checked_add(deadline.saturating_duration_since(observed))
             .unwrap_or(now)
@@ -1508,7 +1508,12 @@ impl OriginalTailWorkObligation {
                     if slot.causes.failed()
                         && let Some(original) = slot.original_exit.upgrade()
                     {
-                        original.consumer_failed_silent();
+                        let error = outcome
+                            .as_ref()
+                            .err()
+                            .cloned()
+                            .unwrap_or_else(consumer_panic);
+                        original.consumer_failed(Box::new(slot.clone()), error);
                     }
                     // A reporter-notification panic is caught by FA's actual Join and
                     // reported to this original tail's separate join-failure position.
@@ -1740,7 +1745,14 @@ impl BackendExecutor {
                 "tail Join does not belong to this original backend executor",
             ));
         }
-        receive_tail_join(&slot, outcome)
+        receive_tail_join(&slot, outcome)?;
+        if slot.kind == OriginalTailKind::Consumer
+            && slot.failed()
+            && let Some(source) = self.original_exit.upgrade()
+        {
+            source.report_exit(self.registry.recovery());
+        }
+        Ok(())
     }
     pub fn tails_exited(&self, activation: AttemptActivationIdentity) -> bool {
         self.lock()
@@ -1754,7 +1766,7 @@ impl BackendExecutor {
     }
 }
 fn receive_tail_join(
-    slot: &OriginalTailSlot,
+    slot: &Arc<OriginalTailSlot>,
     outcome: Result<(), OriginalJoinFailure>,
 ) -> Result<(), QueryExecutionError> {
     let (activity, ack) = {
@@ -1764,11 +1776,6 @@ fn receive_tail_join(
         }
         if let Err(failure) = outcome {
             state.join_failure = Some(failure);
-            if slot.kind == OriginalTailKind::Consumer
-                && let Some(source) = slot.original_exit.upgrade()
-            {
-                source.consumer_failed_silent();
-            }
         }
         if state.join_failure.is_none() && state.phase != TailPhase::Returned {
             return Err(protocol("tail Join does not prove original future cleanup"));
@@ -1791,6 +1798,12 @@ fn receive_tail_join(
     };
     if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop((activity, ack)))) {
         slot.causes.retain(payload, true);
+    }
+    if slot.kind == OriginalTailKind::Consumer
+        && slot.failed()
+        && let Some(source) = slot.original_exit.upgrade()
+    {
+        source.consumer_failed(Box::new(slot.clone()), consumer_panic());
     }
     Ok(())
 }

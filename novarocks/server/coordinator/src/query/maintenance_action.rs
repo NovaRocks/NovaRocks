@@ -142,8 +142,7 @@ impl MetadataMaintenanceAction {
                 "maintenance action has a foreign original owner",
             )));
         }
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         if !self.started {
             if let Some(reason) = cancellation.reason() {
                 return Poll::Ready(Err(cancellation_error(reason)));
@@ -159,6 +158,9 @@ impl MetadataMaintenanceAction {
                     )));
                 }
             };
+            if let Some(decision) = cancellation.decision() {
+                decision.waiting_for_publication(false);
+            }
             match self.call.poll_result(execution, cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => self.result = Some(result),

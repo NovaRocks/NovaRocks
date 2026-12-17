@@ -410,6 +410,7 @@ pub(crate) struct StatementObservationOwner {
     observed_hit: std::sync::atomic::AtomicBool,
     input_freezer: std::sync::OnceLock<StatementInputFreezer>,
     nomination_freezer: std::sync::OnceLock<StatementNominationFreezer>,
+    work_holds: std::sync::OnceLock<novarocks_dev_controls::statement_work::StatementWorkHolds>,
     state: Mutex<StatementObservers>,
 }
 impl std::fmt::Debug for StatementObservationOwner {
@@ -468,6 +469,7 @@ impl StatementObservationOwner {
             observed_hit: std::sync::atomic::AtomicBool::new(false),
             input_freezer: std::sync::OnceLock::new(),
             nomination_freezer: std::sync::OnceLock::new(),
+            work_holds: std::sync::OnceLock::new(),
             state: Mutex::new(StatementObservers::default()),
         })))
     }
@@ -579,6 +581,15 @@ impl StatementObservationOwner {
         }
         state.drain(token)
     }
+    pub(crate) fn install_work_holds(
+        &self,
+        holds: novarocks_dev_controls::statement_work::StatementWorkHolds,
+    ) -> Result<(), String> {
+        self.work_holds
+            .set(holds)
+            .map_err(|_| "Statement work holds already installed".into())
+    }
+
     pub(crate) fn install_input_freezer(
         &self,
         freezer: StatementInputFreezer,
@@ -633,6 +644,9 @@ impl StatementObservationOwner {
         // drain/rearm cannot redirect an unclaimed grant to a later generation.
         if let Some(freezer) = self.nomination_freezer.get() {
             freezer(&input, &nomination)?;
+        }
+        if let Some(holds) = self.work_holds.get() {
+            holds.bind(&input, &nomination)?;
         }
         if !self
             .observed_hit
@@ -717,6 +731,17 @@ impl StatementObservationOwner {
     }
 }
 impl StatementObservationHandle {
+    pub(crate) fn selected_work_hold(
+        &self,
+    ) -> Option<novarocks_dev_controls::statement_work::StatementWorkHold> {
+        self.owner
+            .as_ref()?
+            .upgrade()?
+            .work_holds
+            .get()?
+            .select(&self.nomination()?)
+    }
+
     pub(crate) fn nomination(
         &self,
     ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {

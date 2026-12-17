@@ -2282,7 +2282,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             profile_identity: self.profile_identity.clone(),
             profiles: None,
 
-            memory_scope: None,
+            memory_context: None,
             send_buffer: self.send_buffer.clone(),
             edge_gates: self.edge_gates.clone(),
             compiled_partition: self.compiled_partition.clone().map(|keys| {
@@ -2377,7 +2377,7 @@ struct DataStreamSinkOperator {
     profile_identity: Option<Arc<CompiledOperatorProfile>>,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
 
-    memory_scope: Option<novarocks_memory::MemoryScope>,
+    memory_context: Option<novarocks_memory::MemoryTrackingContext>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionState>,
@@ -2439,9 +2439,9 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                 .execution_measurements()
                 .and_then(|task| task.multicast_measurement());
         }
-        self.memory_scope = state
+        self.memory_context = state
             .query_memory()
-            .map(|memory| memory.memory_scope())
+            .map(|memory| memory.memory_context())
             .cloned();
         #[cfg(novarocks_dev_controls)]
         {
@@ -2503,7 +2503,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             runtime.exchange_unit_scheduler(),
             gates,
             state.memory_observation(),
-            self.memory_scope.as_ref(),
+            self.memory_context.as_ref(),
             Some(&self.send_buffer),
         )?;
         Ok(())

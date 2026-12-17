@@ -18,7 +18,7 @@
 use super::*;
 use crate::{
     exec::{chunk::typed_fixture, pipeline::driver_step::DriverTurn},
-    runtime::{query_memory::test_task_memory_scope, runtime_state::RuntimeErrorState},
+    runtime::{query_memory::test_task_memory_context, runtime_state::RuntimeErrorState},
 };
 use arrow::{
     array::{ArrayRef, Int64Array},
@@ -28,7 +28,7 @@ use arrow::{
 use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension, ResourceScope};
 use novarocks_local_program::SlotId;
 use novarocks_memory::{
-    ExternalRef, MemoryScope,
+    ExternalRef, MemoryTrackingContext,
     attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator},
 };
 use novarocks_scalar_types::FunctionValueType;
@@ -45,10 +45,10 @@ const WIDE_BYTES: usize = 16 * 1024;
 const NARROW_CHARGE: u64 = (NARROW_BYTES + ATTRIBUTION_TOKEN_BYTES) as u64;
 const WIDE_CHARGE: u64 = (WIDE_BYTES + ATTRIBUTION_TOKEN_BYTES) as u64;
 
-fn check_scope(scope: &MemoryScope) -> ExecutionResult<()> {
-    scope
+fn check_context(context: &MemoryTrackingContext) -> ExecutionResult<()> {
+    context
         .check_limit()
-        .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause))
+        .map_err(|cause| ExecutionFailure::task_memory_limit(context, cause))
 }
 
 fn fixture_chunk(columns: Vec<ArrayRef>) -> Chunk {
@@ -66,14 +66,19 @@ fn fixture() -> Chunk {
     fixture_chunk(vec![Arc::new(Int64Array::from(vec![3, 7, 3]))])
 }
 
-fn append(lane: &RetainedLane, input: &Chunk, ordinals: &[usize], scope: &MemoryScope) -> bool {
+fn append(
+    lane: &RetainedLane,
+    input: &Chunk,
+    ordinals: &[usize],
+    context: &MemoryTrackingContext,
+) -> bool {
     let control = RuntimeErrorState::default();
     let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = Default::default();
     let mut step =
-        DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(scope));
+        DriverStep::new(&control, &mut turn, &mut conversions).with_memory_context(Some(context));
     let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
-    scope
+    context
         .run(|| lane.append(input, ordinals, Some(factory.as_ref()), &mut step))
         .unwrap()
         .unwrap()
@@ -90,7 +95,7 @@ fn borrow(lane: &RetainedLane, reader: usize) -> (RetainedPosition, Chunk) {
 
 #[test]
 fn independent_lane_cursors_need_acknowledgement_and_preserve_zero_column_rows() {
-    let scope = test_task_memory_scope(16 * 1024);
+    let context = test_task_memory_context(16 * 1024);
     let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let empty_lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let input = fixture();
@@ -99,7 +104,7 @@ fn independent_lane_cursors_need_acknowledgement_and_preserve_zero_column_rows()
     };
     let demand = lane.demand_events().generation();
 
-    assert!(append(&lane, &input, &[], &scope));
+    assert!(append(&lane, &input, &[], &context));
     assert_ne!(lane.events().generation(), generation);
     lane.seal();
     empty_lane.seal();
@@ -140,16 +145,16 @@ fn independent_lane_cursors_need_acknowledgement_and_preserve_zero_column_rows()
     assert_ne!(lane.demand_events().generation(), demand);
     assert_eq!(lane.cleanup_turn().progress, CleanupProgress::Idle);
     assert!(!lane.has_demand());
-    assert!(!append(&lane, &input, &[0], &scope));
+    assert!(!append(&lane, &input, &[0], &context));
 }
 
 #[test]
 fn one_item_cleanup_pages_separate_zero_byte_batches_directory_and_cursors() {
-    let scope = test_task_memory_scope(16 * 1024);
+    let context = test_task_memory_context(16 * 1024);
     let lane = RetainedLane::new(1, std::num::NonZeroUsize::MIN).unwrap();
     let input = fixture();
     for _ in 0..SEGMENT_BATCHES {
-        assert!(append(&lane, &input, &[], &scope));
+        assert!(append(&lane, &input, &[], &context));
     }
     let (_, chunk) = borrow(&lane, 0);
     assert!(chunk.columns().is_empty());
@@ -187,7 +192,7 @@ fn one_item_cleanup_pages_separate_zero_byte_batches_directory_and_cursors() {
 
 #[test]
 fn withdrawing_a_slow_reader_reclaims_in_bounded_turns_with_live_sibling() {
-    let scope = test_task_memory_scope(16 * 1024);
+    let context = test_task_memory_context(16 * 1024);
     let lane = RetainedLane::new(5, TEST_CLEANUP_ROWS).unwrap();
     let input = fixture();
     for unused in 2..5 {
@@ -195,7 +200,7 @@ fn withdrawing_a_slow_reader_reclaims_in_bounded_turns_with_live_sibling() {
     }
     let batches = SEGMENT_BATCHES * (INITIAL_DIRECTORY_CAPACITY + 1) + 3;
     for _ in 0..batches {
-        assert!(append(&lane, &input, &[0], &scope));
+        assert!(append(&lane, &input, &[0], &context));
         let (pos, chunk) = borrow(&lane, 0);
         assert!(std::ptr::eq(chunk.record_batch(), input.record_batch()));
         lane.acknowledge(0, pos).unwrap();
@@ -227,7 +232,7 @@ fn withdrawing_a_slow_reader_reclaims_in_bounded_turns_with_live_sibling() {
     assert!(snapshot.cursor_capacity > 0);
     assert_eq!(snapshot.reader_lag, Some(0));
 
-    assert!(append(&lane, &input, &[0], &scope));
+    assert!(append(&lane, &input, &[0], &context));
     let (pos, _) = borrow(&lane, 0);
     assert_eq!(pos.0, batches);
     lane.withdraw(0).unwrap();
@@ -268,46 +273,53 @@ fn column(buffer: Buffer) -> ArrayRef {
     Arc::new(Int64Array::new(ScalarBuffer::new(buffer, 0, ROWS), None))
 }
 
-fn prepared_chunk(scope: &MemoryScope, make_columns: impl FnOnce() -> Vec<ArrayRef>) -> Chunk {
-    scope.run(|| fixture_chunk(make_columns())).unwrap()
+fn prepared_chunk(
+    context: &MemoryTrackingContext,
+    make_columns: impl FnOnce() -> Vec<ArrayRef>,
+) -> Chunk {
+    context.run(|| fixture_chunk(make_columns())).unwrap()
 }
 
 #[test]
 fn last_withdrawal_wins_a_prepared_append_without_a_publication() {
-    let scope = test_task_memory_scope(NARROW_CHARGE);
+    let context = test_task_memory_context(NARROW_CHARGE);
     let lane = RetainedLane::new(1, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    scope
+    context
         .run(|| {
-            let chunk = prepared_chunk(&scope, || vec![column(buffer(&allocator, WIDE_BYTES))]);
+            let chunk = prepared_chunk(&context, || vec![column(buffer(&allocator, WIDE_BYTES))]);
             assert_eq!(allocator.snapshot().live_bytes, WIDE_CHARGE);
             lane.withdraw(0).unwrap();
             let generation = lane.events().generation();
-            assert!(!lane.append_prepared(chunk, || check_scope(&scope)).unwrap());
+            assert!(
+                !lane
+                    .append_prepared(chunk, || check_context(&context))
+                    .unwrap()
+            );
             assert_eq!(lane.events().generation(), generation);
         })
         .unwrap();
     assert_eq!(lane.snapshot(None).unwrap().queued_batches, 0);
     assert_eq!(allocator.snapshot().live_bytes, 0);
-    assert_eq!(scope.accounted_bytes(), 0);
-    scope.check_limit().unwrap();
+    assert_eq!(context.accounted_bytes(), 0);
+    context.check_limit().unwrap();
     assert_eq!(lane.cleanup_turn().progress, CleanupProgress::Idle);
 }
 
 #[test]
 fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases() {
     let limit = NARROW_CHARGE;
-    let scope = test_task_memory_scope(limit);
+    let context = test_task_memory_context(limit);
     let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
 
-    let old = prepared_chunk(&scope, || vec![column(buffer(&allocator, NARROW_BYTES))]);
+    let old = prepared_chunk(&context, || vec![column(buffer(&allocator, NARROW_BYTES))]);
     assert!(
-        lane.append_prepared(old.clone(), || check_scope(&scope))
+        lane.append_prepared(old.clone(), || check_context(&context))
             .unwrap()
     );
     for _ in 0..TEST_CLEANUP_ROWS.get() {
-        assert!(append(&lane, &old, &[0], &scope));
+        assert!(append(&lane, &old, &[0], &context));
     }
     drop(old);
     let (first, held) = borrow(&lane, 0);
@@ -315,9 +327,9 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     let snapshot = lane.snapshot(Some(0)).unwrap();
     let generation = lane.events().generation();
 
-    let unpublished = prepared_chunk(&scope, || vec![column(buffer(&allocator, WIDE_BYTES))]);
+    let unpublished = prepared_chunk(&context, || vec![column(buffer(&allocator, WIDE_BYTES))]);
     let cause = lane
-        .append_prepared(unpublished, || check_scope(&scope))
+        .append_prepared(unpublished, || check_context(&context))
         .unwrap_err();
     let fact = cause.failure_fact();
     assert_eq!(fact.class(), FailureClass::Resource);
@@ -329,7 +341,7 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     assert_eq!(resources.required_growth, None);
     assert_eq!(resources.live, None);
     assert_eq!(resources.committed, Some(limit));
-    assert_eq!(scope.check_limit().unwrap_err().delta_bytes, WIDE_CHARGE);
+    assert_eq!(context.check_limit().unwrap_err().delta_bytes, WIDE_CHARGE);
     assert_eq!(snapshot, lane.snapshot(Some(0)).unwrap());
     assert_eq!(lane.events().generation(), generation);
     assert_eq!(borrow(&lane, 1).0, first);
@@ -350,10 +362,10 @@ fn rejected_publication_keeps_the_old_prefix_and_cleanup_releases_actual_aliases
     assert_eq!(lane.snapshot(None).unwrap().directory_capacity, 0);
     assert_eq!(lane.snapshot(None).unwrap().cursor_capacity, 0);
     assert_eq!(allocator.snapshot().live_bytes, limit);
-    assert_eq!(scope.accounted_bytes(), limit as i64);
+    assert_eq!(context.accounted_bytes(), limit as i64);
     drop(held);
     assert_eq!(allocator.snapshot().live_bytes, 0);
-    assert_eq!(scope.accounted_bytes(), 0);
+    assert_eq!(context.accounted_bytes(), 0);
 }
 
 #[test]
@@ -362,8 +374,8 @@ fn original_task_refusal_preserves_the_published_prefix() {
 
     let manager = LocalMemoryManager::for_worker(128 * 1024, 0, NARROW_CHARGE).unwrap();
     let query = manager.open_query(ExternalRef::new(29, 30), None).unwrap();
-    let scope = query
-        .open_memory_scope(
+    let context = query
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -374,14 +386,14 @@ fn original_task_refusal_preserves_the_published_prefix() {
     let mut turn = DriverTurn::new(NonZeroU64::MIN);
     let mut conversions = Default::default();
     let mut step =
-        DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
-    let narrow = scope
+        DriverStep::new(&control, &mut turn, &mut conversions).with_memory_context(Some(&context));
+    let narrow = context
         .run(|| fixture_chunk(vec![column(buffer(&allocator, NARROW_BYTES))]))
         .unwrap();
     assert!(lane.append(&narrow, &[0], None, &mut step).unwrap());
     let snapshot = lane.snapshot(Some(0)).unwrap();
     let generation = lane.events().generation();
-    let wide = scope
+    let wide = context
         .run(|| fixture_chunk(vec![column(buffer(&allocator, WIDE_BYTES))]))
         .unwrap();
     let failure = lane.append(&wide, &[0], None, &mut step).unwrap_err();
@@ -406,10 +418,10 @@ fn original_task_refusal_preserves_the_published_prefix() {
 #[test]
 fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backing() {
     for shares_backing in [false, true] {
-        let scope = test_task_memory_scope(32 * 1024);
+        let context = test_task_memory_context(32 * 1024);
         let lane = RetainedLane::new(1, TEST_CLEANUP_ROWS).unwrap();
         let allocator = Arc::new(AttributingAllocator::new(System));
-        let source = prepared_chunk(&scope, || {
+        let source = prepared_chunk(&context, || {
             let narrow = buffer(&allocator, NARROW_BYTES);
             let wide = if shares_backing {
                 narrow.clone()
@@ -418,21 +430,21 @@ fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backin
             };
             vec![column(narrow), column(wide)]
         });
-        scope.check_limit().unwrap();
+        context.check_limit().unwrap();
         let total = if shares_backing {
             NARROW_CHARGE
         } else {
             NARROW_CHARGE + WIDE_CHARGE
         };
-        assert_eq!(scope.accounted_bytes(), total as i64);
+        assert_eq!(context.accounted_bytes(), total as i64);
         let source_array = Arc::downgrade(&source.columns()[0]);
         let excluded_array = Arc::downgrade(&source.columns()[1]);
-        assert!(append(&lane, &source, &[0], &scope));
+        assert!(append(&lane, &source, &[0], &context));
 
         drop(source);
         assert!(excluded_array.upgrade().is_none());
         assert_eq!(allocator.snapshot().live_bytes, NARROW_CHARGE);
-        assert_eq!(scope.accounted_bytes(), NARROW_CHARGE as i64);
+        assert_eq!(context.accounted_bytes(), NARROW_CHARGE as i64);
         let (position, projected) = borrow(&lane, 0);
         assert!(Arc::ptr_eq(
             &source_array.upgrade().unwrap(),
@@ -450,7 +462,7 @@ fn compact_projection_releases_excluded_backing_but_preserves_real_shared_backin
         std::thread::spawn(move || drop(projected)).join().unwrap();
         assert!(source_array.upgrade().is_none());
         assert_eq!(allocator.snapshot().live_bytes, 0);
-        assert_eq!(scope.accounted_bytes(), 0);
+        assert_eq!(context.accounted_bytes(), 0);
     }
 }
 
@@ -462,10 +474,10 @@ fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
         datatypes::{Field, Int32Type},
     };
 
-    let scope = test_task_memory_scope(32 * 1024);
+    let context = test_task_memory_context(32 * 1024);
     let lane = RetainedLane::new(2, TEST_CLEANUP_ROWS).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let body = scope.run(|| buffer(&allocator, WIDE_BYTES)).unwrap();
+    let body = context.run(|| buffer(&allocator, WIDE_BYTES)).unwrap();
     let values: ArrayRef = Arc::new(StringArray::new(
         OffsetBuffer::new(vec![0, 16, WIDE_BYTES as i32].into()),
         body,
@@ -498,7 +510,7 @@ fn retained_dictionary_is_compacted_before_first_visibility_for_all_readers() {
         |_| Ok(()),
     )
     .unwrap();
-    assert!(append(&lane, &chunk, &[0], &scope));
+    assert!(append(&lane, &chunk, &[0], &context));
     drop(chunk);
     assert_eq!(original.strong_count(), 0);
     assert_eq!(allocator.snapshot().live_bytes, 0);

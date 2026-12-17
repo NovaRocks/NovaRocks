@@ -404,7 +404,6 @@ impl QuerySessionPreparation {
         owner: &mut novarocks_query::session_control::GovernedActionContext<'_>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<PreparedQuerySession, QueryServiceError>> {
-        use novarocks_query::cancellation::QueryCancellationView;
         use novarocks_query::session_outcome::cancellation_error;
         use std::task::Poll;
 
@@ -467,8 +466,7 @@ impl QuerySessionPreparation {
                 }
                 Ready => return Poll::Ready(Ok(self.effective.take().expect("prepared query"))),
             };
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+            let cancellation = owner.query_cancellation();
             if let Some(reason) = cancellation.reason() {
                 return Poll::Ready(Err(cancellation_error(reason)));
             }
@@ -568,10 +566,7 @@ fn session_query_work_error(
     error: novarocks_workload_control::WorkError,
 ) -> QueryServiceError {
     if matches!(error, novarocks_workload_control::WorkError::Cancelled(_)) {
-        let view = novarocks_query::cancellation::QueryCancellationView::governed(
-            owner.cancellation().clone(),
-            owner.timeout_ms(),
-        );
+        let view = owner.query_cancellation();
         if let Some(reason) = view.reason() {
             return novarocks_query::session_outcome::cancellation_error(reason);
         }

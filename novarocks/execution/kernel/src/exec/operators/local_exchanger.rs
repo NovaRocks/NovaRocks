@@ -1124,13 +1124,13 @@ mod tests {
         let query = manager.open_query(ExternalRef::new(4, 3), None).unwrap();
         let attempt = Arc::new(AttemptMemoryLimit::new());
         let scope = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let control = crate::runtime::runtime_state::RuntimeErrorState::default();
         let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = ValueConversionContext::default();
-        let step =
-            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
+        let step = DriverStep::new(&control, &mut turn, &mut conversions)
+            .with_memory_context(Some(&scope));
         let exchanger = LocalExchanger::new_with_limits(
             2,
             1,

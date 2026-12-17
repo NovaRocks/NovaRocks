@@ -358,7 +358,7 @@ impl IoExecutor {
     pub(crate) fn spawn_task_actor<F>(
         &self,
         owner: &TaskExecutionControl,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         make: impl FnOnce() -> F,
     ) -> Result<JoinHandle<()>, ExecutionFailure>

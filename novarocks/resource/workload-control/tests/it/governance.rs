@@ -400,6 +400,67 @@ async fn fifo_grants_before_waking_even_when_receipt_is_delayed_or_withdrawn() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn original_statement_releases_before_the_claim_or_the_window_is_returned() {
+    for class in [None, Some(ResultWindowClass::Client)] {
+        for claimed in [false, true] {
+            let control = statement_control(1, 2);
+            let first = pending_query(&control);
+            let second = pending_query(&control);
+            let place = std::sync::Arc::new(StatementPlace::default());
+            let mut claim = place.queue(&first.owner.scope(), class).unwrap();
+            let mut waiting = second.owner.scope().admit_query().unwrap();
+            let history = first.owner.scope().statement_admission().unwrap();
+            assert!(history.granted_at().is_some());
+            assert!(poll(&mut waiting).is_pending());
+            let retained = if claimed {
+                let window = (&mut claim).await.unwrap();
+                assert_eq!(window.is_some(), class.is_some());
+                assert!(place.holds(&first.owner.scope()));
+                window
+            } else {
+                None
+            };
+            assert!(place.settle());
+            let successor = waiting.await.unwrap();
+            assert!(!place.holds(&first.owner.scope()));
+            assert!(history.released_at().is_some());
+            assert!(!place.settle());
+            if !claimed {
+                assert!(matches!(claim.await, Err(WorkError::Released)));
+            }
+            drop(retained);
+            assert_eq!(control.snapshot().admitted_queries, 1);
+            successor.release();
+            first.owner.complete();
+            second.owner.complete();
+            assert_eq!(control.snapshot().root_responsibilities, 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn settlement_prevents_late_submission_and_withdraws_a_waiter_without_polling() {
+    let control = statement_control(1, 1);
+    let first = pending_query(&control);
+    let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
+    let second = pending_query(&control);
+    let place = std::sync::Arc::new(StatementPlace::default());
+    let pending = place.queue(&second.owner.scope(), None).unwrap();
+    assert_eq!(control.snapshot().queued_queries, 1);
+    assert!(!place.settle());
+    assert_eq!(control.snapshot().queued_queries, 0);
+    assert!(matches!(pending.await, Err(WorkError::Released)));
+    grant.release();
+    assert!(matches!(
+        place.queue(&second.owner.scope(), None),
+        Err(WorkError::Released)
+    ));
+    assert_eq!(control.snapshot().admitted_queries, 0);
+    first.owner.complete();
+    second.owner.complete();
+}
+
+#[tokio::test(start_paused = true)]
 async fn original_deadline_frees_the_waiting_place_without_a_client_poll() {
     let control = statement_control(1, 1);
     let first = pending_query(&control);

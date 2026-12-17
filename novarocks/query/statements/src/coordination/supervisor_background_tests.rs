@@ -221,17 +221,8 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                 scope.check().is_ok(),
                 "same Root remains stable through bank reception"
             );
-            let mut supervisor_failure = None;
-            observe_logical_completion(
-                &registry.handle(),
-                &mut bank,
-                completion,
-                &mut supervisor_failure,
-            );
-            assert!(
-                supervisor_failure.is_none(),
-                "the real completion receiver must not poison shutdown for a business Err"
-            );
+            observe_logical_completion(&registry.handle(), completion);
+            assert_eq!(registry.recovery().count(), 0);
             let actual = tokio::time::timeout(
                 Duration::from_secs(2),
                 std::future::poll_fn(|cx| exit.poll_exit(cx)),
@@ -319,13 +310,7 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
                 && input.is_none()
         );
         client
-            .prepare_background_action_in(
-                &owner,
-                &mut context,
-                &mut query,
-                &mut action,
-                &mut input,
-            )
+            .prepare_background_action_in(&owner, &mut context, &mut query, &mut action, &mut input)
             .unwrap();
         let mut ready = None;
         let mut exit = None;
@@ -344,7 +329,7 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
         let completion = bank
             .progress_turn(NonZeroUsize::new(7).unwrap())
             .expect("no residual: actual bank exit does not wait for business observation");
-        observe_logical_completion(&registry.handle(), &mut bank, completion, &mut None);
+        observe_logical_completion(&registry.handle(), completion);
         tokio::time::timeout(Duration::from_secs(2), ready.take().unwrap())
             .await
             .unwrap()

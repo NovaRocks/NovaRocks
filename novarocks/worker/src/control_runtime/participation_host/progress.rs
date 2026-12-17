@@ -26,9 +26,7 @@ use crate::control_runtime::{
     participation_executors::{
         ParticipationCancelError, ParticipationExecutorHandles, ParticipationSubmitError,
     },
-    participation_host_jobs::{
-        ParticipationHostJob, ParticipationHostJobError, ParticipationHostReturned,
-    },
+    participation_host_jobs::{ParticipationHostJob, ParticipationHostJobError},
     task_capacity::TaskCapacityError,
 };
 use novarocks_control_runtime::actor_turn::{
@@ -73,7 +71,6 @@ pub(super) struct PendingHostJobs {
     pub(super) route_sweep_complete: bool,
     pub(super) route_after: Option<novarocks_control_runtime_core::identity::InputId>,
     pub(super) route_until: Option<novarocks_control_runtime_core::identity::InputId>,
-    delivery_failure: Option<novarocks_execution_types::failure::SharedFailureCause>,
 }
 
 #[derive(Debug)]
@@ -82,7 +79,6 @@ pub(crate) enum ParticipationHostProgressError {
     Submit(ParticipationSubmitError),
     Capacity(TaskCapacityError),
     Cancel(ParticipationCancelError),
-    Fault(ParticipationHostReturned),
 }
 impl std::fmt::Display for ParticipationHostProgressError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -98,9 +94,6 @@ impl std::fmt::Display for ParticipationHostProgressError {
                 f,
                 "Participation original queued job cancellation failed: {error:?}"
             ),
-            Self::Fault(outcome) => {
-                write!(f, "Participation original host reported a fault: {outcome}")
-            }
         }
     }
 }
@@ -111,8 +104,6 @@ impl std::error::Error for ParticipationHostProgressError {
             Self::Submit(ParticipationSubmitError::Runtime(error)) => Some(error),
             Self::Capacity(TaskCapacityError::ActorTurn(error)) => Some(error),
             Self::Cancel(ParticipationCancelError::Runtime(error)) => Some(error),
-            Self::Fault(ParticipationHostReturned::StartRefused(error)) => Some(error),
-            Self::Fault(ParticipationHostReturned::WorkRefused(error)) => Some(error),
             Self::Submit(
                 ParticipationSubmitError::WrongOwner
                 | ParticipationSubmitError::StopRequired
@@ -128,13 +119,6 @@ impl std::error::Error for ParticipationHostProgressError {
                 ParticipationCancelError::WrongOwner
                 | ParticipationCancelError::StopRequired
                 | ParticipationCancelError::Queue(_),
-            )
-            | Self::Fault(
-                ParticipationHostReturned::Materialized(_)
-                | ParticipationHostReturned::MaterializationWithdrawn
-                | ParticipationHostReturned::Released { .. }
-                | ParticipationHostReturned::Disposed
-                | ParticipationHostReturned::Panicked,
             ) => None,
         }
     }
@@ -341,14 +325,18 @@ impl ParticipationHostRecord {
         } else {
             progress.returned = jobs.poll_returns()?;
         }
-        if failed.is_none()
-            && let Some(registry) = &self.resources.work_registry
-        {
-            let pending = &mut self.resources.pending_host_jobs.delivery_failure;
-            if pending.is_none() {
-                *pending = registry.take_delivery_failure();
-            }
-            if let Some(cause) = pending.as_ref() {
+        if let Some(registry) = &self.resources.work_registry {
+            registry
+                .retire_ready(budget)
+                .map_err(ParticipationHostJobError::Work)?;
+        }
+        if failed.is_none() && !jobs.release_delivered() {
+            if let Some(cause) = self
+                .resources
+                .work_registry
+                .as_ref()
+                .and_then(super::work_issuer::ParticipationWorkRegistry::take_delivery_failure)
+            {
                 let mut submitted = false;
                 for original in self.tasks.values() {
                     let (super::TaskHostOwner::Ready(task)
@@ -357,33 +345,24 @@ impl ParticipationHostRecord {
                         continue;
                     };
                     let port = task.port();
-                    if !port.current().is_terminal() {
+                    if let Some(phase) = port.live_failure_phase() {
                         port.submit(novarocks_execution_types::TaskConclusionProposal::Failed {
                             cause:
                                 novarocks_execution::runtime::task::ExecutionFailure::from_domain(
                                     cause.clone(),
                                 ),
-                            phase: novarocks_execution_types::TaskFailurePhase::Execution,
+                            phase,
                         });
                         submitted = true;
                     }
                 }
-                if submitted {
-                    *pending = None;
+                if !submitted {
+                    self.resources.internal.note_work_failure();
                 }
             }
-        }
-        if let Some(registry) = &self.resources.work_registry
-            && let Err(error) = registry.retire_ready(budget)
-        {
-            let fault = match error {
-                crate::ParticipationWorkError::Panicked => ParticipationHostReturned::Panicked,
-                error => ParticipationHostReturned::WorkRefused(error),
-            };
-            return Err(ParticipationHostProgressError::Fault(fault));
-        }
-        if let Some(fault) = jobs.fault() {
-            return Err(ParticipationHostProgressError::Fault(fault));
+            if jobs.fault().is_some() || self.ready_notice().has_work_failure() {
+                self.resources.internal.note_work_failure();
+            }
         }
         progress.callbacks_retired = match failed {
             Some(stage) => jobs.retire_failed_callbacks(stage, budget)?,

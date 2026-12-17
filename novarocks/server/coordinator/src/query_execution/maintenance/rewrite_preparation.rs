@@ -34,10 +34,6 @@ use std::sync::Mutex;
 
 type Access = FinalPlanRuntimeAccess<FrozenProviderRead>;
 type CompileResult<T> = Result<T, novarocks_sql::compiler::SqlCompileError>;
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The complete rewrite input belongs to the original Arc-owned CpuBody and its same-body loan; inline variants avoid an additional variant allocation."
-)]
 enum OriginalInput {
     BeginRequest {
         plan: Arc<novarocks_connector_api::connector::ConnectorDistributedRewritePlan>,

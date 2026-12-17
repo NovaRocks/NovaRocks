@@ -164,7 +164,7 @@ impl Pipeline {
                     .map(|binding| binding.for_operator(measurement.clone()));
                 let memory = binding
                     .as_ref()
-                    .and_then(|binding| binding.operator_memory())
+                    .and_then(|binding| binding.operator_memory_context())
                     .cloned();
                 let mut op = factory.create(self.dop, i);
                 // Keep the original-input root edge outside ordinary input

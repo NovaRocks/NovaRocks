@@ -271,8 +271,8 @@ pub struct ConnectorCleanupAsyncObservation {
 }
 
 impl ConnectorCleanupAsyncObservation {
-    pub fn publication_disposition(&self) -> Option<LakePublicationDisposition> {
-        self.original.publication_fact().0
+    pub fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
+        self.original.publication_fact()
     }
 }
 

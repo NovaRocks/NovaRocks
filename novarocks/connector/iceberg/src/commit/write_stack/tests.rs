@@ -2970,8 +2970,19 @@ impl FrozenRewriteLake {
         version: crate::iceberg::spec::FormatVersion,
         activity: Option<Arc<crate::activity::GenerationActivity>>,
     ) -> Self {
+        Self::with_warehouse(
+            version,
+            activity,
+            crate::testkit::rest_catalog::RestTestCatalog::start(),
+        )
+    }
+
+    fn with_warehouse(
+        version: crate::iceberg::spec::FormatVersion,
+        activity: Option<Arc<crate::activity::GenerationActivity>>,
+        warehouse: crate::testkit::rest_catalog::RestTestCatalog,
+    ) -> Self {
         let executor = tokio::runtime::Runtime::new().unwrap();
-        let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
             "rewrite-local",
             &warehouse.catalog_properties(),
@@ -4162,6 +4173,98 @@ pub(super) fn ordinary_async_test_begin(
         base: None,
         flavor: ConnectorWriteSessionFlavor::Ordinary,
         context,
+    }
+}
+
+#[test]
+fn async_finish_publication_cut_preserves_files_and_original_request_count() {
+    use crate::catalog::publication_send::test_authority::Gate;
+    use crate::testkit::rest_catalog::{RestTestCatalog, hold_request};
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorWriteAbortProduction, ConnectorWriteFinishPublication,
+        ConnectorWriteFinishRequestRef,
+    };
+    use novarocks_connector_types::LakePublicationDisposition as Effect;
+    const PATH: &str = "/v1/namespaces/db/tables/t";
+    for issued in [false, true] {
+        let (interceptor, mut held) = hold_request(move |request| {
+            issued && request.method == "POST" && request.path() == PATH
+        });
+        let lake = FrozenRewriteLake::with_warehouse(
+            crate::iceberg::spec::FormatVersion::V2,
+            None,
+            RestTestCatalog::with_interceptor(interceptor),
+        );
+        let gate = Arc::new(Gate::default());
+        let context = request_context().with_statement_publication(Some(gate.clone()));
+        let session = lake
+            .executor
+            .block_on(
+                lake.control
+                    .begin_write_async(ordinary_async_test_begin(context.clone())),
+            )
+            .unwrap();
+        let (output, _writer) = sealed_writer_output_for_abort(&lake, &session);
+        lake.control
+            .confirm_write_received(session.commit_session(), &output.query)
+            .unwrap();
+        assert_eq!(gate.counts(), (0, 0), "preparing files is not publication");
+        let publication = ConnectorWriteFinishPublication::None;
+        let finish = lake
+            .control
+            .finish_write_async(ConnectorWriteFinishRequestRef {
+                commit: session.commit_session(),
+                row_count: output.row_count,
+                statistics: &[],
+                publication: &publication,
+                context: &context,
+                production: ConnectorWriteAbortProduction::CompleteReceived,
+            });
+        let outcome = lake.executor.block_on(async {
+            tokio::pin!(finish);
+            if issued {
+                tokio::select! {
+                    _ = held.reached() => {}
+                    result = &mut finish => panic!("publication exited before the held request: {result:?}"),
+                }
+                assert_eq!(gate.counts(), (1,1));
+                assert_eq!(gate.facts(), (Some(Effect::CommitUnknown), false));
+            }
+            gate.close();
+            held.release();
+            finish.await.unwrap()
+        });
+        assert_eq!(
+            lake._warehouse.requests_to("POST", PATH).len(),
+            usize::from(issued)
+        );
+        assert!(output.paths.iter().all(|path| {
+            std::path::Path::new(path.trim_start_matches("file://")).exists() == issued
+        }));
+        if issued {
+            assert!(matches!(
+                outcome,
+                ExternalMutationOutcome::KnownCommitted { .. }
+            ));
+            assert_eq!(lake.rows(), vec![7, 9]);
+            assert_eq!(
+                gate.facts(),
+                (Some(Effect::CommitUnknown), false),
+                "late success is diagnostic only"
+            );
+        } else {
+            assert!(
+                matches!(
+                    outcome,
+                    ExternalMutationOutcome::KnownUncommitted {
+                        cleanup: ExternalMutationFinalization::Complete,
+                        ..
+                    }
+                ),
+                "{outcome:?}"
+            );
+            assert!(lake.rows().is_empty());
+        }
     }
 }
 

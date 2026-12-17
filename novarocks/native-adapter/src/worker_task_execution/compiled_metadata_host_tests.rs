@@ -66,12 +66,12 @@ fn binding(limit: u64) -> QueryMemoryBinding {
     let execution = QueryExecutionId::new(QueryId::new(37, 3), AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(37, 3), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 fn compile(
     binding: &QueryMemoryBinding,
@@ -812,7 +812,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         {
             let _host = host;
         }
-        assert_eq!(binding.memory_scope().query().accounted_bytes(), 0);
+        assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
         drop(raw);
     }
 }

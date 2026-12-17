@@ -19,7 +19,6 @@ mod cancellation_delivery;
 mod retirement;
 pub use retirement::WorkRetirementObserver;
 
-#[cfg(test)]
 use crate::cancellation::Cancellation;
 use crate::control_storage::{CancellationStorage, SlotId};
 use crate::{
@@ -1286,6 +1285,19 @@ pub enum WorkSuccessSealOutcome {
 impl WorkSuccessSealer {
     pub fn seal(&self) -> Result<WorkSuccessSealOutcome, WorkError> {
         let _reclaim = ReclaimWakeOnExit::new(&self.inner);
+        self.decide(Cancellation::seal_success)
+    }
+
+    /// Record the seal without a wake while the owning statement still
+    /// holds its registry. A rejected seal must propagate after unlocking.
+    pub fn record(&self) -> Result<WorkSuccessSealOutcome, WorkError> {
+        self.decide(Cancellation::record_success)
+    }
+
+    fn decide(
+        &self,
+        decide: fn(&Cancellation) -> CancellationSuccessSealOutcome,
+    ) -> Result<WorkSuccessSealOutcome, WorkError> {
         let cancellation = {
             let state = self.inner.state.lock().unwrap();
             let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
@@ -1294,7 +1306,7 @@ impl WorkSuccessSealer {
             }
             Arc::clone(state.cancellations.cell(node.cancellation))
         };
-        Ok(match cancellation.seal_success() {
+        Ok(match decide(&cancellation) {
             CancellationSuccessSealOutcome::Sealed => WorkSuccessSealOutcome::Sealed,
             CancellationSuccessSealOutcome::AlreadySealed => WorkSuccessSealOutcome::AlreadySealed,
             CancellationSuccessSealOutcome::Cancelled(reason) => {
@@ -1305,6 +1317,36 @@ impl WorkSuccessSealer {
 }
 
 impl WorkCancellationRequester {
+    /// Record the original Root decision without walking children or
+    /// invoking a waker. Publish the accompanying receipt or typed error,
+    /// unlock and call request to propagate the same decision.
+    pub fn record_root_request(
+        &self,
+        requested: CancellationReason,
+    ) -> Result<WorkCancellationRequestOutcome, WorkError> {
+        let state = self.inner.state.lock().unwrap();
+        let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
+        if node.parent.is_some() {
+            return Err(WorkError::Conflict);
+        }
+        let cell = state.cancellations.cell(node.cancellation);
+        let reason = cell.check_reason().unwrap_or_else(|| requested.clone());
+        Ok(match cell.record_root_request(reason.clone()).0 {
+            CancellationRequestOutcome::Requested if reason == requested => {
+                WorkCancellationRequestOutcome::Requested
+            }
+            CancellationRequestOutcome::Requested => {
+                WorkCancellationRequestOutcome::AlreadyRequested(reason)
+            }
+            CancellationRequestOutcome::AlreadyRequested(first) => {
+                WorkCancellationRequestOutcome::AlreadyRequested(first)
+            }
+            CancellationRequestOutcome::SuccessSealed => {
+                WorkCancellationRequestOutcome::SuccessSealed
+            }
+        })
+    }
+
     /// Request cancellation for this work and its descendants. Repeated or
     /// competing requests preserve the cancellation tree's first reason.
     /// Cancellation is intent only and never releases governed resources.

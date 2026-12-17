@@ -1830,7 +1830,17 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     assert_eq!(binding.active_consumers(), usize::from(mode.drop_panics()));
     // Explicit test disposition of the same raw health owner, analogous only
     // to process-exit disposal. No success receipt reclaims this allocation.
+    let recovery = crate::coordination::original_exit::LogicalReclaimer::default();
+    source.report_exit(&recovery);
+    source.report_exit(&recovery);
+    let failed = !matches!(mode, ConsumerScript::DomainFailure);
+    assert_eq!(recovery.count(), usize::from(failed));
+    assert_eq!(source.owner_failure().is_some(), failed);
     drop(health);
+    drop(source);
+    assert_eq!(primary_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(cleanup_drops.load(Ordering::SeqCst), 0);
+    recovery.release_fixture();
     assert_eq!(
         primary_drops.load(Ordering::SeqCst),
         usize::from(mode.factory_panics() || mode.poll_panics())
@@ -1840,7 +1850,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
         usize::from(mode.drop_panics())
     );
     assert_eq!(binding.active_consumers(), 0);
-    drop((owner, consumer, source, cut, binding));
+    drop((owner, consumer, cut, binding));
     stage.complete();
     work.business.release();
     work.owner.complete();
@@ -2265,12 +2275,15 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         );
         drop(active);
         drop(backend);
-        assert_eq!(registry.active_backend_custody_count(), 1);
-        assert!(registry.process_health().is_some());
-        // The registry seam supplied no actual FA Source/Backend exit. Its
-        // unresolved original return is disposed only for this process probe.
-        registry.abandon_for_process_exit();
-        drop(scripted_exit);
+        assert_eq!(registry.active_backend_custody_count(), 0);
+        assert_eq!(registry.recovery().count(), 1);
+        scripted_exit();
+        registry
+            .shutdown_until(Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(registry.recovery().count(), 1);
+        registry.recovery().release_fixture();
         drop(std::mem::ManuallyDrop::into_inner(registry));
         stage.release();
         work.owner.complete();

@@ -170,25 +170,25 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     let first = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     let second = manager.open_query(ExternalRef::new(2, 2), None).unwrap();
     let first_task = first
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let second_task = second
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(2),
         )
         .unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let hold = |scope: novarocks_memory::MemoryScope,
+    let hold = |scope: novarocks_memory::MemoryTrackingContext,
                 id: i64,
                 outputs: i32,
                 retained: &Arc<Mutex<Vec<Chunk>>>| {
         let execution =
             QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
-        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+        let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let mut driver = PipelineDriver::new(
             1,
@@ -890,12 +890,12 @@ mod frontier;
 
 #[test]
 fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wait() {
-    use crate::runtime::query_memory::{OperatorMemory, test_task_memory_scope};
-    let task = test_task_memory_scope(1024);
+    use crate::runtime::query_memory::{OperatorMemoryContext, test_task_memory_context};
+    let task = test_task_memory_context(1024);
     let peer = task
         .open_peer(novarocks_memory::MemoryConsumer::Stage(2))
         .unwrap();
-    let memory = OperatorMemory::new(task.clone(), None);
+    let memory = OperatorMemoryContext::new(task.clone(), None);
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::new(wait.clone());
     let observable = sink.observable.clone();
@@ -911,7 +911,7 @@ fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wa
         None,
     );
     driver.operators[1].memory = Some(memory.clone());
-    let mut held = memory.scope().unwrap().growth();
+    let mut held = memory.context().unwrap().growth();
     task.run_with_boundaries(|active| {
         held.set_bytes(64).unwrap();
         let mut other = peer.growth();

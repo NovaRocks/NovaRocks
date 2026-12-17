@@ -1043,6 +1043,15 @@ pub(crate) struct PreparedLocalTaskOffer {
     owner: Arc<BackendPreparationChild>,
 }
 impl PreparedLocalTaskOffer {
+    pub(crate) fn control(&self) -> Arc<TaskExecutionControl> {
+        self.owner
+            .state
+            .lock()
+            .unwrap()
+            .control
+            .clone()
+            .expect("dormant kernel control")
+    }
     pub(crate) fn start(
         &self,
         initial_failure: Option<ExecutionFailure>,

@@ -65,6 +65,12 @@ pub async fn run_until_shutdown(
         .and_then(|()| decide_ready(&mut host, shutdown));
     #[cfg(not(novarocks_dev_controls))]
     let ready = decide_ready(&mut host, shutdown);
+    #[cfg(novarocks_dev_controls)]
+    let ready = if matches!(ready, Ok(true)) {
+        host.release_shared_panic().await.map(|()| true)
+    } else {
+        ready
+    };
     let primary = match ready {
         Err(error) => Err(error),
         Ok(false) => {
@@ -105,6 +111,18 @@ pub async fn run_until_shutdown(
         },
     };
     let decided_at = shutdown.requested_at().unwrap_or_else(Instant::now);
+    let activity = host.local_activity();
+    let report = |until, failure| {
+        shutdown.begin_final(novarocks_native_adapter::role_stop::FinalStop {
+            deadline: until,
+            failure,
+            termination: activity.termination().clone(),
+            activity: Some(activity.clone()),
+        })
+    };
+    let final_window = Duration::from_secs(30);
+    let local_limit = decided_at + activity.termination().timeout();
+    report(local_limit + final_window, primary.is_err());
     let drain = host.begin_drain(decided_at);
     #[cfg(novarocks_dev_controls)]
     let drain = match drain {
@@ -124,7 +142,22 @@ pub async fn run_until_shutdown(
         Err(error) => Err(error),
     };
     scan_io.close_admission();
-    let stopped = tokio::task::spawn_blocking(move || host.shutdown())
+    // Replay retention is released only after actual listener closure. It
+    // is not local activity and cannot be a precondition for this join.
+    if drain.is_ok() {
+        let _ =
+            tokio::time::timeout_at(local_limit.into(), activity.wait_for_local_work_exit()).await;
+    }
+    let deadline = report(
+        Instant::now().min(local_limit) + final_window,
+        primary.is_err() || drain.is_err(),
+    );
+    #[cfg(novarocks_dev_controls)]
+    let primary = match host.hold_listener_join().await {
+        Ok(()) => primary,
+        Err(error) => primary.and(Err(error)),
+    };
+    let stopped = tokio::task::spawn_blocking(move || host.shutdown_before(Some(deadline)))
         .await
         .map_err(|error| {
             WorkerApplicationError::new(
@@ -132,7 +165,11 @@ pub async fn run_until_shutdown(
                 format!("join backend role shutdown: {error}"),
             )
         })
-        .and_then(|stopped| stopped);
+        .unwrap_or_else(|error| Some(Err(error)));
+    let Some(stopped) = stopped else {
+        // The process clock already owns exit. This is not a physical receipt.
+        return std::future::pending().await;
+    };
     memory_stop_request.request();
     let memory_stopped = match memory_task {
         Some(task) => memory_notification_exit(task.await),

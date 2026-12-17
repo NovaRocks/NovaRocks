@@ -473,6 +473,7 @@ impl ProductionPreparation {
 /// until its physical payload destruction and original payment release finish.
 /// Unexpected foreign Drop retains the same payment and panic inventory.
 pub(crate) struct TaskDisposal {
+    local_work: Option<crate::WorkerLocalWork>,
     disposal_custody: super::super::task_disposal::TaskDisposalCustody,
     retirement: novarocks_control_runtime::obligation::WorkRetirementObserver,
     state: std::sync::Mutex<TaskDisposalState>,
@@ -542,6 +543,7 @@ impl TaskDisposal {
         let task = lifetime.observation().identity();
         (
             Self {
+                local_work: port.local_work(),
                 disposal_custody: disposal,
                 retirement,
                 state: std::sync::Mutex::new(TaskDisposalState {
@@ -768,6 +770,9 @@ impl TaskDisposal {
             state.payment.take()
         };
         drop(payment);
+        if let Some(work) = &self.local_work {
+            work.exited();
+        }
         Ok(true)
     }
 }

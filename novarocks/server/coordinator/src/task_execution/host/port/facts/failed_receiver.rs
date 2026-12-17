@@ -210,7 +210,7 @@ impl AttemptFactBank {
                     return Err(ActorTurnError::PublicationTargetMismatch);
                 }
                 Some(_) => {}
-                None => state.accepted = Some(receipt.clone()),
+                None => state.accepted = Some(super::ReceivedCompletion::new(receipt.clone())),
             }
         }
         Ok(())

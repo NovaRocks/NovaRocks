@@ -20,7 +20,7 @@
 //! only the original return and its checked local disposition, never protocol
 //! dispatch, remote closure, Work or an active execution behavior.
 
-use super::runtime_registry::health::LogicalExecutionHealth;
+use super::original_exit::LogicalReclaimer;
 use crate::api::{
     ActivatedAttempt, BackendRowsAttemptRuntime, QueryExecutionError, QueryExecutionErrorKind,
     StatementBackendHealthFailure,
@@ -62,8 +62,7 @@ enum ReturnState {
     Returned(AttemptActivationIdentity),
     Borrowed(AttemptActivationIdentity),
     // This is retained custody, not another failure decision. Keep the exact
-    // activation and raw failure alive until explicit process-exit abandonment,
-    // even when production only needs the slot's registration-blocking state.
+    // activation and raw failure alive in the original query receiver.
     Unproven {
         _activation: AttemptActivationIdentity,
         _failure: StatementBackendHealthFailure,
@@ -114,14 +113,14 @@ impl PendingBackendCleanupRefusal {
 #[derive(Clone)]
 pub(crate) struct BackendActiveCustodyRegistry {
     slots: Arc<Mutex<BTreeMap<BackendActiveCustodyKey, Arc<ActiveSlot>>>>,
-    health: LogicalExecutionHealth,
+    recovery: Arc<LogicalReclaimer>,
     progress: Arc<Notify>,
 }
 impl BackendActiveCustodyRegistry {
-    pub(super) fn new(health: LogicalExecutionHealth, progress: Arc<Notify>) -> Self {
+    pub(super) fn new(recovery: Arc<LogicalReclaimer>, progress: Arc<Notify>) -> Self {
         Self {
             slots: Arc::new(Mutex::new(BTreeMap::new())),
-            health,
+            recovery,
             progress,
         }
     }
@@ -224,7 +223,7 @@ impl BackendActiveCustodyRegistry {
                     slot,
                 },
                 activation,
-                closed: false,
+                consumed: false,
             },
             rows,
         ))
@@ -286,6 +285,24 @@ impl BackendActiveCustodyRegistry {
         }
         drop(removed);
     }
+    pub(super) fn take_failed_registration(
+        &self,
+        initial: QueryExecutionId,
+        generation: u64,
+    ) -> Box<dyn Send> {
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let mut held = Vec::new();
+        while let Some(key) = slots
+            .range(BackendActiveCustodyKey::registration_lower_bound(initial, generation)..)
+            .next()
+            .map(|(&key, _)| key)
+            .filter(|key| key.initial == initial && key.generation == generation)
+        {
+            held.push((key, slots.remove(&key).unwrap()));
+        }
+        Box::new(held)
+    }
+
     pub(crate) fn blocks_registration(&self, initial: QueryExecutionId, generation: u64) -> bool {
         self.slots
             .lock()
@@ -534,7 +551,7 @@ impl BackendActivationReservationObligation {
             BackendActivationReturnObligation {
                 custody: self.custody.take().expect("validated original reservation"),
                 activation,
-                closed: false,
+                consumed: false,
             },
             rows,
         ))
@@ -548,19 +565,19 @@ impl Drop for BackendActivationReservationObligation {
     }
 }
 /// Drop checks that actual installed resource closure completed the original
-/// return. An unfinished return remains in the same slot and process health;
+/// return. An unfinished return preserves the same slot in the query receiver;
 /// it never reports Backend, AP or remote closure from passive data alone.
 #[must_use = "Complete the original return only after installed resources actually exit"]
 pub(crate) struct BackendActivationReturnObligation {
     custody: BackendActivationReturnCustody,
     activation: AttemptActivationIdentity,
-    closed: bool,
+    consumed: bool,
 }
 impl fmt::Debug for BackendActivationReturnObligation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BackendActivationReturnObligation")
             .field("activation", &self.activation)
-            .field("closed", &self.closed)
+            .field("consumed", &self.consumed)
             .finish_non_exhaustive()
     }
 }
@@ -571,11 +588,11 @@ impl BackendActivationReturnObligation {
     }
     #[must_use = "Notify original registry progress after caller metadata is stable"]
     pub(crate) fn retire_local(&mut self) -> Arc<Notify> {
-        assert!(!self.closed, "the original backend return retires once");
+        assert!(!self.consumed, "the original backend return retires once");
         self.custody
             .storage
             .complete_silent(&self.custody, self.activation);
-        self.closed = true;
+        self.consumed = true;
         // The caller records its actual-exit observation before any wake.
         self.custody.storage.progress.clone()
     }
@@ -590,13 +607,22 @@ impl fmt::Display for UnclosedBackendActivationReturn {
 impl std::error::Error for UnclosedBackendActivationReturn {}
 impl Drop for BackendActivationReturnObligation {
     fn drop(&mut self) {
-        if self.closed {
+        if self.consumed {
             return;
         }
-        let failure = StatementBackendHealthFailure::actual_exit_unproven(
+        self.retain_unclosed(StatementBackendHealthFailure::actual_exit_unproven(
             "Activation return left supervision before actual local closure",
             Arc::new(UnclosedBackendActivationReturn),
-        );
+        ));
+    }
+}
+
+impl BackendActivationReturnObligation {
+    pub(super) fn retain_unclosed(&mut self, failure: StatementBackendHealthFailure) {
+        if self.consumed {
+            return;
+        }
+        self.consumed = true;
         {
             let mut state = self
                 .custody
@@ -613,7 +639,33 @@ impl Drop for BackendActivationReturnObligation {
                 _failure: failure.clone(),
             };
         }
-        self.custody.storage.health.record_unproven_exit(failure);
+        let storage = &self.custody.storage;
+        let slot = &self.custody.slot;
+        if let Some(source) = slot.original_exit.upgrade() {
+            source.retain_original(&storage.recovery, Some(Box::new(slot.clone())));
+            source.report_failure(protocol(failure.detail()));
+        } else {
+            // Even a lost Source cannot turn an unclosed slot into a receipt.
+            storage.recovery.retain(
+                crate::reclaim::DetachedQuery {
+                    query_id: Arc::from(format!("{:?}", self.activation.execution().query_id())),
+                    kind: crate::reclaim::QueryWorkKind::LogicalCleanup,
+                    waited: std::time::Duration::ZERO,
+                    effects: Default::default(),
+                },
+                Box::new(slot.clone()),
+            );
+        }
+        let mut slots = storage.slots.lock().unwrap_or_else(|p| p.into_inner());
+        if slots
+            .get(&self.custody.key)
+            .is_some_and(|original| Arc::ptr_eq(original, slot))
+        {
+            slots.remove(&self.custody.key);
+        }
+        drop(slots);
+        storage.progress.notify_waiters();
+        storage.progress.notify_one();
     }
 }
 fn protocol(detail: &'static str) -> QueryExecutionError {
@@ -654,10 +706,7 @@ mod tests {
             TaskId::new(1).unwrap(),
             participation.worker_process_id(),
         );
-        let table = BackendActiveCustodyRegistry::new(
-            LogicalExecutionHealth::new(Arc::new(Notify::new())),
-            Arc::new(Notify::new()),
-        );
+        let table = BackendActiveCustodyRegistry::new(Arc::default(), Arc::new(Notify::new()));
         (
             table,
             super::super::original_exit::OriginalLogicalExit::new(),
@@ -745,19 +794,24 @@ mod tests {
         ));
         // This fixture proves no installed Backend/AP resource exit. Dropping
         // the checked return must keep its exact slot and original failure.
+        let original_slot = Arc::downgrade(&original.custody.slot);
         drop(original);
-        assert_eq!(table.len(), 1);
-        assert!(table.blocks_registration(key.initial, key.generation));
-        assert!(table.health.health().is_some());
-        let slots = table.slots.lock().unwrap();
-        let state = slots[&key].state.lock().unwrap();
+        assert_eq!(table.len(), 0);
+        assert!(!table.blocks_registration(key.initial, key.generation));
+        assert_eq!(table.recovery.count(), 1);
+        let held = original_slot
+            .upgrade()
+            .expect("the receiver holds the original slot");
+        assert_eq!(Arc::as_ptr(&held) as usize, address);
+        let state = held.state.lock().unwrap();
         assert!(
             matches!(&*state, ReturnState::Unproven { _activation: actual, _failure: failure } if *actual == activation && failure.detail() == "Activation return left supervision before actual local closure")
         );
         drop(state);
-        drop(slots);
-        table.abandon_for_process_exit();
-        drop(table.health.take_for_process_exit());
+        drop(held);
+        drop(source);
+        table.recovery.release_fixture();
+        assert!(original_slot.upgrade().is_none());
     }
 
     #[test]

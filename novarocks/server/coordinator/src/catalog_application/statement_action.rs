@@ -124,7 +124,14 @@ pub(crate) fn prepare(
     Ok(Box::new(Action {
         state: Some(State {
             application,
-            receipt: Arc::new(novarocks_catalog::CatalogMutationReceipt::default()),
+            receipt: Arc::new(
+                novarocks_catalog::CatalogMutationReceipt::for_memory_publication(
+                    context
+                        .connector_context()
+                        .open_publication()
+                        .map_err(SharedFailureCause::new)?,
+                ),
+            ),
             delivery: Some(delivery),
             input: Some(input),
             future: None,
@@ -240,6 +247,9 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

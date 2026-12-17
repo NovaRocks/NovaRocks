@@ -22,13 +22,45 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorPublicationAuthority, ConnectorPublicationOperation,
+    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorRequestInitiation,
+    ConnectorStopOwner, ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    LakePublicationDisposition,
 };
+
+struct QueryPublication(novarocks_query::api::StatementPublication);
+struct QueryOperation(novarocks_query::cancellation::PublicationOperation);
+
+impl ConnectorPublicationAuthority for QueryPublication {
+    fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+        Some(Arc::new(QueryOperation(self.0.operation()?)))
+    }
+}
+
+impl ConnectorPublicationOperation for QueryOperation {
+    fn authorize(&self) -> bool {
+        self.0.authorize()
+    }
+
+    fn observe(
+        &self,
+        disposition: Option<LakePublicationDisposition>,
+        confirmed_deletion: bool,
+        finished: bool,
+    ) {
+        self.0.observe(
+            novarocks_query::api::PublicationFacts {
+                disposition: disposition.map(crate::query::external_effect_from_lake),
+                confirmed_deletion,
+            },
+            finished,
+        );
+    }
+}
 
 struct QueryStopRelay {
     relay: Option<tokio::task::AbortHandle>,
@@ -71,7 +103,17 @@ pub(crate) fn query_connector_request_context_on_runtime(
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         identity,
     )
-    .map(|request| request.with_stop_lifetime(Arc::new(QueryStopRelay { relay })))
+    .map(|request| {
+        let request = request.with_stop_lifetime(Arc::new(QueryStopRelay { relay }));
+        match request.initiation() {
+            ConnectorRequestInitiation::Statement => {
+                request.with_statement_publication(cancellation.publication().map(|original| {
+                    Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
+                }))
+            }
+            ConnectorRequestInitiation::Background => request,
+        }
+    })
     .map_err(|error| error.to_string())
 }
 
@@ -223,6 +265,68 @@ mod request_context_tests {
     use novarocks_sql::compiler::SessionOptimizerSettings;
 
     #[tokio::test]
+    async fn registered_publication_follows_the_original_decision_across_stop_replacement() {
+        use novarocks_query::{
+            api::StatementExternalEffectDisposition as Effect,
+            query_control::QueryApplicationControl,
+            session_control::{QueryControlService, SessionIdentity},
+        };
+        use novarocks_workload_control::{ResultWindowClass, WorkloadConfig, WorkloadControl};
+        use std::sync::Arc;
+        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let session = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        workload.mark_ready().unwrap();
+        let owner = service
+            .begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &workload.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            )
+            .await
+            .unwrap();
+        let context =
+            super::connector_request_context_for_query(owner.query_cancellation()).unwrap();
+        let projected = context
+            .for_existing_obligation(context.deadline(), super::ConnectorStopOwner::new().view())
+            .after_external_effect();
+        let operation = projected.open_publication().unwrap();
+        assert_eq!(
+            owner.decision().facts().disposition,
+            Some(Effect::KnownUncommitted)
+        );
+        operation.authorize().unwrap();
+        operation.observe(
+            Some(super::LakePublicationDisposition::KnownCommitted),
+            true,
+            false,
+        );
+        operation.authorize().unwrap();
+        let (_, frozen) = owner.decision().freeze().unwrap();
+        assert_eq!(frozen.disposition, Some(Effect::CommitUnknown));
+        assert!(frozen.confirmed_deletion);
+        operation.observe(
+            Some(super::LakePublicationDisposition::KnownCommitted),
+            true,
+            true,
+        );
+        assert_eq!(owner.decision().facts(), frozen);
+        assert!(operation.authorize().is_err());
+        assert!(context.open_publication().is_err());
+        let _ = owner.protocol_fail();
+    }
+
+    #[tokio::test]
     async fn connector_context_preserves_admitted_deadline_and_cancellation() {
         let cancellation = QueryCancellationSource::new();
         let deadline = Instant::now() + Duration::from_secs(17);
@@ -267,6 +371,10 @@ mod request_context_tests {
             "alice"
         );
         assert_eq!(connector.deadline(), deadline);
+        assert!(
+            matches!(connector.open_publication(), Err(error) if error.kind() == super::ConnectorErrorKind::InvalidRequest),
+            "read-only SQL context has no mutation authority"
+        );
         assert!(!connector.is_cancelled());
         let stop = connector.stop().clone();
         let stopped = stop.stopped();

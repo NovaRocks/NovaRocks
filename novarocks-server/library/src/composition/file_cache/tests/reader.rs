@@ -43,7 +43,7 @@ const CHUNK: usize = 4505;
 
 // Follow the Worker's scan delivery policy and observe the exact range
 // allocation inside its original Task, before any decoding or cache copy.
-fn delivery(task: &MemoryScope, targets: Arc<AtomicUsize>) -> ConnectorWorkDelivery {
+fn delivery(task: &MemoryTrackingContext, targets: Arc<AtomicUsize>) -> ConnectorWorkDelivery {
     let poll = task.clone();
     let allocate = task.clone();
     ConnectorWorkDelivery::new(

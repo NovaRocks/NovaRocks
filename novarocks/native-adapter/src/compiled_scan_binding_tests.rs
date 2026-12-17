@@ -598,7 +598,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
             plan_node_id: SCAN_NODE
         }
     );
-    // The provider opens only once admission installed the Task memory scope.
+    // The provider opens only once admission installed the Task memory context.
     let early = source
         .bind(BoundScanRanges::None)
         .err()
@@ -619,15 +619,16 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         )
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &std::sync::Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = novarocks_execution::runtime::query_memory::QueryMemoryBinding::for_worker_scope(
-        execution, &manager, scope,
-    )
-    .unwrap();
+    let binding =
+        novarocks_execution::runtime::query_memory::QueryMemoryBinding::for_worker_context(
+            execution, &manager, scope,
+        )
+        .unwrap();
     runtime
         .install_connector_resource_binding(&binding)
         .expect("admission installs the Task memory scope");

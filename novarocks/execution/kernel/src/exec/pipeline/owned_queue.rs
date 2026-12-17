@@ -78,7 +78,7 @@ impl<T> Drop for Sender<T> {
 impl<T> Sender<T> {
     pub(crate) fn prepare(
         &self,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
     ) -> ExecutionResult<()> {
         if self.0.state.lock().unwrap().ready {
             return Ok(());
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn guarded_task_handoff_wakes_readers_and_preserves_earlier_publication_on_refusal() {
-        use crate::runtime::query_memory::test_task_memory_scope;
+        use crate::runtime::query_memory::test_task_memory_context;
         use futures::task::{ArcWake, waker};
         use novarocks_memory::attribution::AttributingAllocator;
         use std::alloc::{GlobalAlloc, Layout, System};
@@ -272,7 +272,7 @@ mod tests {
             }
         }
 
-        let memory = test_task_memory_scope(1024);
+        let memory = test_task_memory_context(1024);
         let (sender, mut receiver) = channel(2);
         sender.prepare(Some(&memory)).unwrap();
         let (available, observed) = signal();

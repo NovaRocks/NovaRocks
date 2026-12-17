@@ -273,12 +273,11 @@ async fn drive<F: Future>(
             original.fixture.ledger().is_empty(),
         );
         eprintln!(
-            "original production Profile preparation owners: phase={phase}, metadata_failure={:?}, metadata_cleanup={:?}, metadata_health_failed={}, supervisor_exited={}, process_failure={}, process_registries_empty={}, actual_workload={:?}, runtime_observation={:?}",
+            "original production Profile preparation owners: phase={phase}, metadata_failure={:?}, metadata_cleanup={:?}, metadata_health_failed={}, supervisor_exited={}, process_registries_empty={}, actual_workload={:?}, runtime_observation={:?}",
             metadata.failure(),
             metadata.cleanup_failure(),
             metadata.health_failure().is_some(),
             original.supervisor.service_has_exited(),
-            original.supervisor.process_failure().is_some(),
             original.process.original_registries_empty_for_fixture(),
             original.workload.snapshot(),
             original.fixture.runtime().observation_snapshot(),

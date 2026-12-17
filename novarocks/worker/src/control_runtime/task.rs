@@ -106,6 +106,9 @@ impl TaskRetirementNotice {
     }
 }
 impl TaskPendingNotice for TaskRetirementNotice {
+    fn participation_failed(&self) {
+        self.original.participation_failed();
+    }
     fn pending(&self) {
         if self
             .epoch
@@ -3112,6 +3115,7 @@ impl TaskHostRecord {
     /// reach the Core while execution is live: stopping a failed producer
     /// cannot depend on that producer first finishing its cleanup callback.
     pub(crate) fn advance_open_summary(&mut self) -> Result<TaskRetirementProgress, TaskHostError> {
+        self.resources.port.observe_execution_exit_failure();
         let mut progress = TaskRetirementProgress::default();
         let Some(open) = &mut self.resources.open_summary else {
             return Ok(progress);

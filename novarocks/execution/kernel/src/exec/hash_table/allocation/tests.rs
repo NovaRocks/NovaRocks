@@ -32,18 +32,18 @@ fn funded_fixture(limit: u64) -> (LocalMemoryManager, QueryContext, AggregateAll
         .open_query(ExternalRef::new(1, 2), Some(limit))
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let id = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let binding =
-        crate::runtime::query_memory::QueryMemoryBinding::for_worker_scope(id, &manager, scope)
+        crate::runtime::query_memory::QueryMemoryBinding::for_worker_context(id, &manager, scope)
             .unwrap()
             .for_operator(None);
     let allocator = AggregateAllocator(Arc::new(
-        TrackedStateAllocator::for_aggregate(binding.operator_memory().unwrap()).unwrap(),
+        TrackedStateAllocator::for_aggregate(binding.operator_memory_context().unwrap()).unwrap(),
     ));
     (manager, query, allocator)
 }
@@ -304,7 +304,7 @@ fn aggregate_growth_overcommits_the_pool_and_preserves_both_layouts() {
     let (manager, query, allocator) = funded_fixture(POOL);
     let other = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
     let scope = other
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(2),
         )
@@ -330,11 +330,11 @@ fn aggregate_growth_overcommits_the_pool_and_preserves_both_layouts() {
 
 #[test]
 fn aggregate_reserve_returns_the_original_pending_report_once() {
-    use crate::runtime::{query_memory::OperatorMemory, task::ExecutionFailure};
+    use crate::runtime::{query_memory::OperatorMemoryContext, task::ExecutionFailure};
     use novarocks_memory::attribution::AttributingAllocator;
     use std::alloc::{GlobalAlloc, System};
-    let task = crate::runtime::query_memory::test_task_memory_scope(100 * 1024);
-    let owner = OperatorMemory::new(task.clone(), None);
+    let task = crate::runtime::query_memory::test_task_memory_context(100 * 1024);
+    let owner = OperatorMemoryContext::new(task.clone(), None);
     let host = TrackedStateAllocator::for_aggregate(&owner).unwrap();
     let allocator = AggregateAllocator(Arc::new(host));
     let mut values = AggregateVec::<u8>::new_in(allocator.clone());

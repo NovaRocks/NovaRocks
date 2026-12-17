@@ -24,7 +24,8 @@ under the License.
 实现指南。架构裁决以 [ADR-0144](../../adr/ADR-0144-application-domains-follow-stable-ownership-seams.md)、
 [ADR-0145](../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
 [ADR-0161](../../adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)、
-[ADR-0198](../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
+[ADR-0198](../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)、
+[ADR-0340](../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md) 和
 [ADR-0147](../../adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 为准；执行与句柄词汇遵循 [ADR-0216](../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
 Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 ADR-0161 为准。
@@ -34,7 +35,7 @@ ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路�
 当前入口可从 `novarocks/server/coordinator/src/query/statement_action.rs` 的稳定语句 custody，
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
 `statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
-`coordination/supervisor.rs` 拥有统一 query-id 来源、逻辑驱动与恢复；Frontend 的
+`coordination/supervisor.rs` 负责原查询身份、安装与监督。Frontend 的
 Provider rewrite session 保管在 `query_execution/distributed_rewrite.rs`，空的
 `QueryExecutionService` 及其注入链已退役。
 原 credentials、RF 与 Profile 的共享事实/作者仍由实际消费者保留。
@@ -153,16 +154,15 @@ FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留�
 
 ## 计算就绪、语句结果与资源分别收敛
 
-`LogicalExecutionSupervisor` 与 actor 管理当前 progressing attempt、原 residual、恢复预算、
-可见性、计算结论与资源义务。`runtime_registry/health.rs` 保原首个 health、typed cause 和完整
-panic packet，silent 接收完成后才在 caller 锁外通知；真实 active Backend 执行、rows 与原 ACK Join
-继续由各自原记录保管，health 不是实际退出证明。语句/job owner 在 prepare 前登记并编排整个业务；
-领域与 Provider 决定外部 publication。Task terminal、ComputationReady、外部提交和语句成功不能互换。
+纯逻辑核心决定单次启动、失败、可见性和计算结论。`LogicalExecutionSupervisor` 监督单个执行角色，
+`coordination/original_exit.rs` 保留原退出事实，将失败交给所属语句。`runtime_registry.rs`
+在移交不可推进的原件后解除对它们的等待。单项退出未决不改变 FE 就绪。
+真实 Backend 工作、rows 与 ACK 的退出仍须由原持有者观察。Task 终态、ComputationReady、
+领域与 Provider 确认的外部提交、语句成功分别取证。
 
 内部结果完成解码、领域 proof 与协议事实闭合、接收方保管已预留后，才能接受一次
 ComputationReady。随后领域业务可立即推进；后端诊断和收敛继续由原 owner 监督。
-普通读取仍保留客户端成功 EOF 的边界。Profile 在就绪前按冻结语义恢复，就绪后不恢复；
-诊断缺失必须显式标注，不能阻挡已完成计算或被当作零。
+普通读取仍保留客户端成功 EOF 的边界。诊断缺失必须显式标注，不能阻挡已完成计算或被当作零。
 
 同一原语句只在默认资源组排队一次。普通读在成功 EOF、原执行完成且没有未发布行后归还许可。
 计数命令还需取得原领域结论。客户端仍以同一游标读取终页和重放记录。
@@ -174,8 +174,9 @@ BE 远端收尾各按原执行者推进。管理取消按查询 ID 和身份找�
 成功路径和错误路径都把这些事实传到 Trino；业务完成后晚到取消不得改成普通中断。
 响应失败不撤销业务成功，本地发送成功也不证明客户端应用已收到。已发终局不可改写。
 
-派发授权、取消 veto 与 Provider 可能派发前沿各有证据。未派发是 KnownUncommitted；
-已可能派发用独立有限结算预算观察同一 publication，不能凭取消当作可撤回或重派整条 SQL。
+在最后一次本地准入后，业务操作沿原语句领取本次变更授权并交给传输或原生调用。
+冻结时尚未交接的提交可保留 KnownUncommitted，已交接但无确定结果的步骤记为 CommitUnknown。
+不同操作累计保留已知效果，不能凭取消推断已撤回或重发整条 SQL。
 正确性屏障和必要领域 finalize 完成才满足对应业务成功；安全 GC 和非必要诊断可以延后，
 但原对象、访问能力、删除权、容量和退出观察必须已由稳定 owner 接管。
 
@@ -195,10 +196,10 @@ FE 在启动写出前登记有限的未接收产物责任。BE seal 前建立稳
 零结果、前缀或缺 End 时保留未决回收；即使未派发已可确定，也不能报 cleanup Complete。
 
 原 custody 位于可丢弃 future 之外；panic 后接管原始责任，不能只剩 ID/JoinHandle 再猜造新
-session。进程崩溃可能丢失清单，不承诺确定回收。扫描 GC（包括 SQL 手动、自动和旧 CTAS
-根扫尾）另需 Provider 证明无未来引用；当前 REST 为 UNPROVEN，不能用年龄、
-进程内 Unknown 记录或持久 first-observation 替代保护。精确 operation-owned cleanup
-与扫描能力分开，具体支持限制见 [维护指南](../iceberg-v3/maintenance.md)。
+session。进程崩溃可能丢失清单，不承诺确定回收。分离工作不获得新的删除权。
+原操作只清理其有权删除的准确对象。无表锚 CTAS 扫描已退役。
+显式 `ALTER TABLE … EXECUTE remove_orphan_files` 根据原表、固定保留期、完整有效集合与目录保护
+筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../iceberg-v3/maintenance.md)。
 
 资源只有实际 owner：CPU pool 拥有 worker 和队列，Transport 拥有 process/target 的
 queued bytes/items，Workload 持有原语句许可并观察仍活结果字节。完整 D 与原 factory
@@ -217,19 +218,31 @@ FE 观察缓冲、快照、内部数据、重放和响应的实际保留时间�
 metadata 结算沿同 Root 原能力继续；scope、alias 或 context getter 不自行授予新资源。
 Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物理动作则归还原运行资源。
 原 `MetadataIoAdmission` 的 actual quiescence 只有在 growth、真实 I/O 与最后 cell alias
-均已退出后成立，并保原 typed Source；普通资源拒绝、process health 与真实退出分别报告。
+均已退出后成立，并保留原类型化来源。普通资源拒绝、查询局部失败和实际退出分别报告。
 实现迁移、实际 FE/BE 调用面和最终全工作区验证仍待完成，源码存在与局部测试不代替这些证据。
 
-客户端取消经 query-control owner 进入，会话 generation fencing 等本语句的本地受监督编排
-退出；不等远端 Unknown 责任消失。后者继续由原 owner 持有真实义务与容量。
+### 语句结算与本地分离
+
+`StatementDecision` 按会话代次选定业务失败、取消或期限中的首因，并在结算时冻结外部效果。
+`command_task.rs::run_command` 从开始就独立运行命令。到达最早清理截止点时，
+`query_control.rs::cut_statement` 核对原登记，归还许可并解除本句会话占用。
+尚未绑定 Action 时移交原任务的等待责任，已经绑定时由
+`session_control/statement_action/detached.rs` 交接同一来源。借出中的 poll 返回原槽，
+旧代次不能再发布结果、变更会话或领取新业务授权。
+
+`query_reaper.rs` 继续推进仍能运行的原工作，保存无法证明退出的原件。成功后只有本地清理
+受终止期限约束。正常分页背压和单纯等待远端事实不计入本地清理。
+BE 的 `local_activity.rs` 只调整本地观察与排空集合，退出未决不触发提前退休。
+Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒，不能重复启动该阶段。
+执行与内存责任持续到真实退出，见[分离工作排查](../deployment/metrics-migration.md#按查询定位)。
 
 ## 构造、关闭与验证
 
 Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
-服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。关闭顺序
-相反：先关闭新 root admission，再取消并收敛控制、逻辑执行/registry、workload、decode 和
-被依赖 owner。all-in-one 只是并行监督同一组正常 role runner，不能成为进程内直调路径。
+服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
+关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../deployment/distributed.md#启停顺序)。
+all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner
 行为；`1FE+3BE` 场景才证明产品路径。all-in-one smoke 只能补充本地反馈，不能替代

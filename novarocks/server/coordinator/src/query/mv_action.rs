@@ -800,6 +800,9 @@ impl GovernedStatementAction for MvAction {
     }
 }
 impl GovernedStatementResidual for MvResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.original.activity.is_some()
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

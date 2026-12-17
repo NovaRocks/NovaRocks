@@ -413,21 +413,44 @@ async fn start_handoff_has_no_second_capacity_and_closed_supervisor_rejects_work
     control.finish().await;
 }
 
+async fn observe_sibling_start_after_failure(client: &QueryExecutionClient, sibling: RootWork) {
+    // An identity from a foreign issuer is rejected by the original role
+    // after queue entry and before reaching either Backend bind implementation.
+    let reserved = ProcessQueryIdAllocator::new(QueryProcessNamespace::new(0x63))
+        .reserve()
+        .unwrap();
+    let mut request = Some(
+        client
+            .prepare_observed_start(
+                completion_request(UnreachablePreparationPort),
+                Some(reserved),
+            )
+            .unwrap_or_else(|_| panic!("prepare input")),
+    );
+    let mut owner = Some(sibling.owner);
+    let mut ready = None;
+    let mut other_exit = None;
+    client
+        .start_observed_in(&mut request, &mut owner, &mut ready, &mut other_exit)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let error = ready
+        .unwrap()
+        .await
+        .err()
+        .expect("the foreign original was rejected");
+    assert_eq!(error.kind(), QueryExecutionErrorKind::InvalidRequest);
+    drop(
+        std::future::poll_fn(|cx| other_exit.as_mut().unwrap().poll_exit(cx))
+            .await
+            .unwrap(),
+    );
+    sibling.business.release();
+}
+
 #[tokio::test]
-async fn process_source_health_is_observed_before_the_original_service_exits() {
-    #[derive(Debug)]
-    struct OriginalCause(Arc<AtomicU64>);
-    impl std::fmt::Display for OriginalCause {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("original process source failure")
-        }
-    }
-    impl std::error::Error for OriginalCause {}
-    impl Drop for OriginalCause {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
+async fn owner_error_reaches_only_the_original_observer_and_a_sibling_still_runs() {
     let mut control = governance_empty();
     let (mut supervisor, client) = test_supervisor(
         &control,
@@ -437,37 +460,68 @@ async fn process_source_health_is_observed_before_the_original_service_exits() {
         novarocks_cluster_types::testkit::coordinator_process_id(),
         supervisor_config(),
     );
-    assert!(supervisor.process_failure().is_none());
-    let drops = Arc::new(AtomicU64::new(0));
-    let cause = Arc::new(OriginalCause(drops.clone()));
-    let original = Arc::downgrade(&cause);
-    client.report_process_failure(
-        crate::api::StatementBackendHealthFailure::actual_exit_unproven(
-            "original background source failed",
-            cause,
-        ),
-    );
-    // The production driver has already accepted the same cause into the
-    // original health cell. No logical Work or Backend identity is minted.
-    let observed = supervisor.process_failure().is_some();
-    tokio::task::yield_now().await;
-    let still_live = !supervisor.service_has_exited();
-    let retained = original.upgrade().is_some() && drops.load(Ordering::SeqCst) == 0;
-    let roots = control.snapshot().root_responsibilities;
-    let shutdown = supervisor
-        .shutdown_until(Instant::now() + Duration::from_secs(1))
-        .await;
-    supervisor.abandon_for_process_exit();
-    drop(client);
-    drop(supervisor);
-    control.finish().await;
-    assert!(observed && still_live && retained);
-    assert_eq!(roots, 0);
-    assert!(matches!(
-        shutdown,
-        Err(LogicalExecutionSupervisorShutdownError::SupervisorFailed(_))
+    let service = crate::query_control::QueryApplicationControl::service();
+    supervisor
+        .install_statement_control(service.clone())
+        .unwrap();
+    let session = service
+        .register_session(crate::session_control::SessionIdentity::client_statement(
+            service.mint_client_query_id(),
+            crate::identity::StatementIdentity::declared("root").unwrap(),
+        ))
+        .unwrap();
+    let statement = service
+        .begin_governed_query_statement(
+            session.token(),
+            &control.root_admission(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let mut source = OriginalLogicalExit::new();
+    Arc::get_mut(&mut source).unwrap().decision = Some(statement.decision().clone());
+    let original_id = client.reserve_identity().unwrap().execution();
+    let (_, _, release) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
+        &supervisor.registry.handle(), original_id, vec![], Some(source.clone()));
+    let mut exit = crate::api::LogicalExecutionExitObserver::new(source.clone());
+    let error =
+        QueryExecutionError::from_execution(fixture_execution_input("failed logical owner"));
+    source.report_failure(error.clone());
+    source.report_failure(QueryExecutionError::new(
+        QueryExecutionErrorKind::Failed,
+        "late report",
     ));
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    source.report_exit(supervisor.registry.recovery());
+    let first = statement
+        .decision()
+        .first()
+        .expect("the original statement received the failure");
+    let crate::cancellation::StatementFailure::Error(cause) = first.cause else {
+        panic!("expected the original typed error");
+    };
+    assert_eq!(cause.execution_failure(), error.execution_failure());
+    release();
+    supervisor.registry.mark_original_exit_ready();
+    assert_eq!(
+        exit.poll_owner_failure(&mut std::task::Context::from_waker(
+            futures::task::noop_waker_ref()
+        )),
+        Some(error)
+    );
+    assert_eq!(supervisor.registry.recovery().count(), 0);
+    assert!(!supervisor.service_has_exited());
+    let _ = statement.finish();
+    drop((session, service));
+    observe_sibling_start_after_failure(&client, control.begin_root().await).await;
+    assert!(!supervisor.service_has_exited());
+    supervisor
+        .shutdown_until(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(supervisor.registry.recovery().count(), 0);
+    drop((source, exit, client, supervisor));
+    control.finish().await;
 }
 
 #[tokio::test]
@@ -491,19 +545,20 @@ async fn logical_task_panic_completes_uninstalled_work_and_drains_supervisor() {
         };
         assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
         root.business.release();
+        assert!(!supervisor.service_has_exited());
+        observe_sibling_start_after_failure(&client, control.begin_root().await).await;
+        assert!(!supervisor.service_has_exited());
         let shutdown = supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await;
-        assert!(matches!(
-            shutdown,
-            Err(LogicalExecutionSupervisorShutdownError::SupervisorFailed(_))
-        ));
+        shutdown.unwrap();
+        assert_eq!(supervisor.registry.recovery().count(), 1);
         assert_ne!(
             control.snapshot().root_responsibilities,
             0,
-            "the real whole health packet still retains its original footer"
+            "the query receiver still retains the original footer"
         );
-        supervisor.abandon_for_process_exit();
+        supervisor.registry.recovery().release_fixture();
         scope.wait_released().await;
         assert_eq!(control.snapshot().root_responsibilities, 0);
 
@@ -781,7 +836,7 @@ async fn foreign_reservation_is_refused_before_backend_side_effects() {
 }
 
 #[tokio::test]
-async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
+async fn registry_shutdown_error_retries_without_promoting_logical_failure() {
     let mut _control = {
         let (_control, root) = governance().await;
         let (mut supervisor, client) = test_supervisor(
@@ -817,19 +872,17 @@ async fn registry_shutdown_error_retains_owner_and_run_failure_for_retry() {
         );
         assert!(!supervisor.shutdown_complete);
 
-        assert!(matches!(
-            supervisor
-                .shutdown_until(Instant::now() + Duration::from_secs(1))
-                .await,
-            Err(LogicalExecutionSupervisorShutdownError::SupervisorFailed(_))
-        ));
+        supervisor
+            .shutdown_until(Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
         assert!(supervisor.shutdown_complete);
         assert_ne!(
             _control.snapshot().root_responsibilities,
             0,
-            "the real whole health packet still retains its original footer"
+            "the query receiver still retains the original footer"
         );
-        supervisor.abandon_for_process_exit();
+        supervisor.registry.recovery().release_fixture();
         scope.wait_released().await;
 
         _control

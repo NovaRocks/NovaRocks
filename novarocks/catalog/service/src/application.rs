@@ -247,9 +247,11 @@ pub enum CatalogMutationCommitted {
     Deleted(crate::CatalogAttachmentVersioned),
 }
 /// Stable domain receiving installed in the original Action before its F.
-/// This receipt grants no transaction, execution resource or deletion authority.
+/// Only the development SQL path binds an original memory publication.
+/// This receipt grants no transaction or execution resource.
 #[derive(Default)]
 pub struct CatalogMutationReceipt {
+    memory_publication: Option<novarocks_connector_api::connector::ConnectorPublication>,
     state: std::sync::Mutex<CatalogMutationState>,
 }
 #[derive(Default)]
@@ -267,6 +269,34 @@ enum CatalogMutationInput {
     Drop(crate::CatalogAttachmentVersioned),
 }
 impl CatalogMutationReceipt {
+    pub fn for_memory_publication(
+        publication: novarocks_connector_api::connector::ConnectorPublication,
+    ) -> Self {
+        Self {
+            memory_publication: Some(publication),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn authorize_memory_mutation(
+        &self,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
+        if let Some(publication) = &self.memory_publication {
+            publication.authorize()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_memory_refusal(&self) {
+        if let Some(publication) = &self.memory_publication {
+            publication.observe(
+                Some(novarocks_connector_types::LakePublicationDisposition::KnownUncommitted),
+                false,
+                true,
+            );
+        }
+    }
+
     pub fn committed(&self) -> Option<CatalogMutationCommitted> {
         self.state
             .lock()
@@ -292,6 +322,13 @@ impl CatalogMutationReceipt {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .memory_committed = true;
+        if let Some(publication) = &self.memory_publication {
+            publication.observe(
+                Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted),
+                false,
+                true,
+            );
+        }
     }
     /// The same issued attempt may remain retained after its effect is known.
     /// Presence is not, by itself, an Unknown business verdict or actual exit.

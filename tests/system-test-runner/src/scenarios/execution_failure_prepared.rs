@@ -759,6 +759,7 @@ mod participation_owner_panic {
     use crate::scenarios::task_creation::{await_installed, outcome};
 
     const OWNER_ACTION: &str = "participation-owner-panic-on-renew";
+    const WORK_ACTION: &str = "participation-work-failure-on-renew";
     const REMOVED: &str = "Worker Participation execution custody retired";
 
     fn owner_launch_config(root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -864,10 +865,9 @@ mod participation_owner_panic {
                     deadline,
                 )?));
             }
-            Ok(Some(self.intent.freeze(
-                OWNER_ACTION,
-                3,
-                &[(0, 0, None)],
+            Ok(Some(self.intent.freeze_actions(
+                5,
+                &[(OWNER_ACTION, 0, 0, None), (WORK_ACTION, 0, 3, None)],
                 false,
                 cluster_size,
                 deadline,
@@ -1102,6 +1102,14 @@ mod participation_owner_panic {
                     == 1,
                 "the once-grant produced another actor panic"
             );
+            if !self.held_prepared {
+                check_local_work_failure(context, &intent)?;
+                await_resource_convergence(context, &baseline)?;
+                ensure!(
+                    context.recheck_live_process_launch_identities()? == processes,
+                    "work failure replaced the original process"
+                );
+            }
             write_artifact(
                 context,
                 "owner-isolation-oracle.json",
@@ -1615,6 +1623,124 @@ mod participation_owner_panic {
             "original cleanup scoped Work has no actual WorkId"
         );
         Ok(work)
+    }
+
+    fn check_local_work_failure(
+        context: &mut ScenarioContext,
+        intent: &crate::scenarios::direct_execution_controls::DirectIntent,
+    ) -> Result<()> {
+        use crate::scenarios::task_creation::receipt_verdict;
+        let before = context.detached_work("participation-work-before")?;
+        let query = &intent.queries[3];
+        let failed =
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        intent.verify_worker(0, failed.backend)?;
+        let mut receiver = RawCreate::values(&failed, 4);
+        receiver.pipeline_dop = 1;
+        receiver.exchange_input = true;
+        ensure_accepted(&failed, &receiver)?;
+        await_installed(context, &failed, &receiver)?;
+        let mut envelope = raw_operation_envelope(15_000);
+        let operation = intent
+            .holds
+            .iter()
+            .find(|hold| hold.query_index == 3)
+            .and_then(|hold| hold.trigger_operation)
+            .context("selected work failure operation missing")?;
+        envelope.operation_id = Some(proto::TaskOperationId {
+            value: operation.to_vec(),
+        });
+        let ack = renew(
+            &failed,
+            envelope,
+            1,
+            "declare work failure on accepted Renew",
+        )?;
+        ensure!(
+            outcome(&ack)? == proto::TaskOperationOutcome::Accepted,
+            "work failure changed the accepted Renew decision: {ack:?}"
+        );
+        observe_task_terminal_and_stopped(
+            context,
+            &failed,
+            &raw_create_identity(&receiver),
+            proto::TaskState::Aborted,
+        )?;
+        let retirement = loop {
+            let lines = execution_retirement_lines(context, &failed)?;
+            ensure!(
+                lines.len() <= 1,
+                "Participation work failure retired the Scope twice"
+            );
+            if let Some(line) = lines.into_iter().next() {
+                break line;
+            }
+            thread::sleep(
+                context
+                    .remaining("await local work failure Scope retirement")?
+                    .min(Duration::from_millis(25)),
+            );
+        };
+        let terminal = renew(
+            &failed,
+            raw_operation_envelope(15_000),
+            2,
+            "retained work failure",
+        )?;
+        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+            receipt_verdict(&terminal)?.ack.as_ref()
+        else {
+            bail!("retained work failure lost the original Participation acknowledgement");
+        };
+        ensure!(
+            outcome(&terminal)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
+                && ack.participation == Some(failed.participation_under(failed.coordinator, 1))
+                && ack.termination_cause
+                    == Some(proto::ParticipationAbortCause::QueryFailed as i32),
+            "Participation work failure lost the original QueryFailed verdict: {terminal:?}"
+        );
+        let query = &intent.queries[4];
+        let next =
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        ensure!(
+            next.backend == failed.backend,
+            "work failure moved the next Task to another BE"
+        );
+        let mut healthy = RawCreate::values(&next, 5);
+        healthy.pipeline_dop = 1;
+        ensure_accepted(&next, &healthy)?;
+        observe_task_terminal_and_stopped(
+            context,
+            &next,
+            &raw_create_identity(&healthy),
+            proto::TaskState::Finished,
+        )?;
+        ensure!(
+            next.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+            "same-BE Task after local work failure did not release"
+        );
+        let mut connection =
+            sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        let rows = sql::integer_column(
+            &connection
+                .execute(HEALTHY_SQL)
+                .context("healthy public SQL after local Participation work failure")?,
+        )?;
+        ensure!(
+            rows == [1, 1],
+            "unexpected rows after work isolation: {rows:?}"
+        );
+        before.assert_unchanged(&context.detached_work("participation-work-after")?)?;
+        write_artifact(
+            context,
+            "participation-work-failure.json",
+            &json!({
+                "retirement":retirement, "worker":failed.backend.to_string(), "aborted_task":4, "finished_task":5,
+                "termination_cause":"QUERY_FAILED", "released":true,
+            }),
+        )?;
+        context.action("the selected local work failure aborted and stopped its receiver, retired the original Scope with QueryFailed and left the same BE able to finish and release a fresh Task");
+        Ok(())
     }
 
     fn execution_retirement_lines(

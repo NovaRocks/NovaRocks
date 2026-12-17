@@ -949,6 +949,10 @@ impl IcebergWriteSessionControl {
             receiving.publish(Arc::clone(needed))?;
             if deferred_cleanup.is_some() {
                 receiving.cleanup_permitted().await;
+                #[cfg(novarocks_dev_controls)]
+                if let Some(hold) = context.test_request_scope_extension::<novarocks_dev_controls::statement_work::StatementWorkHold>() {
+                    hold.wait(novarocks_dev_controls::HOLD_COMMITTED_CLEANUP).await.map_err(invalid)?;
+                }
             }
         }
         let mut outcome = Ok(outcome);
@@ -4660,7 +4664,9 @@ mod eager_attempt_io_tests {
         async fn send_once(
             self: Box<Self>,
             _: crate::catalog::publication::EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
         ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.owner.sends.fetch_add(1, Ordering::SeqCst);
             let evidence = match self.owner.behavior {
                 SendBehavior::Conflict => CatalogSendEvidence::Rejected {

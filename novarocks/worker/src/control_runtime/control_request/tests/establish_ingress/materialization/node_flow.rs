@@ -165,6 +165,13 @@ impl<T: Send + 'static> Scenario<T> {
         self.runtime.notify_pollers();
     }
 
+    pub(super) fn advance_past_local_timeout(&self) {
+        let timeout = self.node.local_activity().termination().timeout();
+        let delta = u64::try_from(timeout.as_nanos()).unwrap() + 1;
+        self.clock.0.fetch_add(delta, Ordering::SeqCst);
+        self.runtime.notify_pollers();
+    }
+
     pub(super) fn task_control(&self, participation: ParticipationRef) -> crate::WorkerTaskControl {
         crate::WorkerTaskControl::from_node(
             self.node.clone(),
@@ -442,6 +449,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
         !task_geometry.is_empty(),
     );
+    let empty = task_geometry.is_empty();
     let StartedScenario {
         mut scene,
         raw,
@@ -452,11 +460,6 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     } = start_scenario(workers, 2, task_geometry, start_task_ports, |calls| {
         Arc::new(Factory(calls))
     });
-    let retirement_tick = if matches!(close, NodeClose::LeaseExpiry) {
-        INITIAL_LEASE_DEADLINE
-    } else {
-        scene.clock.now()
-    };
     let request_horizon = crate::RequestHorizon::DEFAULT;
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
     let acquisition = operation_number(12);
@@ -569,6 +572,20 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             drop(quiesce);
             if !wait_until(|| scene.node.registered_requests_for_test() as u64 == held_requests) {
                 scene.fail("Quiesce external/physical retirement timeout", ());
+            }
+            if empty {
+                // The FE may still wait for a different BE. A local
+                // termination deadline starts only when Release is accepted.
+                let activity = scene.node.local_activity();
+                assert_eq!(activity.waiting_deadlines(), 0);
+                scene.advance_past_local_timeout();
+                assert_eq!(activity.waiting_deadlines(), 0);
+                assert_eq!(
+                    activity.detached_count(
+                        novarocks_execution::runtime::termination::WorkKind::Participation
+                    ),
+                    0
+                );
             }
             // FE retries only the ordinary ReleaseNotReady verdict. Every attempt
             // uses the same wire operation and a new independently admitted R; the
@@ -687,8 +704,15 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 scene.fail("Abort original R retirement timeout", ());
             }
         }
-        NodeClose::LeaseExpiry => assert_eq!(scene.clock.now(), retirement_tick),
+        NodeClose::LeaseExpiry => {
+            let timeout = scene.node.local_activity().termination().timeout();
+            assert_eq!(
+                scene.clock.now(),
+                Tick(INITIAL_LEASE_DEADLINE.0 + u64::try_from(timeout.as_nanos()).unwrap() + 1)
+            );
+        }
     }
+    let retirement_tick = scene.clock.now();
     // Root must consume Retained before advancing beyond the closing tick,
     // otherwise its later receipt would start a later retention horizon.
     if !wait_until(|| {
@@ -782,6 +806,16 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
             );
         }
     }
+    let activity = scene.node.local_activity();
+    assert!(wait_until(|| !activity.has_active_local_work()));
+    assert_eq!(
+        activity.detached_count(novarocks_execution::runtime::termination::WorkKind::Task),
+        0
+    );
+    assert_eq!(
+        activity.detached_count(novarocks_execution::runtime::termination::WorkKind::Participation),
+        0
+    );
     // Production captured retired_at while the deterministic clock held the
     // closing tick, after actual Scope and parent-link removal.
     assert_eq!(scene.clock.now(), retirement_tick);

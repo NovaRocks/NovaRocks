@@ -438,6 +438,7 @@ pub struct ScenarioContext {
     reference: ResolvedReference,
     build: crate::build_information::BuildInformation,
     name: &'static str,
+    work_baseline: Option<novarocks_cluster_harness::DetachedWorkSnapshot>,
     handle: CrossProcessCluster,
     scenario_root: PathBuf,
     deadline: Instant,
@@ -557,6 +558,7 @@ impl ScenarioContext {
             name,
             handle,
             scenario_root,
+            work_baseline: None,
             deadline: original_deadline,
             actions: Vec::new(),
             phase_observations: Vec::new(),
@@ -623,6 +625,83 @@ impl ScenarioContext {
 
     pub fn sql_user(&self) -> &str {
         self.handle.sql_user()
+    }
+
+    fn record_work(
+        &self,
+        step: &str,
+        sample: &novarocks_cluster_harness::DetachedWorkSnapshot,
+    ) -> Result<()> {
+        use std::io::Write;
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.scenario_root.join("detached-work.jsonl"))?;
+        writeln!(
+            log,
+            "{}",
+            serde_json::json!({"step":step,"observation":sample})
+        )?;
+        Ok(())
+    }
+
+    pub fn detached_work(
+        &self,
+        step: &str,
+    ) -> Result<novarocks_cluster_harness::DetachedWorkSnapshot> {
+        let sample = self.handle.detached_work()?;
+        self.record_work(step, &sample)?;
+        Ok(sample)
+    }
+
+    pub(crate) fn start_work_audit(&mut self) -> Result<()> {
+        self.work_baseline = Some(self.audit_work("before")?);
+        Ok(())
+    }
+
+    // Some scenes own the first shutdown. Consume the baseline at that
+    // boundary while the original endpoints can still be sampled.
+    pub(crate) fn finish_work_audit(&mut self) -> Result<()> {
+        if let Some(before) = self.work_baseline.take() {
+            before.assert_unchanged(&self.audit_work("after")?)?;
+        }
+        Ok(())
+    }
+
+    fn audit_work(
+        &mut self,
+        step: &str,
+    ) -> Result<novarocks_cluster_harness::DetachedWorkSnapshot> {
+        let sample = self
+            .handle
+            .observe_detached_work()?
+            .context("missing cross-process work observation")?;
+        self.record_work(step, &sample)?;
+        Ok(sample)
+    }
+
+    pub fn wait_detached_work(
+        &self,
+        step: &str,
+        baseline: &novarocks_cluster_harness::DetachedWorkSnapshot,
+        worker: Option<usize>,
+        kind: &str,
+        current: u64,
+        total_delta: u64,
+    ) -> Result<()> {
+        let end = self.deadline.min(Instant::now() + Duration::from_secs(30));
+        loop {
+            let sample = self.handle.detached_work()?;
+            let result = baseline.assert_delta(&sample, worker, kind, current, total_delta);
+            if result.is_ok() || Instant::now() >= end {
+                self.record_work(step, &sample)?;
+                return result.with_context(|| format!("detached work at {step}"));
+            }
+            std::thread::sleep(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
+        }
     }
 
     pub fn deadline(&self) -> Instant {
@@ -793,7 +872,12 @@ impl ScenarioContext {
     }
 
     pub fn shutdown(&mut self) -> Result<()> {
-        TestClusterOwner::shutdown(&mut self.handle)
+        let audit = self.finish_work_audit();
+        let shutdown = TestClusterOwner::shutdown(&mut self.handle);
+        match (audit, shutdown) {
+            (Err(a), Err(b)) => Err(a.context(format!("additional cluster shutdown error: {b:#}"))),
+            (result, Ok(())) | (Ok(()), result) => result,
+        }
     }
 
     /// Launch a peer cluster for a focused multi-cluster scenario.

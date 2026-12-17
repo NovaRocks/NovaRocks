@@ -1332,7 +1332,16 @@ impl CatalogApplicationService {
             .map_err(connector_error)?
             .normalize_and_validate(prepared.entry().properties().clone())
             .map_err(|error| materialization_error(&error))?;
-        let entry = match source.publish(prepared) {
+        if let Some(receipt) = receipt {
+            receipt
+                .authorize_memory_mutation()
+                .map_err(connector_error)?;
+        }
+        let entry = match source.publish(prepared).inspect_err(|_| {
+            if let Some(receipt) = receipt {
+                receipt.record_memory_refusal();
+            }
+        }) {
             Ok(entry) => entry,
             Err(error)
                 if command.if_not_exists
@@ -1400,12 +1409,23 @@ impl CatalogApplicationService {
                 ))
             };
         };
-        source.remove_exact_with(observed.properties().handle(), || {
-            if let Some(receipt) = receipt {
-                receipt.record_memory_commit();
-            }
-            self.retire_projection(&command.instance_id);
-        })
+        if let Some(receipt) = receipt {
+            receipt
+                .authorize_memory_mutation()
+                .map_err(connector_error)?;
+        }
+        source
+            .remove_exact_with(observed.properties().handle(), || {
+                if let Some(receipt) = receipt {
+                    receipt.record_memory_commit();
+                }
+                self.retire_projection(&command.instance_id);
+            })
+            .inspect_err(|_| {
+                if let Some(receipt) = receipt {
+                    receipt.record_memory_refusal();
+                }
+            })
     }
 }
 
@@ -1556,6 +1576,115 @@ mod tests {
     }
 
     use std::sync::atomic::AtomicUsize;
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn memory_catalog_requires_original_publication_at_mutation() {
+        use novarocks_connector_api::connector::{
+            ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
+            ConnectorStopOwner,
+        };
+        use novarocks_connector_types::LakePublicationDisposition as Effect;
+        struct Gate(bool);
+        impl ConnectorPublicationAuthority for Gate {
+            fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+                Some(Arc::new(Gate(self.0)))
+            }
+        }
+        impl ConnectorPublicationOperation for Gate {
+            fn authorize(&self) -> bool {
+                self.0
+            }
+            fn observe(&self, effect: Option<Effect>, deleted: bool, finished: bool) {
+                assert!(self.0 && finished && !deleted);
+                assert_eq!(effect, Some(Effect::KnownCommitted));
+            }
+        }
+        let receipt = |allowed| {
+            let context = ConnectorRequestContext::try_new(
+                std::time::Instant::now() + Duration::from_secs(10),
+                ConnectorStopOwner::new().view(),
+                1024,
+                4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap()
+            .with_statement_publication(Some(Arc::new(Gate(allowed))));
+            crate::CatalogMutationReceipt::for_memory_publication(
+                context.open_publication().unwrap(),
+            )
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = CatalogApplicationService::new(
+            CatalogDesiredStateSource::from_input(
+                crate::CatalogDesiredStateSourceInput::DevMemory,
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            )
+            .unwrap(),
+            Arc::new(
+                ConnectorControlHost::with_role_factories(vec![Arc::new(CountingRoleFactory {
+                    calls: calls.clone(),
+                })])
+                .unwrap(),
+            ),
+            Arc::new(TestRuntimePublisher),
+            tokio::runtime::Handle::current(),
+        );
+        let instance_id = ConnectorInstanceId::parse("iceberg-local").unwrap();
+        let create = CatalogCreateCommand {
+            instance_id: instance_id.clone(),
+            display_name: instance_id.as_str().into(),
+            connector_name: Some("iceberg".into()),
+            properties: vec![
+                ("iceberg.catalog.type".into(), "rest".into()),
+                ("uri".into(), "http://127.0.0.1:8181".into()),
+                (
+                    "iceberg.catalog.warehouse".into(),
+                    "file:///warehouse".into(),
+                ),
+            ],
+            if_not_exists: false,
+        };
+        let source = service
+            .source()
+            .unwrap()
+            .require_development_authority()
+            .unwrap();
+        let denied = receipt(false);
+        assert!(
+            service
+                .create_catalog_in_memory(create.clone(), &denied)
+                .await
+                .is_err()
+        );
+        assert!(!denied.has_committed_effect());
+        assert!(source.locate(&instance_id).unwrap().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let created = receipt(true);
+        service
+            .create_catalog_in_memory(create, &created)
+            .await
+            .unwrap();
+        assert!(created.has_committed_effect());
+        let drop = CatalogDropCommand {
+            instance_id: instance_id.clone(),
+            if_exists: false,
+        };
+        assert!(
+            service
+                .drop_catalog_in_memory(drop.clone(), &receipt(false))
+                .await
+                .is_err()
+        );
+        assert!(source.locate(&instance_id).unwrap().is_some());
+        let removed = receipt(true);
+        service
+            .drop_catalog_in_memory(drop, &removed)
+            .await
+            .unwrap();
+        assert!(removed.has_committed_effect());
+        assert!(source.locate(&instance_id).unwrap().is_none());
+    }
 
     #[test]
     fn catalog_boundary_retains_connector_author_facts_and_occurrence() {

@@ -16,10 +16,12 @@
 // under the License.
 
 //! The original three M/R properties share the fresh production Node fixture.
-//! Only foreign materialization is held; protocol, rows and cleanup stay real.
+//! Only foreign materialization and holder destruction are held. Protocol
+//! decisions, convergence publication and physical retirement stay real.
 use super::*;
 use novarocks_memory::{
-    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope, QueryContext,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryTrackingContext,
+    QueryContext,
     attribution::{AttributingAllocator, binding},
     lane::RecordRef,
 };
@@ -44,6 +46,18 @@ struct Boundary {
     materialize_thread: Mutex<Option<std::thread::ThreadId>>,
     release_thread: Mutex<Option<std::thread::ThreadId>>,
     disposal_thread: Mutex<Option<std::thread::ThreadId>>,
+    hold_disposal: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    converged: Mutex<Vec<crate::ParticipationLifecycleEvent>>,
+}
+impl crate::ParticipationLifecycleObserver for Boundary {
+    fn try_observe(&self, event: crate::ParticipationLifecycleEvent) {
+        if matches!(
+            event.fact,
+            crate::ParticipationLifecycleFact::AbortConverged(_)
+        ) {
+            self.converged.lock().unwrap().push(event);
+        }
+    }
 }
 impl Boundary {
     fn release(&self) {
@@ -156,6 +170,9 @@ impl Drop for BoundaryInstance {
         self.calls.observe_host();
         self.calls.instance_drops.fetch_add(1, Ordering::SeqCst);
         *self.boundary.disposal_thread.lock().unwrap() = Some(std::thread::current().id());
+        if let Some(held) = self.boundary.hold_disposal.lock().unwrap().take() {
+            let _ = held.recv();
+        }
     }
 }
 fn start(positions: usize, boundary: &Arc<Boundary>) -> StartedScenario<ColdNotificationPool> {
@@ -163,7 +180,17 @@ fn start(positions: usize, boundary: &Arc<Boundary>) -> StartedScenario<ColdNoti
         1,
         positions,
         ReservationResources::default(),
-        start_cold_notifications,
+        |root| {
+            let (mut ports, resources) = start_cold_notifications(root)?;
+            ports.protocol_events = Some(
+                ports
+                    .protocol_events
+                    .take()
+                    .unwrap()
+                    .with_participation_observer(boundary.clone()),
+            );
+            Ok((ports, resources))
+        },
         |calls| {
             Arc::new(BoundaryFactory {
                 calls,
@@ -429,6 +456,29 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 1));
+    let activity = scene.node.local_activity();
+    let scope = scene
+        .node
+        .original_participation_scope_for_test(participation)
+        .unwrap();
+    use novarocks_execution::runtime::termination::WorkKind;
+    let (disposal, hold) = std::sync::mpsc::channel();
+    *boundary.hold_disposal.lock().unwrap() = Some(hold);
+    assert!(wait_until(|| activity.waiting_deadlines() == 1));
+    if lease_expired {
+        // This instance is still inside its original establishment callback.
+        scene.advance_past_local_timeout();
+        assert!(wait_until(|| activity
+            .detached_count(WorkKind::Participation)
+            == 1));
+        assert!(!activity.has_active_local_work());
+        assert!(scope.snapshot().is_ok());
+        assert!(boundary.converged.lock().unwrap().is_empty());
+        assert_ne!(
+            scene.node.route(participation).unwrap().read().state,
+            ParticipationState::TerminalRetained
+        );
+    }
     let after_stop = boundary.sample_control();
     let repeated_stop = boundary.sample_control();
     let original_still_pending = original.try_take().is_none();
@@ -439,6 +489,51 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
     boundary.release();
     settle_establish(&mut original, expected);
     drop(original);
+    // This observer receives the original PublishParticipationConvergence
+    // effect after HostReleased. The separate Control route waits for the
+    // execution Scope to retire, including the original H destructor.
+    let observed = wait_until(|| {
+        boundary.disposal_thread.lock().unwrap().is_some()
+            && !boundary.converged.lock().unwrap().is_empty()
+    });
+    if !observed {
+        drop(disposal);
+        scene.fail(
+            "H did not hold the original HostReleased receipt",
+            (boundary.clone(), scope),
+        );
+    }
+    let receipt = boundary.converged.lock().unwrap()[0];
+    assert_eq!(receipt.participation, participation);
+    assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
+    if !lease_expired {
+        assert_eq!(activity.detached_count(WorkKind::Participation), 0);
+        scene.advance_past_local_timeout();
+    }
+    assert!(wait_until(|| activity
+        .detached_count(WorkKind::Participation)
+        == 1));
+    assert!(!activity.has_active_local_work());
+    assert!(scope.snapshot().is_ok());
+    assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
+    disposal.send(()).unwrap();
+    if !wait_until(|| {
+        activity.detached_count(WorkKind::Participation) == 0
+            && matches!(
+                scope.snapshot(),
+                Err(novarocks_control_runtime::transaction::RuntimeError::UnknownScope)
+            )
+            && scene
+                .node
+                .route(participation)
+                .is_some_and(|route| route.read().state == ParticipationState::TerminalRetained)
+    }) {
+        scene.fail(
+            "the original H return did not retire the Scope and publish the Control route",
+            (boundary.clone(), scope),
+        );
+    }
+    assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     finish(scene, &boundary);
     assert_eq!(before_quiesce, Some(false));
@@ -624,7 +719,7 @@ impl Drop for SenderExitCapture {
 struct PendingOriginalSender {
     boundary: Arc<SenderExitBoundary>,
     _capture: SenderExitCapture,
-    _memory: MemoryScope,
+    _memory: MemoryTrackingContext,
 }
 impl std::future::Future for PendingOriginalSender {
     type Output = ();
@@ -725,7 +820,7 @@ impl ParticipationHostInstance for SenderInstance {
             )
             .unwrap();
         let memory = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )

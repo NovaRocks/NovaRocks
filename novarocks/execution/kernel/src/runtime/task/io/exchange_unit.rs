@@ -202,7 +202,7 @@ pub struct ExchangeCallActivity {
 
 #[derive(Clone)]
 pub(super) struct ExchangeCallMemory {
-    pub scope: novarocks_memory::MemoryScope,
+    pub context: novarocks_memory::MemoryTrackingContext,
     pub control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 
@@ -223,8 +223,8 @@ impl ExchangeCallActivity {
         self
     }
 
-    pub fn task_memory(&self) -> Option<&novarocks_memory::MemoryScope> {
-        self.task_memory.as_ref().map(|binding| &binding.scope)
+    pub fn task_memory(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
+        self.task_memory.as_ref().map(|binding| &binding.context)
     }
 
     pub fn report_memory_binding_failure(&self, cause: novarocks_memory::lane::CoverageError) {
@@ -239,12 +239,12 @@ impl ExchangeCallActivity {
 
     pub fn report_memory_limit(&self) {
         if let Some(binding) = &self.task_memory
-            && let Err(cause) = binding.scope.check_limit()
+            && let Err(cause) = binding.context.check_limit()
         {
             binding
                 .control
                 .set_error(crate::runtime::task::ExecutionFailure::task_memory_limit(
-                    &binding.scope,
+                    &binding.context,
                     cause,
                 ));
         }
@@ -261,11 +261,11 @@ impl ExchangeCallActivity {
 
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn for_test_with_task_memory(
-        scope: novarocks_memory::MemoryScope,
+        context: novarocks_memory::MemoryTrackingContext,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Self {
         Self::new(None, on_exit).with_task_memory(Some(&ExchangeCallMemory {
-            scope,
+            context,
             control: Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         }))
     }

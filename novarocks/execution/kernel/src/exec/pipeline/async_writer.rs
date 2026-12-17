@@ -330,7 +330,7 @@ impl<O> WriterShared<O> {
     fn publish_terminal_success(
         &self,
         output: O,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
     ) -> ExecutionResult<()> {
         let mut result = self.result.lock().expect("async writer result lock");
         debug_assert!(
@@ -378,7 +378,7 @@ pub(crate) struct AsyncWriterMetrics {
 pub(crate) struct AsyncWriterReservation<O: Send + 'static> {
     permit: Option<mpsc::OwnedPermit<WriterCommand>>,
     shared: Arc<WriterShared<O>>,
-    memory: Option<novarocks_memory::MemoryScope>,
+    memory: Option<novarocks_memory::MemoryTrackingContext>,
     rows: usize,
     bytes: usize,
     transferred_accounting: Option<TransferredChunkBytes>,
@@ -427,7 +427,7 @@ impl<O: Send + 'static> Drop for AsyncWriterReservation<O> {
 pub(crate) struct AsyncWriterOwner<O: Send + 'static> {
     config: AsyncWriterQueueConfig,
     sender: Option<mpsc::Sender<WriterCommand>>,
-    memory: Option<novarocks_memory::MemoryScope>,
+    memory: Option<novarocks_memory::MemoryTrackingContext>,
     start: Option<WriterStart<O>>,
     shared: Arc<WriterShared<O>>,
     join: Option<JoinHandle<()>>,
@@ -496,7 +496,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         executor: IoExecutor,
         runtime_error: Arc<RuntimeErrorState>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
     ) -> ExecutionResult<()> {
         if self.join.is_some() {
             return Ok(());
@@ -1185,7 +1185,7 @@ struct WriterActorFrame<O> {
     future: Option<std::mem::ManuallyDrop<WriterActorFuture<O>>>,
     shared: Arc<WriterShared<O>>,
     signal: Arc<RuntimeErrorState>,
-    memory: Option<novarocks_memory::MemoryScope>,
+    memory: Option<novarocks_memory::MemoryTrackingContext>,
     completed: bool,
 }
 impl<O> Drop for WriterActorFrame<O> {
@@ -1240,7 +1240,7 @@ impl<O: Send + 'static> WriterActorFrame<O> {
         shared: Arc<WriterShared<O>>,
         config: AsyncWriterQueueConfig,
         signal: Arc<RuntimeErrorState>,
-        memory: Option<novarocks_memory::MemoryScope>,
+        memory: Option<novarocks_memory::MemoryTrackingContext>,
     ) -> Self {
         Self {
             future: Some(std::mem::ManuallyDrop::new(Box::pin(run_writer_actor(
@@ -1476,7 +1476,7 @@ async fn await_lifecycle<
     shared: &WriterShared<impl Send>,
     signal: &RuntimeErrorState,
     phase: WriterPhase,
-    memory: Option<&novarocks_memory::MemoryScope>,
+    memory: Option<&novarocks_memory::MemoryTrackingContext>,
 ) -> Result<ExecutionResult<T>, ExecutionFailure> {
     let mut delivery = ActorProducerDelivery::for_owner(memory);
     match await_supervised(
@@ -1718,7 +1718,7 @@ async fn run_writer_actor<O: Send + 'static>(
     shared: Arc<WriterShared<O>>,
     config: AsyncWriterQueueConfig,
     runtime_error: Arc<RuntimeErrorState>,
-    memory: Option<novarocks_memory::MemoryScope>,
+    memory: Option<novarocks_memory::MemoryTrackingContext>,
 ) -> Option<O> {
     let WriterStart {
         execution,
@@ -2786,7 +2786,7 @@ pub(crate) mod tests {
 
     #[test]
     fn stopped_append_resumes_on_another_thread_with_its_original_task_memory_until_exit() {
-        use crate::runtime::query_memory::test_task_memory_scope;
+        use crate::runtime::query_memory::test_task_memory_context;
         use novarocks_failure_types::FailureProjection;
         use novarocks_memory::MemoryConsumer;
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
@@ -2853,7 +2853,7 @@ pub(crate) mod tests {
             }
         }
 
-        let memory = test_task_memory_scope(LIMIT);
+        let memory = test_task_memory_context(LIMIT);
         let sibling_scope = memory.open_peer(MemoryConsumer::Stage(2)).unwrap();
         // Open at the exact limit. The sibling reports its real allocation.
         let mut growth = memory.growth();
@@ -3077,7 +3077,7 @@ pub(crate) mod tests {
             let manager = LocalMemoryManager::for_worker(1 << 20, 0, limit).unwrap();
             let query = manager.open_query(ExternalRef::new(65, 3), None).unwrap();
             let scope = query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(AttemptMemoryLimit::new()),
                     MemoryConsumer::Stage(4),
                 )
@@ -3349,7 +3349,7 @@ pub(crate) mod tests {
         let manager = LocalMemoryManager::for_worker(1 << 26, 0, 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
         let task = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )

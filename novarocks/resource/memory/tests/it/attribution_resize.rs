@@ -304,7 +304,7 @@ fn moving_resize_preserves_contents_owner_and_facts_in_every_route() {
     }
 }
 
-fn task_scope(limit: u64) -> novarocks_memory::MemoryScope {
+fn task_context(limit: u64) -> novarocks_memory::MemoryTrackingContext {
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
 
     let manager = LocalMemoryManager::for_worker(16 << 20, 0, limit).unwrap();
@@ -312,7 +312,7 @@ fn task_scope(limit: u64) -> novarocks_memory::MemoryScope {
         .open_query(novarocks_memory::ExternalRef::new(0, 1), None)
         .unwrap();
     query
-        .open_memory_scope(
+        .open_memory_context(
             &std::sync::Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -322,7 +322,7 @@ fn task_scope(limit: u64) -> novarocks_memory::MemoryScope {
 #[test]
 fn task_footer_preserves_original_amount_through_moving_and_in_place_resize() {
     fn run<A: GlobalAlloc>(allocator: &AttributingAllocator<A>, moves: bool) {
-        let task = task_scope(1 << 20);
+        let task = task_context(1 << 20);
         let mut size = 1024;
         let mut pointer = task
             .run(|| unsafe { allocator.alloc_zeroed(layout(size)) })
@@ -368,7 +368,7 @@ fn failed_task_resize_and_band_crossing_preserve_the_original_obligation() {
     let allocator = AttributingAllocator::new(Failable {
         fail: AtomicBool::new(false),
     });
-    let task = task_scope(1 << 20);
+    let task = task_context(1 << 20);
     let small = unsafe { allocator.alloc(layout(511)) };
     assert!(!small.is_null());
     let tagged = task
@@ -430,7 +430,7 @@ fn limit_reads_old_responsibility_until_the_successful_hook_records_it() {
         }
     }
 
-    let task = task_scope(32768);
+    let task = task_context(32768);
     let allocator = AttributingAllocator::new(PausedAfterSystem {
         completed: Barrier::new(2),
         resume: Barrier::new(2),

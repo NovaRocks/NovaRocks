@@ -226,7 +226,7 @@ pub struct ResultWriteSpec {
     presentation: ResultPresentation,
     projections: Option<Vec<ResultProjection>>,
     typed: bool,
-    memory: Option<(QueryExecutionId, novarocks_memory::MemoryScope)>,
+    memory: Option<(QueryExecutionId, novarocks_memory::MemoryTrackingContext)>,
 }
 
 impl ResultWriteSpec {
@@ -264,11 +264,13 @@ impl ResultWriteSpec {
         mut self,
         binding: &crate::runtime::query_memory::QueryMemoryBinding,
     ) -> Self {
-        self.memory = Some((binding.execution(), binding.memory_scope().clone()));
+        self.memory = Some((binding.execution(), binding.memory_context().clone()));
         self
     }
 
-    pub fn memory_scope(&self) -> Option<(QueryExecutionId, &novarocks_memory::MemoryScope)> {
+    pub fn memory_context(
+        &self,
+    ) -> Option<(QueryExecutionId, &novarocks_memory::MemoryTrackingContext)> {
         self.memory
             .as_ref()
             .map(|(execution, scope)| (*execution, scope))
@@ -1376,7 +1378,7 @@ impl RootResultInput {
 pub trait RootResultSession: Send + Sync + 'static {
     fn spec(&self) -> &RootResultWriteSpec;
     /// Attribute new factory and sink storage to this original Root.
-    fn root_memory(&self) -> Option<&novarocks_memory::MemoryScope> {
+    fn root_memory(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
         None
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError>;

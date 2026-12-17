@@ -24,7 +24,7 @@ use novarocks_memory::{ExceededMemoryLimit, GrowthError};
 
 #[test]
 fn local_memory_limit_domain_and_kernel_keep_the_original_growth_or_real_report() {
-    let task = crate::runtime::query_memory::test_task_memory_scope(100 * 1024);
+    let task = crate::runtime::query_memory::test_task_memory_context(100 * 1024);
     let mut held = task.growth();
     held.set_bytes(256).unwrap();
     for (cause, target, growth, allocated, limit) in [

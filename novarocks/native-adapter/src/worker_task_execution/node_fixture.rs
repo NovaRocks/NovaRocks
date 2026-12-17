@@ -109,6 +109,16 @@ impl RpcNodeFixture {
         health: Arc<ExecutionHealth>,
         preparing: usize,
     ) -> Self {
+        Self::start_observed(backend, factory, execution, health, preparing, None)
+    }
+    pub fn start_observed(
+        backend: novarocks_cluster_types::WorkerProcessId,
+        factory: Arc<dyn ParticipationHostFactory>,
+        execution: Arc<dyn TaskExecutionHost>,
+        health: Arc<ExecutionHealth>,
+        preparing: usize,
+        history: Option<novarocks_worker::WorkerHistoryCapture>,
+    ) -> Self {
         // The fixture declares its actual owners: one Participation, one loader and
         // one preparation body; cleanup and protocol polling remain independent.
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
@@ -129,7 +139,7 @@ impl RpcNodeFixture {
         })
         .unwrap();
         let clock = Arc::new(ManualClock::new());
-        let owner = WorkerNodeRuntime::start(WorkerNodeConfig {
+        let config = WorkerNodeConfig {
             observation: crate::worker_node_projection::observation_projection(),
             backend,
             initial_admission_epoch: AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
@@ -137,6 +147,9 @@ impl RpcNodeFixture {
             participation_factory: factory,
             execution,
             execution_ports: crate::task_execution_observation::worker_task_execution_ports(
+                novarocks_execution::runtime::termination::Termination::worker(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 health,
                 #[cfg(novarocks_dev_controls)]
                 None,
@@ -164,7 +177,19 @@ impl RpcNodeFixture {
                 preparation: nz(preparing),
                 lifecycle: nz(1),
             },
-        })
+        };
+        // Unlike the deployed role, this isolated Node does not start its
+        // own Root pool. Install the same service observation for its index.
+        config
+            .execution_ports
+            .local_activity()
+            .bind_schedule_observation(
+                &crate::worker_test_support::test_local_memory().create_service_observation(),
+            );
+        let owner = match history {
+            Some(history) => WorkerNodeRuntime::start_with_history(config, history),
+            None => WorkerNodeRuntime::start(config),
+        }
         .expect("production Node fixture startup");
         Self {
             control: owner.task_control(),

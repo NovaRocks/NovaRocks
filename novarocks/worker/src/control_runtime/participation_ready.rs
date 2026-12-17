@@ -28,7 +28,7 @@ use novarocks_control_runtime::{
 use novarocks_execution_types::ParticipationRef;
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +44,7 @@ struct Endpoint {
     _scope: ScopeHandle,
     registration: ActorRegistration,
     version: AtomicU64,
+    work_failed: AtomicBool,
 }
 /// Clones retain only the original address. They grant no Work, capacity,
 /// publication, physical exit, or a second host dispatch claim.
@@ -70,6 +71,7 @@ impl ParticipationReadyNotice {
             _scope: scope.clone(),
             registration: registration.clone(),
             version: AtomicU64::new(0),
+            work_failed: AtomicBool::new(false),
         })))
     }
     #[cfg(test)]
@@ -92,6 +94,14 @@ impl ParticipationReadyNotice {
     /// admission, a callback, publication, or any resource exit.
     pub(super) fn version(&self) -> u64 {
         self.0.version.load(Ordering::Acquire)
+    }
+    pub(super) fn work_failed(&self) {
+        if !self.0.work_failed.swap(true, Ordering::AcqRel) {
+            self.notify();
+        }
+    }
+    pub(super) fn has_work_failure(&self) -> bool {
+        self.0.work_failed.load(Ordering::Acquire)
     }
     pub(super) fn notify(&self) {
         self.0

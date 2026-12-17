@@ -1986,6 +1986,9 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             failure_publications::original_lifecycle_executor(&failed.runtime, root_registration);
         let no_task = Arc::new(NoTaskEffects);
         ports.protocol_events = Some(crate::TaskExecutionPorts::new(
+            novarocks_execution::runtime::termination::Termination::worker(
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            ),
             no_task.clone(),
             no_task.clone(),
             no_task,

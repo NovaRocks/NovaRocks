@@ -243,6 +243,7 @@ struct StatisticsState {
     pending: Option<PhaseFuture>,
     close: Option<CloseFuture>,
     close_done: bool,
+    io_pending: bool,
     cleanup_observed: bool,
     computation: StatementComputation<PreparedStatisticsComputationAssembly>,
     backend_tail: Option<StatementTail>,
@@ -399,6 +400,8 @@ impl StatisticsState {
                         cancellation,
                         self.context.identity().clone(),
                     )
+                    .map_err(service_error)?
+                    .with_publication_from(&self.context)
                     .map_err(service_error)?
                     .with_io_admission(self.io.clone());
                     let program = self
@@ -567,12 +570,15 @@ impl StatisticsState {
                 }
             }
         }
-        if let Some(tail) = self.backend_tail.as_mut() {
-            std::task::ready!(tail.poll_exit(cx))?;
+        let remote = if let Some(tail) = self.backend_tail.as_mut() {
+            tail.poll_exit(cx)
         } else {
-            std::task::ready!(self.computation.poll_actual_exit(cx))?;
-        }
-        let observed = std::task::ready!(self.io.poll_actual_quiescent_continuing(cx))?;
+            self.computation.poll_actual_exit(cx)
+        };
+        let io = self.io.poll_actual_quiescent_continuing(cx);
+        self.io_pending = io.is_pending();
+        std::task::ready!(remote)?;
+        let observed = std::task::ready!(io)?;
         if let Some(failure) = observed.into_ordinary_failure() {
             // Business was already selected. Its retained admission diagnostic
             // is independent of the positive physical-exit observation.

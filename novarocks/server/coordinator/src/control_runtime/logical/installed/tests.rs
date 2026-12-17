@@ -705,3 +705,96 @@ async fn failed_owner_registry_close_settles_original_probe_before_actual_host_e
     );
     std::mem::ManuallyDrop::into_inner(f).finish();
 }
+
+#[tokio::test(start_paused = true)]
+async fn refused_final_cleanup_returns_original_session_before_the_fixed_deadline() {
+    use crate::control_runtime::logical::{
+        failure::{LogicalFailureCut, LogicalFailureProgressObligation, LogicalFailureSupervisor},
+        links::LogicalAttemptLinks,
+    };
+    use novarocks_control_runtime::actor_turn::FailureSourceState;
+    use novarocks_coordination_types::AttemptActivationIdentity;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_query::coordination::executor::{GovernanceExecutor, GovernanceOwnerState};
+    use novarocks_workload_control::{
+        ResourceConfig, Stage, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    };
+    use std::{mem::ManuallyDrop, time::Duration};
+
+    // Keep one real alias so the final take, after the main cleanup loop,
+    // must refuse. The same session and outstanding ticket remain unclosed.
+    let f = ManuallyDrop::new(Fixture::new());
+    f.recorded.lock().unwrap().fail_marker = true;
+    f.failure.retain(Box::new("controlled original marker"));
+    assert!(f.runtime.poll_one(Tick(1)).unwrap());
+    let FailureSourceState::ClosedPending(supervisor) = f
+        .runtime
+        .failure_source_state(f.registration.actor())
+        .unwrap()
+    else {
+        panic!("same original failed supervisor");
+    };
+    let original = Arc::new(
+        f.runtime
+            .take_effect(
+                f.registration.actor(),
+                supervisor,
+                novarocks_control_runtime_core::identity::ActionId::new(1).unwrap(),
+            )
+            .unwrap(),
+    );
+    let ticket = Arc::downgrade(&original);
+    let control = WorkloadControl::try_new(
+        WorkloadConfig::default(),
+        ResourceConfig {
+            total_bytes: 128,
+            control_bytes: 16,
+            per_scope_bytes: 112,
+        },
+    )
+    .unwrap();
+    control.mark_ready().unwrap();
+    let root = control
+        .try_begin_root(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let stage = root.owner.scope().track_stage(Stage::Execution).unwrap();
+    root.business.release();
+    let activation = AttemptActivationIdentity::from_parts(
+        3,
+        QueryExecutionId::new(QueryId::new(4, 8), AttemptId::new(1).unwrap()).unwrap(),
+        2,
+    );
+    let governor = Arc::new(GovernanceExecutor::new(activation, root.owner, stage).unwrap());
+    let progress =
+        LogicalFailureProgressObligation::new(Some(governor.clone()), Waker::noop().clone());
+    progress.observe_other_work_exited();
+    let cut = LogicalFailureCut::from_host(Tick(1), Duration::from_millis(10));
+    let cleanup = LogicalFailureSupervisor {
+        retain_diagnostics: false,
+        runtime: f.runtime.clone(),
+        registration: f.registration.clone(),
+        ticket: original,
+        cut,
+        observer: None,
+        originals: None,
+        links: LogicalAttemptLinks::new(Waker::noop().clone(), f.failure.reporter()),
+        progress: progress.clone(),
+        failure: f.failure.clone(),
+    };
+    let mut running = Box::pin(cleanup.run_owned());
+    assert!(futures::poll!(&mut running).is_pending());
+    assert!(progress.disposal_requested());
+    tokio::time::advance(Duration::from_millis(2)).await;
+    progress.observe_originals_disposed();
+    let Poll::Ready(Err(custody)) = futures::poll!(&mut running) else {
+        panic!("the refused original must return without an indefinite wait");
+    };
+    let _held = ManuallyDrop::new(custody);
+    drop(running);
+    assert!(tokio::time::Instant::now().into_std() < cut.absolute);
+    assert!(ticket.upgrade().is_some());
+    assert!(Arc::ptr_eq(&progress.governance().unwrap(), &governor));
+    assert_eq!(governor.owner_state(), GovernanceOwnerState::Completed);
+    assert!(!progress.governance_completed());
+    assert!(f.runtime.validate_registration(&f.registration).is_ok());
+}

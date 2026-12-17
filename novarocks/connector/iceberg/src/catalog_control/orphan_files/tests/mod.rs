@@ -563,6 +563,111 @@ async fn missing_manifest_fails_before_any_delete() {
 }
 
 #[tokio::test]
+async fn cleanup_cut_counts_each_delete_and_only_the_confirmed_files() {
+    use crate::catalog::publication_send::test_authority::Gate;
+    use novarocks_connector_types::LakePublicationDisposition as Effect;
+    for (batch, stop_after_first, deleted, grants) in
+        [(false, true, 1, 1), (true, true, 2, 1), (true, false, 3, 2)]
+    {
+        let mut fixture = Fixture::new();
+        let gate = Arc::new(Gate::default());
+        fixture.context = fixture
+            .context
+            .with_statement_publication(Some(gate.clone()));
+        for name in ["a", "b", "c"] {
+            fixture.write(name, b"xx", EARLY);
+        }
+        let mut storage = fixture.storage().await;
+        assert!(!storage.batch);
+        // The same local operator implements the SDK deleter. Exercise
+        // both authors with real files and a two-file storage limit.
+        if batch {
+            storage.batch = true;
+            storage.batch_size = 2;
+        }
+        if stop_after_first {
+            gate.close_after_confirmation();
+        }
+        let result = fixture
+            .scan()
+            .scan_storage(
+                &storage,
+                Timestamp::from_millisecond(CUTOFF).unwrap(),
+                &FileNames::default(),
+                &mut Budget::new(&fixture.context),
+            )
+            .await;
+        if stop_after_first {
+            assert_eq!(result.unwrap_err().kind(), ConnectorErrorKind::Cancelled);
+        } else {
+            assert_eq!(result.unwrap(), 3);
+        }
+        assert_eq!(gate.counts(), (1, grants));
+        assert_eq!(gate.facts(), (Some(Effect::KnownCommitted), true));
+        assert_eq!(fixture.deletions.publication_fact(), gate.facts());
+        assert_eq!(fixture.deletions.counts(), (deleted, 2 * deleted));
+        assert_eq!(
+            ["a", "b", "c"]
+                .iter()
+                .filter(|name| !fixture.exists(name))
+                .count() as u64,
+            deleted
+        );
+    }
+}
+
+#[tokio::test]
+async fn cleanup_cut_during_second_call_preserves_unknown_and_first_confirmation() {
+    use crate::catalog::publication_send::test_authority::Gate;
+    use novarocks_connector_types::LakePublicationDisposition as Effect;
+    let mut fixture = Fixture::new();
+    let gate = Arc::new(Gate::default());
+    fixture.context = fixture
+        .context
+        .with_statement_publication(Some(gate.clone()));
+    let storage = fixture.storage().await;
+    let scan = fixture.scan();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    use std::sync::atomic::Ordering;
+    scan.delete(&storage, 2, 11, async {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let (confirm, receipt) = tokio::sync::oneshot::channel();
+    let mut second = std::pin::pin!(scan.delete(&storage, 1, 7, async {
+        calls.fetch_add(1, Ordering::SeqCst);
+        receipt.await.unwrap();
+        Ok(())
+    }));
+    assert!(futures::poll!(&mut second).is_pending());
+    gate.close();
+    assert_eq!(gate.counts(), (1, 2));
+    assert_eq!(gate.facts(), (Some(Effect::CommitUnknown), true));
+    assert_eq!(fixture.deletions.publication_fact(), gate.facts());
+    assert_eq!(fixture.deletions.counts(), (2, 11));
+    confirm.send(()).unwrap();
+    second.await.unwrap();
+    assert_eq!(fixture.deletions.counts(), (3, 18));
+    assert_eq!(
+        fixture.deletions.publication_fact(),
+        (Some(Effect::KnownCommitted), true)
+    );
+    assert_eq!(gate.facts(), (Some(Effect::CommitUnknown), true));
+    let error = scan
+        .delete(&storage, 1, 1, async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.deletions.counts(), (3, 18));
+}
+
+#[tokio::test]
 async fn second_batch_failure_preserves_first_confirmation() {
     let fixture = Fixture::new();
     let storage = fixture.storage().await;
@@ -662,7 +767,11 @@ async fn table_with_empty_manifest_list(fixture: &Fixture) -> Table {
 
 #[tokio::test]
 async fn listing_reaches_the_tail_after_a_thousand_entry_batch() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
+    fixture.context = fixture
+        .context
+        .with_statement_publication(Some(gate.clone()));
     let table = table_with_empty_manifest_list(&fixture).await;
     for i in 0..(DELETE_BATCH_SIZE + 1) {
         fixture.write(&format!("data/part-{i}.parquet"), b"x", EARLY);
@@ -678,6 +787,11 @@ async fn listing_reaches_the_tail_after_a_thousand_entry_batch() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        gate.counts(),
+        (1, 1001),
+        "local files require individual handoffs"
+    );
     assert_eq!(metrics.deleted_files, 1001);
     assert_eq!(metrics.deleted_bytes, 1001);
     assert_eq!(

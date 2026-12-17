@@ -18,6 +18,9 @@
 //! The original role's fixed receipt, not an execution or settlement authority.
 use crate::api::logical_runtime::LogicalExit;
 use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
+use crate::cancellation::StatementDecision;
+use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind};
+use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_workload_control::PollCompletion;
 use std::{
@@ -74,8 +77,9 @@ struct State {
     role: Option<RoleResult>,
     role_ended: bool,
     role_failed: bool,
-    health_published: bool,
-    health_disposed: bool,
+    retained: bool,
+    detached: bool,
+    originals: Vec<Box<dyn Send>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +105,7 @@ impl OriginalBackendBodyCloseRefusal {
 }
 pub(super) struct OriginalLogicalExit {
     state: Mutex<State>,
+    pub(super) decision: Option<Arc<StatementDecision>>,
     pub(super) backend: Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
     pub(super) background: Option<Arc<crate::session_control::StatementActionSource>>,
     changed: futures::task::AtomicWaker,
@@ -121,6 +126,7 @@ impl std::error::Error for OriginalLogicalExit {}
 impl OriginalLogicalExit {
     pub(super) fn new() -> Arc<Self> {
         let source = Arc::new(Self {
+            decision: None,
             state: Mutex::new(State {
                 phase: LogicalActorExitPhase::Unreserved,
                 association: None,
@@ -141,8 +147,9 @@ impl OriginalLogicalExit {
                 role: None,
                 role_ended: false,
                 role_failed: false,
-                health_published: false,
-                health_disposed: false,
+                retained: false,
+                detached: false,
+                originals: Vec::new(),
             }),
             backend: Arc::new(tokio::sync::Mutex::new(
                 OriginalBackendPreparation::default(),
@@ -169,6 +176,7 @@ impl OriginalLogicalExit {
     ) -> Arc<Self> {
         let mut source = Self::new();
         let original = Arc::get_mut(&mut source).unwrap();
+        original.decision = request.decision.clone();
         original.state.get_mut().unwrap().body_exited = false;
         // Only this source owns the new RPC body before publication.
         let body = Arc::get_mut(&mut original.backend).unwrap().get_mut();
@@ -177,7 +185,7 @@ impl OriginalLogicalExit {
         source
     }
     /// Called only after the real role frame cleared. The private body
-    /// mutex serializes its own borrow; no Source/Registry/WC/health lock is
+    /// mutex serializes its own borrow; no Source/Registry/WC lock is
     /// held across a first-party destructor or callback.
     pub(super) fn retire_backend_body_silent(&self) {
         {
@@ -211,6 +219,8 @@ impl OriginalLogicalExit {
                 .is_some_and(crate::api::LogicalBackendSession::preparation_drop_unproven)
             || body.dormant.drop_unproven()
         {
+            drop(body);
+            self.lock().role_failed = true;
             return;
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body.close()));
@@ -227,7 +237,7 @@ impl OriginalLogicalExit {
             }
             Err(original) => {
                 // A failed real Drop is not a successful local return. This
-                // fixed source keeps the original opaque cause for health.
+                // fixed source keeps the original opaque cause for the original receiver.
                 assert!(state.failure.is_none());
                 state.failure = Some(original);
                 state.role_failed = true;
@@ -238,7 +248,7 @@ impl OriginalLogicalExit {
     /// The original failure job has already closed its SAME Registry ingress.
     /// Its local-exit qualifier runs under this original body loan, never a
     /// Registry/state lock. Only a real successful Drop records body exit;
-    /// role/actor joins and retained health remain independent.
+    /// role/actor joins and retained originals remain independent.
     pub(super) async fn close_runtime_backend_body_for_cleanup<F>(
         &self,
         original_body: &Arc<tokio::sync::Mutex<OriginalBackendPreparation>>,
@@ -314,6 +324,9 @@ impl OriginalLogicalExit {
     }
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(super) fn association(&self) -> Option<OriginalAssociation> {
+        self.lock().association
     }
     pub(super) fn reserve_silent(&self, association: OriginalAssociation) {
         let mut s = self.lock();
@@ -409,15 +422,122 @@ impl OriginalLogicalExit {
         let original = Box::new(failure);
         let mut state = self.lock();
         assert!(state.failure.is_none(), "one original local close failure");
+        state.consumer_failed = true;
         state.failure = Some(original);
         state.role_failed = true;
     }
-    pub(super) fn health_published(&self) -> bool {
-        self.lock().health_published
+    /// Settle only the original execution. A prior statement decision, even
+    /// one made before this execution was installed, remains authoritative.
+    pub(super) fn report_failure(&self, error: QueryExecutionError) {
+        let first = self.retain_owner_failure_silent(error.clone());
+        if first {
+            if let Some(decision) = &self.decision {
+                let cause = match error.execution_failure() {
+                    Some(input) => QueryServiceError::from_execution_failure(input.clone()),
+                    None => {
+                        QueryServiceError::new(QueryServiceErrorKind::Internal, error.message())
+                    }
+                };
+                decision.fail(cause);
+            }
+            self.notify_owner_failure();
+            self.notify();
+        }
     }
-    pub(super) fn mark_health_published_silent(&self) {
-        self.lock().health_published = true;
+
+    pub(super) fn report_exit(self: &Arc<Self>, recovery: &LogicalReclaimer) {
+        if !self.has_failure() {
+            return;
+        }
+        let (owner, consumer_failed) = {
+            let state = self.lock();
+            let failure = state
+                .owner_failure
+                .clone()
+                .or_else(|| match &state.runtime {
+                    Some(LogicalExit::OwnerFailed(error)) => Some(error.clone()),
+                    _ => None,
+                });
+            (failure, state.consumer_failed)
+        };
+        self.report_failure(owner.unwrap_or_else(|| {
+            if consumer_failed {
+                super::supervisor::internal_consumer_panicked(
+                    "Internal consumer failed before original exit",
+                )
+            } else {
+                QueryExecutionError::new(
+                    QueryExecutionErrorKind::Failed,
+                    "Logical execution failed before original exit",
+                )
+            }
+        }));
+        if self.has_unhandled_failure() {
+            self.retain_original(recovery, None);
+        }
     }
+
+    /// The stable source is the one receiver for explicit reports, an
+    /// unclosed activation return and the later whole role packet. A second
+    /// report can append custody, but cannot detach or count the source twice.
+    pub(super) fn retain_original(
+        self: &Arc<Self>,
+        recovery: &LogicalReclaimer,
+        original: Option<Box<dyn Send>>,
+    ) {
+        let consumer = {
+            let mut state = self.lock();
+            if let Some(original) = original {
+                state.originals.push(original);
+            }
+            if std::mem::replace(&mut state.retained, true) || state.detached {
+                return;
+            }
+            state.consumer_failed
+        };
+        let query = self.detached_query(if consumer {
+            QueryWorkKind::InternalCompute
+        } else {
+            QueryWorkKind::LogicalCleanup
+        });
+        recovery.retain(query, Box::new(self.clone()));
+    }
+
+    pub(super) fn detach_cleanup(&self) -> bool {
+        let mut state = self.lock();
+        !state.retained && !std::mem::replace(&mut state.detached, true)
+    }
+
+    pub(super) fn finish_cleanup(&self) -> bool {
+        let mut state = self.lock();
+        state.detached = false;
+        !state.retained
+    }
+
+    pub(super) fn append_retained(&self, original: Box<dyn Send>) {
+        let mut state = self.lock();
+        assert!(state.retained);
+        state.originals.push(original);
+    }
+
+    pub(super) fn detached_query(&self, kind: QueryWorkKind) -> DetachedQuery {
+        let decision = self.decision.as_ref();
+        let query_id = decision.map(|d| d.query_id().clone()).unwrap_or_else(|| {
+            self.lock().association.map_or_else(
+                || Arc::from("background"),
+                |a| Arc::from(format!("{:?}", a.initial.query_id())),
+            )
+        });
+        DetachedQuery {
+            query_id,
+            kind,
+            waited: decision
+                .and_then(|d| d.first())
+                .map_or(std::time::Duration::ZERO, |f| f.at.elapsed()),
+            effects: decision.map_or_else(Default::default, |d| d.facts()),
+        }
+    }
+
     /// Intake only: no foreign Drop, formatting, notification or authority.
     /// A run failure does not deny a later positive close of the same Active.
     pub(super) fn retain_run_panic_silent(
@@ -435,8 +555,15 @@ impl OriginalLogicalExit {
             *destination = incoming.take();
         }
     }
-    pub(super) fn consumer_failed_silent(&self) {
-        self.lock().consumer_failed = true;
+    pub(super) fn consumer_failed(&self, slot: Box<dyn Send>, error: QueryExecutionError) {
+        {
+            let mut state = self.lock();
+            if !state.consumer_failed {
+                state.consumer_failed = true;
+                state.originals.push(slot);
+            }
+        }
+        self.report_failure(error);
     }
     /// Keep the original typed owner failure on the same outer statement/job
     /// source. This is an isolated owner verdict; role, Backend and actor exits remain
@@ -469,13 +596,12 @@ impl OriginalLogicalExit {
             return true;
         }
         let s = self.lock();
-        !s.health_disposed
-            && (s.role_failed
-                || s.failure.is_some()
-                || s.backend_body_cleanup_panic.is_some()
-                || s.run_panic.is_some()
-                || s.run_cleanup_panic.is_some()
-                || s.consumer_failed)
+        s.role_failed
+            || s.failure.is_some()
+            || s.backend_body_cleanup_panic.is_some()
+            || s.run_panic.is_some()
+            || s.run_cleanup_panic.is_some()
+            || s.consumer_failed
     }
     pub(super) fn retire_background_after_bank_exit_silent(&self, packet: &RoleResult) {
         let actual_frame_exit = match packet {
@@ -610,31 +736,41 @@ impl OriginalBackendPreparation {
     }
 }
 
-/// Installed only in the original health slot. Dropping a rejected wrapper
-/// does not dispose its source; the caller disarms it before returning custody
-/// to the same finite bank Position.
-pub(super) struct LogicalExitHealthCustody {
-    source: Arc<OriginalLogicalExit>,
-    armed: bool,
+/// Bound to the role service before admission. Test-only component banks
+/// without a role runtime use an inspectable receiver for original objects.
+#[derive(Default)]
+pub(super) struct LogicalReclaimer {
+    pub(super) port: std::sync::OnceLock<Arc<dyn QueryReclaimer>>,
+    #[cfg(test)]
+    fixtures: Mutex<Vec<Box<dyn Send>>>,
 }
-impl LogicalExitHealthCustody {
-    pub(super) fn new(source: Arc<OriginalLogicalExit>) -> Self {
-        Self {
-            source,
-            armed: true,
+
+impl LogicalReclaimer {
+    pub(super) fn retain(&self, query: DetachedQuery, original: Box<dyn Send>) {
+        if let Some(port) = self.port.get() {
+            port.retain(query, original);
+        } else {
+            #[cfg(test)]
+            self.fixtures.lock().unwrap().push(original);
+            #[cfg(not(test))]
+            {
+                // A role may have lost its service during teardown. Destruction
+                // cannot establish an actual exit in place of the receiver.
+                let _original = std::mem::ManuallyDrop::new(original);
+                tracing::warn!(query_id = %query.query_id, "Query reclaimer unavailable during logical execution teardown");
+            }
         }
     }
-    pub(super) fn disarm(&mut self) {
-        self.armed = false;
+
+    #[cfg(test)]
+    pub(super) fn count(&self) -> usize {
+        self.fixtures.lock().unwrap().len()
     }
-}
-impl Drop for LogicalExitHealthCustody {
-    fn drop(&mut self) {
-        if self.armed {
-            self.source.lock().health_disposed = true;
-            // OriginalHealth is taken out of its lock before actual Drop.
-            self.source.notify();
-        }
+
+    #[cfg(test)]
+    pub(super) fn release_fixture(&self) {
+        let held = std::mem::take(&mut *self.fixtures.lock().unwrap());
+        drop(held);
     }
 }
 

@@ -61,7 +61,7 @@ impl RpcRootSendOwnership {
         create: impl FnOnce() -> T,
     ) -> Result<T, novarocks_memory::lane::CoverageError> {
         let resources = self.resources.as_ref().expect("live root send owner");
-        match resources.metadata.memory_scope() {
+        match resources.metadata.memory_context() {
             Some(scope) => scope.run(create),
             None => Ok(create()),
         }
@@ -451,7 +451,7 @@ impl RpcRootResultReader {
         };
         // Construct the Root-owned response under its original scope. The
         // transport's encoding buffers retain their own attribution.
-        let scope = metadata.memory_scope().cloned();
+        let scope = metadata.memory_context().cloned();
         let create = || {
             RpcRootReadResponse::Owned(RpcRootResultReply {
                 reply,

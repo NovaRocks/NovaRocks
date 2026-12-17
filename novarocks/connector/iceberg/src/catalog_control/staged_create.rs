@@ -515,9 +515,11 @@ fn prepare_rest_staged_table(
     .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
     let entry = stage
         .journal
-        .prepare_catalog(
+        .prepare_catalog_with_receipts(
             stage.evidence.clone(),
-            stage.receipt.clone(),
+            crate::commit::attempt::observation::PublicationReceipts::staged_target(
+                stage.receipt.clone(),
+            ),
             frozen.targets(),
             frozen.request_bytes().to_vec(),
             frozen.attribution().clone(),
@@ -1251,9 +1253,11 @@ async fn prepare_rest_staged_table_async(
     .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
     let entry = stage
         .journal
-        .prepare_catalog(
+        .prepare_catalog_with_receipts(
             stage.evidence.clone(),
-            stage.receipt.clone(),
+            crate::commit::attempt::observation::PublicationReceipts::staged_target(
+                stage.receipt.clone(),
+            ),
             frozen.targets(),
             frozen.request_bytes().to_vec(),
             frozen.attribution().clone(),

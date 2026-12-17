@@ -565,10 +565,7 @@ impl CoordinatorQuerySession {
                 ));
             }
         };
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let action = Action {
             source,
             pending: Some(pending),

@@ -21,10 +21,10 @@
 use super::result_delivery_support::await_idle;
 use crate::actors::sql::{self, SqlSession};
 use crate::actors::trino_protocol::{RawResponse, TrinoClient};
-use crate::scenario::ScenarioDeclaration;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
+use crate::scenario::{ScenarioDeclaration, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::TestClusterOwner;
+use novarocks_cluster_harness::{RoleFile, RoleTarget, TestClusterOwner};
 use novarocks_test_trino_client::{Column, StatementFailure, TrinoError, TypeArgument};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -38,6 +38,8 @@ use tokio::task::{Id, JoinError, JoinSet};
 
 const WORKERS: usize = 3;
 const CLIENTS: usize = 4;
+const TERMINATION_TIMEOUT: Duration = Duration::from_secs(1);
+const BACKPRESSURE: Duration = Duration::from_millis(1250);
 const ROWS: usize = 4096;
 const SUFFIX_BYTES: usize = 512;
 const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -102,6 +104,18 @@ impl Scenario for ConcurrentResults {
     fn is_explicit_stage(&self) -> bool {
         true
     }
+    fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        for role in [RoleTarget::Fe, RoleTarget::AllBe] {
+            launch.config_overlay.set(
+                role,
+                RoleFile::Config,
+                "task.termination-timeout",
+                format!("{}s", TERMINATION_TIMEOUT.as_secs()),
+            );
+        }
+        Ok(launch)
+    }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == WORKERS,
@@ -109,6 +123,7 @@ impl Scenario for ConcurrentResults {
         );
         let epoch = Instant::now();
         await_idle(context, "concurrent-results", "before", epoch)?;
+        let baseline = context.detached_work("concurrent-before")?;
         let deadline = Instant::now()
             + context
                 .remaining("concurrent result actors")?
@@ -196,6 +211,14 @@ impl Scenario for ConcurrentResults {
             deadline,
             epoch,
             all_submitted_us,
+            || {
+                ensure!(
+                    Instant::now() + BACKPRESSURE < deadline,
+                    "insufficient time to observe normal backpressure"
+                );
+                std::thread::sleep(BACKPRESSURE);
+                baseline.assert_unchanged(&context.detached_work("concurrent-first-data-held")?)
+            },
         );
         if let Err(error) = await_idle(context, "concurrent-results", "after", epoch) {
             failures.push(error);
@@ -228,7 +251,13 @@ impl Scenario for ConcurrentResults {
         if let Err(error) = await_idle(context, "concurrent-results", "after-health", epoch) {
             failures.push(error);
         }
-        let receipt = json!({"schema_version":2,"clients":CLIENTS,"rows_per_client":ROWS,"suffix_bytes":SUFFIX_BYTES,
+        if let Err(error) = context
+            .detached_work("concurrent-after-drain")
+            .and_then(|after| baseline.assert_unchanged(&after))
+        {
+            failures.push(error);
+        }
+        let receipt = json!({"schema_version":2,"termination_timeout_ms":TERMINATION_TIMEOUT.as_millis(),"clients":CLIENTS,"rows_per_client":ROWS,"suffix_bytes":SUFFIX_BYTES,
             "execution_budget_seconds":90,"all_submitted_us":all_submitted_us,"submissions":submitted,
             "first_data":first_data,"barrier_completed_us":barrier_completed_us,"resumes":resume_events,
             "actor_outcomes":outcomes,"actual_joins":joins,"original_cancellation":cancellation,
@@ -273,6 +302,7 @@ fn drive_original_readers(
     deadline: Instant,
     epoch: Instant,
     all_submitted_us: u128,
+    while_held: impl FnOnce() -> Result<()>,
 ) -> ReaderGroup {
     let (ready, mut readiness) = tokio::sync::mpsc::channel(CLIENTS);
     let mut resumes = Vec::new();
@@ -346,6 +376,11 @@ fn drive_original_readers(
         }
     }
     let barrier_completed_us = failures.is_empty().then(|| epoch.elapsed().as_micros());
+    if failures.is_empty()
+        && let Err(error) = while_held()
+    {
+        failures.push(error);
+    }
     if !failures.is_empty() {
         cancel_originals(leases, &mut cancellation, &mut failures, epoch);
         cancel_started = true;
@@ -401,7 +436,9 @@ fn drive_original_readers(
                 ensure!(
                     report.first_get_us >= all_submitted_us
                         && report.first_data_us.is_some_and(|at| at <= barrier)
-                        && report.resumed_us.is_some_and(|at| at >= barrier)
+                        && report
+                            .resumed_us
+                            .is_some_and(|at| at > barrier + TERMINATION_TIMEOUT.as_micros())
                         && report.terminal_us.is_some()
                         && report.rows == ROWS
                         && report.value_bytes > 1024 * 1024

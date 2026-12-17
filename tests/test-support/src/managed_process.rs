@@ -627,6 +627,16 @@ impl ManagedProcess {
             self.label
         );
         self.owner.send_until(unix::KILL_AND_OBSERVE, deadline)?;
+        self.observe_exit_until(deadline)
+    }
+
+    /// Consume the original monitor's final record without signalling the payload.
+    pub fn observe_exit_until(&mut self, deadline: Instant) -> Result<ManagedKillReceipt> {
+        ensure!(
+            !self.settled,
+            "already consumed the original exit for {}",
+            self.label
+        );
         let final_record = self.wait_until(deadline)?;
         Ok(ManagedKillReceipt {
             pid: self.owner.pid,

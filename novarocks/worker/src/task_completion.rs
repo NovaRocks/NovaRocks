@@ -303,8 +303,33 @@ impl CompletionWork {
     }
 }
 
+/// A dispatch refusal can predate the action or occur after enqueueing it.
+/// Notify through the original weak address without taking its exit sender.
+struct CompletionTicket {
+    health:
+        Option<std::sync::Weak<novarocks_execution::runtime::execution_health::ExecutionHealth>>,
+}
+impl CompletionTicket {
+    fn unresolved(&self, identity: TaskIdentity) {
+        use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
+        use novarocks_execution_types::failure::{FailureClass, FailureFact};
+        if let Some(health) = self.health.as_ref().and_then(std::sync::Weak::upgrade) {
+            health.report_unresolved(
+                ExecutionExitOrigin::Task {
+                    identity,
+                    phase: novarocks_execution_types::TaskFailurePhase::Execution,
+                },
+                FailureFact::new(
+                    FailureClass::Unexpected,
+                    crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
+                ),
+            );
+        }
+    }
+}
+
 struct CompletionSlot {
-    ticket: Arc<()>,
+    ticket: Arc<CompletionTicket>,
     expected_fragment: novarocks_cluster_types::UniqueId,
     work: Arc<Mutex<CompletionWork>>,
     creation_committed: bool,
@@ -359,7 +384,12 @@ impl CompletionShared {
         }
     }
 
-    fn publish(&self, identity: TaskIdentity, ticket: &Arc<()>, fact: LocalTaskTerminalFact) {
+    fn publish(
+        &self,
+        identity: TaskIdentity,
+        ticket: &Arc<CompletionTicket>,
+        fact: LocalTaskTerminalFact,
+    ) {
         let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
         let Some(slot) = state.slots.get_mut(&identity) else {
             return;
@@ -367,36 +397,41 @@ impl CompletionShared {
         if !Arc::ptr_eq(&slot.ticket, ticket) {
             return;
         }
+        if slot.fact_received || slot.withdrawn || slot.phase != CompletionPhase::Waiting {
+            return;
+        }
         if fact.query_id() != identity.query_execution_id().query_id()
             || fact.task_key() != slot.expected_fragment
         {
-            Self::fail_locked(
-                &mut state,
-                format!("task {identity} published a stopped fact for another fragment"),
-            );
+            slot.phase = CompletionPhase::Unresolved;
+            drop(state);
+            ticket.unresolved(identity);
+            tracing::warn!(%identity, "Completion received a stopped fact for another fragment");
             self.changed.notify_waiters();
-            return;
-        }
-        if slot.fact_received || slot.withdrawn {
             return;
         }
         // Only Waiting can install a first fact. No job can hold this work
         // lock yet, and duplicate/reentrant publication never takes it.
         assert_eq!(slot.phase, CompletionPhase::Waiting);
-        slot.work.lock().expect(COMPLETION_STATE_LOCK).fact = Some(fact);
+        {
+            let mut work = slot.work.lock().expect(COMPLETION_STATE_LOCK);
+            if let Some(reporter) = &work.reporter {
+                reporter.begin_cleanup();
+            }
+            work.fact = Some(fact);
+        }
         slot.fact_received = true;
         if slot.creation_committed {
             self.enqueue_locked(&mut state, identity);
         }
     }
 
-    fn commit_creation(&self, identity: TaskIdentity, ticket: &Arc<()>) {
+    fn commit_creation(&self, identity: TaskIdentity, ticket: &Arc<CompletionTicket>) {
         let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
         let Some(slot) = state.slots.get_mut(&identity) else {
-            Self::fail_locked(
-                &mut state,
-                format!("task {identity} committed without a completion slot"),
-            );
+            drop(state);
+            ticket.unresolved(identity);
+            tracing::warn!(%identity, "Creation committed without its original completion slot");
             self.changed.notify_waiters();
             return;
         };
@@ -413,7 +448,7 @@ impl CompletionShared {
         }
     }
 
-    fn withdraw_creation(&self, identity: TaskIdentity, ticket: &Arc<()>) {
+    fn withdraw_creation(&self, identity: TaskIdentity, ticket: &Arc<CompletionTicket>) {
         let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
         let Some(slot) = state.slots.get_mut(&identity) else {
             return;
@@ -421,8 +456,11 @@ impl CompletionShared {
         if !Arc::ptr_eq(&slot.ticket, ticket) {
             return;
         }
-        if slot.creation_committed || slot.withdrawn {
+        if slot.creation_committed || slot.withdrawn || slot.phase != CompletionPhase::Waiting {
             return;
+        }
+        if let Some(reporter) = &slot.work.lock().expect(COMPLETION_STATE_LOCK).reporter {
+            reporter.begin_cleanup();
         }
         slot.withdrawn = true;
         self.enqueue_locked(&mut state, identity);
@@ -449,18 +487,26 @@ impl CompletionShared {
         }
     }
 
-    fn start_ready(&self, identity: TaskIdentity) -> Option<(Arc<Mutex<CompletionWork>>, bool)> {
+    fn start_ready(&self, identity: TaskIdentity) -> (Arc<Mutex<CompletionWork>>, bool) {
         let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
-        let slot = state.slots.get_mut(&identity)?;
-        if slot.phase != CompletionPhase::Queued {
-            return None;
-        }
+        let Some(slot) = state
+            .slots
+            .get_mut(&identity)
+            .filter(|s| s.phase == CompletionPhase::Queued)
+        else {
+            drop(state);
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "task_completion",
+                "Ready queue lost its unique queued slot",
+            );
+        };
         slot.phase = CompletionPhase::Running;
-        Some((Arc::clone(&slot.work), slot.withdrawn))
+        (Arc::clone(&slot.work), slot.withdrawn)
     }
 
     fn finish(&self, identity: TaskIdentity, exited: bool) {
-        let (removed, custody) = {
+        let (removed, custody, failed) = {
             let mut state = self.state.lock().expect(COMPLETION_STATE_LOCK);
             if exited {
                 let removed = state.slots.remove(&identity);
@@ -469,22 +515,23 @@ impl CompletionShared {
                     .is_empty()
                     .then(|| state.custody.take())
                     .flatten();
-                (removed, custody)
+                (removed, custody, None)
             } else {
-                if let Some(slot) = state.slots.get_mut(&identity) {
+                let ticket = state.slots.get_mut(&identity).map(|slot| {
                     slot.phase = CompletionPhase::Unresolved;
-                }
-                Self::fail_locked(
-                    &mut state,
-                    format!("task {identity} completion work did not exit successfully"),
-                );
-                (None, None)
+                    slot.ticket.clone()
+                });
+                (None, None, ticket)
             }
         };
         // Exited work has no remaining foreign holders. Even metadata removal
         // and custody release occur outside the supervisor state lock.
         drop(removed);
         drop(custody);
+        if let Some(ticket) = failed {
+            ticket.unresolved(identity);
+            tracing::warn!(%identity, "Completion work did not establish its exit");
+        }
         self.changed.notify_waiters();
     }
 
@@ -509,7 +556,7 @@ impl CompletionShared {
 /// A publisher carries identity and no ownership of completion work.
 #[derive(Clone)]
 pub struct TaskCompletionSignal {
-    ticket: Arc<()>,
+    ticket: Arc<CompletionTicket>,
     identity: TaskIdentity,
     shared: std::sync::Weak<CompletionShared>,
 }
@@ -525,7 +572,7 @@ impl TaskCompletionSignal {
 /// It cannot be cloned; dropping an uncommitted creation invokes no action and
 /// fabricates no stopped fact.
 pub struct TaskCompletionReservation {
-    ticket: Arc<()>,
+    ticket: Arc<CompletionTicket>,
     identity: TaskIdentity,
     shared: Arc<CompletionShared>,
     committed: std::sync::atomic::AtomicBool,
@@ -728,7 +775,7 @@ impl TaskCompletionSupervisor {
                     }
                     ready = receiver.recv() => {
                         let Some(identity) = ready else { return; };
-                        let Some((work, withdrawn)) = owner_shared.start_ready(identity) else { continue; };
+                        let (work, withdrawn) = owner_shared.start_ready(identity);
                         // The job never owns the sole foreign holder. A runtime
                         // refusal/cancellation leaves it in the charged slot.
                         let spawned = catch_unwind(AssertUnwindSafe(|| {
@@ -744,9 +791,8 @@ impl TaskCompletionSupervisor {
                                 let mut state = owner_shared.state.lock().expect(COMPLETION_STATE_LOCK);
                                 let slot = state.slots.get_mut(&identity).expect("a dispatch retains its exact slot");
                                 slot.dispatch_panic = Some(payload);
-                                slot.phase = CompletionPhase::Unresolved;
-                                CompletionShared::fail_locked(&mut state, format!("task {identity} completion dispatch panicked"));
-                                owner_shared.changed.notify_waiters();
+                                drop(state);
+                                owner_shared.finish(identity, false);
                             }
                         }
                     }
@@ -861,7 +907,11 @@ impl TaskCompletionSupervisor {
         if state.slots.contains_key(&identity) {
             return Err(rejected!(CompletionReservationError::Duplicate(identity)));
         }
-        let ticket = Arc::new(());
+        let ticket = Arc::new(CompletionTicket {
+            health: reporter
+                .as_ref()
+                .map(crate::TaskStatusReporter::exit_health),
+        });
         state.slots.insert(
             identity,
             CompletionSlot {
@@ -893,12 +943,15 @@ impl TaskCompletionSupervisor {
     }
 
     pub fn poll_failure(&self) -> Option<String> {
-        self.shared
-            .state
-            .lock()
-            .expect(COMPLETION_STATE_LOCK)
-            .failure
-            .clone()
+        let mut state = self.shared.state.lock().expect(COMPLETION_STATE_LOCK);
+        if state.accepting && self.shared.ready.is_closed() {
+            CompletionShared::fail_locked(
+                &mut state,
+                "Task completion ready channel closed before drain",
+            );
+            state.accepting = false;
+        }
+        state.failure.clone()
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
@@ -914,6 +967,13 @@ impl TaskCompletionSupervisor {
     }
 
     pub async fn shutdown_async(&self) -> Result<(), String> {
+        if let Some(detail) = self.poll_failure() {
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "task_completion",
+                &detail,
+            );
+        }
         self.shared
             .state
             .lock()
@@ -935,7 +995,7 @@ impl TaskCompletionSupervisor {
                             .values()
                             .all(|slot| slot.phase == CompletionPhase::Unresolved)
                         {
-                            return state.failure.clone().map_or(Ok(()), Err);
+                            return Ok(());
                         }
                     }
                     changed.await;
@@ -974,8 +1034,22 @@ impl TaskCompletionSupervisor {
                         "task completion owner panicked before a trustworthy drain",
                     );
                 }
+                if let Some(detail) = self.poll_failure() {
+                    novarocks_process_stop::stop(
+                        novarocks_process_stop::Category::SharedCorruption,
+                        "task_completion",
+                        &detail,
+                    );
+                }
                 return Err("task completion owner stopped unexpectedly".to_string());
             }
+        }
+        if let Some(detail) = self.poll_failure() {
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "task_completion",
+                &detail,
+            );
         }
         result
     }
@@ -1287,779 +1361,4 @@ mod admitted_exit_tests {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-    use novarocks_execution_types::task_execution::identity::TaskIdentity;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-
-    use super::TaskCompletionSupervisor;
-
-    fn test_runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_time()
-            .build()
-            .expect("completion test runtime")
-    }
-
-    fn identity(query: i64, task: u32) -> TaskIdentity {
-        TaskIdentity::new(
-            QueryExecutionId::new(
-                QueryId::new(query, query + 1),
-                AttemptId::new(1).expect("nonzero attempt"),
-            )
-            .expect("nonzero query"),
-            StageId::new(1).expect("nonzero stage"),
-            TaskId::new(task).expect("nonzero task"),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        )
-    }
-
-    fn terminal(identity: TaskIdentity, fragment: UniqueId) -> LocalTaskTerminalFact {
-        LocalTaskTerminalFact::new(
-            identity.query_execution_id().query_id(),
-            fragment,
-            LocalTaskOutcome::Succeeded,
-            None,
-        )
-    }
-
-    fn wait_for_count(count: &AtomicUsize, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while count.load(Ordering::Acquire) != expected && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert_eq!(count.load(Ordering::Acquire), expected);
-    }
-
-    fn injected_owner_failure() {
-        panic!("injected completion owner panic");
-    }
-
-    #[test]
-    fn completion_before_creation_commit_is_delivered_once_after_commit() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let identity = identity(91_001, 1);
-        let fragment = UniqueId::new(91_003, 91_004);
-        let completions = Arc::new(AtomicUsize::new(0));
-        let action_completions = Arc::clone(&completions);
-        let signal = supervisor
-            .reserve(
-                identity,
-                fragment,
-                Box::new(move |_| {
-                    action_completions.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .expect("reserve exact slot");
-
-        signal.publish(terminal(identity, fragment));
-        signal.publish(terminal(identity, fragment));
-        std::thread::sleep(Duration::from_millis(10));
-        assert_eq!(completions.load(Ordering::Acquire), 0);
-
-        signal.commit_creation();
-        signal.commit_creation();
-        wait_for_count(&completions, 1);
-        signal.publish(terminal(identity, fragment));
-        assert_eq!(completions.load(Ordering::Acquire), 1);
-        supervisor.shutdown().expect("completion owner drains");
-    }
-
-    #[test]
-    fn queued_completions_follow_original_tasks_when_more_than_two_are_live() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let completed = Arc::new(AtomicUsize::new(0));
-        let reservations = (1..=8)
-            .map(|id| {
-                let task = identity(92_001, id);
-                let fragment = UniqueId::new(92_003, i64::from(id));
-                let completed = Arc::clone(&completed);
-                let signal = supervisor
-                    .reserve(
-                        task,
-                        fragment,
-                        Box::new(move |_| {
-                            completed.fetch_add(1, Ordering::Release);
-                        }),
-                    )
-                    .expect("every distinct task may hold its original completion");
-                (task, fragment, signal)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(supervisor.shared.state.lock().unwrap().slots.len(), 8);
-        for (task, fragment, signal) in reservations {
-            assert!(matches!(
-                supervisor.reserve(task, fragment, Box::new(|_| {})).err().unwrap(),
-                super::CompletionReservationError::Duplicate(actual) if actual == task
-            ));
-            signal.commit_creation();
-            signal.publish(terminal(task, fragment));
-        }
-        supervisor
-            .shutdown()
-            .expect("all original completions drain");
-        assert_eq!(completed.load(Ordering::Acquire), 8);
-    }
-
-    #[test]
-    fn owner_panic_is_supervision_failure_and_does_not_run_later_steps() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let identity = identity(93_001, 1);
-        let fragment = UniqueId::new(93_003, 93_004);
-        let actual_stop = Arc::new(AtomicUsize::new(0));
-        let converged = Arc::new(AtomicUsize::new(0));
-        let action_actual_stop = Arc::clone(&actual_stop);
-        let action_converged = Arc::clone(&converged);
-        let signal = supervisor
-            .reserve(
-                identity,
-                fragment,
-                Box::new(move |_| {
-                    action_actual_stop.fetch_add(1, Ordering::Release);
-                    injected_owner_failure();
-                    action_converged.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .expect("reserve exact slot");
-        signal.commit_creation();
-        signal.publish(terminal(identity, fragment));
-
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while supervisor.poll_failure().is_none() && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(supervisor.poll_failure().is_some());
-        assert_eq!(actual_stop.load(Ordering::Acquire), 1);
-        assert_eq!(converged.load(Ordering::Acquire), 0);
-        assert!(supervisor.shutdown().is_err());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn shutdown_drains_when_called_from_the_runtime() {
-        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current());
-        let identity = identity(94_001, 1);
-        let fragment = UniqueId::new(94_003, 94_004);
-        let completions = Arc::new(AtomicUsize::new(0));
-        let action_completions = Arc::clone(&completions);
-        let signal = supervisor
-            .reserve(
-                identity,
-                fragment,
-                Box::new(move |_| {
-                    action_completions.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .expect("reserve exact slot");
-
-        signal.commit_creation();
-        signal.publish(terminal(identity, fragment));
-
-        supervisor
-            .shutdown()
-            .expect("completion owner drains from the runtime");
-        assert_eq!(completions.load(Ordering::Acquire), 1);
-        let refused = supervisor
-            .reserve(
-                self::identity(94_011, 1),
-                UniqueId::new(94_013, 94_014),
-                Box::new(|_| {}),
-            )
-            .err()
-            .unwrap();
-        assert_eq!(refused, super::CompletionReservationError::ShuttingDown);
-        assert!(
-            supervisor.poll_failure().is_none(),
-            "normal shutdown is not a runtime failure"
-        );
-    }
-
-    #[derive(Default)]
-    struct CompletionExitGate {
-        state: std::sync::Mutex<(bool, bool)>,
-        changed: std::sync::Condvar,
-    }
-    impl CompletionExitGate {
-        fn enter_and_wait(&self) {
-            let mut state = self.state.lock().expect("completion exit gate lock");
-            state.0 = true;
-            self.changed.notify_all();
-            while !state.1 {
-                state = self.changed.wait(state).expect("completion exit gate wait");
-            }
-        }
-        fn wait_entered(&self) -> bool {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut state = self.state.lock().expect("completion exit gate lock");
-            while !state.0 {
-                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                    return false;
-                };
-                let (next, timeout) = self
-                    .changed
-                    .wait_timeout(state, remaining)
-                    .expect("completion exit gate observation");
-                state = next;
-                if timeout.timed_out() && !state.0 {
-                    return false;
-                }
-            }
-            true
-        }
-        fn release(&self) {
-            self.state.lock().expect("completion exit gate lock").1 = true;
-            self.changed.notify_all();
-        }
-    }
-    struct ReleaseCompletionExitGate(Arc<CompletionExitGate>);
-    impl ReleaseCompletionExitGate {
-        fn release(&self) {
-            self.0.release();
-        }
-    }
-    impl Drop for ReleaseCompletionExitGate {
-        fn drop(&mut self) {
-            // A failed positive observation must not strand the actual owner
-            // inside the action or its capture destructor during runtime Drop.
-            self.0.release();
-        }
-    }
-    struct CompletionCaptureExit {
-        gate: Option<Arc<CompletionExitGate>>,
-        body_entries: Arc<AtomicUsize>,
-        exited: Arc<AtomicUsize>,
-    }
-    impl CompletionCaptureExit {
-        fn observe_body(&self) {
-            // Borrow the whole captured owner. Its Drop stays part of the real
-            // FnOnce invocation's exit, rather than a separate fake callback.
-            self.body_entries.fetch_add(1, Ordering::Release);
-        }
-    }
-    impl Drop for CompletionCaptureExit {
-        fn drop(&mut self) {
-            if let Some(gate) = self.gate.as_ref() {
-                gate.enter_and_wait();
-            }
-            self.exited.fetch_add(1, Ordering::Release);
-        }
-    }
-
-    #[test]
-    fn running_action_and_capture_drop_retain_the_exact_slot_until_actual_exit() {
-        let runtime = test_runtime();
-        let mut observations = Vec::new();
-        // The same identity remains held while the action or its capture exits.
-        for capture_drop in [false, true] {
-            let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-            let gate = Arc::new(CompletionExitGate::default());
-            let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-            let body_entries = Arc::new(AtomicUsize::new(0));
-            let capture_exits = Arc::new(AtomicUsize::new(0));
-            let captured = CompletionCaptureExit {
-                gate: capture_drop.then(|| Arc::clone(&gate)),
-                body_entries: Arc::clone(&body_entries),
-                exited: Arc::clone(&capture_exits),
-            };
-            let action_gate = Arc::clone(&gate);
-            let task = identity(95_001 + i64::from(capture_drop) * 100, 1);
-            let fragment = UniqueId::new(95_003, 95_004);
-            let signal = supervisor
-                .reserve(
-                    task,
-                    fragment,
-                    Box::new(move |_| {
-                        captured.observe_body();
-                        if !capture_drop {
-                            action_gate.enter_and_wait();
-                        }
-                    }),
-                )
-                .expect("reserve actual action slot");
-            signal.commit_creation();
-            signal.publish(terminal(task, fragment));
-            let entered = gate.wait_entered();
-
-            let duplicate = supervisor.reserve(task, fragment, Box::new(|_| {})).err();
-            let probe_task = identity(95_011 + i64::from(capture_drop) * 100, 1);
-            let probe_fragment = UniqueId::new(95_013, 95_014);
-            let probe = supervisor
-                .reserve(probe_task, probe_fragment, Box::new(|_| {}))
-                .expect("a distinct original completion may be admitted");
-            probe.commit_creation();
-            probe.publish(terminal(probe_task, probe_fragment));
-            release.release();
-            // shutdown joins the existing owner. No negative assertion runs
-            // with either real action/destructor still behind its gate.
-            let joined = supervisor.shutdown();
-            observations.push((
-                capture_drop,
-                entered,
-                task,
-                duplicate,
-                body_entries.load(Ordering::Acquire),
-                capture_exits.load(Ordering::Acquire),
-                joined,
-            ));
-        }
-        for (capture_drop, entered, task, duplicate, entries, exits, joined) in observations {
-            assert!(
-                joined.is_ok(),
-                "the actual completion owner must join: {joined:?}"
-            );
-            assert!(
-                entered,
-                "the real exit gate must be reached (capture_drop={capture_drop})"
-            );
-            assert_eq!(entries, 1);
-            assert_eq!(exits, 1, "the original closure capture must really exit");
-            assert!(matches!(
-                duplicate,
-                Some(super::CompletionReservationError::Duplicate(actual)) if actual == task
-            ));
-        }
-    }
-
-    #[test]
-    fn one_panicked_completion_keeps_its_unresolved_slot_and_drains_an_accepted_sibling() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let gate = Arc::new(CompletionExitGate::default());
-        let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-        let action_gate = Arc::clone(&gate);
-        let failed = identity(96_001, 1);
-        let failed_fragment = UniqueId::new(96_003, 96_004);
-        let failed_signal = supervisor
-            .reserve(
-                failed,
-                failed_fragment,
-                Box::new(move |_| {
-                    action_gate.enter_and_wait();
-                    injected_owner_failure();
-                }),
-            )
-            .expect("reserve the actual failing action");
-        failed_signal.commit_creation();
-        failed_signal.publish(terminal(failed, failed_fragment));
-        let entered = gate.wait_entered();
-
-        let sibling = identity(96_011, 1);
-        let sibling_fragment = UniqueId::new(96_013, 96_014);
-        let sibling_exits = Arc::new(AtomicUsize::new(0));
-        let completed_sibling = Arc::clone(&sibling_exits);
-        let sibling_signal = supervisor
-            .reserve(
-                sibling,
-                sibling_fragment,
-                Box::new(move |_| {
-                    completed_sibling.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .expect("the sibling is accepted before the first action can panic");
-        sibling_signal.commit_creation();
-        sibling_signal.publish(terminal(sibling, sibling_fragment));
-
-        release.release();
-        // The real action panic is caught by the real supervisor. Its shutdown
-        // joins that owner before either negative ownership assertion below.
-        let joined = supervisor.shutdown();
-        let failure = supervisor.poll_failure();
-        let (failed_slot_retained, sibling_slot_retained) = {
-            let state = supervisor
-                .shared
-                .state
-                .lock()
-                .expect("actual completion slots");
-            (
-                state.slots.contains_key(&failed),
-                state.slots.contains_key(&sibling),
-            )
-        };
-        let sibling_exits = sibling_exits.load(Ordering::Acquire);
-        assert!(
-            entered,
-            "the actual action must have started before sibling admission"
-        );
-        assert!(
-            joined.is_err(),
-            "unknown work is not a successful drain receipt"
-        );
-        assert!(
-            failure.is_some(),
-            "the actual captured owner panic remains observable"
-        );
-        assert!(
-            failed_slot_retained && !sibling_slot_retained && sibling_exits == 1,
-            "an unresolved action retains responsibility while the accepted sibling really exits: failed_slot_retained={failed_slot_retained}, sibling_slot_retained={sibling_slot_retained}, sibling_exits={sibling_exits}"
-        );
-    }
-
-    #[test]
-    fn uncommitted_creation_disposes_its_capture_without_invoking_the_action() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let gate = Arc::new(CompletionExitGate::default());
-        let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-        let entries = Arc::new(AtomicUsize::new(0));
-        let exits = Arc::new(AtomicUsize::new(0));
-        let captured = CompletionCaptureExit {
-            gate: Some(Arc::clone(&gate)),
-            body_entries: Arc::clone(&entries),
-            exited: Arc::clone(&exits),
-        };
-        let task = identity(97_001, 1);
-        let reserved = supervisor
-            .reserve(
-                task,
-                UniqueId::new(97_003, 97_004),
-                Box::new(move |_| captured.observe_body()),
-            )
-            .expect("reserve a real uncommitted creation");
-        drop(reserved);
-        let disposing = gate.wait_entered();
-        let duplicate = supervisor
-            .reserve(task, UniqueId::new(97_003, 97_004), Box::new(|_| {}))
-            .err();
-        release.release();
-        let joined = supervisor.shutdown();
-        assert!(
-            disposing,
-            "withdrawal must reach the actual capture destructor"
-        );
-        assert!(joined.is_ok(), "actual withdrawal must drain: {joined:?}");
-        assert_eq!(
-            entries.load(Ordering::Acquire),
-            0,
-            "withdrawal never invokes completion"
-        );
-        assert_eq!(exits.load(Ordering::Acquire), 1);
-        assert!(matches!(
-            duplicate,
-            Some(super::CompletionReservationError::Duplicate(actual)) if actual == task
-        ));
-    }
-
-    #[test]
-    fn blocking_completion_does_not_stall_an_accepted_sibling_on_one_async_worker() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_time()
-            .build()
-            .unwrap();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let gate = Arc::new(CompletionExitGate::default());
-        let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-        let action_gate = Arc::clone(&gate);
-        let task = identity(98_001, 1);
-        let fragment = UniqueId::new(98_003, 98_004);
-        let first = supervisor
-            .reserve(
-                task,
-                fragment,
-                Box::new(move |_| action_gate.enter_and_wait()),
-            )
-            .unwrap();
-        first.commit_creation();
-        first.publish(terminal(task, fragment));
-        let entered = gate.wait_entered();
-        let sibling = identity(98_011, 1);
-        let sibling_fragment = UniqueId::new(98_013, 98_014);
-        let exits = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&exits);
-        let second = supervisor
-            .reserve(
-                sibling,
-                sibling_fragment,
-                Box::new(move |_| {
-                    observed.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .unwrap();
-        second.commit_creation();
-        second.publish(terminal(sibling, sibling_fragment));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while exits.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        let sibling_exited_while_blocked = exits.load(Ordering::Acquire);
-        release.release();
-        let joined = supervisor.shutdown();
-        assert!(entered);
-        assert!(joined.is_ok(), "both real actions must join: {joined:?}");
-        assert_eq!(
-            sibling_exited_while_blocked, 1,
-            "a blocked cleanup cannot hold the sole async worker"
-        );
-    }
-
-    #[test]
-    fn old_publisher_cannot_fill_a_reused_exact_task_reservation() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let task = identity(99_001, 1);
-        let fragment = UniqueId::new(99_003, 99_004);
-        let old = supervisor
-            .reserve(
-                task,
-                fragment,
-                Box::new(|_| panic!("withdrawn action must never run")),
-            )
-            .unwrap();
-        let old_signal = old.signal();
-        drop(old);
-        // Wait for actual disposal and join, rather than merely dropping the
-        // reservation and presuming its capacity has already returned.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let next = loop {
-            match supervisor.reserve(task, fragment, Box::new(|_| {})) {
-                Ok(next) => break next,
-                Err(super::CompletionReservationError::Duplicate(_))
-                    if Instant::now() < deadline =>
-                {
-                    std::thread::yield_now()
-                }
-                Err(error) => panic!("actual withdrawal did not release its position: {error}"),
-            }
-        };
-        next.commit_creation();
-        old_signal.publish(terminal(task, fragment));
-        let old_filled_new_slot = supervisor
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .slots
-            .get(&task)
-            .unwrap()
-            .fact_received;
-        next.publish(terminal(task, fragment));
-        let joined = supervisor.shutdown();
-        assert!(
-            joined.is_ok(),
-            "the current exact reservation drains: {joined:?}"
-        );
-        assert!(
-            !old_filled_new_slot,
-            "a withdrawn publisher cannot target a later reservation of the same identity"
-        );
-    }
-
-    #[test]
-    fn dropping_the_application_handle_does_not_abort_accepted_completion() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let gate = Arc::new(CompletionExitGate::default());
-        let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-        let action_gate = Arc::clone(&gate);
-        let task = identity(100_001, 1);
-        let fragment = UniqueId::new(100_003, 100_004);
-        let first = supervisor
-            .reserve(
-                task,
-                fragment,
-                Box::new(move |_| action_gate.enter_and_wait()),
-            )
-            .unwrap();
-        let signal = first.commit_creation();
-        drop(first);
-        signal.publish(terminal(task, fragment));
-        let entered = gate.wait_entered();
-        let sibling = identity(100_011, 1);
-        let sibling_fragment = UniqueId::new(100_013, 100_014);
-        let exits = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&exits);
-        let second = supervisor
-            .reserve(
-                sibling,
-                sibling_fragment,
-                Box::new(move |_| {
-                    observed.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .unwrap();
-        let sibling_signal = second.commit_creation();
-        drop(second);
-        sibling_signal.publish(terminal(sibling, sibling_fragment));
-        let shared = Arc::downgrade(&supervisor.shared);
-        drop(supervisor);
-        release.release();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while shared.upgrade().is_some() && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        assert!(entered);
-        assert!(
-            shared.upgrade().is_none(),
-            "the existing owner must finish real work and release custody"
-        );
-        assert_eq!(exits.load(Ordering::Acquire), 1);
-    }
-
-    #[test]
-    fn a_runtime_that_never_polled_its_owner_cannot_admit_a_task() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        drop(runtime);
-        let refusal = supervisor
-            .reserve(
-                identity(103_001, 1),
-                UniqueId::new(103_003, 103_004),
-                Box::new(|_| panic!("unavailable runtime cannot run work")),
-            )
-            .err()
-            .unwrap();
-        assert!(matches!(
-            refusal,
-            super::CompletionReservationError::Unavailable(_)
-        ));
-        assert!(supervisor.poll_failure().is_some());
-        assert!(supervisor.shared.state.lock().unwrap().slots.is_empty());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn current_thread_callers_await_the_same_actual_drain() {
-        let supervisor = TaskCompletionSupervisor::start(tokio::runtime::Handle::current());
-        let task = identity(104_001, 1);
-        let fragment = UniqueId::new(104_003, 104_004);
-        let exits = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&exits);
-        let reserved = supervisor
-            .reserve(
-                task,
-                fragment,
-                Box::new(move |_| {
-                    observed.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .unwrap();
-        reserved.commit_creation();
-        reserved.publish(terminal(task, fragment));
-        assert!(
-            supervisor
-                .shutdown()
-                .unwrap_err()
-                .contains("must be awaited")
-        );
-        supervisor
-            .shutdown_async()
-            .await
-            .expect("the original owner and action actually join");
-        assert_eq!(exits.load(Ordering::Acquire), 1);
-    }
-
-    struct CompletionOpaquePayload {
-        gate: Arc<CompletionExitGate>,
-        exits: Arc<AtomicUsize>,
-        secondary_exits: Arc<AtomicUsize>,
-    }
-    struct CompletionSecondaryPayload(Arc<AtomicUsize>);
-    impl Drop for CompletionSecondaryPayload {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Release);
-        }
-    }
-    impl Drop for CompletionOpaquePayload {
-        fn drop(&mut self) {
-            self.gate.enter_and_wait();
-            self.exits.fetch_add(1, Ordering::Release);
-            std::panic::panic_any(CompletionSecondaryPayload(Arc::clone(
-                &self.secondary_exits,
-            )));
-        }
-    }
-
-    #[test]
-    fn opaque_panic_disposal_keeps_completion_custody_and_secondary_payload() {
-        let runtime = test_runtime();
-        let supervisor = TaskCompletionSupervisor::start(runtime.handle().clone());
-        let task = identity(105_001, 1);
-        let fragment = UniqueId::new(105_003, 105_004);
-        // This is the physical supervisor's bounded opaque-disposal contract.
-        // Task convergence is exercised by the real Node capture test, never
-        // inferred from a standalone callback or a synthetic status owner.
-        let gate = Arc::new(CompletionExitGate::default());
-        let release = ReleaseCompletionExitGate(Arc::clone(&gate));
-        let exits = Arc::new(AtomicUsize::new(0));
-        let secondary_exits = Arc::new(AtomicUsize::new(0));
-        let mut payload = Some(CompletionOpaquePayload {
-            gate: Arc::clone(&gate),
-            exits: Arc::clone(&exits),
-            secondary_exits: Arc::clone(&secondary_exits),
-        });
-        let action = supervisor
-            .reserve(
-                task,
-                fragment,
-                Box::new(move |_| {
-                    std::panic::panic_any(payload.take().expect("one original opaque payload"));
-                }),
-            )
-            .unwrap();
-        action.commit_creation();
-        action.publish(terminal(task, fragment));
-        let disposing = gate.wait_entered();
-        // A is inside the original payload destructor, not an async readiness
-        // callback. An independently accepted sibling must still really exit.
-        let sibling = identity(105_011, 1);
-        let sibling_fragment = UniqueId::new(105_013, 105_014);
-        let sibling_exits = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&sibling_exits);
-        let sibling_work = supervisor
-            .reserve(
-                sibling,
-                sibling_fragment,
-                Box::new(move |_| {
-                    observed.fetch_add(1, Ordering::Release);
-                }),
-            )
-            .unwrap();
-        sibling_work.commit_creation();
-        sibling_work.publish(terminal(sibling, sibling_fragment));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while sibling_exits.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
-            std::thread::yield_now();
-        }
-        let sibling_exited_before_release = sibling_exits.load(Ordering::Acquire);
-        release.release();
-        let joined = supervisor.shutdown();
-        assert!(disposing);
-        assert_eq!(sibling_exited_before_release, 1);
-        assert!(
-            joined.is_err(),
-            "an opaque secondary destruction failure cannot prove drain"
-        );
-        assert_eq!(
-            exits.load(Ordering::Acquire),
-            1,
-            "never retry a partially destroyed payload"
-        );
-        assert_eq!(
-            secondary_exits.load(Ordering::Acquire),
-            0,
-            "the secondary opaque holder stays in its original bounded custody"
-        );
-        let state = supervisor.shared.state.lock().unwrap();
-        assert_eq!(
-            state.slots.len(),
-            1,
-            "the exited sibling returned its independent slot"
-        );
-        assert_eq!(state.slots[&task].phase, super::CompletionPhase::Unresolved);
-        assert!(
-            state.custody.is_some(),
-            "the original unresolved slot keeps its finite custody"
-        );
-        drop(state);
-        assert!(supervisor.poll_failure().is_some());
-    }
-}
+mod tests;

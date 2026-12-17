@@ -68,12 +68,12 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
     let providers =
@@ -375,7 +375,7 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         assert_eq!(first.as_ref(), last.as_ref());
         for reference in [first_token, last_token] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
-            assert_eq!(reference, binding.memory_scope().record_ref());
+            assert_eq!(reference, binding.memory_context().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         let array = StructArray::new(
@@ -392,8 +392,8 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
         for reference in [first_token, last_token] {
             assert!(global_store().snapshot_ref(reference).unwrap().outstanding > 0);
         }
-        let expected_origin = binding.memory_scope().record_ref();
-        let query = binding.memory_scope().query().clone();
+        let expected_origin = binding.memory_context().record_ref();
+        let query = binding.memory_context().query().clone();
         let retained_bytes = query.accounted_bytes();
         assert!(retained_bytes > 0);
         assert_eq!(query.pool().residual_bytes(), 0);
@@ -444,13 +444,14 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 0, LIMIT).unwrap());
     let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RuntimeFilter"),
         )
         .unwrap();
     let execution = QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let mut runtime_functions = ExecutionFunctionSetBuilder::new();
     let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let rand = actual.definition("rand", FunctionKind::Scalar).unwrap();

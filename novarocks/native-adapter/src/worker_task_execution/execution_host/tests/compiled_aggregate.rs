@@ -20,7 +20,7 @@ use novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeE
 
 fn aggregate_fixture(query: i64, dop: i32, profile: bool) -> (OwnerFixture, Arc<RetirementPort>) {
     let mut port = None;
-    let fixture = OwnerFixture::with_host(query, dop, 256 * 1024 * 1024, profile, |host| {
+    let fixture = OwnerFixture::with_host(query, dop, 256 * 1024 * 1024, profile, None, |host| {
         let receiver = Arc::new(RetirementPort {
             inner: Arc::new(ExecutionRuntimeExchangeReceiverPort::new(
                 host.execution_runtime.clone(),
@@ -258,7 +258,7 @@ fn compiled_aggregate_operator_statistics_real_replacement_preserves_live_blocks
         .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
         .unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Stage(1),
         )

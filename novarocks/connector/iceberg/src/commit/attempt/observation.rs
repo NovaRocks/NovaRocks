@@ -42,7 +42,6 @@ use novarocks_connector_api::connector::{
     ConnectorProcessLocalPayload, ConnectorRequestContext, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
-#[cfg(test)]
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
 use std::collections::BTreeMap;
@@ -123,18 +122,31 @@ impl AppliedDropWitness {
 /// effect selects facts; receipt projection never decides publication.
 #[derive(Clone)]
 pub(crate) struct PublicationReceipts<R> {
+    // The staging receipt proves a staged target but not a visible CREATE.
+    staged_target: bool,
     applied: R,
     no_op: R,
 }
 impl<R: Clone> PublicationReceipts<R> {
     pub(crate) fn same(receipt: R) -> Self {
         Self {
+            staged_target: false,
             applied: receipt.clone(),
             no_op: receipt,
         }
     }
+    pub(crate) fn staged_target(receipt: R) -> Self {
+        Self {
+            staged_target: true,
+            ..Self::same(receipt)
+        }
+    }
     pub(crate) fn for_effects(applied: R, no_op: R) -> Self {
-        Self { applied, no_op }
+        Self {
+            staged_target: false,
+            applied,
+            no_op,
+        }
     }
     fn for_effect(&self, effect: novarocks_connector_api::connector::ExternalMutationEffect) -> R {
         match effect {
@@ -163,6 +175,7 @@ enum EntryPhase {
     Concluded(CatalogSendEvidence),
 }
 struct JournalEntry<R> {
+    handoff: Option<crate::catalog::publication_send::CatalogHandoff>,
     checked: Checked<R>,
     phase: EntryPhase,
     // Independent dimensions: attaching finalization or positive observation
@@ -444,6 +457,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         state.entries.insert(
             key,
             JournalEntry {
+                handoff: None,
                 finalization_deadline_cap: checked
                     .preparation
                     .as_ref()
@@ -507,6 +521,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         })
     }
     /// Namespace/View/DROP vocabulary does not need a table or artifact ledger.
+    #[cfg(test)]
     pub(crate) fn prepare_catalog(
         &self,
         evidence: ExternalMutationEvidence,
@@ -633,9 +648,8 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             _ => None,
         }
     }
-    /// Copy-only observation of the original send evidence. This borrows
-    /// neither a receipt nor a cloned Checked graph and grants no retirement,
-    /// finalization or I/O authority. None means no send conclusion exists.
+    /// Observe actual handoff, independently of the earlier descriptor time.
+    /// No receipt, finalization or I/O authority is transferred.
     pub(crate) fn catalog_send_started(&self) -> bool {
         let state = self
             .state
@@ -645,7 +659,19 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .current
             .get(&self.frontier)
             .and_then(|id| state.entries.get(id))
-            .is_some_and(|entry| entry.checked.descriptor.first_send_started_ms.is_some())
+            .is_some_and(|entry| match &entry.phase {
+                EntryPhase::Sending => entry
+                    .handoff
+                    .as_ref()
+                    .is_some_and(|handoff| handoff.issued()),
+                EntryPhase::Concluded(CatalogSendEvidence::Applied { proof }) => {
+                    proof.effect == ExternalMutationEffect::Applied
+                }
+                EntryPhase::Concluded(
+                    CatalogSendEvidence::Rejected { .. } | CatalogSendEvidence::Unknown { .. },
+                ) => true,
+                _ => false,
+            })
     }
     /// Copy-only conclusion; an in-flight actual send remains None.
     #[cfg(test)]
@@ -729,7 +755,25 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             matches!(entry.phase, EntryPhase::Sending),
             "Publication conclusion requires its single send permit"
         );
+        let disposition = match &evidence {
+            CatalogSendEvidence::Applied { proof } => (!entry.checked.receipts.staged_target
+                && proof.effect == ExternalMutationEffect::Applied)
+                .then_some(LakePublicationDisposition::KnownCommitted),
+            CatalogSendEvidence::Rejected { .. } | CatalogSendEvidence::NotSent { .. } => {
+                Some(LakePublicationDisposition::KnownUncommitted)
+            }
+            CatalogSendEvidence::Unknown { .. } => Some(LakePublicationDisposition::CommitUnknown),
+        };
+        let handoff = if matches!(evidence, CatalogSendEvidence::Unknown { .. }) {
+            entry.handoff.clone()
+        } else {
+            entry.handoff.take()
+        };
         entry.phase = EntryPhase::Concluded(evidence);
+        drop(state);
+        if let Some(handoff) = handoff {
+            handoff.observe(disposition);
+        }
     }
     /// After the original execution exits, retained data-mutation evidence
     /// needs passive receipts and send facts, not the preparation scope.
@@ -1270,6 +1314,13 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         };
         entry.finalization = merge_finalization(entry.finalization.clone(), finalization);
         entry.positive_proof = Some(proof);
+        let disposition = (!entry.checked.receipts.staged_target)
+            .then_some(LakePublicationDisposition::KnownCommitted);
+        let handoff = entry.handoff.take();
+        drop(state);
+        if let Some(handoff) = handoff {
+            handoff.observe(disposition);
+        }
         Ok(())
     }
     /// Keep the Unknown send fact and independently record the original
@@ -1304,6 +1355,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             ));
         }
         entry.negative_slot_proof = Some(observation);
+        let handoff = entry.handoff.take();
+        drop(state);
+        if let Some(handoff) = handoff {
+            handoff.observe(Some(LakePublicationDisposition::KnownUncommitted));
+        }
         Ok(())
     }
 
@@ -1326,7 +1382,15 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         match &entry.phase {
             EntryPhase::Prepared => Phase::Ready,
             EntryPhase::Claimed => Phase::Waiting,
-            EntryPhase::Sending => Phase::Issued(checked),
+            EntryPhase::Sending
+                if entry
+                    .handoff
+                    .as_ref()
+                    .is_some_and(|handoff| handoff.issued()) =>
+            {
+                Phase::Issued(checked)
+            }
+            EntryPhase::Sending => Phase::Waiting,
             EntryPhase::Concluded(CatalogSendEvidence::Applied { proof }) => {
                 Phase::Committed(proof.clone(), checked, entry.finalization.clone())
             }
@@ -1852,6 +1916,28 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
                 );
             }
         };
+        // The test Publisher issues directly in send_once. Keep the same
+        // per-entry handoff as the prepared adapters so an unwind inside
+        // that call retains its original evidence and owned artifacts.
+        let handoff = match crate::catalog::publication_send::CatalogHandoff::open(
+            &preparation,
+            self.journal.operation.to_bytes(),
+        ) {
+            Ok(handoff) => handoff,
+            Err(error) => {
+                let failure = ConnectorMutationFailure::from_connector(error);
+                claim.refuse(failure.clone());
+                return CatalogOutcome::KnownUncommitted { failure };
+            }
+        };
+        claim
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get_mut(&claim.key)
+            .expect("claimed entry exists")
+            .handoff = Some(handoff.clone());
         let entry_ref = match claim
             .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
@@ -1865,6 +1951,16 @@ impl<R: Clone + Send + Sync + 'static> Publisher for ObservedPublisher<R> {
             }
         };
         self.journal.mark_send_start(entry_ref);
+        if let Err(error) = handoff.authorize() {
+            let failure = ConnectorMutationFailure::from_connector(error);
+            self.journal.conclude_entry(
+                entry_ref,
+                CatalogSendEvidence::NotSent {
+                    failure: failure.clone(),
+                },
+            );
+            return CatalogOutcome::KnownUncommitted { failure };
+        }
         let outcome = self.inner.send_once(request).await;
         self.journal.conclude_outcome_entry(entry_ref, &outcome);
         outcome
@@ -1992,7 +2088,12 @@ mod tests {
         }
         #[async_trait]
         impl PreparedCatalogSend for Mutation {
-            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            async fn send_once(
+                self: Box<Self>,
+                _: EvidenceContext,
+                handoff: crate::catalog::publication_send::CatalogHandoff,
+            ) -> CatalogSendCompletion {
+                handoff.authorize().unwrap();
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 CatalogSendCompletion::evidence(CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(self.snapshot),
@@ -2165,7 +2266,12 @@ mod tests {
         }
         #[async_trait]
         impl PreparedCatalogSend for CountedMutation {
-            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            async fn send_once(
+                self: Box<Self>,
+                _: EvidenceContext,
+                handoff: crate::catalog::publication_send::CatalogHandoff,
+            ) -> CatalogSendCompletion {
+                handoff.authorize().unwrap();
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 CatalogSendCompletion::evidence(CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(self.snapshot),
@@ -3242,7 +3348,12 @@ mod tests {
         }
         #[async_trait]
         impl PreparedCatalogSend for Mutation {
-            async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            async fn send_once(
+                self: Box<Self>,
+                _: EvidenceContext,
+                handoff: crate::catalog::publication_send::CatalogHandoff,
+            ) -> CatalogSendCompletion {
+                handoff.authorize().unwrap();
                 assert!(
                     self.journal.catalog_send_started(),
                     "actual send author marked first"
@@ -3268,6 +3379,16 @@ mod tests {
             .await
             .unwrap();
         assert!(!other.catalog_send_started());
+        other.mark_send_start(_entry);
+        assert!(
+            !other.catalog_send_started(),
+            "recovery timestamp precedes actual handoff"
+        );
+        assert!(matches!(other.phase(), Phase::Waiting));
+        assert!(matches!(
+            other.catalog_entry_outcome(_entry),
+            ExternalMutationOutcome::KnownUncommitted { .. }
+        ));
         let (send_tx, send_rx) = tokio::sync::oneshot::channel();
         let (finalize_tx, finalize_rx) = tokio::sync::oneshot::channel();
         let issued = Arc::new(AtomicUsize::new(0));

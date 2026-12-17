@@ -50,9 +50,13 @@ pub trait TaskExecutionPort: TaskConclusionPort<ExecutionFailure> {
     /// Secondary cleanup never submits or refines a Task conclusion. The
     /// original rich source stays borrowed, outside the acceptance fence.
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase);
-    /// Physical exit is unproved. The actual owner retains work; this reports
-    /// only neutral facts to the process supervisor, without accepting a Task.
+    /// Passive reporters never transfer the originating error graph.
     fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase);
+    /// Active Worker ports can submit the original source through the same
+    /// conclusion ingress used by ordinary execution failures.
+    fn report_unresolved_failure(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
+        self.report_unresolved_exit(cause.failure_fact(), phase);
+    }
     fn is_stopped(&self) -> bool;
     fn stop_observable(&self) -> Arc<Observable>;
     fn wait_until_stopped(&self, duration: Duration) -> bool;
@@ -250,8 +254,7 @@ impl TaskExecutionControl {
         self.owner.report_cleanup(cause, self.phase);
     }
     pub fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        let fact = cause.failure_fact();
-        self.owner.report_unresolved_exit(fact, self.phase);
+        self.owner.report_unresolved_failure(cause, self.phase);
     }
     pub fn accepted(&self) -> Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>> {
         self.owner.accepted()

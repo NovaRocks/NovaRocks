@@ -49,13 +49,17 @@ use novarocks_iceberg::{
 use novarocks_query::{
     api::CommandContext,
     cancellation::QueryCancellationView,
-    session_control::{ClientSessionKey, SessionToken, StatementToken},
+    identity::StatementIdentity,
+    query_control::QueryApplicationControl,
+    session_control::{
+        GovernedQueryStatementOwner, GovernedStatementFinishOutcome, QueryControlService,
+        QuerySessionLease, SessionIdentity,
+    },
     session_error::QueryServiceErrorKind,
 };
 use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl};
 use novarocks_workload_control::{
-    BusinessPermit, CancellationReason, ResultWindowAlias, WorkClass, WorkOwner, WorkRequest,
-    WorkScope, WorkloadControl,
+    CancellationReason, ResultWindowAlias, ResultWindowClass, WorkScope, WorkloadControl,
 };
 use std::{
     sync::{Mutex, RwLock, Weak},
@@ -94,11 +98,10 @@ struct Fixture {
     creator: InternalResultCpuOwner,
     physical: OriginalExecutorsFixture,
     planning: Option<Arc<CoordinatorPlanningCpuSource>>,
-    owner: Option<WorkOwner>,
-    business: Option<BusinessPermit>,
+    owner: GovernedQueryStatementOwner,
+    session: QuerySessionLease,
     scope: WorkScope,
     window: Option<ResultWindowAlias>,
-    cancellation: novarocks_workload_control::CancellationView,
     query_cancellation: QueryCancellationView,
     command: Option<CommandContext>,
     retired: bool,
@@ -221,31 +224,48 @@ impl Fixture {
         drop(planning_pin);
         let mut creator = InternalResultCpuOwner::try_new_for_test().unwrap();
         let control = root_control(&mut creator);
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Local,
-            )
+        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let identity = StatementIdentity::declared("fixture-user").unwrap();
+        let session = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                identity.clone(),
+            ))
             .unwrap();
-        let scope = root.owner.scope();
+        let mut owner = tokio::task::block_in_place(|| {
+            runtime.block_on(service.begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &control.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            ))
+        })
+        .unwrap();
+        let scope = owner.scope().clone();
         let source = creator.runtime().provider_creator_source(&scope).unwrap();
-        assert!(root.owner.is_for_scope(&source));
+        assert!(
+            owner
+                .execution_owner_slot()
+                .as_ref()
+                .unwrap()
+                .is_for_scope(&source)
+        );
         drop(source);
-        let cancellation = scope.cancellation().unwrap();
-        let query_cancellation = QueryCancellationView::governed(cancellation.clone(), None);
+        let query_cancellation = owner.query_cancellation();
         let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
             &runtime,
             query_cancellation.clone(),
-            novarocks_connector_types::testkit::statement_operation_identity(),
+            novarocks_connector_types::OperationIdentity::Statement(identity.effective.clone()),
         )
         .unwrap();
-        let window = window.retain_alias();
+        let window = owner.result_window_alias().unwrap();
         let command = CommandContext::new(
             scope.clone(),
             connector_context,
-            StatementToken::new(SessionToken::new(ClientSessionKey::new(71).unwrap()), 1),
-            "fixture-user",
+            owner.token(),
+            identity.principal.clone(),
         )
         .with_result_window(window.clone())
         .unwrap();
@@ -264,11 +284,10 @@ impl Fixture {
             creator,
             physical,
             planning: Some(planning),
-            owner: Some(root.owner),
-            business: Some(root.business),
+            owner,
+            session,
             scope,
             window: Some(window),
-            cancellation,
             query_cancellation,
             command: Some(command),
             retired: false,
@@ -462,25 +481,13 @@ impl Fixture {
         action: &mut Action,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let mut context = GovernedActionContext::new(
-            &self.scope,
-            &mut self.owner,
-            &self.cancellation,
-            None,
-            self.window.as_ref(),
-        );
+        let mut context = self.owner.action_context(self.window.as_ref());
         action.poll_action(&mut context, cx)
     }
     // Setup and first progress now run in the same poll. Stop between the
     // original calls so cancellation still covers each side of installation.
     fn setup_before_provider(&mut self, action: &mut Action, install: bool) {
-        let mut context = GovernedActionContext::new(
-            &self.scope,
-            &mut self.owner,
-            &self.cancellation,
-            None,
-            self.window.as_ref(),
-        );
+        let mut context = self.owner.action_context(self.window.as_ref());
         let source = action.source.as_mut().unwrap();
         source.setup(&mut context);
         assert!(source.before_call_failure.is_none());
@@ -526,6 +533,13 @@ impl Fixture {
     async fn close(mut self, mut action: Action, cancelled: bool) {
         assert!(action.delivered);
         assert!(action.local_health_failure().is_none());
+        if !cancelled {
+            assert_eq!(
+                self.owner.decision().facts().disposition,
+                Some(Effect::KnownCommitted),
+                "the original SQL decision must see the Provider's commit",
+            );
+        }
         assert_actual_closed(&action);
         if !self.retired {
             self.retire_current();
@@ -564,17 +578,14 @@ impl Fixture {
         assert_eq!(self.window.as_ref().unwrap().retained_payload_bytes(), 0);
         drop(self.command.take());
         drop(self.window.take());
-        self.business.take().unwrap().release();
-        let owner = self.owner.take().unwrap();
-        if cancelled {
-            owner.complete_after_terminal_cancel_settled();
+        let expected = if cancelled {
+            GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
         } else {
-            owner.complete();
-        }
-        // These fixture-owned aliases retain the original cancellation cell
-        // even after the action and Root have released their own aliases.
+            GovernedStatementFinishOutcome::Completed
+        };
+        assert_eq!(self.owner.finish(), expected);
+        self.session.release();
         drop(self.query_cancellation);
-        drop(self.cancellation);
         let observed = self.control.snapshot();
         assert_eq!(observed.root_responsibilities, 0);
         assert_eq!(observed.businesses, 0);
@@ -860,6 +871,7 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
     fixture.setup_before_provider(&mut action, false);
     fixture
         .owner
+        .execution_owner_slot()
         .as_ref()
         .unwrap()
         .cancel(CancellationReason::DeadlineExceeded);
@@ -916,6 +928,7 @@ async fn real_installed_bootstrap_requires_actual_quiescence_after_cancel() {
     );
     fixture
         .owner
+        .execution_owner_slot()
         .as_ref()
         .unwrap()
         .cancel(CancellationReason::DeadlineExceeded);

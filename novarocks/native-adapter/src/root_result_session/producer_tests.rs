@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::terminal_observation_tests::{
+use super::tests::{
     OriginalRootNode, in_original_preparation, open_root_in_preparation_with_memory,
 };
 use super::{RootProducerPool, RpcRootResultSession};
@@ -263,7 +263,6 @@ async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool CPU work joins independently of its issuer notification owner");
-    assert!(fixture.pool.poll_failure().is_none());
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Unresolved,
@@ -302,7 +301,6 @@ async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_befo
     shutdown_result(&fixture.pool)
         .await
         .expect("the actual pool exits after channel-local notification catch");
-    assert!(fixture.pool.poll_failure().is_none());
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Exited,
@@ -830,12 +828,13 @@ async fn root_first_producer_turn_reports_the_original_limit_before_end() {
     let scope = manager
         .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
         .unwrap()
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
     let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
     let turns = Arc::new(AtomicUsize::new(0));
     let observed = turns.clone();
@@ -876,15 +875,15 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
         let scope = manager
             .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
             .unwrap()
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
                 novarocks_memory::MemoryConsumer::Stage(task().stage_id().get()),
             )
             .unwrap();
         let binding =
-            QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+            QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
         let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
-        let root = fixture.channel.memory_scope().unwrap();
+        let root = fixture.channel.memory_context().unwrap();
         let initial = root.accounted_bytes();
         assert!(initial > 0 && initial < fixed as i64);
         // Verify a real tagged allocation on this target before relying on
@@ -970,7 +969,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
 
             let other_query = manager.open_query(ExternalRef::new(73, 74), None).unwrap();
             let other_scope = other_query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
                     novarocks_memory::MemoryConsumer::Stage(1),
                 )
@@ -1178,7 +1177,7 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     let producer = manager.create_service_observation();
     let another_query = manager.open_query(ExternalRef::new(29, 94), None).unwrap();
     let releasing_task = another_query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

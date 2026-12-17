@@ -6,22 +6,37 @@
 
 Worker 的 `LocalMemoryManager` 维护唯一节点池、QueryId 弱注册表和冻结的节点上限。
 Query 汇总各 Task 与具名子级。一次 Participation 给所属 Task 和 RuntimeFilter 提供本次尝试的
-首因槽。driver 每轮及异步 future 每次 poll 安装原 Task scope。真实绑定切换、作用域退出或达到
+首因槽。`QueryContext::open_memory_context` 打开可跨轮持有的 `MemoryTrackingContext`。
+`OperatorMemoryContext::context` 按需创建实例子上下文，后续调用复用第一次的结果。
+测量行通过 `observe()` 取得 `MemoryTrackingObservation`，可在实例退出后读取峰值。
+多个实例取最大峰值，缺少实例映射时保留缺失。
+
+driver 通过 `run_with_boundaries` 借用 `MemoryContextGuard`，在步界读取本线程的增长。
+守卫退出时恢复先前绑定。`TaskAttributedFuture` 持有原上下文，构造、每次 poll 和析构
+各自尝试绑定，守卫不跨 await。真实绑定切换、作用域退出或达到
 1 MiB 量子时，上报当前线程的净增量。步界比较已计与本线程增量，只有越限才触发实际正上报。
 
 正上报原子更新 Query 余额。更新后超过上限的报告可争取登记首因。第一个成功登记的报告保留
 上报前用量和本次增量。内存层完成首因发布，安全点只看 `Open` 或完整的 `Exceeded`。
 普通分配沿原分配器执行，越限在安全点以类型化失败交付。
 
-`MemoryScope::growth` 为一次操作保留独立余额。提高余额前核对完整目标及差额，
+`MemoryTrackingContext::growth` 返回本次操作独有的 `MemoryGrowth`。
+`set_bytes` 提高余额前核对完整目标及差额，
 `try_set_bytes` 额外检查池余量。真实分配在原同步范围内抵扣，退出退余，释放按原来源退款。
 节点与 Query 的未兑现汇总已包含在已计中。Exchange 授信和 Root 发送位置只控制协议窗口。
 即使已经 ACK，存活的发送别名仍持有真实分配。见 [ADR-0337](../../adr/ADR-0337-account-query-growth-before-allocation.md)。
 
+例如旧表占 64 KiB，新表登记 96 KiB 后峰值为 160 KiB。实际分配 80 KiB，
+操作结束退回剩余 16 KiB，已计为 144 KiB。旧表释放后剩下 80 KiB。
+见 [增长与嵌套绑定测试](../../../novarocks/resource/memory/tests/it/query_context.rs)、
+[异步绑定测试](../../../novarocks/resource/memory/tests/it/attribution_future_scope.rs)、
+[实例峰值测试](../../../novarocks/execution/kernel/src/runtime/task_measurements/instance_tests.rs)
+与 [ADR-0339](../../adr/ADR-0339-name-memory-contexts-by-lifetime.md)。
+
 ## 稳定归属与残留
 
 分配尾标的 `RecordRef` 只有记录下标与代次。稳定 64 B 记录通过强引用、
-真实 allocation count 与线程 slot pin 保活。关闭 scope 先封住旧路由，待已进入的
+真实 allocation count 与线程 slot pin 保活。内存上下文关闭时先封住旧路由，待已进入的
 发布完成后，把仍存活的字节从 Query 转到节点残留。这个转账保持池总量。
 之后异线程 free 同时减少残留和池。Task 终态与最后输出 holder 的退出分别取证。
 
@@ -57,7 +72,7 @@ TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、
 
 修改容量检查前，先核对调用方使用的单位。编解码按公开条目、长度和操作数预检，显式扩容按实际请求检查，外部库的普通暂存量允许估计。已有容器的 `capacity()` 只描述元素容量。不要把标准库的私有布局或一次测得的峰值用作硬上限。实际分配、查询越限与最后释放仍由原作用域观察。
 
-升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0340](../../adr/ADR-0340-base-resource-limits-on-public-inputs.md)。
+升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0341](../../adr/ADR-0341-base-resource-limits-on-public-inputs.md)。
 
 ## 依赖方向的 review
 

@@ -19,9 +19,8 @@
 //! handing the evaluated command to the original catalog statement action.
 
 use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, StatementResult,
-    governed_cancellation_error, internal_error, product_command_error,
-    routed_execution_service_error,
+    CoordinatorQuerySession, QueryServiceError, StatementResult, governed_cancellation_error,
+    internal_error, product_command_error, routed_execution_service_error,
 };
 use crate::query::{
     catalog_property_computation::CatalogPropertyCpuInput, compiler::CoordinatorQueryCompiler,
@@ -208,10 +207,7 @@ impl CoordinatorQuerySession {
                 self.governed_typed_error(QueryServiceError::from_failure_cause(cause), statement)
             );
         }
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let action = CatalogCreateAction {
             source,
             pending: Some(pending),

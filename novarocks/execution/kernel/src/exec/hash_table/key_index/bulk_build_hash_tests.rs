@@ -670,7 +670,7 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
 
 #[test]
 fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
-    use crate::runtime::query_memory::test_task_memory_scope;
+    use crate::runtime::query_memory::test_task_memory_context;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
@@ -702,7 +702,7 @@ fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
     assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
 
     let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
-    let scope = test_task_memory_scope(limit);
+    let scope = test_task_memory_context(limit);
     let advanced = merge.advance(1, &ports).unwrap();
     assert_eq!(advanced, StepAdvance::Done);
     assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));

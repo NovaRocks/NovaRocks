@@ -20,13 +20,13 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use futures::StreamExt;
 use novarocks_connector_api::connector::{
     ConnectorListingPageSize, ConnectorOperationControl, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorPublication, ConnectorRequestContext, ProviderMetadataCpuPort,
 };
 use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
 use novarocks_connector_types::{
@@ -56,7 +56,12 @@ const DELETE_BATCH_SIZE: usize = 1000;
 /// The same Source exposes only original, observed deletion evidence. An
 /// unanswered request is conservative even if an earlier batch was confirmed.
 #[derive(Default)]
-pub(super) struct Deletions(Mutex<DeleteEvidence>);
+pub(super) struct Deletions {
+    evidence: Mutex<DeleteEvidence>,
+    // Every batch, including individual deletes, has the same operation.
+    // A scan with no candidates never opens a mutation.
+    operation: OnceLock<Result<ConnectorPublication, ConnectorError>>,
+}
 
 #[derive(Default)]
 struct DeleteEvidence {
@@ -67,14 +72,24 @@ struct DeleteEvidence {
 }
 
 impl Deletions {
+    fn operation(
+        &self,
+        context: &ConnectorRequestContext,
+    ) -> Result<&ConnectorPublication, ConnectorError> {
+        self.operation
+            .get_or_init(|| context.open_publication())
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     fn begin(&self) {
-        let mut evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut evidence = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
         evidence.sent = true;
         evidence.uncertain = true;
     }
 
     fn confirmed(&self, files: u64, bytes: u64) -> Result<(), ConnectorError> {
-        let mut evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut evidence = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
         let count = evidence.files.checked_add(files).ok_or_else(resource)?;
         let length = evidence.bytes.checked_add(bytes).ok_or_else(resource)?;
         evidence.files = count;
@@ -84,12 +99,12 @@ impl Deletions {
     }
 
     fn counts(&self) -> (u64, u64) {
-        let evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let evidence = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
         (evidence.files, evidence.bytes)
     }
 
     pub(super) fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
-        let evidence = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let evidence = self.evidence.lock().unwrap_or_else(|p| p.into_inner());
         let disposition = if evidence.uncertain {
             Some(LakePublicationDisposition::CommitUnknown)
         } else if evidence.sent {
@@ -477,17 +492,26 @@ impl OrphanScan<'_> {
         bytes: u64,
         call: impl Future<Output = Result<(), StorageError>>,
     ) -> Result<(), ConnectorError> {
+        let operation = self.deletions.operation(self.context)?;
         self.admission
             .run_wait_for_exit(self.context, async {
                 self.check_active()?;
                 let _io = self.binding.admit_non_http_io(&storage.full_root).await?;
                 self.check_active()?;
                 self.context.publication_obligation_started()?;
+                self.check_active()?;
+                operation.authorize()?;
                 self.deletions.begin();
                 // Preserve the receipt inside the original future, before its outer
                 // actual-exit wait can project a simultaneous stop or deadline.
                 call.await.map_err(|error| self.storage_error(error))?;
-                self.deletions.confirmed(files, bytes)
+                self.deletions.confirmed(files, bytes)?;
+                operation.observe(
+                    Some(LakePublicationDisposition::KnownCommitted),
+                    true,
+                    false,
+                );
+                Ok(())
             })
             .await
     }

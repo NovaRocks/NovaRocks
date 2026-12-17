@@ -69,6 +69,8 @@ pub(in crate::control_runtime) struct ParticipationInternal {
     permit: Option<ReservedInputObligation<WorkerActor>>,
     input_obligation: Option<StandingInputObligation<WorkerActor>>,
     pending: bool,
+    work_failure_pending: bool,
+    work_failure_sent: bool,
     // The same single input is borrowed by its physical-disposal owner until
     // that owner has saved the exact Core receipt. Wake hints cannot reap it.
     continuation: Option<InputId>,
@@ -87,7 +89,12 @@ impl ParticipationInternal {
     pub(super) fn detachment_source(
         &mut self,
     ) -> Result<Option<&mut StandingInputObligation<WorkerActor>>, ActorTurnError> {
-        if self.pending || self.continuation.is_some() || self.failed || self.permit.is_some() {
+        if self.pending
+            || self.work_failure_pending
+            || self.continuation.is_some()
+            || self.failed
+            || self.permit.is_some()
+        {
             return Err(ActorTurnError::ActorNotRetired);
         }
         if self
@@ -175,6 +182,13 @@ impl ParticipationInternal {
         let original = self.binding()?;
         original.runtime.notify_host_actor(&original.registration)
     }
+    /// Borrow the original paid self-source. A concurrent continuation
+    /// retains its own input until its real consumption is observed.
+    pub(super) fn note_work_failure(&mut self) {
+        if !self.closed && !self.failed && !self.source_ended && !self.work_failure_sent {
+            self.work_failure_pending = true;
+        }
+    }
     pub(super) fn advance(&mut self) -> Result<ParticipationInternalAdvance, ActorTurnError> {
         if self.closed {
             return Ok(ParticipationInternalAdvance::Closed);
@@ -201,7 +215,7 @@ impl ParticipationInternal {
                 Err(error) => return Err(error),
             }
         }
-        if !self.pending {
+        if !self.pending && !self.work_failure_pending {
             return Ok(ParticipationInternalAdvance::Idle);
         }
         if original
@@ -218,11 +232,20 @@ impl ParticipationInternal {
                 ParticipationMessage::Command {
                     work: original.author,
                     request: None,
-                    command: ParticipationInput::NextInternal,
+                    command: if self.work_failure_pending {
+                        ParticipationInput::HostWorkFailed
+                    } else {
+                        ParticipationInput::NextInternal
+                    },
                 },
             ))
             .map_err(|(error, _neutral)| error)?;
-        self.pending = false;
+        if self.work_failure_pending {
+            self.work_failure_sent = true;
+            self.work_failure_pending = false;
+        } else {
+            self.pending = false;
+        }
         Ok(ParticipationInternalAdvance::Submitted(input))
     }
     /// This bit is set only by discard_failed_hint after validating the
@@ -414,6 +437,7 @@ impl ParticipationInternal {
         // A filled input still needs its actual failed-input abandonment and
         // batch retirement; neither is acknowledged by clearing this bool.
         self.pending = false;
+        self.work_failure_pending = false;
         self.failed = true;
         self.source_ended = true;
         Ok(())
@@ -429,7 +453,11 @@ impl ParticipationInternal {
         if self.closed {
             return Ok(true);
         }
-        if !self.source_ended || self.pending || self.continuation.is_some() {
+        if !self.source_ended
+            || self.pending
+            || self.work_failure_pending
+            || self.continuation.is_some()
+        {
             return Ok(false);
         }
         let original = self.binding()?;

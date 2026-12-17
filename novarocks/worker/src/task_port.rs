@@ -31,7 +31,10 @@ use std::{
 use novarocks_control_runtime::transaction::ScopeHandle;
 use novarocks_control_runtime::{actor_turn::ActorRegistration, publication::PublishedSnapshot};
 use novarocks_execution::runtime::{
-    execution_health::{ExecutionExitOrigin, ExecutionHealth},
+    execution_health::{
+        ExecutionExitFault, ExecutionExitNotice, ExecutionExitOrigin, ExecutionExitRegistration,
+        ExecutionHealth,
+    },
     observable::Observable,
     task::ExecutionFailure,
 };
@@ -55,6 +58,9 @@ use crate::{
 /// Ignoring late registration/revocation/exit would strand original duties.
 pub(crate) trait TaskPendingNotice: Send + Sync {
     fn pending(&self);
+    fn participation_failed(&self) {
+        self.pending();
+    }
 }
 
 struct ProposalReadyAfterHandoff<'a>(&'a dyn TaskPendingNotice);
@@ -95,6 +101,9 @@ impl TaskStopSignal {
 #[derive(Clone)]
 pub(crate) struct TaskProjection {
     status: TaskStatus,
+    // The bootstrap status looks like Planned, but loading has not yet
+    // earned a Task conclusion. Only an actual status publication has.
+    status_published: bool,
     accepted: Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>>,
     // This is the same accepted receipt's neutral identity and watermark, not
     // another adjudicator. It outlives disposal of its original rich source.
@@ -154,6 +163,7 @@ impl TaskProjection {
     fn bootstrap(identity: TaskIdentity) -> Self {
         Self {
             status: TaskStatus::created(identity),
+            status_published: false,
             accepted: None,
             neutral_accepted: None,
             convergence: novarocks_worker_decisions::convergence::TaskConvergence::new().snapshot(),
@@ -259,6 +269,7 @@ impl TaskProjection {
         }
         Ok(Self {
             status: next,
+            status_published: true,
             ..self.clone()
         })
     }
@@ -286,12 +297,37 @@ impl TaskProjection {
     }
 }
 
+/// Staging is lock-free because passive reporters may run during disposal
+/// under a source/cut lock. The Task host submits the proposal on its own turn.
+struct TaskExitNotice {
+    first: std::sync::OnceLock<ExecutionExitFault>,
+    observed: AtomicBool,
+    retired: Arc<AtomicBool>,
+    pending: Weak<dyn TaskPendingNotice>,
+}
+impl ExecutionExitNotice for TaskExitNotice {
+    fn unresolved(&self, fault: ExecutionExitFault) {
+        if self.first.set(fault).is_ok()
+            && let Some(pending) = self.pending.upgrade()
+        {
+            if self.retired.load(Ordering::Acquire) {
+                pending.participation_failed();
+            } else {
+                pending.pending();
+            }
+        }
+    }
+}
+
 pub(crate) struct TaskRuntimePort {
+    local_work: std::sync::OnceLock<crate::WorkerLocalWork>,
     identity: TaskIdentity,
     proposals: Arc<TaskProposalIngress>,
     published: PublishedSnapshot<TaskProjection>,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
+    _exit_registration: ExecutionExitRegistration,
+    exit_notice: Arc<TaskExitNotice>,
     stop: Arc<Observable>,
     // Presence hint installed only by the post-publication host effect. It
     // selects no conclusion and keeps rich Arc destruction out of wait locks.
@@ -314,6 +350,11 @@ pub(crate) struct TaskExecutionView {
     measurements: Arc<novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
 }
 impl TaskExecutionView {
+    pub(crate) fn begin_cleanup(&self) {
+        if let Some(owner) = self.owner() {
+            owner.begin_cleanup();
+        }
+    }
     fn owner(&self) -> Option<Arc<TaskRuntimePort>> {
         if self.retired.load(Ordering::Acquire) {
             return None;
@@ -358,6 +399,17 @@ impl novarocks_execution_types::failure::FailureProjection for ProtocolOwnerFail
     }
 }
 impl TaskRuntimePort {
+    pub(crate) fn bind_activity(&self, role: crate::WorkerLocalActivity) {
+        self.local_work.get_or_init(|| role.task(self.identity));
+    }
+    pub(crate) fn local_work(&self) -> Option<crate::WorkerLocalWork> {
+        self.local_work.get().cloned()
+    }
+    pub(crate) fn begin_cleanup(&self) {
+        if let Some(work) = self.local_work.get() {
+            work.begin_cleanup();
+        }
+    }
     /// The admission owner retains the role and its storage reservation. This
     /// constructor grants no authority to admit another role or callback.
     pub(crate) fn from_admitted(
@@ -368,7 +420,23 @@ impl TaskRuntimePort {
         health: Arc<ExecutionHealth>,
     ) -> Self {
         let stop = TaskStopSignal::initial(identity);
+        let execution_retired = Arc::new(AtomicBool::new(false));
+        let exit_notice = Arc::new(TaskExitNotice {
+            first: std::sync::OnceLock::new(),
+            observed: AtomicBool::new(false),
+            retired: execution_retired.clone(),
+            pending: Arc::downgrade(&pending),
+        });
+        let weak = Arc::downgrade(&exit_notice);
+        let Some(registration) = health.register_task(identity, weak) else {
+            novarocks_process_stop::stop(
+                novarocks_process_stop::Category::SharedCorruption,
+                "execution_exit_routes",
+                "Duplicate live Task exit route",
+            );
+        };
         Self {
+            local_work: std::sync::OnceLock::new(),
             identity,
             proposals,
             pending,
@@ -381,7 +449,9 @@ impl TaskRuntimePort {
             stop_published: stop.stopped,
             wait: Mutex::new(()),
             changed: Condvar::new(),
-            execution_retired: Arc::new(AtomicBool::new(false)),
+            execution_retired,
+            _exit_registration: registration,
+            exit_notice,
             measurements: Arc::default(),
         }
     }
@@ -408,7 +478,56 @@ impl TaskRuntimePort {
     pub(crate) fn ingress(&self) -> &Arc<TaskProposalIngress> {
         &self.proposals
     }
+    pub(crate) fn live_failure_phase(&self) -> Option<TaskFailurePhase> {
+        let current = self.published.borrow();
+        if !current.status_published
+            || current.status.is_terminal()
+            || self.execution_retired.load(Ordering::Acquire)
+        {
+            None
+        } else if current.status.installed() {
+            Some(TaskFailurePhase::Execution)
+        } else {
+            Some(TaskFailurePhase::Preparation)
+        }
+    }
+    pub(crate) fn observe_execution_exit_failure(&self) {
+        let Some(&fault) = self.exit_notice.first.get() else {
+            return;
+        };
+        if self.exit_notice.observed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(current_phase) = self.live_failure_phase() else {
+            // Loading, rejected and retired rows cannot consume a non-empty
+            // Task summary. Failure still belongs to their Participation.
+            self.pending.participation_failed();
+            return;
+        };
+        let phase = match fault.origin() {
+            ExecutionExitOrigin::Task {
+                phase: TaskFailurePhase::Execution,
+                ..
+            } => TaskFailurePhase::Execution,
+            ExecutionExitOrigin::Task { .. } | ExecutionExitOrigin::TaskWithoutPhase(_) => {
+                current_phase
+            }
+            ExecutionExitOrigin::Local | ExecutionExitOrigin::Participation(_) => {
+                unreachable!("Task route")
+            }
+        };
+        if let Some(work) = self.local_work.get() {
+            work.unresolved();
+        }
+        self.submit(TaskConclusionProposal::Failed {
+            cause: ExecutionFailure::from_domain(fault),
+            phase,
+        });
+    }
     pub(crate) fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
+        if !matches!(&proposal, TaskConclusionProposal::Succeeded) {
+            self.begin_cleanup();
+        }
         let _ready = ProposalReadyAfterHandoff(self.pending.as_ref());
         let handoff = self.proposals.submit(proposal);
         // Any rejected source destructor runs on the submitting host after
@@ -472,6 +591,7 @@ impl TaskRuntimePort {
             first
         };
         if first {
+            self.observe_execution_exit_failure();
             self.stop.notify_observers();
         }
     }
@@ -599,6 +719,7 @@ impl TaskRuntimePort {
     /// Waiting producers see the conclusion before the stop bit, even when
     /// every physical disposal worker is still inside a destructor.
     pub(crate) fn signal_stopped(&self) {
+        self.begin_cleanup();
         assert!(
             self.published.borrow().neutral_accepted().is_some(),
             "stop notification follows actual conclusion publication"
@@ -670,6 +791,24 @@ impl novarocks_execution::runtime::task_control::TaskExecutionPort for TaskExecu
             self.observe_retired(phase);
         }
     }
+    fn report_unresolved_failure(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
+        if let Some(owner) = self.owner()
+            && let Some(current_phase) = owner.live_failure_phase()
+        {
+            let phase = if phase == TaskFailurePhase::Preparation {
+                current_phase
+            } else {
+                phase
+            };
+            owner.submit(TaskConclusionProposal::Failed {
+                cause: cause.clone(),
+                phase,
+            });
+        } else {
+            use novarocks_execution_types::failure::FailureProjection;
+            self.report_unresolved_exit(cause.failure_fact(), phase);
+        }
+    }
     fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
         self.health.report_unresolved(
             ExecutionExitOrigin::Task {
@@ -692,1224 +831,4 @@ impl novarocks_execution::runtime::task_control::TaskExecutionPort for TaskExecu
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_control_runtime::{
-        actor::{Actor, ActorConfig, ActorStep},
-        actor_turn::ActorRuntime,
-        completion::ReportSlot,
-        obligation::{ReservationObligation, WorkObligation},
-        transaction::RuntimeLedger,
-    };
-    use novarocks_control_runtime_core::{
-        capacity::ResourceVector,
-        completion::{CompletionError, ConsumerKind},
-        effect::{EffectDescriptor, EffectKind},
-        identity::{ActionId, ActorId, ConsumerId, DimensionId, Generation, ScopeId, Tick},
-        mailbox::{InputClass, InputEnvelope},
-        scope::{WorkAdmission, WorkKind},
-    };
-    use novarocks_execution_types::{
-        AbortCause, TaskOutputFacts, TaskState, TaskStatusVersion,
-        failure::{FailureClass, FailureProjection},
-    };
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_worker_decisions::proposal_summary::{ConclusionState, Diagnostics};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::{
-        control_runtime::source_positions::{ReapedPosition, SourcePositionPhase},
-        task_completion_set::AdmittedCompletionTransfer,
-        task_proposal_ingress::PairRoute,
-    };
-
-    struct Notice(Arc<AtomicUsize>);
-    impl TaskPendingNotice for Notice {
-        fn pending(&self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    // This actor grants only a neutral publication ticket. Protocol decisions
-    // in these tests come from the real pure summary author, never this driver.
-    #[derive(Debug)]
-    struct Publisher;
-    impl Actor for Publisher {
-        type Input = novarocks_control_runtime_core::identity::ScopedWorkRef;
-        type Effect = ();
-        fn timer_input(_: Tick) -> novarocks_control_runtime_core::identity::ScopedWorkRef {
-            unreachable!("no timer")
-        }
-        fn handle(
-            &mut self,
-            _: Tick,
-            _: InputEnvelope,
-            work: novarocks_control_runtime_core::identity::ScopedWorkRef,
-            step: &mut ActorStep<'_, ()>,
-        ) {
-            step.effect(
-                EffectDescriptor {
-                    id: ActionId::new(1).unwrap(),
-                    work,
-                    kind: EffectKind::Publication,
-                    dependencies: vec![],
-                },
-                (),
-            )
-            .unwrap();
-        }
-        fn next_deadline(&self) -> Option<Tick> {
-            None
-        }
-        fn owner_failed(_: ScopeId, _: Generation, _: InputEnvelope, _: &mut ActorStep<'_, ()>) {}
-    }
-    struct Fixture {
-        ledger: RuntimeLedger,
-        scope: ScopeHandle,
-        runtime: ActorRuntime<Publisher>,
-        work: WorkObligation,
-        capacity: ReservationObligation,
-        port: Arc<TaskRuntimePort>,
-        wakes: Arc<AtomicUsize>,
-        open_consuming: AtomicBool,
-    }
-    fn actor() -> ActorId {
-        ActorId::new(1).unwrap()
-    }
-    fn fixture() -> Fixture {
-        fixture_with_source_notice(None, false)
-    }
-    fn fixture_with_source_notice(
-        source_notice: Option<Arc<dyn TaskPendingNotice>>,
-        refuse_first_source_start: bool,
-    ) -> Fixture {
-        let ledger =
-            RuntimeLedger::new(ResourceVector::new([(DimensionId::new(1).unwrap(), 1)]).unwrap());
-        let scope = ledger
-            .open_scope_next(None, Generation::new(1).unwrap())
-            .unwrap();
-        let (mut work, capacity) = scope
-            .reserve_next(
-                Generation::new(1).unwrap(),
-                novarocks_control_runtime_core::capacity::ReservationResources::for_work(
-                    ResourceVector::new([(DimensionId::new(1).unwrap(), 1)]).unwrap(),
-                ),
-                WorkKind::Cleanup,
-                WorkAdmission::External,
-            )
-            .unwrap()
-            .bind(WorkKind::Cleanup)
-            .unwrap();
-        work.start().unwrap();
-        let runtime = ActorRuntime::new();
-        let registration = runtime
-            .register_supervised_bound(
-                actor(),
-                scope.clone(),
-                Publisher,
-                ActorConfig {
-                    mailbox: [4; 4],
-                    max_batches: 4,
-                    max_effects_per_step: 1,
-                    max_dependencies_per_effect: 0,
-                    turn_budget: 8,
-                    max_step_work: 1,
-                },
-                &work,
-            )
-            .unwrap();
-        let identity = TaskIdentity::new(
-            QueryExecutionId::new(QueryId::new(502, 503), AttemptId::new(1).unwrap()).unwrap(),
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let pending = source_notice.unwrap_or_else(|| Arc::new(Notice(wakes.clone())));
-        // Publisher is not WorkerCore. These actual paid source roles declare
-        // only the host observer, never a fictitious Core InputId consumer.
-        let roles = std::array::from_fn(|index| {
-            // Only the fault fixture gives its first original header a Step
-            // start gate. Keep its actual Queued/Admitted phase so the bank
-            // selects it; the later real stop makes the binder itself refuse.
-            let kind = if refuse_first_source_start && index == 0 {
-                WorkKind::Step
-            } else {
-                WorkKind::Cleanup
-            };
-            let completion_transfer = admitted_source(&scope, capacity.id(), kind);
-            crate::control_runtime::source_positions::SourceSlotAdmission::from_admitted(
-                crate::control_runtime::reported_work_admission::adopt_reported_work(
-                    completion_transfer.work,
-                    completion_transfer.capacity,
-                    completion_transfer.report,
-                ),
-            )
-            .unwrap()
-        });
-        let health = Arc::new(ExecutionHealth::default());
-        let ingress = Arc::new(TaskProposalIngress::from_admitted(
-            identity,
-            roles,
-            pending.clone(),
-            health.clone(),
-        ));
-        let port = Arc::new(TaskRuntimePort::from_admitted(
-            identity,
-            &registration,
-            ingress,
-            pending,
-            health,
-        ));
-        if refuse_first_source_start {
-            // This is a genuine start refusal on the selected paid original,
-            // rather than an impossible disagreement between its Work phase
-            // and the ExitCustody constructor's actual phase observation.
-            scope.request_stop().unwrap();
-        }
-        Fixture {
-            ledger,
-            scope,
-            runtime,
-            work,
-            capacity,
-            port,
-            wakes,
-            open_consuming: AtomicBool::new(false),
-        }
-    }
-    fn observer() -> ConsumerId {
-        ConsumerId::new(2).unwrap()
-    }
-    fn admitted_source(
-        scope: &ScopeHandle,
-        parent: novarocks_control_runtime_core::identity::ReservationId,
-        kind: WorkKind,
-    ) -> AdmittedCompletionTransfer {
-        let generation = scope.gates().unwrap().generation;
-        let mut guard = scope
-            .reserve_child_next(
-                generation,
-                parent,
-                novarocks_control_runtime_core::capacity::ReservationResources::new(
-                    ResourceVector::default(),
-                    novarocks_control_runtime_core::owned_storage::OwnedSlotNeed {
-                        work_headers: 1,
-                        completions: 1,
-                        captures: 1,
-                        ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
-                    },
-                ),
-                kind,
-            )
-            .unwrap();
-        let report = ReportSlot::reserve_next(
-            &mut guard,
-            generation,
-            1,
-            [(observer(), ConsumerKind::Observer)],
-        )
-        .unwrap();
-        let (work, capacity) = guard.bind(kind).unwrap();
-        AdmittedCompletionTransfer {
-            work,
-            capacity,
-            report,
-        }
-    }
-    impl Fixture {
-        fn take_summary(&self) -> crate::task_proposal_ingress::SummaryInput {
-            let input = self.port.ingress().take_next_summary().unwrap();
-            assert!(
-                input.cut.is_none(),
-                "this publisher consumes the open prefix"
-            );
-            assert!(!self.open_consuming.swap(true, Ordering::SeqCst));
-            input
-        }
-        fn publish(&self, next: TaskProjection) {
-            let input = self
-                .runtime
-                .reserve_input(actor(), ActorId::new(2).unwrap(), InputClass::Lifecycle)
-                .unwrap()
-                .fill(self.work.reference())
-                .unwrap();
-            self.runtime.poll_one(Tick(1)).unwrap();
-            let ticket = self
-                .runtime
-                .take_effect(actor(), input, ActionId::new(1).unwrap())
-                .unwrap();
-            let old = self
-                .runtime
-                .commit_snapshot(&ticket, self.port.publication(), Arc::new(next))
-                .unwrap_or_else(|_| panic!("current generation publication"));
-            drop(old);
-            self.runtime.effect_completed(ticket).unwrap();
-            self.runtime.retire_input(actor(), input).unwrap();
-        }
-        fn reap_pair(&self, route: PairRoute) -> [ReapedPosition; 2] {
-            for holder in self
-                .port
-                .ingress()
-                .take_unused_pair(route)
-                .unwrap()
-                .into_iter()
-                .flatten()
-            {
-                holder.exit();
-            }
-            for observation in self.port.ingress().pair_inventory(route).unwrap() {
-                assert!(observation.custody.actual_exit_ready().unwrap());
-                if observation.source.is_some() {
-                    observation.custody.report().consume(observer()).unwrap();
-                } else {
-                    assert_eq!(
-                        observation.custody.report().consume(observer()),
-                        Err(
-                            novarocks_control_runtime::transaction::RuntimeError::Completion(
-                                CompletionError::NotFilled
-                            )
-                        )
-                    );
-                }
-                assert!(observation.custody.try_retire().unwrap());
-            }
-            // The common reaper can retire another already-exited source in
-            // this same real scope first. Its bounded ordering is independent
-            // of the bank's pair order; exact witnesses below decide reuse.
-            let admitted_headers = self.scope.snapshot().unwrap().work;
-            self.ledger
-                .reap_scope_ready(self.scope.id(), admitted_headers)
-                .unwrap();
-            self.port
-                .ingress()
-                .prepare_pair_reap(route)
-                .unwrap()
-                .map(|probe| probe.observe_reaped().unwrap())
-        }
-        fn finish(mut self) {
-            self.port.retire_execution_port();
-            let detached = self.port.prepare_source_retirement().unwrap();
-            self.publish(detached);
-            self.port.ingress().seal_source_admission();
-            let _open = self.reap_pair(PairRoute::Open);
-            let consuming = self.reap_pair(PairRoute::ConsumingOpen);
-            // A summary already transferred to this test's actual pure
-            // consumer keeps its separate acknowledgement. No report receipt
-            // is fabricated for a WorkerCore which this fixture does not run.
-            if self.open_consuming.load(Ordering::SeqCst) {
-                self.port
-                    .ingress()
-                    .finish_open_after_reap(consuming)
-                    .unwrap_or_else(|_| panic!("the actual consumed prefix must retire"));
-            } else {
-                drop(consuming);
-            }
-            assert_eq!(self.port.ingress().retained_sources(), 0);
-            self.work.body_exited().unwrap();
-            self.work.captures_exited().unwrap();
-            self.ledger.reap_scope_ready(self.scope.id(), 1).unwrap();
-            self.capacity
-                .release_quota(&self.capacity.resources().unwrap().quota)
-                .unwrap();
-            self.capacity.finish().unwrap();
-            self.scope.close_external().unwrap();
-            while let Some(original_host_turn) = self.runtime.claim_host_actor() {
-                original_host_turn.release(false).unwrap();
-            }
-            self.runtime.remove_actor(actor()).unwrap();
-            self.ledger.remove_scope(self.scope.id()).unwrap();
-            assert!(self.ledger.is_empty());
-        }
-    }
-    // These original preparation-view tests exercise the actual port's
-    // publication and stop notification. They do not adjudicate a Node Task.
-    #[test]
-    fn an_exited_preparation_work_refuses_a_control_view_without_panicking() {
-        use novarocks_control_runtime::transaction::RuntimeLedger;
-        use novarocks_control_runtime_core::{
-            capacity::ReservationResources, identity::Generation, scope::WorkAdmission,
-        };
-        let f = fixture();
-        let original = f.port.execution_port();
-        let ledger = RuntimeLedger::new(Default::default());
-        let generation = Generation::new(1).unwrap();
-        let scope = ledger.open_scope_next(None, generation).unwrap();
-        let (mut work, mut capacity) = scope
-            .reserve_next(
-                generation,
-                ReservationResources::work_only(),
-                WorkKind::Business,
-                WorkAdmission::External,
-            )
-            .unwrap()
-            .bind(WorkKind::Business)
-            .unwrap();
-        let authority = work.child_authority().unwrap();
-        work.body_exited().unwrap();
-        work.captures_exited().unwrap();
-        let view =
-            crate::TaskPreparationView::from_execution_port(&original, authority.verify_live());
-        let failure = view.borrow_control().checkpoint().unwrap_err();
-        assert_eq!(
-            failure.failure_fact().reason(),
-            crate::failure_reason::WorkerFailureReason::PreparationOwnerUnavailable.reason()
-        );
-        drop(view);
-        ledger.reap_scope_ready(scope.id(), 1).unwrap();
-        capacity.finish().unwrap();
-        scope.close_external().unwrap();
-        ledger.remove_scope(scope.id()).unwrap();
-        assert!(ledger.is_empty());
-        drop(original);
-        f.finish();
-    }
-
-    #[test]
-    fn source_retirement_preserves_neutral_receipt_and_requires_a_real_host_commit() {
-        struct Source {
-            port: Weak<TaskRuntimePort>,
-            preparation: Arc<crate::task_preparation::TaskPreparationScope>,
-            drops: Arc<AtomicUsize>,
-            source: Arc<Mutex<Option<SourceId>>>,
-        }
-        impl std::fmt::Debug for Source {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("source retirement lock probe")
-            }
-        }
-        impl std::fmt::Display for Source {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("source retirement lock probe")
-            }
-        }
-        impl std::error::Error for Source {}
-        impl FailureProjection for Source {
-            fn failure_fact(&self) -> FailureFact {
-                FailureFact::new(
-                    FailureClass::Data,
-                    crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
-                )
-            }
-        }
-        impl Drop for Source {
-            fn drop(&mut self) {
-                let port = self
-                    .port
-                    .upgrade()
-                    .expect("the host retains original port custody");
-                // Reenter both real metadata locks. A source destructor cannot
-                // run inside the snapshot swap or the proposal handoff lock.
-                assert!(port.publication().read().neutral_accepted().is_some());
-                assert!(port.accepted().is_none());
-                let id = self
-                    .source
-                    .lock()
-                    .unwrap()
-                    .expect("actual summary source id");
-                let original = port.ingress().source_inventory(id).unwrap();
-                assert_eq!(original.source, Some(id));
-                assert_eq!(original.phase, SourcePositionPhase::Taken);
-                assert!(!original.custody.actual_exit_ready().unwrap());
-                assert!(!original.custody.reusable());
-                assert_eq!(port.ingress().retained_sources(), 1);
-                assert!(!self.preparation.physical_bodies_exited());
-                self.drops.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let f = fixture();
-        let preparation = Arc::new(crate::task_preparation::TaskPreparationScope::new(
-            f.port.identity(),
-            f.port.health(),
-        ));
-        let drops = Arc::new(AtomicUsize::new(0));
-        let source = Arc::new(Mutex::new(None));
-        f.port
-            .submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-        f.port.submit(TaskConclusionProposal::Failed {
-            cause: ExecutionFailure::from_domain(Source {
-                port: Arc::downgrade(&f.port),
-                preparation: preparation.clone(),
-                drops: drops.clone(),
-                source: source.clone(),
-            }),
-            phase: TaskFailurePhase::Preparation,
-        });
-        let input = f.take_summary();
-        let result = input
-            .summary
-            .apply(ConclusionState::default(), Diagnostics::default());
-        *source.lock().unwrap() = result.state.source;
-        assert_eq!(
-            result.state.generation, 2,
-            "retain the actual compressed Core watermark"
-        );
-        let accepted = f
-            .port
-            .prepare_conclusion(
-                NonZeroU64::new(result.state.generation).unwrap(),
-                result.state.accepted.unwrap(),
-                result.state.source,
-            )
-            .unwrap();
-        let expected = accepted.neutral().clone();
-        f.publish(
-            f.port
-                .publication()
-                .read()
-                .with_conclusion(accepted)
-                .unwrap()
-                .with_diagnostics(&result.diagnostics)
-                .unwrap(),
-        );
-        f.port.ingress().summary_consumed(input.cut).unwrap();
-        assert!(matches!(
-            f.port.prepare_source_retirement(),
-            Err(ProjectionError::SourceStillBorrowed)
-        ));
-        let before = f.port.publication().read();
-        let status = before.status().clone();
-        let convergence = before.convergence();
-        let diagnostics = before.secondary_diagnostics().clone();
-        drop(before);
-        let work_before = f.scope.snapshot().unwrap().work;
-        f.port.retire_execution_port();
-        let candidate = f.port.prepare_source_retirement().unwrap();
-        assert!(candidate.accepted().is_none());
-        assert_eq!(candidate.neutral_accepted(), Some(&expected));
-        assert!(
-            f.port.accepted().is_some(),
-            "preparing is not a snapshot commit"
-        );
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        f.publish(candidate);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        let actual = f.port.publication().read();
-        assert!(actual.accepted().is_none());
-        assert_eq!(actual.neutral_accepted(), Some(&expected));
-        assert_eq!(actual.status(), &status);
-        assert_eq!(actual.convergence(), convergence);
-        assert_eq!(actual.secondary_diagnostics(), &diagnostics);
-        let owner_failure = f.port.prepare_owner_failure().unwrap();
-        assert!(
-            owner_failure.accepted().is_none(),
-            "OwnerFailed cannot recreate a retired rich source"
-        );
-        assert_eq!(owner_failure.neutral_accepted(), Some(&expected));
-        assert_eq!(owner_failure.status(), &status);
-        assert_eq!(owner_failure.convergence(), convergence);
-        assert_eq!(owner_failure.secondary_diagnostics(), &diagnostics);
-        f.port.notify_stopped();
-        assert!(
-            f.port.is_stopped(),
-            "a published neutral receipt remains valid after source disposal"
-        );
-        assert_eq!(f.scope.snapshot().unwrap().work, work_before);
-        assert!(
-            !preparation.physical_bodies_exited(),
-            "source disposal is not preparation whole exit"
-        );
-        assert!(f.port.health().is_healthy());
-        for generation in [1, 2] {
-            let older = Arc::new(
-                AcceptedTaskConclusion::new(
-                    AcceptedConclusion::new(
-                        f.port.identity(),
-                        NonZeroU64::new(generation).unwrap(),
-                        TaskConclusion::Terminated(
-                            novarocks_execution_types::TerminationDetail::Aborted(
-                                AbortCause::PeerTaskFailed,
-                            ),
-                        ),
-                    ),
-                    None::<ExecutionFailure>,
-                )
-                .unwrap(),
-            );
-            assert!(
-                matches!(
-                    actual.with_conclusion(older),
-                    Err(ProjectionError::ConclusionGeneration)
-                ),
-                "rich-source retirement must never reset accepted generation to zero"
-            );
-        }
-        let repeated = f.port.prepare_source_retirement().unwrap();
-        assert_eq!(repeated.neutral_accepted(), Some(&expected));
-        assert!(repeated.accepted().is_none());
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        preparation.body_exited();
-        assert!(preparation.physical_bodies_exited());
-        f.finish();
-    }
-    #[test]
-    fn neutral_lifecycle_facts_commit_with_the_existing_task_projection() {
-        use novarocks_worker_decisions::convergence::TaskConvergence;
-        let f = fixture();
-        let initial = f.port.publication().read();
-        assert_eq!(initial.convergence(), TaskConvergence::new().snapshot());
-        assert_eq!(initial.secondary_diagnostics().entries().len(), 0);
-        let mut convergence = TaskConvergence::new();
-        convergence.note_actual_stopped().unwrap();
-        convergence.note_resources_converged().unwrap();
-        let diagnostic = Diagnostic {
-            phase: TaskFailurePhase::Execution,
-            fact: FailureFact::new(
-                FailureClass::Resource,
-                crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
-            ),
-            detail: SafeDetail::truncating("cleanup fact after actual runtime exit"),
-            cleanup: true,
-        };
-        let mut diagnostics = Diagnostics::default();
-        diagnostics.record(diagnostic.clone());
-        let prepared = initial
-            .with_convergence(convergence.snapshot())
-            .unwrap()
-            .with_diagnostics(&diagnostics)
-            .unwrap();
-        assert_eq!(f.port.publication().read().convergence().version(), 0);
-        assert_eq!(
-            f.port
-                .publication()
-                .read()
-                .secondary_diagnostics()
-                .entries()
-                .len(),
-            0
-        );
-        f.publish(prepared);
-        let actual = f.port.publication().read();
-        assert_eq!(actual.convergence(), convergence.snapshot());
-        assert_eq!(actual.status(), initial.status());
-        assert!(actual.accepted().is_none());
-        let entry = actual.secondary_diagnostics().entries().next().unwrap();
-        assert_eq!(entry.kind(), crate::TaskDiagnosticKind::Cleanup);
-        assert_eq!(entry.phase(), diagnostic.phase);
-        assert_eq!(entry.fact(), diagnostic.fact);
-        assert_eq!(entry.detail(), diagnostic.detail.as_str());
-        let accepted = f
-            .port
-            .prepare_conclusion(NonZeroU64::new(1).unwrap(), TaskConclusion::Succeeded, None)
-            .unwrap();
-        let preserved = actual
-            .with_status(actual.status().clone())
-            .unwrap()
-            .with_conclusion(accepted)
-            .unwrap();
-        assert_eq!(preserved.convergence(), actual.convergence());
-        assert_eq!(
-            preserved.secondary_diagnostics(),
-            actual.secondary_diagnostics()
-        );
-        f.publish(preserved);
-        assert_eq!(
-            f.port.publication().read().convergence(),
-            convergence.snapshot()
-        );
-        f.finish();
-    }
-    #[test]
-    fn neutral_projection_checks_real_versions_and_retained_diagnostic_history() {
-        use novarocks_worker_decisions::convergence::TaskConvergence;
-        let f = fixture();
-        let initial = f.port.publication().read();
-        let mut stopped = TaskConvergence::new();
-        stopped.note_actual_stopped().unwrap();
-        let mut released = TaskConvergence::new();
-        released.note_output_released().unwrap();
-        let projection = initial.with_convergence(stopped.snapshot()).unwrap();
-        assert!(matches!(
-            projection.with_convergence(released.snapshot()),
-            Err(ProjectionError::SameVersionDifferentConvergence)
-        ));
-        assert!(matches!(
-            projection.with_convergence(initial.convergence()),
-            Err(ProjectionError::ConvergenceRegressed)
-        ));
-        released.note_conclusion_stable().unwrap();
-        assert!(
-            matches!(
-                projection.with_convergence(released.snapshot()),
-                Err(ProjectionError::ConvergenceRegressed)
-            ),
-            "a newer unrelated observation cannot clear positive stop evidence"
-        );
-        assert_eq!(
-            projection
-                .with_convergence(stopped.snapshot())
-                .unwrap()
-                .convergence(),
-            stopped.snapshot()
-        );
-        let mut diagnostics = Diagnostics::default();
-        for cleanup in [false, true, false, true] {
-            diagnostics.record(Diagnostic {
-                phase: TaskFailurePhase::Execution,
-                fact: FailureFact::new(
-                    FailureClass::Invariant,
-                    crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
-                ),
-                detail: SafeDetail::truncating("ordered neutral diagnostic"),
-                cleanup,
-            });
-        }
-        let projection = projection.with_diagnostics(&diagnostics).unwrap();
-        diagnostics.dropped = u64::MAX;
-        let projection = projection.with_diagnostics(&diagnostics).unwrap();
-        assert_eq!(projection.secondary_diagnostics().dropped(), u64::MAX);
-        assert!(matches!(
-            projection.with_diagnostics(&Diagnostics::default()),
-            Err(ProjectionError::DiagnosticsRegressed)
-        ));
-        let mut regressed = diagnostics.clone();
-        regressed.dropped -= 1;
-        assert!(matches!(
-            projection.with_diagnostics(&regressed),
-            Err(ProjectionError::DiagnosticsRegressed)
-        ));
-        let mut changed = diagnostics.clone();
-        changed.entries[0].cleanup = true;
-        assert!(matches!(
-            projection.with_diagnostics(&changed),
-            Err(ProjectionError::DiagnosticsPrefixChanged)
-        ));
-        let mut oversized = diagnostics.clone();
-        oversized.entries.push(diagnostics.entries[0].clone());
-        assert!(matches!(
-            projection.with_diagnostics(&oversized),
-            Err(ProjectionError::DiagnosticsCapacity)
-        ));
-        assert_eq!(
-            projection
-                .with_diagnostics(&diagnostics)
-                .unwrap()
-                .secondary_diagnostics(),
-            projection.secondary_diagnostics()
-        );
-        f.finish();
-    }
-    #[test]
-    fn execution_view_cannot_keep_its_own_accepted_source_and_task_owner_alive() {
-        use novarocks_execution::runtime::task_control::TaskExecutionControl;
-        #[derive(Debug)]
-        struct CapturedControl {
-            control: Arc<TaskExecutionControl>,
-            dropped: Arc<AtomicUsize>,
-        }
-        impl std::fmt::Display for CapturedControl {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("captured Task control probe")
-            }
-        }
-        impl std::error::Error for CapturedControl {}
-        impl FailureProjection for CapturedControl {
-            fn failure_fact(&self) -> FailureFact {
-                FailureFact::new(
-                    FailureClass::Data,
-                    crate::failure_reason::WorkerFailureReason::ProtocolOwnerFailed.reason(),
-                )
-            }
-        }
-        impl Drop for CapturedControl {
-            fn drop(&mut self) {
-                assert!(self.control.is_stopped());
-                self.dropped.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let f = fixture();
-        let view = f.port.execution_port();
-        let control = Arc::new(
-            TaskExecutionControl::for_test(
-                f.port.identity(),
-                view.clone(),
-                TaskFailurePhase::Execution,
-            )
-            .unwrap(),
-        );
-        let dropped = Arc::new(AtomicUsize::new(0));
-        control.report_failure(ExecutionFailure::from_domain(CapturedControl {
-            control: control.clone(),
-            dropped: dropped.clone(),
-        }));
-        let summary = f.take_summary();
-        let result = summary
-            .summary
-            .apply(ConclusionState::default(), Diagnostics::default());
-        let accepted = f
-            .port
-            .prepare_conclusion(
-                NonZeroU64::new(result.state.generation).unwrap(),
-                result.state.accepted.unwrap(),
-                result.state.source,
-            )
-            .unwrap();
-        let next = f
-            .port
-            .publication()
-            .read()
-            .with_conclusion(accepted)
-            .unwrap();
-        f.publish(next);
-        f.port.ingress().summary_consumed(summary.cut).unwrap();
-        f.port.notify_stopped();
-        assert_eq!(dropped.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            Arc::strong_count(&f.port),
-            1,
-            "source -> captured control -> execution view must not strongly retain the owning port"
-        );
-        let weak = Arc::downgrade(&f.port);
-        let health = f.port.health();
-        f.port.retire_execution_port();
-        assert!(view.is_stopped());
-        assert!(
-            view.accepted().is_none(),
-            "closed execution views cannot borrow rich projections"
-        );
-        assert!(
-            health.is_healthy(),
-            "closing the borrow gate alone is not unresolved exit"
-        );
-        f.finish();
-        assert!(weak.upgrade().is_none());
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
-        assert!(control.is_stopped());
-        assert_eq!(
-            control.error().unwrap().failure_fact().class(),
-            FailureClass::Invariant
-        );
-        assert!(health.failure().is_some());
-    }
-    #[test]
-    fn closing_execution_borrowing_wakes_existing_observers_and_refuses_late_sources() {
-        use novarocks_execution::runtime::task_control::{
-            TaskExecutionControl, TaskExecutionOwnerRetired,
-        };
-        struct LateSource {
-            view: Arc<TaskExecutionControl>,
-            dropped: Arc<AtomicUsize>,
-            thread: std::thread::ThreadId,
-        }
-        impl std::fmt::Debug for LateSource {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("late source probe")
-            }
-        }
-        impl std::fmt::Display for LateSource {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("late source probe")
-            }
-        }
-        impl std::error::Error for LateSource {}
-        impl FailureProjection for LateSource {
-            fn failure_fact(&self) -> FailureFact {
-                FailureFact::new(
-                    FailureClass::Data,
-                    crate::failure_reason::WorkerFailureReason::ProtocolOwnerFailed.reason(),
-                )
-            }
-        }
-        impl Drop for LateSource {
-            fn drop(&mut self) {
-                assert_eq!(
-                    std::thread::current().id(),
-                    self.thread,
-                    "late source disposal belongs to its original submitting stack"
-                );
-                assert!(self.view.is_stopped());
-                assert!(self.view.accepted().is_none());
-                self.dropped.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        let f = fixture();
-        let view = f.port.execution_port();
-        let control = Arc::new(
-            TaskExecutionControl::for_test(
-                f.port.identity(),
-                view.clone(),
-                TaskFailurePhase::Preparation,
-            )
-            .unwrap(),
-        );
-        let observable = control.stop_observable();
-        let weak = Arc::downgrade(&control);
-        let notifications = Arc::new(AtomicUsize::new(0));
-        let seen = notifications.clone();
-        observable.add_observer(Arc::new(move || {
-            let control = weak.upgrade().unwrap();
-            assert!(control.is_stopped());
-            seen.fetch_add(1, Ordering::SeqCst);
-        }));
-        assert!(Arc::ptr_eq(&observable, &f.port.stop_observable()));
-        assert!(!control.is_stopped());
-        f.port.retire_execution_port();
-        f.port.retire_execution_port();
-        assert_eq!(notifications.load(Ordering::SeqCst), 1);
-        assert!(control.wait_until_stopped(Duration::ZERO));
-        assert!(
-            !f.port.is_stopped(),
-            "closing borrowing is not a producer-stop publication"
-        );
-        assert!(f.port.accepted().is_none());
-        assert!(f.port.health().is_healthy());
-        let dropped = Arc::new(AtomicUsize::new(0));
-        control.report_failure(ExecutionFailure::from_domain(LateSource {
-            view: control.clone(),
-            dropped: dropped.clone(),
-            thread: std::thread::current().id(),
-        }));
-        assert_eq!(dropped.load(Ordering::SeqCst), 1);
-        assert_eq!(f.wakes.load(Ordering::SeqCst), 0);
-        assert_eq!(f.port.ingress().retained_sources(), 0);
-        let expected = TaskExecutionOwnerRetired::new(f.port.identity()).failure_fact();
-        assert_eq!(f.port.health().failure().unwrap().fact(), expected);
-        assert_eq!(
-            f.port.health().failure().unwrap().origin(),
-            ExecutionExitOrigin::Task {
-                identity: f.port.identity(),
-                phase: TaskFailurePhase::Preparation,
-            }
-        );
-        assert_eq!(control.error().unwrap().failure_fact(), expected);
-        f.finish();
-    }
-    #[test]
-    fn owner_failure_projection_publishes_a_nonterminal_invariant_and_preserves_prior_promises() {
-        let f = fixture();
-        let projection = f.port.prepare_owner_failure().unwrap();
-        assert!(f.port.accepted().is_none(), "preparing is not publication");
-        assert!(!f.port.is_stopped());
-        assert_eq!(projection.status().state(), TaskState::Failing);
-        assert!(!projection.status().installed());
-        assert!(!projection.status().is_terminal());
-        let failure = projection.accepted().unwrap();
-        let TaskConclusion::Terminated(novarocks_execution_types::TerminationDetail::Failed(
-            detail,
-        )) = failure.neutral().conclusion()
-        else {
-            panic!("an unpublished Task gets the fixed owner failure");
-        };
-        assert_eq!(detail.fact().class(), FailureClass::Invariant);
-        assert_eq!(detail.phase(), TaskFailurePhase::Preparation);
-        f.publish(projection);
-        f.port.notify_stopped();
-        let again = f.port.prepare_owner_failure().unwrap();
-        assert!(Arc::ptr_eq(&failure, &again.accepted().unwrap()));
-        assert_eq!(&f.port.current(), again.status());
-        f.finish();
-
-        for conclusion in [
-            TaskConclusion::Succeeded,
-            TaskConclusion::Terminated(novarocks_execution_types::TerminationDetail::Aborted(
-                AbortCause::PeerTaskFailed,
-            )),
-        ] {
-            let f = fixture();
-            let accepted = f
-                .port
-                .prepare_conclusion(NonZeroU64::new(1).unwrap(), conclusion, None)
-                .unwrap();
-            f.publish(
-                f.port
-                    .publication()
-                    .read()
-                    .with_conclusion(accepted.clone())
-                    .unwrap(),
-            );
-            let failure = f.port.prepare_owner_failure().unwrap();
-            assert!(Arc::ptr_eq(&accepted, &failure.accepted().unwrap()));
-            assert_eq!(failure.status(), &f.port.current());
-            f.finish();
-        }
-    }
-    #[test]
-    fn submitting_only_hands_off_and_a_compressed_core_generation_publishes_through_the_runtime() {
-        let f = fixture();
-        let view = f.port.execution_port();
-        assert!(Arc::ptr_eq(&view.execution_health(), &f.port.health()));
-        let original: ExecutionFailure =
-            novarocks_functions::KernelFailure::ResourceExhausted.into();
-        view.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-        view.submit(TaskConclusionProposal::Failed {
-            cause: original.clone(),
-            phase: TaskFailurePhase::Execution,
-        });
-        assert!(f.port.accepted().is_none());
-        assert_eq!(f.wakes.load(Ordering::SeqCst), 2);
-        let input = f.take_summary();
-        let result = input
-            .summary
-            .apply(ConclusionState::default(), Diagnostics::default());
-        assert_eq!(result.state.generation, 2);
-        let accepted = f
-            .port
-            .prepare_conclusion(
-                NonZeroU64::new(result.state.generation).unwrap(),
-                result.state.accepted.unwrap(),
-                result.state.source,
-            )
-            .unwrap();
-        assert!(std::ptr::eq(
-            accepted.originating_failure().unwrap().cause(),
-            original.cause()
-        ));
-        assert!(
-            f.port.accepted().is_none(),
-            "preparing an effect is not publication"
-        );
-        f.publish(
-            f.port
-                .publication()
-                .read()
-                .with_conclusion(accepted)
-                .unwrap(),
-        );
-        f.port.ingress().summary_consumed(input.cut).unwrap();
-        assert!(
-            !f.port.is_stopped(),
-            "the post-publication stop effect installs the presence hint"
-        );
-        f.port.notify_stopped();
-        assert!(view.wait_until_stopped(Duration::ZERO));
-        assert!(Arc::ptr_eq(
-            &view.accepted().unwrap(),
-            &f.port.accepted().unwrap()
-        ));
-        assert_eq!(f.port.accepted().unwrap().neutral().generation().get(), 2);
-        assert!(std::ptr::eq(
-            f.port
-                .accepted()
-                .unwrap()
-                .originating_failure()
-                .unwrap()
-                .cause(),
-            original.cause()
-        ));
-        drop(original);
-        f.finish();
-    }
-    #[test]
-    fn a_failed_handoff_wakes_its_live_custodian_without_accepting_late_sources() {
-        let f = fixture();
-        f.port.ingress().fail();
-        f.port.submit(TaskConclusionProposal::Succeeded);
-        let cause: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-        f.port.submit(TaskConclusionProposal::Failed {
-            cause: cause.clone(),
-            phase: TaskFailurePhase::Execution,
-        });
-        f.port.report_cleanup(&cause, TaskFailurePhase::Execution);
-        assert_eq!(f.wakes.load(Ordering::SeqCst), 2);
-        assert_eq!(f.port.ingress().retained_sources(), 0);
-        assert!(f.port.accepted().is_none());
-        f.finish();
-    }
-    #[test]
-    fn cleanup_and_unresolved_exit_never_acquire_task_conclusion_authority() {
-        let f = fixture();
-        let cause: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-        f.port.report_cleanup(&cause, TaskFailurePhase::Execution);
-        f.port
-            .report_unresolved(cause.failure_fact(), TaskFailurePhase::Execution);
-        let input = f.take_summary();
-        let result = input
-            .summary
-            .apply(ConclusionState::default(), Diagnostics::default());
-        assert!(result.state.accepted.is_none());
-        assert_eq!(result.diagnostics.entries.len(), 1);
-        assert!(result.diagnostics.entries[0].cleanup);
-        assert!(f.port.accepted().is_none());
-        assert!(f.port.health().failure().is_some());
-        assert_eq!(
-            f.port.health().failure().unwrap().fact().class(),
-            FailureClass::Resource
-        );
-        f.port.ingress().summary_consumed(input.cut).unwrap();
-        f.finish();
-    }
-    #[test]
-    fn projection_rejects_host_reordering_without_readjudicating_core_policy() {
-        let f = fixture();
-        let status = |version, state, installed| {
-            TaskStatus::try_new_with_installed(
-                f.port.identity(),
-                TaskStatusVersion::new(version).unwrap(),
-                state,
-                None,
-                TaskOutputFacts::new(false),
-                installed,
-            )
-            .unwrap()
-        };
-        let current = f
-            .port
-            .publication()
-            .read()
-            .with_status(status(3, TaskState::Running, true))
-            .unwrap();
-        assert!(matches!(
-            current.with_status(status(2, TaskState::Planned, false)),
-            Err(ProjectionError::StatusRegressed)
-        ));
-        assert!(matches!(
-            current.with_status(status(3, TaskState::Flushing, true)),
-            Err(ProjectionError::SameVersionDifferentStatus)
-        ));
-        assert!(matches!(
-            f.port.prepare_conclusion(
-                NonZeroU64::new(1).unwrap(),
-                TaskConclusion::Succeeded,
-                Some(SourceId(999))
-            ),
-            Err(TaskConclusionRefusal {
-                error: ProjectionError::MissingSource(SourceId(999)),
-                source: None,
-            })
-        ));
-        assert_eq!(f.port.current().version(), TaskStatusVersion::FIRST);
-        f.finish();
-    }
-
-    #[test]
-    fn conclusion_refusal_keeps_the_same_originating_carrier_and_paid_source_guard() {
-        let f = fixture();
-        let original: ExecutionFailure =
-            novarocks_functions::KernelFailure::ResourceExhausted.into();
-        f.port.submit(TaskConclusionProposal::Failed {
-            cause: original.clone(),
-            phase: TaskFailurePhase::Execution,
-        });
-        let input = f.take_summary();
-        let result = input
-            .summary
-            .apply(ConclusionState::default(), Diagnostics::default());
-        let id = result.state.source.expect("actual pure summary source id");
-        let refusal = f
-            .port
-            .prepare_conclusion(
-                NonZeroU64::new(result.state.generation).unwrap(),
-                TaskConclusion::Succeeded,
-                Some(id),
-            )
-            .unwrap_err();
-        assert_eq!(
-            refusal.error,
-            ProjectionError::InvalidSource(ConclusionSourceError::UnexpectedOriginatingFailure)
-        );
-        let retained = refusal.source.expect("the unchanged original source guard");
-        assert!(std::ptr::eq(retained.cause(), original.cause()));
-        let observation = f.port.ingress().source_inventory(id).unwrap();
-        assert_eq!(observation.phase, SourcePositionPhase::Taken);
-        assert_eq!(observation.source, Some(id));
-        assert!(!observation.custody.actual_exit_ready().unwrap());
-        assert!(!observation.custody.try_retire().unwrap());
-        assert!(!observation.custody.reusable());
-        f.port.ingress().summary_consumed(input.cut).unwrap();
-        drop(retained);
-        assert!(
-            !observation.custody.actual_exit_ready().unwrap(),
-            "the real early ExecutionFailure alias still retains the source node"
-        );
-        drop(original);
-        assert!(observation.custody.actual_exit_ready().unwrap());
-        assert!(!observation.custody.reusable());
-        assert_eq!(f.port.ingress().retained_sources(), 1);
-        f.finish();
-    }
-
-    #[test]
-    fn submit_bind_unwind_still_wakes_the_live_custodian_after_the_cut_unlocks() {
-        struct BindNotice {
-            ingress: Mutex<Weak<TaskProposalIngress>>,
-            calls: AtomicUsize,
-            observed_after_unwind: AtomicBool,
-        }
-        impl TaskPendingNotice for BindNotice {
-            fn pending(&self) {
-                let ingress = self.ingress.lock().unwrap().upgrade().unwrap();
-                // This reenters the actual cut fence, rather than a test lock.
-                let observed = ingress.pair_inventory(PairRoute::Open).unwrap();
-                let source = observed
-                    .into_iter()
-                    .find(|position| position.source.is_some())
-                    .expect("the original claim has its actual source identity");
-                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    assert_eq!(source.phase, SourcePositionPhase::Pending);
-                    assert_eq!(
-                        source.custody.phase(),
-                        novarocks_control_runtime::exit_custody::ExitCustodyPhase::Unresolved
-                    );
-                    panic!("controlled failure of the binder's original pending notice");
-                }
-                assert_eq!(source.phase, SourcePositionPhase::Abandoned);
-                assert_eq!(
-                    source.custody.phase(),
-                    novarocks_control_runtime::exit_custody::ExitCustodyPhase::Unresolved
-                );
-                assert!(!source.custody.actual_exit_ready().unwrap());
-                self.observed_after_unwind.store(true, Ordering::SeqCst);
-            }
-        }
-        let notice = Arc::new(BindNotice {
-            ingress: Mutex::new(Weak::new()),
-            calls: AtomicUsize::new(0),
-            observed_after_unwind: AtomicBool::new(false),
-        });
-        let f = fixture_with_source_notice(Some(notice.clone()), true);
-        *notice.ingress.lock().unwrap() = Arc::downgrade(f.port.ingress());
-        assert_eq!(notice.calls.load(Ordering::SeqCst), 0);
-        let before = f.port.ingress().pair_inventory(PairRoute::Open).unwrap();
-        assert_eq!(before[0].phase, SourcePositionPhase::Available);
-        assert_eq!(
-            before[0].custody.phase(),
-            novarocks_control_runtime::exit_custody::ExitCustodyPhase::Admitted
-        );
-        assert!(f.scope.gates().unwrap().stopped);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            f.port.submit(TaskConclusionProposal::Failed {
-                cause: novarocks_functions::KernelFailure::ResourceExhausted.into(),
-                phase: TaskFailurePhase::Execution,
-            });
-        }));
-        assert!(result.is_err());
-        assert_eq!(notice.calls.load(Ordering::SeqCst), 2);
-        assert!(notice.observed_after_unwind.load(Ordering::SeqCst));
-        let original = f
-            .port
-            .ingress()
-            .pair_inventory(PairRoute::Open)
-            .unwrap()
-            .into_iter()
-            .find(|position| position.source.is_some())
-            .unwrap();
-        assert_eq!(original.phase, SourcePositionPhase::Abandoned);
-        assert!(!original.custody.reusable());
-        assert!(!f.ledger.unresolved_work().is_empty());
-        assert_eq!(f.scope.snapshot().unwrap().work, 5);
-        assert!(f.port.health().failure().is_some());
-        // The deliberately damaged original Work stays Unknown. This test
-        // cannot finish it, acknowledge its report or claim an empty ledger.
-        let unresolved = f.ledger.unresolved_work();
-        let scope = f.scope.snapshot().unwrap();
-        f.runtime.close_actor_admission(actor()).unwrap();
-        while let Some(original_host_turn) = f.runtime.claim_host_actor() {
-            original_host_turn.release(false).unwrap();
-        }
-        // Publisher has no queued input or failure-publication batch. Close
-        // only its unused builtin sources before dropping the actual runtime;
-        // sealing still supplies no Work, report, Scope or actor exit proof.
-        f.runtime.seal_actor(actor()).unwrap();
-        assert_eq!(
-            f.runtime.failure_source_state(actor()).unwrap(),
-            novarocks_control_runtime::actor_turn::FailureSourceState::ClosedDrained
-        );
-        assert_eq!(
-            f.runtime.timer_source_state(actor()).unwrap(),
-            novarocks_control_runtime::actor_turn::TimerSourceState::ClosedDrained
-        );
-        assert_eq!(f.ledger.unresolved_work(), unresolved);
-        assert_eq!(f.scope.snapshot().unwrap(), scope);
-        assert!(!original.custody.reusable());
-        assert!(f.port.health().failure().is_some());
-    }
-}
+mod tests;

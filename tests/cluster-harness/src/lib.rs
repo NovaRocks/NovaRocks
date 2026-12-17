@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod detached_work;
+pub use detached_work::DetachedWorkSnapshot;
 mod announcement_proxy;
 mod primary;
 pub use announcement_proxy::AnnouncementObservation;
@@ -2893,6 +2895,10 @@ fn bounded_utf8_tail(contents: &str, max_bytes: usize) -> String {
 /// The original test deployment owner. The cross-process implementation
 /// shuts down its FE and BE processes on Drop.
 pub trait TestClusterOwner: Send {
+    fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
+        Ok(None)
+    }
+
     fn actual_build_information_evidence(&self) -> Result<Option<serde_json::Value>> {
         Ok(None)
     }
@@ -3556,6 +3562,7 @@ pub struct CrossProcessCluster {
     binary: PathBuf,
     fe_launch_identity: process_resources::ProcessLaunchIdentity,
     be_launch_identities: Vec<process_resources::ProcessLaunchIdentity>,
+    work_history: Option<DetachedWorkSnapshot>,
     drained_backends: BTreeSet<usize>,
     be_config_paths: Vec<PathBuf>,
     fe_config_path: PathBuf,
@@ -4304,6 +4311,7 @@ impl CrossProcessCluster {
             binary,
             fe_launch_identity,
             be_launch_identities,
+            work_history: None,
             drained_backends: BTreeSet::new(),
             be_config_paths,
             fe_config_path,
@@ -4354,6 +4362,7 @@ impl CrossProcessCluster {
             &self.fe_launch_identity == original && self.fe_process.pid() == original.pid,
             "requested coordinator kill names a different launch"
         );
+        self.work_boundary(None, false)?;
         process_resources::recheck_process_launch_identity(original)?;
         let stopped = self
             .fe_process
@@ -4907,6 +4916,22 @@ impl CrossProcessCluster {
         Ok(())
     }
 
+    /// No stop or kill command is issued before the monitor records the failure.
+    pub fn observe_original_exit(
+        &mut self,
+        worker: Option<usize>,
+        deadline: Instant,
+    ) -> Result<novarocks_test_support::ManagedKillReceipt> {
+        let child = match worker {
+            Some(i) => self
+                .be_processes
+                .get_mut(i)
+                .context("missing target worker")?,
+            None => &mut self.fe_process,
+        };
+        child.observe_exit_until(deadline)
+    }
+
     /// Keep generated config and logs when the handle is dropped.
     pub fn retain_runtime_artifacts(&mut self) {
         self.retain_runtime_artifacts = true;
@@ -5131,6 +5156,7 @@ impl CrossProcessCluster {
             .map_or(deadline, |scenario_deadline| {
                 deadline.min(scenario_deadline)
             });
+        self.work_boundary(None, false)?;
         let controller_cleanup = self
             .test_sessions
             .as_mut()
@@ -5223,11 +5249,17 @@ impl CrossProcessCluster {
             &mut self.be_processes,
         )
         .context("cross-process backend topology barrier after FE restart")?;
+        self.work_boundary(None, true)?;
         Ok(())
     }
 }
 
 impl TestClusterOwner for CrossProcessCluster {
+    fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
+        self.work_history.get_or_insert_with(Default::default);
+        self.detached_work().map(Some)
+    }
+
     fn retain_runtime_artifacts(&mut self) {
         CrossProcessCluster::retain_runtime_artifacts(self);
     }
@@ -6023,6 +6055,7 @@ impl TestClusterOwner for CrossProcessCluster {
         // Keep the original fault hold live until process loss is observed.
         // Closing its session first can return a control error before the
         // abrupt crash this operation is meant to inject.
+        self.work_boundary(Some(index), false)?;
         let stopped = self.be_processes[index]
             .kill_now()
             .with_context(|| format!("kill cross-process BE[{index}]"));
@@ -6068,6 +6101,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 Err(anyhow::anyhow!("{identity:#}; capture prior log: {log:#}"))
             }
         };
+        self.work_boundary(Some(index), false)?;
         // Preserve live fault holds until the old process has actually exited.
         // Ending its session first can return an RPC rejection before the
         // process loss that this restart is meant to inject.
@@ -6209,6 +6243,7 @@ impl TestClusterOwner for CrossProcessCluster {
                     .min(Duration::from_millis(100)),
             );
         }
+        self.work_boundary(Some(index), true)?;
         Ok(())
     }
 
@@ -6256,6 +6291,7 @@ impl TestClusterOwner for CrossProcessCluster {
         // Keep the original fault hold live until process loss is observed.
         // Closing its session first can return a control error over MySQL
         // before the abrupt crash this operation is meant to inject.
+        self.work_boundary(None, false)?;
         let stopped = self.fe_process.kill_now().context("kill cross-process FE");
         let cleanup = self
             .test_sessions

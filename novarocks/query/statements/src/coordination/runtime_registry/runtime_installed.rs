@@ -574,7 +574,6 @@ pub(super) struct RuntimeInstalledEntry {
     pub(super) carrier: Arc<RuntimeCarrier>,
     pub(super) original_exit: Option<Arc<OriginalLogicalExit>>,
     pub(super) ingress_closed: bool,
-    pub(super) internal_health: Option<InternalConsumerHealth>,
     pub(super) activations:
         BTreeMap<QueryExecutionId, novarocks_coordination_types::AttemptActivationIdentity>,
 }

@@ -28,6 +28,7 @@ novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-process-stop.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
