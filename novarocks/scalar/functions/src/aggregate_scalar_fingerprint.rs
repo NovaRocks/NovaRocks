@@ -43,7 +43,7 @@ fn canonical_nan_bits(value: f64) -> u64 {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn tracked_key_fingerprint<A: ScalarStateAllocator>(
     key: &TrackedAggScalarValue<A>,
     allocator: &A,

@@ -1105,16 +1105,16 @@ fn default_and_explicit_trino_sketch_keep_separate_ordinary_identities() {
     let catalog = Catalog { state: Vec::new() };
     let control = SqlCompileControl::unbounded();
     for (args, expected_overload, bits, precision) in [
-        ("value", "default-hll-v1", None, 11),
+        ("value", "(any)->i64", None, 11),
         (
             "value, 2.3E-2",
-            "explicit-error-hll-v1",
+            "(any,f64)->i64",
             Some(0.023_f64.to_bits()),
             11,
         ),
         (
             "value, DOUBLE '0.01'",
-            "explicit-error-hll-v1",
+            "(any,f64)->i64",
             Some(0.01_f64.to_bits()),
             14,
         ),

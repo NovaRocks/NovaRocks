@@ -278,7 +278,10 @@ fn independent_identity_clones_retain_text_creator_and_keep_content_identity() {
         }};
     }
     verify!(FunctionId, "provider/full-function-v1");
-    verify!(FunctionOverloadId, "builtin.aggregate/count/derived-v1");
+    verify!(
+        FunctionOverloadId,
+        "builtin.aggregate/count/()->i64 | (any)->i64"
+    );
     verify!(AggregateStateFormatId, "novarocks/count/state-v1");
 }
 

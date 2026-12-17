@@ -351,7 +351,7 @@ fn neutral_sql_lambda_window_order_and_left_table_keep_distinct_original_channel
                             assert_eq!(actual.arguments.len(), 2);
                             assert_eq!(
                                 call.binding.overload.as_str(),
-                                "builtin.aggregate/array_agg/derived-v1"
+                                "builtin.aggregate/array_agg/(any)->derived"
                             );
                             windows += 1;
                         }

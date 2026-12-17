@@ -657,7 +657,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
         &Text,
         &Temporal,
         &Value,
-        &novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions,
+        &novarocks_aggregate_functions::AggregateFunctions,
     ]);
     let parameters = parameters();
     let context = context(&functions, &parameters);

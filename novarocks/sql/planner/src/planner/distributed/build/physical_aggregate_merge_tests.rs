@@ -472,8 +472,10 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
             function: FunctionId::try_new("builtin.aggregate/count/v1").unwrap(),
             kind: FunctionKind::Aggregate,
             implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new("builtin.aggregate/count/derived-v1")
-                    .unwrap(),
+                overload: FunctionOverloadId::try_new(
+                    "builtin.aggregate/count/()->i64 | (any)->i64",
+                )
+                .unwrap(),
                 implementation: PureImplementationId::try_new(
                     "builtin.aggregate/count/selected-v1",
                 )

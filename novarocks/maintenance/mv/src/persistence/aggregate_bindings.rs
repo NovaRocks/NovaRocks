@@ -716,6 +716,179 @@ mod tests {
     }
 
     #[test]
+    fn count_publication_round_trips_the_selected_overload_and_full_signature() {
+        use crate::persistence::{codec::keyed, test_support::MvDocumentFixture};
+        use arrow_schema::DataType;
+        use novarocks_aggregate_functions::AggregateFunctions;
+        use novarocks_functions::{FunctionValueType, testkit};
+        use novarocks_sql::{
+            compiler::{
+                SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
+                analyze_mv_refresh_input,
+            },
+            mv_aggregate_layout::MvAggregateVisibleColumn,
+            planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table},
+        };
+        let mut tables = PlannerMemoryCatalog::default();
+        tables.create_database("sales").unwrap();
+        let columns = ["id", "amount"].map(|name| novarocks_catalog_types::schema::ColumnDef {
+            name: name.into(),
+            data_type: DataType::Int64,
+            nullable: name == "amount",
+            write_default: None,
+            logical_type: None,
+        });
+        register_test_connector_read_table(&mut tables, "sales", "t", columns.into()).unwrap();
+        let functions = testkit::bundle_metadata(&[&AggregateFunctions]);
+        let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            query: novarocks_sql_testkit::parse_query(
+                "SELECT count(*) AS n, count(amount) AS nz FROM t GROUP BY id",
+            ),
+            current_database: "sales".into(),
+            catalog: &SqlPlannerTableSnapshot::new(&tables),
+            functions: &functions,
+            sealed_functions: testkit::installed_bundles(&[&AggregateFunctions]),
+            constant_policy: novarocks_sql_testkit::sql_fixture_constant_policy(),
+            control: SqlCompileControl::unbounded(),
+        })
+        .unwrap();
+        let sql = input.create_persistence_facts().unwrap();
+        let [star, value] = sql.aggregates() else {
+            panic!("two COUNT calls")
+        };
+        assert_eq!(star.overload_id(), value.overload_id());
+        assert_ne!(star.canonical_bytes(), value.canonical_bytes());
+        let sources = sql
+            .relation_occurrences()
+            .iter()
+            .map(|r| MvCreateRelationObservation {
+                occurrence_id: r.occurrence_id().get(),
+                provider_object_id: Bytes::from_static(b"table"),
+                fields: r
+                    .referenced_fields()
+                    .iter()
+                    .map(|f| MvCreateSourceFieldObservation {
+                        field_ordinal: f.field_ordinal(),
+                        field_name: f.name().into(),
+                        provider_field_id: Bytes::copy_from_slice(&f.field_ordinal().to_be_bytes()),
+                        source_type: fixture_type("bigint"),
+                        nullable: f.name() == "amount",
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        let layout = MvAggregateRuntimeLayout::try_new(
+            "row_id".into(),
+            ["n", "nz"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    MvAggregateVisibleColumn::new(
+                        name.into(),
+                        FunctionValueType::new(DataType::Int64, false),
+                        i,
+                    )
+                })
+                .collect(),
+            ["star", "value"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    MvAggregateStateColumn::new(
+                        name.into(),
+                        FunctionValueType::new(DataType::Binary, false),
+                        i,
+                        i,
+                        MvAggregateRuntimeKind::Count,
+                        MvAggregateStateRole::Single,
+                        i == 0,
+                    )
+                })
+                .collect(),
+            vec![None, Some(DataType::Int64)],
+            vec![],
+        )
+        .unwrap();
+        let observations = [
+            target_observation(0, "star", 11),
+            target_observation(1, "value", 12),
+        ];
+        let targets = target_field_map(&observations, &prepared_target(&[11, 12])).unwrap();
+        let bound = build_mv_aggregate_create_bindings(MvAggregateCreateBindingInput {
+            sql_facts: &sql,
+            runtime_layout: &layout,
+            source_observations: &sources,
+            targets: &targets,
+        })
+        .unwrap();
+        let mut document =
+            RuntimeInterpretationFacts::from(&MvDocumentFixture::aggregate().interpretation);
+        document.aggregate_layout = bound.aggregate_layout;
+        document.target.fields.extend(bound.target_fields);
+        let key = ApplyKeyIdentity::try_new(vec![22]).unwrap();
+        let field = FieldIdentity::try_new(vec![23]).unwrap();
+        document.target.fields.push(RuntimePhysicalFieldFacts {
+            logical_identity: PhysicalFieldLogicalIdentity::ApplyKey(key.clone()),
+            target_field_id: field.clone(),
+            source_type: fixture_type("binary"),
+            nullable: false,
+        });
+        document.apply_key = Some(RuntimeApplyKeyFacts {
+            kind: ApplyKeyKind::GroupRowId,
+            ordered_components: vec![RuntimeApplyKeyComponentFacts {
+                logical_id: key,
+                target_field_id: field,
+            }],
+        });
+        let interpretation = InterpretationDocument::try_from(document).unwrap();
+        let bytes = keyed::encode_view_interpretation(&interpretation).unwrap();
+        let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
+        validate_published_aggregate_contracts(&decoded, &functions).unwrap();
+        assert_eq!(decoded.aggregates.len(), 2);
+        for (expected, published) in sql.aggregates().iter().zip(&interpretation.aggregates) {
+            let actual = decoded
+                .aggregates
+                .iter()
+                .find(|item| item.aggregate_id == published.aggregate_id)
+                .unwrap();
+            assert_eq!(
+                &actual.semantic_contract.as_ref().unwrap().overload,
+                expected.overload_id()
+            );
+            assert_eq!(
+                actual.binding_signature.as_deref(),
+                Some(expected.canonical_bytes())
+            );
+        }
+        // A foreign, well-formed overload must round-trip even when this catalogue rejects it.
+        let long = novarocks_functions::aggregate_overload_id(
+            "count",
+            &format!("({})->i64", "x".repeat(1025)),
+        )
+        .unwrap();
+        let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+        expected.text(star.function_id().as_str());
+        expected.text(long.as_str());
+        expected.sequence(0);
+        expected.value_type(star.result_type().value_type());
+        expected.u32(2);
+        expected.value_type(star.selection().intermediate_type.value_type());
+        expected.text(star.selection().state_format.as_str());
+        let signature = Bytes::from(expected.finish());
+        let mut foreign = interpretation;
+        foreign.aggregates[0]
+            .semantic_contract
+            .as_mut()
+            .unwrap()
+            .overload = long;
+        foreign.aggregates[0].binding_signature = Some(signature);
+        let wire = keyed::encode_view_interpretation(&foreign).unwrap();
+        let round_trip = keyed::decode_view_interpretation(wire.as_bytes()).unwrap();
+        assert_eq!(round_trip, foreign);
+        assert!(validate_published_aggregate_contracts(&round_trip, &functions).is_err());
+    }
+
+    #[test]
     fn avg_slots_preserve_sum_count_order_and_distinct_provider_fields() {
         let observations = vec![
             target_observation(0, "__agg_state_avg_avg_sum", 11),

@@ -185,7 +185,7 @@ pub(crate) fn scalar_types<'a>(
     })
 }
 
-pub(crate) fn argument_types(
+pub fn argument_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, FunctionBindingError> {

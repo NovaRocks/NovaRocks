@@ -638,24 +638,6 @@ pub(super) fn checked_into_parts(
 }
 
 #[test]
-fn incomplete_legacy_contribution_cannot_be_sealed_on_its_own() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(matches!(
-        builder.seal_pure(std::iter::empty()),
-        Err(PureCatalogError::MissingOwner(_)
-            | PureCatalogError::Binding(FunctionBindingError::MissingEffectDeclaration(_)))
-    ));
-}
-
-#[test]
-fn retired_dround_does_not_install_a_public_binding() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(builder.definition("dround", FunctionKind::Scalar).is_none());
-}
-
-#[test]
 fn metadata_without_actual_owner_and_legacy_effects_cannot_be_pure_sealed() {
     let owner = Arc::new(Owner::new(false));
     let metadata = FunctionDefinition::try_new_bound(

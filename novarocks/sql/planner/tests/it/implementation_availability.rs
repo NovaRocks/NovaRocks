@@ -44,7 +44,7 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
                             .function
                             .overload
                             .as_str()
-                            .ends_with("bigint-weighted-scalar-v1")
+                            .ends_with("(i64,f64,f64)->i64")
                     );
                     saw_selected = true;
                 }
@@ -64,10 +64,7 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         panic!("expected typed FE refusal for the original DISTINCT shape: {unsupported:?}");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(
-        error.message().contains("bigint-weighted-scalar-v1"),
-        "{error}"
-    );
+    assert!(error.message().contains("(i64,f64,f64)->i64"), "{error}");
     let failure = try_sql_source_with_declared_fields(
         "SELECT approx_percentile(k, 1, 0.5, 0.01) FROM t",
         &fields,
@@ -77,7 +74,10 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         panic!("expected typed four-argument percentile refusal: {failure:?}");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(error.message().contains("bigint-accuracy-v1"), "{error}");
+    assert!(
+        error.message().contains("(i64,f64,f64,f64)->i64"),
+        "{error}"
+    );
 }
 
 #[test]

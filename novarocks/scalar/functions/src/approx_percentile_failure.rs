@@ -128,7 +128,7 @@ pub(crate) fn value_failure(
         source: None,
     })
 }
-pub(crate) fn json_failure(source: serde_json::Error) -> crate::KernelFailure {
+pub fn json_failure(source: serde_json::Error) -> crate::KernelFailure {
     crate::KernelFailure::from_domain(ApproxPercentileFailure {
         reason: Some(crate::DataFailureReason::InvalidEncoding),
         detail: novarocks_failure_types::BoundedDetail::truncating_display(&source),

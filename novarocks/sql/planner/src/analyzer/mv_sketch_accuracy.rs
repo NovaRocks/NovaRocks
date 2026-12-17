@@ -107,7 +107,7 @@ pub(super) fn materialize_selected_accuracy(
         value_type: accuracy.value_type.clone(),
         constant: Some(value.clone()),
     };
-    if novarocks_functions::builtin::approx_distinct_fixed_precision(2, Some(&accuracy_argument))
+    if novarocks_functions::approx_distinct_fixed_precision(2, Some(&accuracy_argument))
         .map_err(|error| {
             AnalyzeError::function_binding(error.into()).at_type_mismatch(syntax.span)
         })?

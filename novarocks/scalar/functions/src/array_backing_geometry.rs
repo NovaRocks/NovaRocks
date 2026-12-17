@@ -40,15 +40,15 @@ fn plus(a: usize, b: usize) -> Result<usize, KernelFailure> {
 
 /// A borrowed node from the SAME source traversal. No ArrayData, payload,
 /// metadata clone, or authorization is created by this loan.
-pub(crate) struct BorrowedSourceNode<'a> {
-    pub(crate) array: &'a dyn Array,
+pub struct BorrowedSourceNode<'a> {
+    pub array: &'a dyn Array,
     pub(crate) data_buffers: usize,
     #[cfg(test)]
     pub(crate) child_count: usize,
     #[cfg(test)]
     pub(crate) copy_nulls: bool,
 }
-pub(crate) trait BorrowedSourceObservation<'source> {
+pub trait BorrowedSourceObservation<'source> {
     /// The observer owns any work or allocation it elects to perform. The
     /// source author adds neither a scope nor an extra success checkpoint.
     fn node(
@@ -315,7 +315,7 @@ fn source_metadata_graph<'source, W: MetadataWork>(
     })
 }
 
-pub(crate) fn source_metadata_bytes(
+pub fn source_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
@@ -404,7 +404,7 @@ pub(crate) fn copy_metadata_bytes_observed<E: From<KernelFailure>>(
 
 /// Explicit resource observation borrows the existing parent work. Legacy
 /// entrypoints keep their original None path and original checkpoint trace.
-pub(crate) fn observe_source_metadata<'source>(
+pub fn observe_source_metadata<'source>(
     array: &'source dyn Array,
     copy_nulls: bool,
     work: &mut EvaluationCheckpoints<'_>,

@@ -1214,7 +1214,7 @@ fn declared_collection_with_construction<E>(
     )?;
     FunctionValueType::try_from_value(semantic, layout).map_err(Into::into)
 }
-pub(crate) fn declared_list(
+pub fn declared_list(
     item: &FunctionValueType,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
@@ -1325,8 +1325,8 @@ pub(crate) fn declared_map_layout_with_construction<E>(
     let layout = DataType::Map(creation.field("entries", fields, false)?, sorted);
     declared_collection_with_construction(kind, layout, nullable, creation)
 }
-#[cfg(test)]
-pub(crate) fn declared_struct(
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn declared_struct(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {

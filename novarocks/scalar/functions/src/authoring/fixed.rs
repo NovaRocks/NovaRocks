@@ -161,7 +161,7 @@ pub fn register_metadata(
         None,
     )?)
 }
-pub(crate) fn request_types_with_constants(
+pub fn request_types_with_constants(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {

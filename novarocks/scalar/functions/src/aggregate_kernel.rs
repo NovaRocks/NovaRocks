@@ -1068,7 +1068,7 @@ where
     emit_aggregate_evaluation_in(kernel, states, row_capacity, None, control)
 }
 
-pub(crate) fn emit_aggregate_evaluation_in<'state, K, I>(
+pub fn emit_aggregate_evaluation_in<'state, K, I>(
     kernel: &K,
     states: I,
     row_capacity: usize,

@@ -3059,6 +3059,94 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_binding_keeps_every_byte_of_a_long_selected_key() {
+        use novarocks_functions::{FunctionBindingRequest, FunctionKind, binding_test_control};
+        let mut bound = novarocks_builtin_functions::builtin_engine_function_catalog()
+            .resolve_bound_user(
+                "count",
+                FunctionKind::Aggregate,
+                FunctionBindingRequest {
+                    arguments: &[],
+                    logical_argument_count: 0,
+                    expected_result_type: None,
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+        bound.aggregate_meaning = None;
+        let long = novarocks_functions::aggregate_overload_id(
+            "count",
+            &format!("({})->i64", "x".repeat(1025)),
+        )
+        .unwrap();
+        bound.selected.overload = long.clone();
+        let signature = aggregate_binding_signature(&bound).unwrap();
+        let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+        expected.text(bound.function_id.as_str());
+        expected.text(long.as_str());
+        expected.sequence(0);
+        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
+            panic!("scalar count")
+        };
+        expected.value_type(result.value_type());
+        expected.u32(2);
+        let selection = bound.selected.aggregate.as_ref().unwrap();
+        expected.value_type(selection.intermediate_type.value_type());
+        expected.text(selection.state_format.as_str());
+        assert_eq!(signature, expected.finish());
+    }
+
+    #[test]
+    fn count_overload_preserves_each_original_call_signature() {
+        let input = input("SELECT count(*) AS n, count(amount) AS nz FROM t GROUP BY id");
+        let facts = input.create_persistence_facts().unwrap();
+        let layout = input
+            .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+            .unwrap()
+            .unwrap();
+        let [relation] = layout.relations.as_slice() else {
+            panic!("one relation")
+        };
+        let [star, value] = facts.aggregates() else {
+            panic!("two calls")
+        };
+        assert_eq!(star.overload_id(), value.overload_id());
+        assert_ne!(star.canonical_bytes(), value.canonical_bytes());
+        assert_eq!(relation.calls.len(), 2);
+        for (ordinal, fact) in facts.aggregates().iter().enumerate() {
+            assert_eq!(fact.aggregate_ordinal() as usize, ordinal);
+            assert_eq!(fact.argument_types().len(), ordinal);
+            assert_eq!(
+                fact.overload_id().as_str(),
+                "builtin.aggregate/count/()->i64 | (any)->i64"
+            );
+            let call = &relation.calls[ordinal];
+            assert_eq!(&call.ordinary, fact.semantic_contract());
+            let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+            expected.text(fact.function_id().as_str());
+            expected.text(fact.overload_id().as_str());
+            expected.sequence(ordinal);
+            for argument in fact.argument_types() {
+                let FunctionArgumentType::Value(value) = argument else {
+                    panic!("COUNT value")
+                };
+                expected.u32(1);
+                expected.value_type(value.value_type());
+            }
+            expected.value_type(fact.result_type().value_type());
+            assert_eq!(
+                fact.selection().state_argument_contract,
+                AggregateStateArgumentContract::ValueRootNullabilityIndependent
+            );
+            expected.u32(2);
+            expected.value_type(fact.selection().intermediate_type.value_type());
+            expected.text(fact.selection().state_format.as_str());
+            assert_eq!(fact.canonical_bytes(), expected.finish());
+            assert_eq!(call.binding_signature, fact.canonical_bytes());
+        }
+    }
+
+    #[test]
     fn aggregate_binding_excludes_filter_and_retains_distinct_call_addresses() {
         let calls = facts(
             "SELECT sum(id) AS a, sum(amount) FILTER (WHERE region IS NOT NULL) AS b FROM orders WHERE amount IS NOT NULL",

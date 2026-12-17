@@ -17,7 +17,7 @@
 
 //! Stable maintenance call identities. Aggregate exchange keys are fixed.
 //! Scalar keys come from the original signature selected in this catalogue.
-use crate::builtin::aggregate_extrema::ExtremaOperation;
+use crate::aggregate_values::aggregate_extrema::ExtremaOperation;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
 use arrow_schema::{DataType, Field};
@@ -129,19 +129,6 @@ impl MvNumericKernel {
         }
     }
 
-    pub(crate) fn aggregate_overload_id(self) -> &'static str {
-        match self {
-            Self::CountState => "builtin.aggregate/__mv_count_state/derived-v1",
-            Self::SumState => "builtin.aggregate/__mv_sum_state/derived-v1",
-            Self::SumDelta => "builtin.aggregate/__mv_sum_delta/derived-v1",
-            Self::AvgDecimalState => "builtin.aggregate/__mv_avg_decimal_state/derived-v1",
-            Self::AvgDecimalDelta => "builtin.aggregate/__mv_avg_decimal_delta/derived-v1",
-            Self::BoolAndState => "builtin.aggregate/__mv_bool_and_state/derived-v1",
-            Self::BoolOrState => "builtin.aggregate/__mv_bool_or_state/derived-v1",
-            _ => unreachable!("only an aggregate has a fixed exchange overload"),
-        }
-    }
-
     pub const fn kind(self) -> FunctionKind {
         match self {
             Self::CountState
@@ -194,7 +181,7 @@ impl MvNumericKernel {
         }
     }
 
-    pub(crate) fn exchange_format(self) -> Option<&'static str> {
+    pub fn exchange_format(self) -> Option<&'static str> {
         match self {
             Self::CountState => Some("novarocks/mv/count-build-exchange-v1"),
             Self::SumState => Some("novarocks/mv/sum-build-exchange-v1"),
@@ -257,16 +244,6 @@ impl MvExtremumKernel {
         }
     }
 
-    pub(crate) fn aggregate_overload_id(self) -> &'static str {
-        match self {
-            Self::MinState => "builtin.aggregate/__mv_min_state/derived-v1",
-            Self::MaxState => "builtin.aggregate/__mv_max_state/derived-v1",
-            Self::MinDelta => "builtin.aggregate/__mv_min_delta/derived-v1",
-            Self::MaxDelta => "builtin.aggregate/__mv_max_delta/derived-v1",
-            _ => unreachable!("only an aggregate has a fixed exchange overload"),
-        }
-    }
-
     pub const fn kind(self) -> FunctionKind {
         match self {
             Self::MinApply | Self::MaxApply | Self::MinAppendApply | Self::MaxAppendApply => {
@@ -315,7 +292,7 @@ impl MvExtremumKernel {
         )
     }
 
-    pub(crate) fn names(self) -> (&'static str, &'static str, &'static str) {
+    pub fn names(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::MinState => (
                 "__mv_min_state",
@@ -331,7 +308,7 @@ impl MvExtremumKernel {
         }
     }
 
-    pub(crate) fn operation(self) -> ExtremaOperation {
+    pub fn operation(self) -> ExtremaOperation {
         match self {
             Self::MinState | Self::MinDelta | Self::MinApply | Self::MinAppendApply => {
                 ExtremaOperation::Min
@@ -391,15 +368,6 @@ impl MvSketchKernel {
             Self::TrinoSignedApply => "builtin.scalar/__mv_trino_hll_signed_apply/v1",
             Self::TrinoRequireBinary => "builtin.scalar/__mv_trino_hll_require_binary/v1",
             Self::TrinoFinish => "builtin.scalar/__mv_trino_hll_finish/v1",
-        }
-    }
-
-    pub(crate) fn aggregate_overload_id(self) -> &'static str {
-        match self {
-            Self::TrinoBuild => "builtin.aggregate/__mv_trino_hll_build/derived-v2",
-            Self::TrinoDelta => "builtin.aggregate/__mv_trino_hll_delta/derived-v2",
-            Self::TrinoUnion => "builtin.aggregate/__mv_trino_hll_union/derived-v2",
-            _ => unreachable!("only an aggregate has a fixed exchange overload"),
         }
     }
 
@@ -576,7 +544,7 @@ impl MvSketchKernel {
     }
 }
 
-pub(crate) fn physical(value: &FunctionValueType, data_type: &DataType, nullable: bool) -> bool {
+pub fn physical(value: &FunctionValueType, data_type: &DataType, nullable: bool) -> bool {
     value.data_type() == data_type
         && value.logical_type() == ValueLogicalType::Physical
         && value.nullable() == nullable
@@ -586,7 +554,7 @@ fn required_sketch(value: &FunctionValueType) -> bool {
     physical(value, &DataType::BinaryView, false)
 }
 
-pub(crate) fn signed_delta_type() -> FunctionValueType {
+pub fn signed_delta_type() -> FunctionValueType {
     FunctionValueType::new(
         DataType::Struct(
             [
@@ -599,11 +567,11 @@ pub(crate) fn signed_delta_type() -> FunctionValueType {
     )
 }
 
-pub(crate) fn no_match() -> FunctionBindingError {
+pub fn no_match() -> FunctionBindingError {
     FunctionBindingError::NoMatchingOverload
 }
 
-pub(crate) fn binding_failure(error: FunctionBindingError) -> KernelFailure {
+pub fn binding_failure(error: FunctionBindingError) -> KernelFailure {
     match error {
         FunctionBindingError::Control(error) => compile_failure(error),
         _ => invalid("MV sketch does not bind the exact installed aggregate"),

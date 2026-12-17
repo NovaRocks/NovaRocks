@@ -315,7 +315,7 @@ pub(crate) fn checked_list_geometry(rows: usize, arity: usize) -> Result<(), Ker
     Ok(())
 }
 
-pub(crate) fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
+pub fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
     limit(bytes, offset_max(false), CopyLayout::Byte32).map_err(CopyError::into_kernel)?;
     Ok(bytes as i32)
 }
@@ -2515,7 +2515,7 @@ pub fn guarded_interleave_extent(ty: &DataType, rows: usize) -> Result<(), CopyE
     interleave_bitmap_extent(rows)
 }
 
-pub(crate) fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
+pub fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
     limit(total, offset_max(large), CopyLayout::bytes(large))?;
     buffer_extent(total, 1)
 }

@@ -19,9 +19,10 @@
 
 use std::sync::LazyLock;
 
+use novarocks_aggregate_functions::AggregateFunctions;
 use novarocks_functions::{
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionBundleContributor,
-    FunctionCatalogError, builtin::catalogue::LegacyBuiltinFunctions,
+    FunctionCatalogError,
 };
 
 use novarocks_collection_functions::CollectionFunctions;
@@ -51,7 +52,7 @@ pub fn contribute_builtin_functions(
     novarocks_system_functions::SystemFunctions.contribute(builder)?;
     novarocks_mv_functions::MvFunctions.contribute(builder)?;
     novarocks_window_functions::WindowFunctions.contribute(builder)?;
-    LegacyBuiltinFunctions.contribute(builder)?;
+    AggregateFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }
 

@@ -25,7 +25,7 @@ use novarocks_functions::{
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_value_functions::ValueFunctions;
 
-pub(crate) use novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions;
+pub(crate) use novarocks_aggregate_functions::AggregateFunctions;
 pub(crate) use novarocks_functions::testkit::{
     bundle_metadata as metadata, installed_bundles as installed,
 };

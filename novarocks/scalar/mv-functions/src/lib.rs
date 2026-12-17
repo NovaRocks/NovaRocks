@@ -20,6 +20,15 @@ use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
 };
 
+mod aggregate;
+mod mv_extremum_kernel;
+mod mv_extremum_owner;
+mod mv_extremum_signed_owner;
+mod mv_numeric_kernel;
+mod mv_numeric_owner;
+mod mv_sketch_kernel;
+mod mv_sketch_owner;
+
 mod extremum;
 mod numeric;
 mod registration;
@@ -36,6 +45,9 @@ impl FunctionBundleContributor for MvFunctions {
         numeric::register(builder)?;
         extremum::register(builder)?;
         sketch::register(builder)?;
+        mv_numeric_owner::register(builder)?;
+        mv_extremum_owner::register(builder)?;
+        mv_sketch_owner::register(builder)?;
         Ok(())
     }
 }

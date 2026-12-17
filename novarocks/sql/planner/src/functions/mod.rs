@@ -1600,7 +1600,7 @@ mod tests {
         .expect("count star resolves");
         assert_eq!(
             resolved.overload.as_str(),
-            "builtin.aggregate/count/derived-v1"
+            "builtin.aggregate/count/()->i64 | (any)->i64"
         );
         assert!(resolved.argument_types.is_empty());
         assert_eq!(resolved.intermediate_type, DataType::Int64);
@@ -1649,7 +1649,7 @@ mod tests {
         .expect("std alias resolves for trusted planning");
         assert_eq!(
             std_trusted.overload.as_str(),
-            "builtin.aggregate/std/derived-v1"
+            "builtin.aggregate/std/(any)->derived"
         );
         assert_eq!(std_trusted.intermediate_type, DataType::Binary);
         assert_eq!(std_trusted.output_type, DataType::Float64);
@@ -1690,7 +1690,7 @@ mod tests {
             .expect("selected array_agg overload accepts one physical ORDER BY channel");
         assert_eq!(
             resolved.selected.overload.as_str(),
-            "builtin.aggregate/array_agg/derived-v1"
+            "builtin.aggregate/array_agg/(any)->derived"
         );
         assert_eq!(resolved.selected.argument_types.len(), 2);
         assert!(resolved.selected.aggregate.is_none());

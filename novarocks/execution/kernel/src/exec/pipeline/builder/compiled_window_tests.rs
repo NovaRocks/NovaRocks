@@ -1122,7 +1122,7 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
         ],
     };
     let actual = crate::test_catalogue::metadata(&[
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_window_functions::WindowFunctions,
     ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
@@ -1166,7 +1166,7 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
     };
     let actual = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_window_functions::WindowFunctions,
     ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(

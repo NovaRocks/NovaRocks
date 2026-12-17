@@ -144,7 +144,7 @@ fn source_fixture() -> SourceFixture {
         &novarocks_numeric_functions::NumericFunctions,
         &novarocks_string_functions::StringFunctions,
         &novarocks_json_functions::JsonFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_collection_functions::CollectionFunctions,
     ]);
     let functions = scalar_catalogue(&actual);

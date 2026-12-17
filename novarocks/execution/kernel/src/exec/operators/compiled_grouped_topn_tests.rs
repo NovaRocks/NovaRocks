@@ -579,7 +579,7 @@ fn fixture_with_source_parameters(
         let executable = crate::test_catalogue::installed(&[
             &novarocks_numeric_functions::NumericFunctions,
             &novarocks_value_functions::ValueFunctions,
-            &crate::test_catalogue::LegacyBuiltinFunctions,
+            &crate::test_catalogue::AggregateFunctions,
         ]);
         compile_with_providers(
             package,

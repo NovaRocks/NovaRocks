@@ -812,7 +812,7 @@ mod tests {
                 assert_eq!(resolved.function_id.as_str(), JSON_GROUP_REPRESENTATIVE_ID);
                 assert_eq!(
                     resolved.selected.overload.as_str(),
-                    "builtin.aggregate/__json_group_representative/derived-v1"
+                    "builtin.aggregate/__json_group_representative/(any)->derived"
                 );
                 assert_eq!(
                     aggregate_selection.state_format.as_str(),

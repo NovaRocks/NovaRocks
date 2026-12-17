@@ -45,15 +45,17 @@ mod aggregate_erasure;
 pub mod aggregate_format;
 mod aggregate_helper_memory;
 pub mod aggregate_host_allocator;
-mod aggregate_invocation_backing;
+pub mod aggregate_invocation_backing;
 mod aggregate_kernel;
 mod aggregate_maintenance;
 mod aggregate_owned_state;
+mod aggregate_retained_key;
 pub mod aggregate_scalar;
 pub mod aggregate_scalar_debug;
 pub mod aggregate_scalar_fingerprint;
 mod aggregate_state_column;
-pub mod aggregate_types;
+
+pub mod aggregate_values;
 pub mod allocation_failure;
 pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;
@@ -63,12 +65,11 @@ pub mod authoring;
 mod binding;
 pub mod binding_control;
 pub mod bitmap_value;
-pub mod builtin;
 mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
 mod parametric_aggregate_construction;
-mod position_order;
+pub mod position_order;
 mod scalar_construction;
 mod scalar_type_recipe;
 mod session_scalar;
@@ -130,7 +131,7 @@ pub mod kernel_input;
 mod lambda_rows;
 pub mod largeint;
 pub mod largeint_text;
-mod logical_null;
+pub mod logical_null;
 pub mod math_numeric;
 pub mod opaque_memory;
 mod operator_functions;
@@ -154,7 +155,7 @@ mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
 mod selected_strings;
-pub use builtin::approx_distinct_fixed_precision;
+pub use aggregate_values::approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixed_precision;
 pub use selected_strings::SelectedStrings;
 pub mod sketch_hash;
 mod specialization;
@@ -175,7 +176,7 @@ pub use aggregate_owned_state::OwnedAggregateState;
 pub use aggregate_state_column::*;
 pub use arithmetic::*;
 pub use binding::*;
-mod maintenance_functions;
+pub mod maintenance_functions;
 pub use call_contract::*;
 pub use cast::*;
 pub use comparison::*;
@@ -3044,13 +3045,14 @@ pub mod like;
 pub mod approx_percentile_failure;
 
 pub mod arrow_result_custody;
-mod scalar_output_operation;
-mod scalar_output_resources;
+pub mod scalar_output_operation;
+pub mod scalar_output_resources;
 pub mod window_format;
 mod window_invocation_data;
-mod window_output_scalars;
+pub mod window_output_scalars;
 pub use window_invocation_data::{
-    WindowEvaluationFailure, WindowInvocationContext, WindowInvocationData, WindowInvocationPhase,
+    WindowDataSlot, WindowEvaluationFailure, WindowInvocationContext, WindowInvocationData,
+    WindowInvocationPhase,
 };
 
 mod window_result_carrier;
@@ -3067,7 +3069,7 @@ pub use window_invocation_scratch::WindowInvocationScratch;
 pub mod window_input_order;
 pub use window_invocation_data::WindowInvocationScope;
 
-mod array_backing_geometry;
+pub mod array_backing_geometry;
 #[cfg(test)]
 mod source_custody_direct_tests;
 mod source_custody_resources;
@@ -3123,12 +3125,6 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 pub use evaluation::DataFailureReason;
 
 pub mod array_generate;
-
-#[cfg(test)]
-mod n_largeint_declaration_tests;
-
-#[cfg(test)]
-mod f3_aggregate_independent_tests;
 
 #[cfg(test)]
 mod f3_recipe_independent_tests;

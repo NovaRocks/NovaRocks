@@ -76,7 +76,7 @@ pub(super) const WINDOW: NodeId = NodeId::new(2);
 pub(super) fn window_catalog(definitions: &[(&str, FunctionKind)]) -> PureEngineFunctionCatalog {
     let actual = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_window_functions::WindowFunctions,
     ]);
     window_catalog_from_actual(definitions, &actual)
@@ -377,7 +377,7 @@ pub(super) fn package_typed(
 ) -> Arc<FragmentPackage> {
     let complete = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_window_functions::WindowFunctions,
     ]);
     // Constants: one non-null BIGINT pool, one ordinal per constant argument.

@@ -66,7 +66,7 @@ fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
         &novarocks_json_functions::JsonFunctions,
         &novarocks_conversion_functions::ConversionFunctions,
         &novarocks_value_functions::ValueFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
     ]);
     let source =
         novarocks_sql_testkit::sql_source_with_declared_fields_in(functions.clone(), sql, &fields);

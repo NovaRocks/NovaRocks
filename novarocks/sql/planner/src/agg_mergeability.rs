@@ -108,10 +108,8 @@ pub(crate) fn approx_distinct_split_eligibility(
         .get(1)
         .map(|arg| crate::optimizer::scalar::function_argument(arena, *arg, control))
         .transpose()?;
-    let fixed = novarocks_functions::builtin::approx_distinct_fixed_precision(
-        arguments.len(),
-        accuracy.as_ref(),
-    )?;
+    let fixed =
+        novarocks_functions::approx_distinct_fixed_precision(arguments.len(), accuracy.as_ref())?;
     Ok(Some(fixed.is_some()))
 }
 

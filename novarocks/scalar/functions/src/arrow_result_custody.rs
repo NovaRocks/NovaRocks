@@ -238,7 +238,7 @@ pub(crate) fn custody_typed_node_metadata_upper_bound(
 
 /// ONE table-metadata arithmetic for actual ArrayData and borrowed source facts.
 /// It is a conservative pinned-Arrow envelope, never a capacity grant.
-pub(crate) fn custody_node_metadata_upper_bound(
+pub fn custody_node_metadata_upper_bound(
     data_buffers: usize,
     has_nulls: bool,
     children: usize,

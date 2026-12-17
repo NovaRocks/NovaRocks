@@ -48,11 +48,11 @@ impl JsonCanonicalKey {
         &self.bytes
     }
 
-    pub(crate) fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         self.bytes.capacity()
     }
 
-    pub(crate) fn equals_observed(
+    pub fn equals_observed(
         &self,
         other: &Self,
         control: &dyn KernelEvaluationControl,

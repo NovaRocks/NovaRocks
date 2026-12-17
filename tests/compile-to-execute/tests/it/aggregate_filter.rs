@@ -668,3 +668,76 @@ fn dynamic_approx_distinct_keeps_a_distinct_peer_in_single_execution() {
         ));
     }
 }
+
+#[test]
+fn aggregate_package_preserves_long_overload_and_original_zip_binding() {
+    use arrow::datatypes::Field;
+    use novarocks_plan_codec::{
+        physical_package_v2::{
+            decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+        },
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    use novarocks_test_compile_to_execute::compiler_results::source_packages_with_declared_read_fields;
+    use prost::Message;
+    let control = novarocks_functions::binding_test_control();
+    let model = FragmentDecodeResourceModel::try_new(control).unwrap();
+    let fields = [Field::new("k", DataType::Int64, false)];
+    let source = sql_source("SELECT count(k) FROM fixture.source", DataType::Int64);
+    let long = novarocks_functions::aggregate_overload_id(
+        "count",
+        &format!("({})->i64", "x".repeat(1025)),
+    )
+    .unwrap();
+    let mut seen = false;
+    for package in source_packages_with_declared_read_fields(&source, &fields).into_values() {
+        let mut wire = encode_fragment_package(&package, control).unwrap();
+        let Some(entry) = wire
+            .function_bindings
+            .iter_mut()
+            .find(|def| def.function_id == "builtin.aggregate/count/v1")
+        else {
+            continue;
+        };
+        // A well-formed but uninstalled identity only exercises the neutral carrier.
+        entry.overload_id = long.as_str().to_owned();
+        let decoded =
+            decode_fragment_package(&wire.encode_to_vec(), &model, &decode_limits(), control)
+                .unwrap();
+        for node in decoded.fragment().nodes().values() {
+            if let NodeKind::Aggregate { calls, .. } = &node.kind {
+                for call in calls.iter() {
+                    assert_eq!(&call.binding.function.overload, &long);
+                    seen = true;
+                }
+            }
+        }
+        assert_eq!(
+            encode_fragment_package(&decoded, control)
+                .unwrap()
+                .encode_to_vec(),
+            wire.encode_to_vec()
+        );
+    }
+    assert!(seen);
+    let source = sql_source(
+        "SELECT zip(ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k]) FROM fixture.source",
+        DataType::Int64,
+    );
+    let mut seen = false;
+    crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |decoded| {
+        let wire = encode_fragment_package(decoded, control).unwrap();
+        for entry in wire
+            .function_bindings
+            .iter()
+            .filter(|def| def.function_id == "builtin.scalar/zip/v1")
+        {
+            assert_eq!(
+                entry.overload_id,
+                "builtin.scalar/zip/(list<any<T1>>,list<any<T2>>,list<any<T3>>,list<any<T4>>,list<any<T5>>)->list<row<any<T1>,any<T2>,any<T3>,any<T4>,any<T5>>>"
+            );
+            seen = true;
+        }
+    });
+    assert!(seen);
+}

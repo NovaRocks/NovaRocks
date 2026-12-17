@@ -6078,7 +6078,7 @@ mod tests {
         );
         assert_eq!(
             resolved.selected.overload.as_str(),
-            "builtin.aggregate/array_agg/derived-v1"
+            "builtin.aggregate/array_agg/(any)->derived"
         );
         assert!(
             resolved
@@ -6192,10 +6192,10 @@ mod tests {
             .value_type;
         assert!(matches!(output.data_type(), DataType::Map(..)));
         for (sql, missing) in [
-            ("SELECT approx_distinct(TRUE, 0.02)", "boolean-error-v1"),
+            ("SELECT approx_distinct(TRUE, 0.02)", "(bool,f64)->i64"),
             (
                 "SELECT approx_percentile(2, 1.0, 0.5, 0.02)",
-                "bigint-accuracy-v1",
+                "(i64,f64,f64,f64)->i64",
             ),
         ] {
             let resolved = analyze_projection_expr(sql).unwrap();
@@ -6212,7 +6212,10 @@ mod tests {
             functions.as_ref(),
         )
         .unwrap_err();
-        assert!(error.contains("varchar-v1"), "{error}");
+        assert!(
+            error.contains("(i64,varchar,i64)->map<varchar,i64>"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -8138,7 +8141,7 @@ mod tests {
         assert_eq!(order_by.len(), 2);
         assert_eq!(
             resolved.selected.overload.as_str(),
-            "builtin.aggregate/listagg/derived-v1"
+            "builtin.aggregate/listagg/(utf8,utf8,bool,utf8,bool)->utf8"
         );
         let update_types: Vec<_> = args
             .iter()

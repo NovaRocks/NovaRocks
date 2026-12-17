@@ -207,7 +207,7 @@ fn map_agg_actual_original_required_sql_full_signature_source() {
                     .unwrap();
                 assert_eq!(
                     call.binding.function.overload.as_str(),
-                    "builtin.aggregate/map_agg/derived-v1"
+                    "builtin.aggregate/map_agg/(any,any)->map"
                 );
                 assert_eq!(call.binding.logical_argument_count, 2);
                 assert_eq!(request.logical_argument_count, 2);

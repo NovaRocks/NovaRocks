@@ -32,7 +32,7 @@ pub struct WindowResultCarrier {
     original_carrier_stock: usize,
 }
 impl WindowResultCarrier {
-    pub(crate) fn from_actual_complete_input(
+    pub fn from_actual_complete_input(
         values: ArrayRef,
         contract: Arc<WindowCallContract>,
         input_rows: usize,

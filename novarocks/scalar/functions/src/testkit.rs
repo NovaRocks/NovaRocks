@@ -28,24 +28,6 @@ pub use call::*;
 pub use control::*;
 pub use counting_allocator::CountingAllocator;
 
-#[cfg(test)]
-use crate::PureEngineFunctionCatalog;
-
-#[cfg(test)]
-// Only the definitions contributed by this package are present.
-pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
-    static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
-        std::sync::OnceLock::new();
-    std::sync::Arc::clone(
-        SHARED.get_or_init(|| std::sync::Arc::new(installed_builtin_owner_catalogue())),
-    )
-}
-
-#[cfg(test)]
-pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
-    install_pure_definitions(crate::builtin::catalogue::builtin_engine_function_catalog())
-}
-
 /// Construct the binding metadata for only the families used by a test.
 pub fn bundle_metadata(
     bundles: &[&dyn crate::FunctionBundleContributor],
@@ -302,7 +284,6 @@ pub fn text_identity_definition() -> crate::FunctionDefinition {
 pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
     let definition = text_identity_definition();
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
     crate::authoring::control::tests::register_controls(&mut builder);
     builder.register(definition).unwrap();
     builder.seal_bound().unwrap()
@@ -380,3 +361,37 @@ pub fn without_implementation(
     definition.binding.as_mut().unwrap().pure = None;
     definition
 }
+
+pub use crate::evaluation_failure::finish_evaluation_lifecycle;
+
+pub use crate::aggregate_kernel::emit_aggregate_evaluation_in;
+
+pub fn aggregate_resolver(
+    definition: &crate::FunctionDefinition,
+) -> &dyn crate::AggregateSignatureResolver {
+    definition.aggregate_resolver.as_deref().unwrap()
+}
+
+pub fn aggregate_emission_context<'a>(
+    contract: &'a std::sync::Arc<crate::AggregateCallContract>,
+    indices: &'a [usize],
+    row_capacity: usize,
+    allocator: Option<&'a std::sync::Arc<dyn crate::AggregateStateAllocator>>,
+) -> crate::AggregateEmissionContext<'a> {
+    crate::AggregateEmissionContext::from_host(contract, indices, row_capacity, allocator)
+}
+
+pub fn local_stages(
+    source: &std::sync::Arc<crate::AggregateCallContract>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<
+    (
+        std::sync::Arc<crate::AggregateCallContract>,
+        std::sync::Arc<crate::AggregateCallContract>,
+    ),
+    crate::KernelFailure,
+> {
+    crate::AggregateCallContract::local_stages(source, control)
+}
+
+pub use crate::temporal_output::TemporalOutputBuilder;

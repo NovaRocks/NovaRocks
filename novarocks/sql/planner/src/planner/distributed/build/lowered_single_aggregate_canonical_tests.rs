@@ -520,7 +520,7 @@ fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
             &error,
             ContractLoweringError::FunctionBinding(
                 novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-            ) if overload.as_str() == "builtin.aggregate/min/derived-v1"
+            ) if overload.as_str() == "builtin.aggregate/min/(any)->derived"
         ),
         "{error:?}"
     );
@@ -545,7 +545,7 @@ fn emitted_rank_aggregate_distinct_shape_refuses_on_the_same_weighted_overload()
     let admitted = authored(&plan(false), &Control::default()).unwrap();
     let loan = loan(&admitted);
     let installed = &loan.source().binding.function.overload;
-    assert!(installed.as_str().ends_with("bigint-weighted-scalar-v1"));
+    assert!(installed.as_str().ends_with("(i64,f64,f64)->i64"));
 
     let Err(ContractLoweringError::FunctionBinding(
         novarocks_functions::FunctionBindingError::UnavailableImplementation(rejected),

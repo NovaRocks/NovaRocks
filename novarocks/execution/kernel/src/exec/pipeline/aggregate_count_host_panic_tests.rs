@@ -60,8 +60,7 @@ impl f::AggregateStateAllocator for Ledger {
     }
 }
 fn prepare_final() -> f::PreparedAggregateHandle {
-    let catalog =
-        &crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
+    let catalog = &crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
     let resolved = catalog
         .resolve_bound_user(
             "count",

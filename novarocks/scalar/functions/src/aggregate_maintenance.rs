@@ -532,7 +532,7 @@ impl AggregateMaintenanceContract {
                 {
                     return Err(Unsupported::ApproximateDistinctAccuracy);
                 }
-                let precision = crate::builtin::approx_distinct_fixed_precision(arity, accuracy)
+                let precision = crate::approx_distinct_fixed_precision(arity, accuracy)
                     .ok()
                     .flatten()
                     .ok_or(Unsupported::ApproximateDistinctAccuracy)?;
@@ -551,14 +551,17 @@ impl AggregateMaintenanceContract {
                 )
             }
             LegacyNdv => {
-                use crate::builtin::aggregate_hll_core::{HllHashCarrier, hll_hash_carrier};
+                use crate::aggregate_values::aggregate_hll_core::{
+                    HllHashCarrier, hll_hash_carrier,
+                };
                 if data.is_none_or(|data| {
                     matches!(hll_hash_carrier(data), HllHashCarrier::Unsupported)
                 }) {
                     return Err(Unsupported::StateStorageDomain);
                 }
                 AggregateMaintenanceEncoding::restore_sketch(
-                    crate::builtin::aggregate_hll_core::HLL_REGISTERS_COUNT.trailing_zeros() as u8,
+                    crate::aggregate_values::aggregate_hll_core::HLL_REGISTERS_COUNT
+                        .trailing_zeros() as u8,
                     "ndv-murmur64a-carrier-v1",
                 )
             }
@@ -1003,7 +1006,7 @@ fn components(
     }
 }
 
-pub(crate) fn extremum_admission(
+pub fn extremum_admission(
     value: &FunctionValueType,
 ) -> Result<AggregateMaintenanceAdmission, AggregateMaintenanceUnsupported> {
     use AggregateMaintenanceAdmission::*;

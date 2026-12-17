@@ -147,7 +147,7 @@ pub struct OpaqueReservation {
 }
 impl OpaqueReservation {
     /// Borrow the actual reservation authority without making a zero-byte grant.
-    pub(crate) fn belongs_to_allocator(
+    pub fn belongs_to_allocator(
         &self,
         allocator: &crate::aggregate_host_allocator::HostAggregateAllocator,
     ) -> bool {

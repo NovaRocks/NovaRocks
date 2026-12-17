@@ -2317,3 +2317,13 @@ mod binding {
         }
     }
 }
+#[test]
+fn retired_dround_does_not_install_a_public_binding() {
+    let mut builder = novarocks_functions::EngineFunctionCatalogBuilder::new();
+    novarocks_builtin_functions::contribute_builtin_functions(&mut builder).unwrap();
+    assert!(
+        builder
+            .definition("dround", novarocks_functions::FunctionKind::Scalar)
+            .is_none()
+    );
+}
