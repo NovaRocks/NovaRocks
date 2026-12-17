@@ -391,6 +391,7 @@ impl ParticipationHostRecord {
                     self.retain_io_refusal(ticket, ParticipationIoHandoffError::Host(error))
                 }),
             WorkerAction::Participation(ParticipationEffect::ReleaseHost { .. }) => {
+                self.begin_local_cleanup();
                 // R accepts this original instruction independently of the
                 // Task cut that carried it. Its physical job still waits for
                 // the original Root/Task/M/loan gates in host progress.
@@ -411,6 +412,9 @@ impl ParticipationHostRecord {
                 {
                     return Err(self
                         .retain_io_refusal(ticket, ParticipationIoHandoffError::ActorTurn(error)));
+                }
+                if matches!(close, ParticipationClose::Abort(_)) {
+                    self.begin_local_cleanup();
                 }
                 match self.close_task_io_admission(*participation, *generation, tasks) {
                     Ok(true) => {
@@ -514,6 +518,7 @@ impl ParticipationHostRecord {
                 .map(|_| ())
                 .map_err(|refusal| self.reply_handoff_refusal(refusal, false)),
             WorkerAction::OwnerFailed { .. } => {
+                self.begin_local_cleanup();
                 self.begin_failure_publications(ticket).map_err(|refusal| {
                     self.retain_io_refusal(
                         refusal.ticket,

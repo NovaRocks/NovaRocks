@@ -180,6 +180,35 @@ impl StatementExternalEffectDisposition {
     }
 }
 
+/// The authoritative disposition and any confirmed partial delete are
+/// independent. An unresolved later batch can leave both facts present.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PublicationFacts {
+    pub disposition: Option<StatementExternalEffectDisposition>,
+    pub confirmed_deletion: bool,
+}
+
+impl PublicationFacts {
+    pub(crate) fn include(&mut self, other: Self) {
+        self.disposition =
+            StatementExternalEffectDisposition::combine(self.disposition, other.disposition);
+        self.confirmed_deletion |= other.confirmed_deletion;
+    }
+}
+
+/// Allows the mutation author to bind one operation to this original
+/// statement without handing it the authority to fail, seal or cut delivery.
+#[derive(Clone)]
+pub struct StatementPublication(pub(crate) std::sync::Weak<crate::cancellation::StatementDecision>);
+
+impl StatementPublication {
+    pub fn operation(&self) -> Option<crate::cancellation::PublicationOperation> {
+        // Publication evidence can be kept on the decision's own error.
+        // It must not keep the statement alive or recreate its authority.
+        self.0.upgrade()?.operation()
+    }
+}
+
 struct ExternalEffectDiagnostic<'a> {
     message: &'a dyn std::fmt::Display,
     disposition: Option<StatementExternalEffectDisposition>,

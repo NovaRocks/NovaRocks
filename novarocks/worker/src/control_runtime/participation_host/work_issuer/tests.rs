@@ -552,8 +552,36 @@ mod evidence {
         owner.finish().await;
     }
 
+    /// The original instance's missing exit stays in its own slot while the
+    /// same registry can admit and retire later independent instance grants.
+    #[test]
+    fn unknown_instance_keeps_its_original_parent_and_allows_sibling_progress() {
+        let mut owner = ParticipationWorkTestOwner::new();
+        let (mut work, _) = owner.instance().into_parts();
+        work.start().unwrap();
+        drop(work);
+        assert!(!owner.poll_finish().unwrap());
+        assert!(owner.registry.take_delivery_failure().is_some());
+        let (mut next, _) = owner.instance().into_parts();
+        next.start().unwrap();
+        next.exited().unwrap();
+        owner.registry.request_scan();
+        assert_eq!(owner.registry.retire_ready(1), Ok(0));
+        assert_eq!(owner.registry.retire_ready(1), Ok(1));
+        assert!(!owner.poll_finish().unwrap());
+        assert!(owner.registry.take_delivery_failure().is_none());
+        let state = owner.registry.0.state.lock().unwrap();
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(
+            state.entries.first_key_value().unwrap().1.custody.phase(),
+            ExitCustodyPhase::Unresolved
+        );
+        drop(state);
+        let _retained = std::mem::ManuallyDrop::new(owner);
+    }
+
     #[tokio::test]
-    async fn original_sender_panic_blocks_registry_progress_until_owner_takes_payload() {
+    async fn original_sender_panic_parks_only_its_own_record_until_payload_is_taken() {
         let mut owner = ParticipationWorkTestOwner::new();
         let sender = owner.runtime_filter_sender();
         let (work, panic, wake) = sender.into_parts();
@@ -569,7 +597,8 @@ mod evidence {
         assert!(marker.is::<ForwardedWorkPanic>());
         drop(future);
         wake.notify();
-        assert_eq!(owner.poll_finish(), Err(ParticipationWorkError::Panicked));
+        assert!(!owner.poll_finish().unwrap());
+        assert!(owner.registry.take_delivery_failure().is_some());
         assert_eq!(owner.registry.0.scope.snapshot().unwrap().unresolved, 0);
         assert!(panic.has_panic());
         assert_eq!(
@@ -602,22 +631,25 @@ mod evidence {
         let marker = catch_unwind(AssertUnwindSafe(|| drop(future))).unwrap_err();
         assert!(marker.is::<ForwardedWorkPanic>());
         wake.notify();
-        assert_eq!(owner.poll_finish(), Err(ParticipationWorkError::Panicked));
+        assert!(!owner.poll_finish().unwrap());
+        assert!(owner.registry.take_delivery_failure().is_some());
         assert_eq!(
             panic.take().unwrap().downcast_ref::<&str>(),
             Some(&"original RF capture Drop panic")
         );
-        assert_eq!(owner.poll_finish(), Err(ParticipationWorkError::Unresolved));
+        assert!(!owner.poll_finish().unwrap());
         // Newer live originals cannot hide this older Unknown behind a fixed
         // reverse prefix when the actual production turn budget is smaller.
         let newer: Vec<_> = (0..4).map(|_| owner.runtime_filter_sender()).collect();
         owner.registry.request_scan();
         assert_eq!(owner.registry.retire_ready(1), Ok(0));
-        assert_eq!(
-            owner.registry.retire_ready(1),
-            Err(ParticipationWorkError::Unresolved)
-        );
+        assert_eq!(owner.registry.retire_ready(1), Ok(0));
         drop(newer);
+        let mut reaped = 0;
+        for _ in 0..12 {
+            reaped += owner.registry.retire_ready(1).unwrap();
+        }
+        assert_eq!(reaped, 4, "newer senders retire past the parked original");
         let inventory = owner.registry.0.scope.work_inventory().unwrap();
         let sender = inventory
             .entries

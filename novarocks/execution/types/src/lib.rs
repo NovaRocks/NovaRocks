@@ -42,6 +42,10 @@ pub mod status;
 pub mod task_convergence;
 pub mod transition;
 
+/// Trino's default local wait after a stop or failure, shared by both roles.
+pub const DEFAULT_TASK_TERMINATION_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(60);
+
 /// Stable namespace used by protocol codecs and role applications.
 pub mod task_execution {
     pub mod participation_convergence {

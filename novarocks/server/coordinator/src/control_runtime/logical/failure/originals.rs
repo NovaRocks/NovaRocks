@@ -17,16 +17,14 @@
 
 //! Private mechanical dispatch to the SAME installed application originals.
 //! Implementations grant no work, identity, settlement or local-exit authority.
-use novarocks_coordination_types::{
-    AttemptActivationIdentity, MonotonicInstant, QueryExecutionError,
-};
+use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{effect::BackendEffect, input::BackendFact};
 use novarocks_query::{
     api::logical_runtime::LogicalFuture,
     coordination::executor::{BackendCleanupInventory, GovernanceExecutor, LogicalExecutors},
 };
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 pub(in crate::control_runtime::logical) trait LogicalFailureOriginals:
     Send + Sync
@@ -39,7 +37,6 @@ pub(in crate::control_runtime::logical) trait LogicalFailureOriginals:
         activation: AttemptActivationIdentity,
     ) -> Result<Option<novarocks_coordination_types::AttemptComputationCut>, QueryExecutionError>;
     fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError>;
-    fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant;
     fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact>;
     fn close_registry_ingress_after_owner_failure(
         &self,
@@ -100,9 +97,6 @@ impl LogicalFailureOriginals for LogicalExecutors {
     }
     fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
         self.backend.cleanup_inventory()
-    }
-    fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
-        self.backend.original_cleanup_deadline(deadline)
     }
     fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
         self.backend.execute(effect)

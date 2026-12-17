@@ -130,6 +130,18 @@ impl CompletionFixture {
         );
         assert_eq!(self.body_entries.load(Ordering::SeqCst), 1);
         assert_eq!(self.capture_exits.load(Ordering::SeqCst), 0);
+        // Completion initiated normal cleanup before any Cancel or Abort.
+        // Exceeding the local deadline cannot supply a physical receipt.
+        let activity = scene.node.local_activity();
+        scene.advance_past_local_timeout();
+        if !wait_until(|| {
+            activity.detached_count(novarocks_execution::runtime::termination::WorkKind::Task) == 1
+        }) {
+            return Err(Box::new(
+                "original completion did not start local termination",
+            ));
+        }
+        assert!(!reporter.convergence().unwrap().actual_stopped());
         // The real kernel already reported completion, but the independent
         // exit notice is still held by its action capture. Cancel must reach
         // this same Core and remain its accepted conclusion after real exit.

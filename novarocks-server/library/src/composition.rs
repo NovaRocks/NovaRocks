@@ -513,6 +513,7 @@ pub(crate) fn compose_worker_server_config(
             runtime_config.result_retained_bytes_per_process,
         )
         .map_err(|error| anyhow::anyhow!("resolve result retained-byte limits: {error}"))?,
+        termination_timeout: Duration::from_millis(runtime_config.task_termination_timeout_ms),
         root_producer_limits:
             novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
                 runtime_config.root_result_producer_threads,
@@ -720,6 +721,9 @@ pub(crate) fn compose_coordinator_role_config(
             anyhow::anyhow!("construct catalog materialization configuration: {error}")
         })?,
     )
+    .with_termination_timeout(Duration::from_millis(
+        runtime_config.task_termination_timeout_ms,
+    ))
     .with_query_control_timeouts(CoordinatorQueryControlTimeouts {
         pre_start_timeout_ms: runtime_config.query_control_pre_start_timeout_ms,
     })

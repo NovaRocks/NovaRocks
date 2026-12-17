@@ -147,6 +147,7 @@ impl DirectIntentOwner {
                         | "prepared-failure-exit-hold"
                         | "unused-create-disposal-hold"
                         | "participation-owner-panic-on-renew"
+                        | "participation-work-failure-on-renew"
                 ),
                 "unsupported Direct execution action"
             );
@@ -192,7 +193,9 @@ impl DirectIntentOwner {
             }
             let trigger_operation = (matches!(
                 action,
-                "participation-owner-panic-on-renew" | "unused-create-disposal-hold"
+                "participation-owner-panic-on-renew"
+                    | "participation-work-failure-on-renew"
+                    | "unused-create-disposal-hold"
             ))
             .then(|| {
                 novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())

@@ -95,8 +95,18 @@ impl Process {
         )
         .unwrap();
         workload.mark_ready().unwrap();
+        let termination = novarocks_execution::runtime::termination::Termination::coordinator(
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        );
         Self {
             original: Arc::new(CoordinatorAttemptRuntime {
+                reclaimer: Arc::new(crate::query_reaper::QueryReaper::new(
+                    crate::rpc::data_runtime::CoordinatorDataRuntime::new(
+                        tokio::runtime::Handle::current(),
+                    ),
+                    termination.clone(),
+                )),
+                termination,
                 registration_open: Mutex::new(true),
                 runtime,
                 ledger,

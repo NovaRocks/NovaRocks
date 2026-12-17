@@ -195,10 +195,7 @@ impl GovernedStatementAction for ScopedQueryAction {
                     .cancellation()
                     .deadline()
                     .map(tokio::time::Instant::into_std),
-                cancellation: QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                ),
+                cancellation: owner.query_cancellation(),
                 window,
                 parameters: prepared.parameters,
                 planning_cpu: Some(Arc::clone(&self.planning_cpu)),
@@ -288,8 +285,7 @@ impl CoordinatorQuerySession {
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
         let source = statement_source.sql().clone();
-        self.admission.publish(admitted);
-        *self.output_shape.lock().map_err(poisoned_state)? = Some(admitted.shape);
+        self.publish_admission(admitted)?;
         let class = family.window_class();
         let needs_properties = !matches!(family, QueryFamily::Show(_))
             && (!family.query().session_properties.is_empty()

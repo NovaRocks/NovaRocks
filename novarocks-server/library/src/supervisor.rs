@@ -21,6 +21,9 @@ use anyhow::anyhow;
 use novarocks_native_adapter::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
 use tokio::{runtime::Handle, task::JoinHandle};
 
+mod final_stop;
+pub(crate) use final_stop::{ProcessOwner, RoleEvents};
+
 pub(crate) struct ProcessTermination {
     request: RoleStopRequest,
     stop: RoleStop,
@@ -55,6 +58,10 @@ impl ProcessTermination {
             stop,
             observer,
         }
+    }
+
+    pub(crate) fn observe_final(&mut self, events: &RoleEvents) {
+        events.observe(&mut self.stop);
     }
 
     pub(crate) fn stop(&self) -> RoleStop {

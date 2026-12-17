@@ -52,7 +52,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(StaticFileDisposableCarrier::default()),
         Box::new(CatalogPartialReadiness::default()),
         Box::new(GracefulDrain),
-        Box::new(ForcedDrain),
+        Box::new(ForcedDrain::default()),
         Box::new(management_response_drain::ManagementResponseDrain::default()),
         Box::new(BlueGreenSessionCutover),
     ]
@@ -367,7 +367,8 @@ impl Scenario for StaticFileDisposableCarrier {
 
 struct GracefulDrain;
 
-struct ForcedDrain;
+#[derive(Default)]
+struct ForcedDrain(super::work_termination::Gate);
 
 struct BlueGreenSessionCutover;
 
@@ -424,9 +425,26 @@ impl Scenario for ForcedDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::None)
+        crate::scenarios::work_termination::listener_join(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(REQUIRED_BACKENDS)
+                .with_fixture(ScenarioFixture::None),
+        )
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        self.0.plan(
+            cluster_size,
+            deadline,
+            novarocks_cluster_harness::test_sessions::RoleSlot::Coordinator,
+            novarocks_dev_controls::ROLE_LISTENER_JOIN,
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -502,6 +520,8 @@ impl Scenario for ForcedDrain {
                 thread::sleep(POLL_INTERVAL);
             }
             context.action("observed one granted and one queued statement before forced drain");
+            context.detached_work("forced drain before signal")?;
+            let signal = Instant::now();
             context
                 .handle()
                 .begin_fe_drain()
@@ -526,10 +546,14 @@ impl Scenario for ForcedDrain {
             context.action(
                 "closing admission rejected the waiter and the drain deadline canceled the running statement",
             );
-            let deadline = context.deadline();
-            context
-                .handle()
-                .wait_fe_exit_until(deadline)
+            self.0
+                .wait_for_bounded_stop(
+                    context,
+                    None,
+                    signal,
+                    Duration::from_millis(500),
+                    Duration::from_secs(2),
+                )
                 .context("wait for FE exit after forced drain")?;
             context.action("FE exited successfully within the configured forced-drain budget");
             Ok(())

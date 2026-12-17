@@ -132,8 +132,7 @@ pub enum LogicalExecutionSupervisorShutdownError {
     DeadlineExceeded,
     Registry(LogicalExecutionRuntimeRegistryError),
     SupervisorFailed(QueryExecutionError),
-    SupervisorPanicked,
-    StatementBackendUnresolved(QueryExecutionError),
+    ShutdownCancelled,
 }
 
 impl fmt::Display for LogicalExecutionSupervisorShutdownError {
@@ -149,14 +148,8 @@ impl fmt::Display for LogicalExecutionSupervisorShutdownError {
             Self::SupervisorFailed(error) => {
                 write!(formatter, "logical execution supervisor failed: {error}")
             }
-            Self::StatementBackendUnresolved(error) => {
-                write!(
-                    formatter,
-                    "statement Owner has unproven actual exit: {error}"
-                )
-            }
-            Self::SupervisorPanicked => {
-                formatter.write_str("logical execution supervisor task panicked")
+            Self::ShutdownCancelled => {
+                formatter.write_str("logical execution supervisor cancelled during shutdown")
             }
         }
     }
@@ -184,7 +177,6 @@ pub struct LogicalExecutionSupervisor {
 
 enum OriginalRootOutcome {
     Completed(Result<(), QueryExecutionError>),
-    Panicked(OriginalRootPanic),
 }
 #[derive(Clone)]
 struct OriginalRootPanic {
@@ -315,6 +307,7 @@ where
 {
     bank: std::mem::ManuallyDrop<Option<LogicalRootRoleBank<F, M>>>,
     retirement: OriginalRootPanic,
+    shutdown: watch::Receiver<bool>,
     statements: Arc<crate::session_control::StatementProgressSlot>,
 }
 impl<F, M> OriginalRootBank<F, M>
@@ -343,6 +336,12 @@ where
             let statement_closing =
                 catch_unwind(AssertUnwindSafe(|| self.statements.close())).err();
             let bank_closing = catch_unwind(AssertUnwindSafe(|| bank.stop_ingress())).err();
+            if statement_closing.is_some() || bank_closing.is_some() {
+                stop_supervisor("supervisor destruction panicked");
+            }
+            if !*self.shutdown.borrow() {
+                stop_supervisor("supervisor cancelled before shutdown");
+            }
             self.retirement.retain(OriginalRootPanicCustody {
                 _bank: Box::new((bank, Arc::clone(&self.statements))),
                 bank_layout: std::alloc::Layout::new::<(
@@ -360,7 +359,7 @@ where
 enum SupervisorRunOutcome {
     Completed,
     Failed(Box<QueryExecutionError>),
-    Panicked,
+    ShutdownCancelled,
 }
 
 impl fmt::Debug for LogicalExecutionSupervisor {
@@ -390,16 +389,15 @@ impl LogicalExecutionSupervisor {
         self.registry.handle()
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn inject_shared_panic(&self) {
+        self.statements.inject_shared_panic();
+    }
+
     /// Observe the original service task without joining or consuming its
     /// retained outcome. Role readiness must reject an already exited root.
     pub fn service_has_exited(&self) -> bool {
         self.join.as_ref().is_none_or(JoinHandle::is_finished)
-    }
-
-    /// Process-health observation is independent of the service task's exit.
-    /// The existing registry retains its original cause and source owner.
-    pub fn process_failure(&self) -> Option<QueryExecutionError> {
-        self.registry.process_health()
     }
 
     /// Borrows the original source's same cause; no absence or root task
@@ -416,7 +414,15 @@ impl LogicalExecutionSupervisor {
         &mut self,
         service: crate::session_control::QueryControlService,
     ) -> Result<(), crate::session_control::QueryControlError> {
-        self.statements.install(service)
+        let reclaimer = service.reclaimer().cloned();
+        self.statements.install(service)?;
+        if let Some(port) = reclaimer {
+            assert!(
+                self.registry.recovery().port.set(port).is_ok(),
+                "one role reclaimer"
+            );
+        }
+        Ok(())
     }
 
     /// Register the process role before serving statements.
@@ -539,7 +545,7 @@ impl LogicalExecutionSupervisor {
 
     /// Observe only original bank retirement after separately joining this root.
     /// The composing owner keeps the original progress service alive. A packet
-    /// retained by health may keep its footer charged beyond the root's exit.
+    /// handed to the reclaimer can keep its footer charged beyond this root.
     pub fn role_retirement(&self) -> &RoleBackingRetirementObserver {
         &self.role_retirement
     }
@@ -572,28 +578,13 @@ impl LogicalExecutionSupervisor {
                 .as_mut()
                 .expect("unfinished supervisor retains its join handle");
             self.run_outcome = match tokio::time::timeout_at(deadline.into(), join).await {
-                Err(_) => {
-                    // Preserve the original healthy/error boundary while the
-                    // same JoinHandle/Registry still own unresolved local work.
-                    return Err(match self.registry.process_health() {
-                        Some(error) => {
-                            LogicalExecutionSupervisorShutdownError::StatementBackendUnresolved(
-                                error,
-                            )
-                        }
-                        None => LogicalExecutionSupervisorShutdownError::DeadlineExceeded,
-                    });
-                }
+                Err(_) => return Err(LogicalExecutionSupervisorShutdownError::DeadlineExceeded),
                 Ok(Err(error)) => Some(self.receive_original_root_join_failure(error)),
                 Ok(Ok(OriginalRootOutcome::Completed(Err(error)))) => {
                     Some(SupervisorRunOutcome::Failed(Box::new(error)))
                 }
                 Ok(Ok(OriginalRootOutcome::Completed(Ok(())))) => {
                     Some(SupervisorRunOutcome::Completed)
-                }
-                Ok(Ok(OriginalRootOutcome::Panicked(original))) => {
-                    *self.original_root_panic = Some(original);
-                    Some(SupervisorRunOutcome::Panicked)
                 }
             };
             self.join.take();
@@ -602,30 +593,20 @@ impl LogicalExecutionSupervisor {
         match self.registry.shutdown_until(deadline).await {
             Ok(()) => {}
             Err(LogicalExecutionRuntimeShutdownError::DeadlineExceeded { .. }) => {
-                return Err(match self.registry.process_health() {
-                    Some(error) => {
-                        LogicalExecutionSupervisorShutdownError::StatementBackendUnresolved(error)
-                    }
-                    None => LogicalExecutionSupervisorShutdownError::DeadlineExceeded,
-                });
+                return Err(LogicalExecutionSupervisorShutdownError::DeadlineExceeded);
             }
             Err(LogicalExecutionRuntimeShutdownError::Registry(error)) => {
                 return Err(LogicalExecutionSupervisorShutdownError::Registry(error));
             }
         }
 
-        if let Some(error) = self.registry.process_health()
-            && matches!(self.run_outcome, Some(SupervisorRunOutcome::Completed))
-        {
-            self.run_outcome = Some(SupervisorRunOutcome::Failed(Box::new(error)));
-        }
         if self.original_root_failure.is_some()
             || self
                 .original_root_panic
                 .as_ref()
                 .is_some_and(OriginalRootPanic::has_failure)
         {
-            return Err(LogicalExecutionSupervisorShutdownError::SupervisorPanicked);
+            return Err(LogicalExecutionSupervisorShutdownError::ShutdownCancelled);
         }
         self.shutdown_complete = true;
         match self
@@ -637,8 +618,8 @@ impl LogicalExecutionSupervisor {
             SupervisorRunOutcome::Failed(error) => Err(
                 LogicalExecutionSupervisorShutdownError::SupervisorFailed(*error),
             ),
-            SupervisorRunOutcome::Panicked => {
-                Err(LogicalExecutionSupervisorShutdownError::SupervisorPanicked)
+            SupervisorRunOutcome::ShutdownCancelled => {
+                Err(LogicalExecutionSupervisorShutdownError::ShutdownCancelled)
             }
         }
     }
@@ -647,18 +628,16 @@ impl LogicalExecutionSupervisor {
         &mut self,
         error: tokio::task::JoinError,
     ) -> SupervisorRunOutcome {
+        if error.is_panic() || !error.is_cancelled() || !*self.shutdown.borrow() {
+            stop_supervisor("supervisor JoinHandle failed");
+        }
         let original = Arc::new(error);
         *self.original_root_failure = Some(Arc::clone(&original));
         self.original_root_panic
             .as_ref()
             .unwrap()
             .retain_join_failure(Arc::clone(&original));
-        // The original bank and actual raw cause are stable before health can
-        // execute any callback. The health wrapper holds only the same cause,
-        // never this packet or bank (which could form an ownership cycle).
-        self.registry
-            .record_backend_supervision_panic(Box::new(original));
-        SupervisorRunOutcome::Panicked
+        SupervisorRunOutcome::ShutdownCancelled
     }
 
     /// Ends process-local ownership after bounded graceful convergence failed
@@ -709,10 +688,6 @@ impl fmt::Debug for QueryExecutionDriverHandle {
 }
 
 impl QueryExecutionDriver for QueryExecutionDriverHandle {
-    fn report_process_failure(&self, failure: crate::api::StatementBackendHealthFailure) {
-        self.registry.record_process_failure(failure);
-    }
-
     fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
         if *self.shutdown.borrow() || self.shutdown.has_changed().is_err() {
             return Err(QueryExecutionError::new(
@@ -882,7 +857,9 @@ impl QueryExecutionDriver for QueryExecutionDriverHandle {
         // Allocate all fixed shared headers while the caller's original slots
         // remain intact. There is no callback or asynchronous work here.
         let source = StatementActionSource::empty_background();
-        let original = OriginalLogicalExit::with_background(Arc::clone(&source));
+        let mut original = OriginalLogicalExit::with_background(Arc::clone(&source));
+        Arc::get_mut(&mut original).unwrap().decision =
+            context.as_ref().unwrap().cancellation().decision().cloned();
         let custody = BackgroundActionCustody::take_in(owner, context, permit, timeout)
             .map_err(work_error)?;
         source.install_background(custody, requester, action);
@@ -1209,57 +1186,44 @@ impl ProcessQueryIdAllocator {
     }
 }
 
-fn observe_logical_completion<F, M>(
+fn observe_logical_completion(
     registry: &LogicalExecutionRuntimeRegistryHandle,
-    bank: &mut RolePollBank<LogicalRoleInput, F, M, Arc<OriginalLogicalExit>>,
     completion: PollTurnCompletion<Arc<OriginalLogicalExit>, Result<(), QueryExecutionError>>,
-    first: &mut Option<QueryExecutionError>,
-) where
-    F: Future<Output = Result<(), QueryExecutionError>>,
-    M: Fn(WorkOwner, LogicalRoleInput) -> F,
-{
-    let failed = matches!(completion.completion(), PollCompletion::Panicked(_));
-    if first.is_none() {
-        match completion.completion() {
-            PollCompletion::Ready(output) => {
-                if let Err(error) = output.value() {
-                    *first = Some(error.clone());
-                }
-            }
-            PollCompletion::Panicked(_) => {
-                *first = Some(QueryExecutionError::new(
-                    QueryExecutionErrorKind::Failed,
-                    "logical execution supervision task panicked",
-                ))
-            }
-        }
-    }
+) {
     let source = Arc::clone(completion.context());
-    source.role_ended_silent(failed);
-    source.retire_background_after_bank_exit_silent(completion.completion());
-    source.retire_backend_body_silent();
-    // An accepted wrapper is installed BEFORE stripping C. Rejection keeps
-    // the unchanged whole packet in its SAME original finite bank position.
-    let notice = if source.has_failure() {
-        registry.publish_original_exit_health_silent(&source)
-    } else {
-        None
+    let error = match completion.completion() {
+        PollCompletion::Ready(output) => output.value().as_ref().err().cloned(),
+        PollCompletion::Panicked(_) => Some(QueryExecutionError::from_execution(
+            ExecutionFailureInput::new(
+                QueryFailureReason::LogicalFailureUnspecified.failure_fact(),
+                SafeDetail::truncating("logical execution role panicked"),
+                ExecutionFailureSite::Coordinator,
+            ),
+        )),
     };
-    if source.has_failure() && !source.health_published() {
-        let mut original = Some(completion);
-        bank.retain_completion_in(&mut original)
-            .expect("same completed original footer must return to its own position");
-        debug_assert!(original.is_none());
-    } else {
-        let (_, completion) = completion.into_parts();
-        let mut packet = Some(completion);
-        source.receive_role_silent(&mut packet);
+    source.role_ended_silent(matches!(
+        completion.completion(),
+        PollCompletion::Panicked(_)
+    ));
+    source.retire_background_after_bank_exit_silent(completion.completion());
+    let (_, result) = completion.into_parts();
+    source.receive_role_silent(&mut Some(result));
+    source.retire_backend_body_silent();
+    if let Some(error) = error {
+        source.report_failure(error);
     }
+    source.report_exit(registry.recovery());
     registry.mark_original_exit_ready();
-    if let Some(notice) = notice {
-        notice.notify();
-    }
     source.notify();
+}
+
+#[cold]
+fn stop_supervisor(detail: &'static str) -> ! {
+    novarocks_process_stop::stop(
+        novarocks_process_stop::Category::SharedCorruption,
+        "logical_execution_supervisor",
+        detail,
+    )
 }
 
 /// The bank is an original wrapper local OUTSIDE the caught borrowed service.
@@ -1280,6 +1244,7 @@ where
     // cancellation/first-poll loss therefore closes ingress too.
     let mut original_bank = OriginalRootBank {
         bank: std::mem::ManuallyDrop::new(Some(bank)),
+        shutdown: shutdown.clone(),
         retirement,
         statements,
     };
@@ -1304,36 +1269,13 @@ where
             let cleanup = catch_unwind(AssertUnwindSafe(|| drop(service))).err();
             (outcome, cleanup)
         };
-        if outcome.is_ok() && cleanup.is_none() {
-            // The original service proved its sources exited. Only this path
-            // ordinarily destroys the same bank and clears the guard.
-            drop(original_bank.take());
-            return OriginalRootOutcome::Completed(outcome.unwrap_or_else(|_| unreachable!()));
+        if outcome.is_err() || cleanup.is_some() {
+            stop_supervisor("supervisor poll or service destruction panicked");
         }
-        let statement_closing =
-            catch_unwind(AssertUnwindSafe(|| original_bank.statements.close())).err();
-        let bank_closing =
-            catch_unwind(AssertUnwindSafe(|| original_bank.bank_mut().stop_ingress())).err();
-        let (primary, cleanup) = match outcome {
-            Err(primary) => (primary, [cleanup, statement_closing, bank_closing]),
-            Ok(_) => (
-                cleanup.expect("cleanup is the first failure"),
-                [statement_closing, bank_closing, None],
-            ),
-        };
-        let original = original_bank.retirement.clone();
-        let bank = original_bank.take();
-        original.retain(OriginalRootPanicCustody {
-            _bank: Box::new((bank, Arc::clone(&original_bank.statements))),
-            bank_layout: std::alloc::Layout::new::<(
-                RolePollBank<LogicalRoleInput, F, M, Arc<OriginalLogicalExit>>,
-                Arc<crate::session_control::StatementProgressSlot>,
-            )>(),
-            primary: Some(primary),
-            cleanup,
-            cancelled: false,
-        });
-        OriginalRootOutcome::Panicked(original)
+        if catch_unwind(AssertUnwindSafe(|| drop(original_bank.take()))).is_err() {
+            stop_supervisor("supervisor bank destruction panicked");
+        }
+        OriginalRootOutcome::Completed(outcome.unwrap_or_else(|_| unreachable!()))
     }
 }
 
@@ -1348,7 +1290,6 @@ where
     F: Future<Output = Result<(), QueryExecutionError>> + Send + 'static,
     M: Fn(WorkOwner, LogicalRoleInput) -> F + Send + 'static,
 {
-    let mut task_failure = None;
     let mut stopping = false;
     let mut original_exit_cursor = super::runtime_registry::OriginalExitCursor::default();
     let mut statement_cursor = crate::session_control::StatementProgressCursor::default();
@@ -1367,16 +1308,13 @@ where
         })
         .await;
         if let Some(completion) = bank.progress_turn(turn_budget) {
-            observe_logical_completion(&registry, bank, completion, &mut task_failure);
+            observe_logical_completion(&registry, completion);
         }
         std::future::poll_fn(|cx| {
             let _ = registry.poll_original_exit_turn(&mut original_exit_cursor, turn_budget, cx);
             Poll::Ready(())
         })
         .await;
-        if let Some(error) = registry.process_health() {
-            task_failure.get_or_insert(error);
-        }
         if stopping
             && !bank.has_owned_sources_after_stop().map_err(work_error)?
             && !registry.original_exit_pending()
@@ -1392,7 +1330,6 @@ where
         tokio::select! {
             biased;
             _ = shutdown.changed(), if !stopping => {}
-            _ = registry.process_health_changed() => {}
             _ = registry.original_exit_changed() => {}
             _ = std::future::poll_fn(|cx| statements.poll_turn(&mut statement_cursor, turn_budget, cx)) => {}
             _ = std::future::poll_fn(|cx| registry.poll_original_exit_turn(
@@ -1400,10 +1337,7 @@ where
             _ = std::future::poll_fn(|cx| bank.poll_ready(cx)) => {}
         }
     }
-    // Only bank-owned sources were awaited. Health may still hold an original
-    // PollOutput footer; FA observes actual retirement after the real root join
-    // while its original progress service remains alive.
-    task_failure.map_or(Ok(()), Err)
+    Ok(())
 }
 
 // This noncapturing function item is the actual production future factory.

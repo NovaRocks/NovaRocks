@@ -43,6 +43,7 @@ const SELECT: &str = "SELECT v FROM worker_drain.probe.source ORDER BY v";
 #[derive(Default)]
 pub(super) struct WorkerDrainShutdown {
     rest_catalogs: StaticRestCatalogs,
+    join: crate::scenarios::work_termination::Gate,
     intent: SqlIntentOwner,
 }
 
@@ -60,14 +61,16 @@ impl Scenario for WorkerDrainShutdown {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
-            .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
-            .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PRIVATE_REST)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and worker drain with the private catalog",
-            ))
+        crate::scenarios::work_termination::listener_join(
+            ScenarioDeclaration::member(file!())
+                .with_workers(REQUIRED_BACKENDS)
+                .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+                .with_environment(DOCKER_ENVIRONMENT)
+                .with_heavy(PRIVATE_REST)
+                .with_observation(ScenarioObservation::Prelaunch(
+                    "original SQL and worker drain with the private catalog",
+                )),
+        )
     }
 
     fn launch_config_until(
@@ -100,6 +103,7 @@ impl Scenario for WorkerDrainShutdown {
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze_worker_drain(
+            &self.join,
             membership_statement(SELECT),
             BACKEND,
             cluster_size,
@@ -488,7 +492,17 @@ impl Scenario for WorkerDrainShutdown {
         let observation = context
             .handle()
             .drain_query_lifecycle_statement_binding(&observation, deadline);
-        membership_cleanup(primary, observation)
+        membership_cleanup(primary, observation)?;
+        context.detached_work("replacement before signal")?;
+        let signal = Instant::now();
+        context.handle().begin_be_drain(BACKEND)?;
+        self.join.wait_for_bounded_stop(
+            context,
+            Some(BACKEND),
+            signal,
+            Duration::ZERO,
+            Duration::from_secs(30),
+        )
     }
 }
 

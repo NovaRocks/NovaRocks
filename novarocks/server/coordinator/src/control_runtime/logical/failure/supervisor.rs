@@ -26,7 +26,7 @@ use crate::control_runtime::{
     logical::links::LogicalAttemptLinks,
 };
 use crate::task_execution::host::port::{AttemptPortEndpoints, PortDeliveryError};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
     publication::FailurePublicationSession,
@@ -53,6 +53,8 @@ pub(in crate::control_runtime::logical) struct LogicalFailureSupervisor {
     pub(in crate::control_runtime::logical) registration: ActorRegistration,
     pub(in crate::control_runtime::logical) ticket: Arc<EffectTicket<CoordinatorEffect>>,
     pub(in crate::control_runtime::logical) cut: LogicalFailureCut,
+    pub(in crate::control_runtime::logical) observer:
+        Option<novarocks_query::coordination::executor::LogicalOwnerFailureObserver>,
     pub(in crate::control_runtime::logical) originals: Option<Arc<dyn LogicalFailureOriginals>>,
     pub(in crate::control_runtime::logical) links: Arc<LogicalAttemptLinks>,
     pub(in crate::control_runtime::logical) progress: Arc<LogicalFailureProgressObligation>,
@@ -71,16 +73,27 @@ struct Remote {
     activation: AttemptActivationIdentity,
     positive: bool,
 }
+type CleanupJobs = FuturesUnordered<LogicalFuture<'static, (Job, Result<(), QueryExecutionError>)>>;
+
 impl LogicalFailureSupervisor {
-    pub(in crate::control_runtime::logical) async fn run(mut self) {
-        if let Err(error) = self.run_original().await {
-            self.failure.retain_typed(error);
-            // A refused/ambiguous original never becomes a successful release
-            // through cancellation, timeout or destruction of this observer.
-            std::future::pending::<()>().await;
+    pub(in crate::control_runtime::logical) async fn run(self) {
+        let observer = self.observer.clone();
+        let deadline = self.cut.absolute;
+        let work = Box::pin(self.run_owned());
+        if let Some(observer) = observer {
+            observer.supervise_cleanup(deadline, work).await;
+        } else if let Err(original) = work.await {
+            // Only a direct host fixture has no installed query observer.
+            let _original = std::mem::ManuallyDrop::new(original);
         }
     }
-    async fn run_original(&mut self) -> Result<(), QueryExecutionError> {
+
+    /// Keep both originals outside every fallible await. Even an early
+    /// request refusal or final governance error must return the same session
+    /// and every issued job to the receiver before a destructor can run.
+    pub(in crate::control_runtime::logical) async fn run_owned(
+        mut self,
+    ) -> Result<&'static str, Box<dyn Send>> {
         #[cfg(test)]
         self.failure.observe_cut_for_fixture(self.cut, true);
         #[cfg(test)]
@@ -90,6 +103,52 @@ impl LogicalFailureSupervisor {
             .runtime
             .claim_failure_publication(&self.ticket)
             .unwrap_or_else(|error| carrier_invariant(error));
+        let mut jobs = CleanupJobs::new();
+        match std::panic::AssertUnwindSafe(self.run_original(&mut session, &mut jobs))
+            .catch_unwind()
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.failure.retain_typed(error);
+                // A refused operation does not cancel independent jobs which
+                // were already issued. This drain shares the outer deadline.
+                while let Some((_, result)) = jobs.next().await {
+                    if let Err(error) = result {
+                        self.failure.retain_typed(error);
+                    }
+                }
+                return Err(Box::new((self, session, jobs)));
+            }
+            Err(original) => {
+                self.failure.retain(original);
+                return Err(Box::new((self, session, jobs)));
+            }
+        }
+        session.finish().unwrap_or_else(|(error, original)| {
+            std::mem::forget(original);
+            carrier_invariant(error)
+        });
+        if let Some(original) = self
+            .runtime
+            .take_failure_payload(self.registration.actor())
+            .unwrap_or_else(|error| carrier_invariant(error))
+        {
+            self.failure.retain(original);
+        }
+        let progress = self.progress.clone();
+        // A detached continuation can outlive the original auxiliary job.
+        // Release its ticket alias before the Source attempts the final take.
+        drop(self);
+        progress.observe_governance_completed();
+        Ok("logical_cleanup_finished")
+    }
+
+    async fn run_original(
+        &mut self,
+        session: &mut FailurePublicationSession<CoordinatorActor>,
+        jobs: &mut CleanupJobs,
+    ) -> Result<(), QueryExecutionError> {
         let error = self.failure.error();
         let failure = ExecutionFailure::from_input(
             error
@@ -103,9 +162,6 @@ impl LogicalFailureSupervisor {
                 .observe_cleanup_for_fixture("notify original application owners".to_owned());
             originals.begin_failure(error.clone());
         }
-        let mut jobs: FuturesUnordered<
-            LogicalFuture<'static, (Job, Result<(), QueryExecutionError>)>,
-        > = FuturesUnordered::new();
         let mut issued = Vec::new();
         let mut completed = Vec::new();
         let mut remote = None;
@@ -113,12 +169,14 @@ impl LogicalFailureSupervisor {
         let mut local_unproven = false;
         let mut adoption_unproven = false;
         let changes = self.links.changes();
-        let fixed_deadline = self
-            .originals
-            .as_ref()
-            .map(|originals| originals.original_cleanup_deadline(self.cut.remote_deadline));
         let mut startup_observed = Vec::new();
         loop {
+            let fixed_deadline = self
+                .observer
+                .as_ref()
+                .map_or(self.cut.absolute, |observer| {
+                    observer.earlier_cleanup_deadline(self.cut.absolute)
+                });
             let mut rescan = false;
             let changed = changes.notified();
             let progress = self.progress.changed.notified();
@@ -157,7 +215,7 @@ impl LogicalFailureSupervisor {
             }
             // Keep original reply rejection live while the same RPC body
             // completes/adopts its activation. No failed Core is consulted.
-            self.service_requests(&mut session, &failure, &endpoints, &mut stopped, &[])?;
+            self.service_requests(session, &failure, &endpoints, &mut stopped, &[])?;
             let mut deadline = None;
             if let Some(originals) = &self.originals {
                 let backend = originals;
@@ -237,7 +295,7 @@ impl LogicalFailureSupervisor {
                         controls_ready.push(endpoint.activation());
                     }
                     self.service_requests(
-                        &mut session,
+                        session,
                         &failure,
                         &endpoints,
                         &mut stopped,
@@ -264,25 +322,18 @@ impl LogicalFailureSupervisor {
                                     end.min(self.cut.remote_deadline)
                                 });
                             let absolute = shorten_deadline(
-                                fixed_deadline.expect("same original backend deadline"),
+                                self.cut.absolute,
                                 self.cut.remote_deadline,
                                 original_deadline,
-                            )?;
-                            let receipt = exact_closure(&inventory, row.activation, &endpoints)?;
-                            match receipt {
-                                Some(positive) => Some(positive),
-                                None if tokio::time::Instant::now() >= absolute.into() => {
-                                    Some(false)
-                                }
-                                None => {
-                                    deadline = Some(
-                                        deadline.map_or(absolute, |old: std::time::Instant| {
-                                            old.min(absolute)
-                                        }),
-                                    );
-                                    None
-                                }
-                            }
+                            )?
+                            .min(fixed_deadline);
+                            exact_closure(
+                                &inventory,
+                                row.activation,
+                                &endpoints,
+                                absolute,
+                                &mut deadline,
+                            )?
                         }
                     };
                     let Some(positive) = positive else {
@@ -338,26 +389,23 @@ impl LogicalFailureSupervisor {
                                 end.min(self.cut.remote_deadline)
                             });
                         let absolute = shorten_deadline(
-                            fixed_deadline.expect("same original backend deadline"),
+                            self.cut.absolute,
                             self.cut.remote_deadline,
                             original_deadline,
-                        )?;
-                        if let Some(positive) =
-                            exact_closure(&inventory, row.activation, &endpoints)?
-                        {
+                        )?
+                        .min(fixed_deadline);
+                        if let Some(positive) = exact_closure(
+                            &inventory,
+                            row.activation,
+                            &endpoints,
+                            absolute,
+                            &mut deadline,
+                        )? {
                             remote = Some(Remote {
                                 activation: row.activation,
                                 positive,
                             });
                             rescan = true;
-                        } else if tokio::time::Instant::now() >= absolute.into() {
-                            remote = Some(Remote {
-                                activation: row.activation,
-                                positive: false,
-                            });
-                            rescan = true;
-                        } else {
-                            deadline = Some(deadline.map_or(absolute, |old| old.min(absolute)));
                         }
                         continue;
                     };
@@ -430,6 +478,11 @@ impl LogicalFailureSupervisor {
                             | GovernanceObligationState::Settling
                     )
                 });
+                if local_unproven
+                    && (deadline.is_none() || tokio::time::Instant::now() >= fixed_deadline.into())
+                {
+                    return Err(self.failure.error());
+                }
                 if self.progress.other_work_exited()
                     && !unsettled
                     && jobs.is_empty()
@@ -454,7 +507,15 @@ impl LogicalFailureSupervisor {
                 () = &mut changed => (),
                 () = &mut progress => (),
                 observed = watches.next(), if !watches.is_empty() => { if let Some(Some(activation)) = observed { startup_observed.push(activation); } },
-                () = async { match deadline { Some(end) => tokio::time::sleep_until(end.into()).await, None => std::future::pending().await } } => (),
+                () = async {
+                    if let Some(end) = deadline {
+                        if let Some(observer) = &self.observer {
+                            observer.wait_cleanup_deadline(end).await;
+                        } else {
+                            tokio::time::sleep_until(end.into()).await;
+                        }
+                    }
+                }, if deadline.is_some() => (),
             }
         }
         if let Some(originals) = &self.originals {
@@ -492,18 +553,6 @@ impl LogicalFailureSupervisor {
             .take_completed_governance()
             .map_err(|()| self.failure.error())?;
         drop(governance);
-        self.progress.observe_governance_completed();
-        session.finish().unwrap_or_else(|(error, original)| {
-            std::mem::forget(original);
-            carrier_invariant(error)
-        });
-        if let Some(original) = self
-            .runtime
-            .take_failure_payload(self.registration.actor())
-            .unwrap_or_else(|error| carrier_invariant(error))
-        {
-            self.failure.retain(original);
-        }
         Ok(())
     }
     fn service_requests(
@@ -595,13 +644,26 @@ fn exact_closure(
     inventory: &BackendCleanupInventory,
     activation: AttemptActivationIdentity,
     endpoints: &[Arc<AttemptPortEndpoints>],
+    deadline: std::time::Instant,
+    next: &mut Option<std::time::Instant>,
 ) -> Result<Option<bool>, QueryExecutionError> {
+    // Sample before the bank read. A positive receipt arriving in the gap
+    // must not lose to a later clock sample after an earlier empty read.
+    let expired = tokio::time::Instant::now() >= deadline.into();
+    let missing = |next: &mut Option<std::time::Instant>| {
+        if expired {
+            Some(false)
+        } else {
+            *next = Some(next.map_or(deadline, |old| old.min(deadline)));
+            None
+        }
+    };
     let Some(receipt) = endpoints
         .iter()
         .find(|endpoint| endpoint.activation() == activation)
-        .and_then(|endpoint| endpoint.facts.completion_receipt())
+        .and_then(|endpoint| endpoint.facts.completion_received_before(deadline))
     else {
-        return Ok(None);
+        return Ok(missing(next));
     };
     let Some(schedule) = inventory
         .preparation
@@ -609,7 +671,7 @@ fn exact_closure(
         .filter(|p| p.execution == activation.execution())
         .map(|p| &p.schedule)
     else {
-        return Ok(None);
+        return Ok(missing(next));
     };
     let valid = closure_matches_roster(schedule.participations(), receipt.closure());
     if receipt.activation() != activation || !valid {
@@ -652,7 +714,11 @@ fn closure_matches_roster(
 
 fn carrier_invariant(error: ActorTurnError) -> ! {
     tracing::error!(?error, "original logical failure carrier invariant");
-    std::process::abort()
+    novarocks_process_stop::stop(
+        novarocks_process_stop::Category::SharedCorruption,
+        "logical_failure_publication",
+        "invalid original logical failure carrier",
+    )
 }
 
 fn shorten_deadline(

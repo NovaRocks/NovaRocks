@@ -72,6 +72,8 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
             novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
         )
         .expect("valid test result retained-byte limits"),
+        termination_timeout:
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits: crate::root_result_session::RootProducerLimits::try_new(
             1,
             64,

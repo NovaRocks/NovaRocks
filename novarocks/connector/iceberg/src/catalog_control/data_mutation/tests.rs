@@ -157,7 +157,9 @@ impl IcebergDataMutationBackend for FakeBackend {
             async fn send_once(
                 self: Box<Self>,
                 _: crate::catalog::publication::EvidenceContext,
+                handoff: crate::catalog::publication_send::CatalogHandoff,
             ) -> crate::catalog::publication_send::CatalogSendCompletion {
+                handoff.authorize().unwrap();
                 crate::catalog::publication_send::CatalogSendCompletion::evidence(
                     CatalogSendEvidence::Unknown {
                         failure: failure(

@@ -372,6 +372,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             original.request = Some(
                 QueryExecutionRequest::bind(description, attempts)
                     .with_memory_control(original.memory_control.clone())
+                    .with_statement_decision(original.decision.clone())
                     .with_logical_runtime(composition)
                     .with_result_capacity(capacity.clone())?,
             );
@@ -523,6 +524,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             // and unique owner still occupied the caller's stable fields.
             let request = QueryExecutionRequest::bind(description, attempts)
                 .with_memory_control(original.memory_control.clone())
+                .with_statement_decision(original.decision.clone())
                 .with_logical_runtime(composition)
                 .with_result_capacity(capacity.clone())?
                 .with_internal_consumer(consumer)?;

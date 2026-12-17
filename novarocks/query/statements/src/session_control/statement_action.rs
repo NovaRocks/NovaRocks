@@ -20,6 +20,7 @@
 //! Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md).
 
 use super::*;
+mod detached;
 
 /// Immutable business completion facts selected by the original statement action.
 /// These values grant no statement visibility, publication or protocol authority.
@@ -81,6 +82,12 @@ use std::task::{Context, Poll, Wake};
 /// Pending retains that exact responsibility; only actual retirement is Ready.
 /// This source has no default timeout disposition and grants no new capacity.
 pub trait GovernedStatementResidual: Send + 'static {
+    /// True only for a local continuation after business delivery. A client
+    /// stream or an outstanding remote receipt does not start this timer.
+    fn local_cleanup_pending(&self) -> bool {
+        false
+    }
+
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
@@ -419,7 +426,8 @@ impl StatementActionReceipt {
             .expect("original supervisor retains every source");
         {
             let mut state = self.source.state.lock().unwrap_or_else(|p| p.into_inner());
-            if !state.closed
+            if state.detached
+                || !state.closed
                 || state.business_failed
                 || state.settled
                 || state.owner.is_none()
@@ -452,6 +460,7 @@ impl StatementActionReceipt {
             "same original statement source"
         );
         self.transferred = true;
+        self.source.changed.notify_one();
         self.source.retire_if_possible();
         Ok(StatementActionAttempt {
             result: Ok(()),
@@ -475,6 +484,11 @@ impl std::future::Future for StatementActionWaiter {
         source.waiter.register(cx.waker());
         {
             let state = source.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.detached {
+                return Poll::Ready(Err(StatementActionWaitError::Stopped {
+                    external_effect: state.external_effect,
+                }));
+            }
             // The action must restore its facts before exposing a failure.
             // After business close a retirement poll borrows only the residual.
             // It may itself wait for the client to consume this result.
@@ -482,6 +496,11 @@ impl std::future::Future for StatementActionWaiter {
                 return Poll::Pending;
             }
             if state.business_failed {
+                // The monitor retires this registration before a protocol
+                // observer can freeze the outcome. No borrowed object is needed.
+                if self.service.reclaimer().is_some() {
+                    return Poll::Pending;
+                }
                 return Poll::Ready(Err(StatementActionWaitError::Failed(Arc::clone(
                     state
                         .failure
@@ -606,6 +625,10 @@ impl ActionCancellation {
 }
 
 struct StatementActionState {
+    detached: bool,
+    extra_failures: u64,
+    driving: bool,
+    local_since: Option<tokio::time::Instant>,
     // Passive result backing drops before its original owner/window/payload.
     result: Option<Result<StatementActionValue, QueryServiceError>>,
     completion_rows: Option<crate::api::OwnedLocalResult>,
@@ -627,6 +650,8 @@ struct StatementActionState {
 }
 #[doc(hidden)]
 pub struct StatementActionSource {
+    decision: Option<Arc<crate::cancellation::StatementDecision>>,
+    changed: tokio::sync::Notify,
     completion_projection: Option<StatementCompletionProjection>,
     state: Mutex<StatementActionState>,
     waiter: AtomicWaker,
@@ -652,17 +677,25 @@ impl Wake for StatementActionWake {
 impl StatementActionSource {
     fn empty(
         root: &Arc<StatementProgressSlot>,
+        decision: Arc<crate::cancellation::StatementDecision>,
         projection: StatementCompletionProjection,
     ) -> Arc<Self> {
-        Self::empty_with_root(Arc::downgrade(root), Some(projection))
+        Self::empty_with_root(Arc::downgrade(root), Some(projection), Some(decision))
     }
     fn empty_with_root(
         root: Weak<StatementProgressSlot>,
         completion_projection: Option<StatementCompletionProjection>,
+        decision: Option<Arc<crate::cancellation::StatementDecision>>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            decision,
+            changed: tokio::sync::Notify::new(),
             completion_projection,
             state: Mutex::new(StatementActionState {
+                detached: false,
+                extra_failures: 0,
+                driving: false,
+                local_since: None,
                 owner: None,
                 action: None,
                 residual: None,
@@ -723,47 +756,6 @@ impl StatementActionSource {
             .failure
             .clone()
     }
-    #[cfg(test)]
-    pub(crate) fn dispose_poisoned_for_test(self: &Arc<Self>, service: &QueryControlService) {
-        let (action, owner, primary, secondary, residual, residual_work, result, rows, settled) = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                state.action.take(),
-                state.owner.take(),
-                state.failure.take(),
-                state.secondary.take(),
-                state.residual.take(),
-                state.residual_work.take(),
-                state.result.take(),
-                state.completion_rows.take(),
-                state.settled,
-            )
-        };
-        drop(action);
-        drop(residual);
-        drop((result, rows));
-        if let Some(work) = residual_work {
-            work.complete_after_terminal_cancel_settled();
-        }
-        if let Some(owner) = owner {
-            let mut owner = owner.into_sql();
-            owner.restore_control_link(service);
-            if !settled {
-                assert!(service.port.detach_statement_action(owner.token(), self));
-                owner.protocol_fail();
-            } else {
-                drop(owner);
-            }
-        }
-        drop((primary, secondary));
-        {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.closed = true;
-            state.settled = true;
-            state.retirement_complete = true;
-        }
-        self.retire_if_possible();
-    }
     fn record_failure(&self, primary: Box<dyn Any + Send>) {
         self.record_cause(StatementActionFailureCause::Panic(Mutex::new(primary)));
     }
@@ -795,14 +787,27 @@ impl StatementActionSource {
                 state.secondary = Some(packet);
                 None
             } else {
-                Some(packet)
+                state.extra_failures = state.extra_failures.saturating_add(1);
+                Some((packet, state.extra_failures))
             }
         };
-        // A failure beyond the fixed source-local slots goes to the SAME
-        // original root panic packet,
-        // never ordinary opaque-cause destruction under this metadata lock.
-        if let Some(packet) = overflow {
-            std::panic::panic_any(packet);
+        if blocks_business && let Some(decision) = &self.decision {
+            decision.fail(QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "statement action could not confirm local exit",
+            ));
+        }
+        self.changed.notify_one();
+        if let Some((packet, extra_failures)) = overflow {
+            tracing::warn!(
+                extra_failures,
+                "Additional statement cleanup failure after both causes were retained"
+            );
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(packet))) {
+                // Even the diagnostic destructor failed. Do not unwind a
+                // second time into the shared statement supervisor.
+                std::mem::forget(payload);
+            }
         }
     }
     fn retain_local_health(&self, action: &ActionBody) -> bool {
@@ -865,6 +870,23 @@ impl StatementActionSource {
         self.abandoned.store(true, Ordering::Release);
     }
     fn poll(self: &Arc<Self>) {
+        if self.decision.is_none() {
+            self.poll_body();
+            return;
+        }
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.detached || state.driving {
+                return;
+            }
+            state.driving = true;
+        }
+        let turn = detached::OriginalTurn(self);
+        self.poll_body();
+        drop(turn);
+    }
+
+    fn poll_body(self: &Arc<Self>) {
         if self.failure().is_some() {
             // Completed business may still settle its protocol after an
             // independent retirement failure. Neither action nor residual is repolled.
@@ -894,6 +916,11 @@ impl StatementActionSource {
                 .unwrap()
                 .poll_action(loan.owner.as_mut().unwrap(), self, &mut cx)
         }));
+        if let Ok(Poll::Ready(Err(error))) = &result
+            && let Some(decision) = &self.decision
+        {
+            decision.fail(error.clone());
+        }
         match result {
             Ok(Poll::Pending) => {
                 let healthy =
@@ -1064,7 +1091,24 @@ impl StatementActionSource {
         }));
         match outcome {
             Ok(Poll::Pending) => {
-                // The original source alone supplies the next real progress event.
+                let local = catch_unwind(AssertUnwindSafe(|| {
+                    loan.residual.as_ref().unwrap().local_cleanup_pending()
+                }));
+                match local {
+                    Ok(local) => {
+                        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                        if local {
+                            state
+                                .local_since
+                                .get_or_insert_with(tokio::time::Instant::now);
+                        } else {
+                            state.local_since = None;
+                        }
+                    }
+                    Err(primary) => self.record_retirement_cause(
+                        StatementActionFailureCause::Panic(Mutex::new(primary)),
+                    ),
+                }
                 drop(loan);
             }
             Ok(Poll::Ready(Err(failure))) => {
@@ -1225,13 +1269,14 @@ impl StatementActionSource {
         // No callback/foreign Drop remains in this exact-source transaction.
         // A Source Arc is still held here while the original entry is removed.
         assert!(
-            port.settle_statement_action_silent(token, self),
+            port.settle_statement_action_silent(token, self) || self.is_detached(),
             "same actually settled original source"
         );
         self.waiter.wake();
+        self.changed.notify_one();
     }
     pub(crate) fn empty_background() -> Arc<Self> {
-        Self::empty_with_root(Weak::new(), None)
+        Self::empty_with_root(Weak::new(), None, None)
     }
     pub(crate) fn install_background(
         &self,
@@ -1503,6 +1548,8 @@ impl Drop for StatementRetirementLoan {
 /// Weak back-link; action futures may therefore use the original Registry.
 #[doc(hidden)]
 pub struct StatementProgressSlot {
+    #[cfg(novarocks_dev_controls)]
+    panic_requested: AtomicBool,
     control: Mutex<Option<QueryControlService>>,
     accepting: AtomicBool,
     ready: AtomicBool,
@@ -1514,8 +1561,16 @@ pub(crate) struct StatementProgressCursor {
     active: bool,
 }
 impl StatementProgressSlot {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_shared_panic(&self) {
+        self.panic_requested.store(true, Ordering::Release);
+        self.wake.wake();
+    }
+
     pub(crate) fn empty() -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(novarocks_dev_controls)]
+            panic_requested: AtomicBool::new(false),
             control: Mutex::new(None),
             accepting: AtomicBool::new(true),
             ready: AtomicBool::new(false),
@@ -1572,6 +1627,10 @@ impl StatementProgressSlot {
         cx: &mut Context<'_>,
     ) -> Poll<()> {
         self.wake.register(cx.waker());
+        #[cfg(novarocks_dev_controls)]
+        if self.panic_requested.load(Ordering::Acquire) {
+            panic!("injected shared supervisor panic");
+        }
         if !cursor.active {
             if !self.ready.swap(false, Ordering::AcqRel) {
                 return Poll::Pending;
@@ -1646,7 +1705,11 @@ impl QueryControlService {
             .port
             .statement_progress_slot()
             .ok_or(QueryControlError::UnknownSession)?;
-        let source = StatementActionSource::empty(&root, projection);
+        let source = StatementActionSource::empty(
+            &root,
+            owner.as_ref().unwrap().decision().clone(),
+            projection,
+        );
         let result = self
             .port
             .publish_statement_action_in(owner, action, &source);

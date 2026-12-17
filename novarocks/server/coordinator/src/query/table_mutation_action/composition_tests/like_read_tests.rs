@@ -120,13 +120,7 @@ fn poll_read(
     read: &mut LikeSourceRead,
     cx: &mut Context<'_>,
 ) -> Poll<Result<ConnectorTableMetadata, QueryServiceError>> {
-    let mut context = GovernedActionContext::new(
-        &fixture.scope,
-        &mut fixture.owner,
-        &fixture.cancellation,
-        None,
-        fixture.window.as_ref(),
-    );
+    let mut context = fixture.owner.action_context(fixture.window.as_ref());
     read.poll_read(&mut context, cx)
 }
 
@@ -332,11 +326,12 @@ async fn real_like_capture_settles_original_cpu_and_io_after_root_cancellation()
     drop_borrowed_wait_during_capture(&mut fixture, &mut read).await;
     fixture
         .owner
+        .execution_owner_slot()
         .as_ref()
         .unwrap()
         .cancel(CancellationReason::DeadlineExceeded);
     assert_eq!(
-        fixture.cancellation.reason(),
+        fixture.owner.cancellation().reason(),
         Some(CancellationReason::DeadlineExceeded)
     );
     tokio::time::timeout(

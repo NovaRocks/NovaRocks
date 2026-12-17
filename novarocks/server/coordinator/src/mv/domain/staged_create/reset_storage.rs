@@ -116,15 +116,12 @@ pub(crate) async fn purge_exact_aggregate_storage(
         ConnectorMvTablePurgeCondition::ManagedAggregateOwner(slot.clone()),
     )?;
     let mutation = planning.derive_mutation_lease()?;
+    let id = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+        uuid::Uuid::now_v7().into_bytes(),
+    );
+    let context = context.for_original_mv_cleanup(id, &operation)?;
     mutation
-        .execute_operation_async_in(
-            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-                uuid::Uuid::now_v7().into_bytes(),
-            ),
-            operation,
-            context,
-            receiving,
-        )
+        .execute_operation_async_in(id, operation, context, receiving)
         .await?;
     match receiving.observation().validated_outcome() {
         Some(Ok(ExternalMutationOutcome::KnownCommitted {

@@ -3914,7 +3914,11 @@ impl<A: Actor> ActorRuntime<A> {
                         // or publish a normal scope-failure receipt.
                         std::mem::forget(payload);
                         std::mem::forget(step);
-                        std::process::abort();
+                        novarocks_process_stop::stop(
+                            novarocks_process_stop::Category::SharedCorruption,
+                            "control_actor",
+                            "control actor panicked",
+                        );
                     }
                     // The failed pure state stays in its cell until the host removes it.
                     let mut inbox = node.inbox.lock().expect("actor inbox lock");
@@ -7270,7 +7274,7 @@ impl<A: Actor> PollerPool<A> {
         clock: Arc<dyn Clock>,
         workers: usize,
     ) -> Result<Self, std::io::Error> {
-        Self::start_with_dispatch(runtime, clock, workers, |_, _| false)
+        Self::start_with_dispatch(runtime, clock, workers, |_, _| false, |_| None)
     }
     /// Runs finite host metadata turns on the same pollers as protocol turns.
     /// The callback must hand foreign calls and destructors to their admitted
@@ -7284,13 +7288,34 @@ impl<A: Actor> PollerPool<A> {
     where
         H: Fn(Tick, ActorHostTurn<A>) + Send + Sync + 'static,
     {
-        Self::start_with_dispatch(runtime, clock, workers, move |runtime, now| {
-            let Some(turn) = runtime.claim_host_actor() else {
-                return false;
-            };
-            host(now, turn);
-            true
-        })
+        Self::start_with_host_timer(runtime, clock, workers, host, |_| None)
+    }
+
+    /// Run a finite local observation turn and merge its next wake with the
+    /// protocol deadline. This callback issues no protocol timer inputs.
+    pub fn start_with_host_timer<H>(
+        runtime: ActorRuntime<A>,
+        clock: Arc<dyn Clock>,
+        workers: usize,
+        host: H,
+        local_timer: impl Fn(Tick) -> Option<Tick> + Send + Sync + 'static,
+    ) -> Result<Self, std::io::Error>
+    where
+        H: Fn(Tick, ActorHostTurn<A>) + Send + Sync + 'static,
+    {
+        Self::start_with_dispatch(
+            runtime,
+            clock,
+            workers,
+            move |runtime, now| {
+                let Some(turn) = runtime.claim_host_actor() else {
+                    return false;
+                };
+                host(now, turn);
+                true
+            },
+            local_timer,
+        )
     }
     #[expect(
         clippy::disallowed_methods,
@@ -7301,6 +7326,7 @@ impl<A: Actor> PollerPool<A> {
         clock: Arc<dyn Clock>,
         workers: usize,
         host: H,
+        local_timer: impl Fn(Tick) -> Option<Tick> + Send + Sync + 'static,
     ) -> Result<Self, std::io::Error>
     where
         H: Fn(&ActorRuntime<A>, Tick) -> bool + Send + Sync + 'static,
@@ -7314,12 +7340,14 @@ impl<A: Actor> PollerPool<A> {
         let observation = PollerObservation::new(workers)?;
         let stop = Arc::new(crate::sync::AtomicBool::new(false));
         let host = Arc::new(host);
+        let local_timer = Arc::new(local_timer);
         let mut threads = Vec::new();
         for index in 0..workers {
             let worker_runtime = runtime.clone();
             let worker_stop = stop.clone();
             let worker_clock = clock.clone();
             let worker_host = host.clone();
+            let observe_local = local_timer.clone();
             let worker_observation = observation.writer(index);
             let worker = std::thread::Builder::new()
                 .name(format!("control-poller-{index}"))
@@ -7329,12 +7357,16 @@ impl<A: Actor> PollerPool<A> {
                             worker_observation.enter(PollerPhase::Timer, worker_clock.now());
                             let version = worker_runtime.change_version();
                             let now = worker_clock.now();
+                            let local_deadline = observe_local(now);
                             let mut timer_scan = None;
                             worker_runtime
                                 .advance_time_sampled(now, 64, &mut timer_scan)
                                 .unwrap_or_else(|error| {
-                                    eprintln!("Control poller timer advance failed: {error:?}");
-                                    std::process::abort();
+                                    novarocks_process_stop::stop(
+                                        novarocks_process_stop::Category::SharedCorruption,
+                                        "control_poller",
+                                        &format!("Control poller timer advance failed: {error:?}"),
+                                    );
                                 });
                             if let Some(scan) = timer_scan {
                                 worker_observation.timer(scan);
@@ -7344,8 +7376,11 @@ impl<A: Actor> PollerPool<A> {
                             let core_progressed = worker_runtime
                                 .poll_one_with_clock(worker_clock.as_ref())
                                 .unwrap_or_else(|error| {
-                                    eprintln!("Control poller Core turn failed: {error:?}");
-                                    std::process::abort();
+                                    novarocks_process_stop::stop(
+                                        novarocks_process_stop::Category::SharedCorruption,
+                                        "control_poller",
+                                        &format!("Control poller Core turn failed: {error:?}"),
+                                    );
                                 });
                             worker_observation.complete(worker_clock.now());
                             worker_observation.enter(PollerPhase::Host, worker_clock.now());
@@ -7362,7 +7397,11 @@ impl<A: Actor> PollerPool<A> {
                                 break;
                             }
                             worker_observation.enter(PollerPhase::Timer, worker_clock.now());
-                            let deadline = worker_runtime.next_deadline();
+                            let deadline = worker_runtime
+                                .next_deadline()
+                                .into_iter()
+                                .chain(local_deadline)
+                                .min();
                             worker_observation.complete(worker_clock.now());
                             worker_observation.enter(PollerPhase::Idle, worker_clock.now());
                             if let Some(deadline) = deadline {
@@ -7382,9 +7421,13 @@ impl<A: Actor> PollerPool<A> {
                     }));
                     // Protocol-core panic is isolated inside poll_one. Reaching this boundary
                     // means the shared driver or its fixed failure projection lost an invariant.
-                    if result.is_err() {
-                        eprintln!("Control poller shared driver panicked");
-                        std::process::abort();
+                    if let Err(payload) = result {
+                        std::mem::forget(payload);
+                        novarocks_process_stop::stop(
+                            novarocks_process_stop::Category::SharedCorruption,
+                            "control_poller",
+                            "Control poller shared driver panicked",
+                        );
                     }
                 });
             match worker {

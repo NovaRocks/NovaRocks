@@ -173,6 +173,7 @@ pub(crate) struct OriginalComputationStart {
     pub(crate) ready: Option<QueryExecutionFuture>,
     pub(crate) exit: Option<novarocks_query::api::LogicalExecutionExitObserver>,
     statement_execution: Option<StatementExecutionProjection>,
+    pub(super) decision: Option<Arc<novarocks_query::cancellation::StatementDecision>>,
     pub(super) operation_identity: Option<novarocks_connector_types::OperationIdentity>,
     auxiliary: bool,
 }
@@ -191,6 +192,9 @@ impl OriginalComputationStart {
     ) {
         if self.memory_control.is_none() {
             self.memory_control = owner.memory_control();
+        }
+        if self.decision.is_none() {
+            self.decision = owner.decision().cloned();
         }
         // The optional diagnostic writer does not establish a caller identity.
         if self.operation_identity.is_none() {

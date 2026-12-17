@@ -4455,6 +4455,9 @@ mod tests {
         let mut data = crate::rpc::data_runtime::CoordinatorDataRuntime::new(handle.clone());
         let mut owner = CoordinatorControlRuntime::start(
             CoordinatorControlRuntimeConfig {
+                termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 pollers: std::num::NonZeroUsize::new(handle.metrics().num_workers()).unwrap(),
                 clock: Arc::new(TestClock(Instant::now())),
                 history: None,
@@ -4497,6 +4500,9 @@ mod tests {
         let clock: Arc<dyn MonotonicClock> = Arc::new(TestClock(Instant::now()));
         let mut owner = CoordinatorControlRuntime::start(
             CoordinatorControlRuntimeConfig {
+                termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                    novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+                ),
                 pollers: std::num::NonZeroUsize::new(handle.metrics().num_workers()).unwrap(),
                 clock,
                 history: None,

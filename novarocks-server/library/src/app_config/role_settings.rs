@@ -218,6 +218,46 @@ pub(crate) fn apply_runtime_and_state(
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
+    let key = "task.termination-timeout";
+    let declaration = public_declaration(key);
+    if let Some(value) = input.take_public(declaration)? {
+        let error = || {
+            invalid(
+                input,
+                &value,
+                "Expected a representable duration of at least 1ms",
+            )
+        };
+        let parsed = parse_duration(value.as_str()).map_err(|_| error())?;
+        // Compare in the original unit: rounding 0.9ms first would accept it.
+        let minimum = match parsed.unit() {
+            "ns" => 1_000_000.0,
+            "us" => 1_000.0,
+            "ms" => 1.0,
+            "s" => 1.0 / 1_000.0,
+            "m" => 1.0 / 60_000.0,
+            "h" => 1.0 / 3_600_000.0,
+            "d" => 1.0 / 86_400_000.0,
+            _ => unreachable!("frozen duration parser units"),
+        };
+        if parsed.value() < minimum {
+            return Err(error().into());
+        }
+        let millis = parsed.round_millis().map_err(|_| error())?;
+        std::time::Instant::now()
+            .checked_add(std::time::Duration::from_millis(millis))
+            .ok_or_else(error)?;
+        runtime.task_termination_timeout_ms = millis;
+        public_record(
+            input,
+            key,
+            &value,
+            format_args!("{millis}ms"),
+            declaration.description,
+        );
+    } else {
+        public_default(input, key, "1m", declaration.description);
+    }
     runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",

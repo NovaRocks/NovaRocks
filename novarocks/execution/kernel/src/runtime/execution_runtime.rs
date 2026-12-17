@@ -223,7 +223,9 @@ impl ExecutionRuntime {
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
         let exchange_directory_observation = memory.create_service_observation();
         Ok(Self {
-            execution_health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
+            execution_health: Arc::new(
+                crate::runtime::execution_health::ExecutionHealth::for_worker(),
+            ),
             config,
             exchange_flow_limits,
             function_set,

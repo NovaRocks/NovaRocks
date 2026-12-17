@@ -88,6 +88,7 @@ impl ColumnProperties {
 
     fn poll_close(
         &mut self,
+        owner: Option<&GovernedActionContext<'_>>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(future) = self.future.as_mut() {
@@ -99,6 +100,11 @@ impl ColumnProperties {
         }
         if let Some(health) = self.local_health() {
             return Poll::Ready(Err(health));
+        }
+        if let Some(owner) = owner
+            && let Some(Err(error)) = &self.result
+        {
+            owner.query_cancellation().fail(error);
         }
         self.source.poll_closed(cx)
     }
@@ -307,7 +313,7 @@ impl StatementStatisticsAction {
         owner.scope().check().map_err(scope_failure)?;
         if let Some(properties) = self.properties.as_mut() {
             properties.start(&input.statistics_session);
-            match std::task::ready!(properties.poll_close(cx)) {
+            match std::task::ready!(properties.poll_close(Some(owner), cx)) {
                 Ok(()) => {}
                 Err(health) => {
                     properties.health = Some(health);
@@ -391,6 +397,7 @@ impl StatementStatisticsAction {
             pending: None,
             close: None,
             close_done: false,
+            io_pending: false,
             cleanup_observed: false,
             computation: StatementComputation::new(
                 owner.scope().clone(),
@@ -454,7 +461,7 @@ impl StatementStatisticsAction {
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         if let Some(properties) = self.properties.as_mut() {
-            std::task::ready!(properties.poll_close(cx))?;
+            std::task::ready!(properties.poll_close(None, cx))?;
             drop(self.properties.take());
         }
         if let Some(state) = self.state.as_mut() {
@@ -559,6 +566,12 @@ impl GovernedStatementAction for StatementStatisticsAction {
     }
 }
 impl GovernedStatementResidual for StatementResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.original
+            .state
+            .as_ref()
+            .is_none_or(|state| !state.close_done || state.io_pending)
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,

@@ -234,7 +234,7 @@ async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn original_process_health_blocks_ready_and_triggers_running_host_observation() {
+async fn unproven_logical_exit_preserves_host_readiness_and_service() {
     #[derive(Debug)]
     struct OriginalCause;
     impl std::fmt::Display for OriginalCause {
@@ -249,14 +249,15 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
     let healthy = !host.workload_progress_has_failed();
     let cause = Arc::new(OriginalCause);
     let original = Arc::downgrade(&cause);
-    host.execution_runtime_owner
-        .logical_execution_client
-        .report_process_failure(
-            novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
-                "original MV background source failed",
-                cause,
-            ),
-        );
+    host.attempt_runtime().reclaimer.retain(
+        novarocks_query::reclaim::DetachedQuery {
+            query_id: Arc::from("original-query"),
+            kind: novarocks_query::reclaim::QueryWorkKind::LogicalCleanup,
+            waited: Duration::ZERO,
+            effects: Default::default(),
+        },
+        Box::new(cause),
+    );
     let still_running = !host.execution_runtime_owner.supervisor.service_has_exited();
     // These are the real readiness and running Server-loop predicates.
     let failed = host.workload_progress_has_failed();
@@ -267,8 +268,12 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
         .await;
     host.abandon_for_process_exit();
     drop(host);
-    assert!(healthy && still_running && failed && refused && retained);
-    assert!(result.is_err(), "health cannot become a healthy shutdown");
+    assert!(healthy && still_running && !failed && !refused && retained);
+    assert!(result.is_ok());
+    assert!(
+        original.upgrade().is_some(),
+        "the retained original is never implicitly disposed"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

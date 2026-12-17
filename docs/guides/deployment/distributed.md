@@ -223,6 +223,22 @@ query.max-queued-queries=5000
 沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
 或 `DELETE /v1/query/{id}` 可以独立申请取消。不要据此推断所有远端工作已退出或已提交的写入已撤回。
 
+### 本地终止期限
+
+在 coordinator 和 worker 各自的 `config.properties` 中配置。下面是默认值。
+
+```properties
+task.termination-timeout=1m
+```
+
+采用 Trino 时长语法，支持 `ns`、`us`、`ms`、`s`、`m`、`h`、`d`。最小值是 `1ms`，换算到毫秒之前就会拒绝 `0.9ms`。用 `bin/launcher run --etc-dir DIR --print-config` 和启动日志核对各角色的生效值。旧程序可能拒绝显式设置该键，回退前核对对应版本的支持矩阵。
+
+- coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。例如 `novarocks.properties` 中的 `novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms` 仍约束逻辑执行的远端清理，设置更长的本地期限不会续期。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
+- 已成功结算的语句在残余已交接且进入本地清理后才开始计时。超期的本地 GC 不改写成功结果。正常分页、慢客户端产生的背压和单纯的远端等待不触发这项计时。
+- worker 在原位置观察停止中的 Task、参与和 Root producer。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
+
+`query.max-run-time` 仍决定语句的执行期限，默认 `100d`。`query.client.timeout` 仍限制客户端空闲时间。缩短本地终止期限不会让正常查询更早超时，也不会强制停止线程或撤回已交接的外部操作。出现分离时按[指标与原查询日志](metrics-migration.md#按查询定位)核对实际影响。
+
 ### 从旧配置升级
 
 以下后缀来自 `novarocks.properties` 的 `novarocks.runtime.coordinator-workload.`
@@ -604,15 +620,17 @@ discovery.uri=https://coordinator-gateway.example/analytics
 推荐停止顺序：
 
 1. 在 LB/Gateway 中 external deactivate 旧 coordinator，先停止把新连接路由到它。
-2. 用实例的 `bin/launcher stop --etc-dir DIR` 发送 SIGTERM 并等待退出。它会立即拒绝新 statement/background work，保留已准入 attempt 最多
-   300 秒；management `/livez` 在 drain 中仍为 200，`/readyz` 变为 503。
-   Trino 拒绝新的 `POST`，已登记但尚未执行的查询在首次 `GET` 时同样得到 `SERVER_SHUTTING_DOWN`；
-   执行中的查询继续响应取页、取消与心跳，直到结算或原排空期限到达。
-   到期时，已开始写出的响应按原期限关闭。仍在等待结果的 SQL `GET` 可在最终关闭前
-   立即写出排空决定。写入阻塞即断开，响应后不再复用该连接。
-3. 为 Pod 配置 `terminationGracePeriodSeconds: 360`：300 秒 drain + 30 秒 cleanup，外加 30 秒
-   orchestrator margin。不要用短于该总预算的 preStop sleep 代替本地 drain。
-4. coordinator 退出后再停止其 worker，或由外部 orchestrator 按 worker 自己的 drain 协议处理。
+2. 用 coordinator 实例的 `bin/launcher stop --etc-dir DIR` 发送 SIGTERM 并等待退出。排空期间 `/livez` 仍为 200，`/readyz` 变为 503。Trino 拒绝新 `POST`，尚未执行的登记在首次 `GET` 时得到 `SERVER_SHUTTING_DOWN`。执行中的查询可继续取页、取消和心跳。写入期限到达时，仍在等待结果的 SQL `GET` 可在最终关闭前立即写出排空决定。写入阻塞即断开，响应后不再复用该连接。
+3. coordinator 退出后再停止 worker。为每个角色分别预留排空和最终清理的总时间，另加编排器余量。下表适用于正常停机。
+
+| 角色 | 排空窗口 | 最终清理窗口 |
+| --- | --- | --- |
+| coordinator | 关闭新准入，默认最多 300 秒。提前排空就提前开始最终清理。对剩余语句的额外取消等待不超过本地期限与排空余量中的较小值 | 从排空结束起默认 30 秒。并发处理 HTTP 条目、关闭监听、产品服务和 Host 多轮清理共用同一截止点 |
+| worker | 关闭新参与并中止未关闭参与，最多等待本角色的 `task.termination-timeout`，默认 1 分钟。只等尚未分离的本地活动，不等纯协议保留项 | 30 秒。RPC 监听关闭与入口确认、回放清退、节点及扫描 I/O 关闭共用同一截止点 |
+
+coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordinator-drain-timeout-ms` 和 `novarocks.server.coordinator-cleanup-timeout-ms`。编排器的 `terminationGracePeriodSeconds: 360` 示例见[可丢弃 FE 部署](disposable-frontend.md)。worker 默认两段合计最多 90 秒，修改本地期限后应相应调整编排器预算。
+
+最终清理由独立的进程监督线程限时，运行时关闭不会再获得一整段时间。到点仍未完成时，监督线程向标准错误输出 `NOVAROCKS_ROLE_FINAL_TIMEOUT` 和 `status` 并退出。此时退出码仍反映原停止原因，不能据正常退出码断定每个执行体都已返回。在关闭监听前保存各目标的分离指标和日志。
 
 ## 常见问题
 
@@ -623,7 +641,7 @@ discovery.uri=https://coordinator-gateway.example/analytics
 | `Unauthenticated` 或内部通信配置导致启动失败 | 核对每个 coordinator/worker 的 `node.environment`、解析后的共享秘密与传输模式。 |
 | TLS handshake / certificate failure | 所有 role 必须使用同一 TLS mode；检查 advertised IP/DNS reference 与 certificate SAN，PEM mode 还要检查显式 trust roots。 |
 | Trino 返回 HTTP 403/401 | 核对有效协议、自报开关、CLI 用户名与选定的认证方式。 |
-| Trino 返回 `ABANDONED_QUERY` | 客户端超过 `trino_client_timeout_ms` 没有拉取或心跳；这与查询执行超时不同。 |
+| Trino 返回 `ABANDONED_QUERY` | 客户端超过 `query.client.timeout` 没有拉取或心跳；这与查询执行超时不同。 |
 | 查询报 `NO_NODES_AVAILABLE` | 当前 coordinator 没有可调度的 live worker；先恢复或注册 worker。 |
 | coordinator 启动时拒绝 catalog | 运行 `bin/launcher run --etc-dir DIR --print-config --format json` 核对角色中的 catalog 文件和引用。动态模式需要开发构建和 coordinator 的 `catalog.store=memory`。 |
 | worker 启动时配置校验失败 | 核对 `discovery.uri`、角色专用键及两条 RPC 监听的非零独立端口。 |
@@ -660,7 +678,7 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 
 协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。后续可选的节点兜底诊断放不下时可整组省略。
 
-持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0340](../../adr/ADR-0340-arbitrate-cluster-memory-on-the-original-query.md)。
+持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0341](../../adr/ADR-0341-arbitrate-cluster-memory-on-the-original-query.md)。
 
 ### Worker 文件缓存迁移
 

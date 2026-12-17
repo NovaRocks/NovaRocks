@@ -89,12 +89,13 @@ impl ParticipationAdmissionCloseJob {
     }
     fn fail(&self) {
         self.0.health.report_unresolved(
-            ExecutionExitOrigin::Process,
+            ExecutionExitOrigin::Participation(self.0.participation),
             novarocks_execution_types::failure::FailureFact::new(
                 novarocks_execution_types::failure::FailureClass::Invariant,
                 crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
             ),
         );
+        self.0.notice.work_failed();
         self.notify();
     }
     pub(in crate::control_runtime::participation_host) fn run(self) {
@@ -158,6 +159,19 @@ impl ParticipationAdmissionCloseJob {
                 .expect("same original close ticket"),
         );
         if let Err(refusal) = self.0.runtime.effect_completed(ticket) {
+            use novarocks_control_runtime::actor_turn::ActorTurnError;
+            // The in-flight close ticket pins its actor. Losing the live
+            // directory or scheduler entry is more than a refused ticket.
+            if matches!(
+                refusal.error,
+                ActorTurnError::UnknownActor | ActorTurnError::Scheduler(_)
+            ) {
+                novarocks_process_stop::stop(
+                    novarocks_process_stop::Category::SharedCorruption,
+                    "worker_control",
+                    "Lost a live Participation close actor",
+                );
+            }
             self.0
                 .state
                 .lock()

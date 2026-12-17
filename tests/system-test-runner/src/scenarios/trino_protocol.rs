@@ -41,8 +41,9 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_observation_markers::{
-    CONNECTOR_READER_CLOSE_HELD, ObservationAction, TASK_CONVERGENCE_OBSERVED,
-    TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
+    CONNECTOR_READER_CLOSE_HELD, ObservationAction, PARTICIPATION_TERMINATION_COMPLETED,
+    TASK_CONVERGENCE_OBSERVED, TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED,
+    TASK_PREPARED_CLIENT_ROOT,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
@@ -208,10 +209,31 @@ impl Scenario for TrinoProtocol {
         }
         declaration
     }
-    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
         match self.case {
+            Case::Completion => {
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Config,
+                    "task.termination-timeout",
+                    "1s",
+                );
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Config,
+                    "log.path",
+                    root.join(READER_LOG).to_string_lossy().as_ref(),
+                );
+                overlay.set(RoleTarget::AllBe, RoleFile::Log, "", "INFO");
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Log,
+                    "novarocks_worker::control_runtime::participation_host::teardown",
+                    "DEBUG",
+                );
+            }
             Case::Session => {
                 for (key, value) in [
                     ("query.max-run-time", "45000ms"),
@@ -255,7 +277,17 @@ impl Scenario for TrinoProtocol {
                     faults: (0..cluster_size)
                         .map(|index| (index, READER_CLOSE_HOLD))
                         .collect(),
-                    observations: vec![],
+                    observations: (0..cluster_size)
+                        // TaskProtocol publishes the original attempt binding.
+                        // The private convergence record has a separate grant.
+                        .flat_map(|index| {
+                            [
+                                ObservationAction::TaskProtocol,
+                                ObservationAction::ParticipationLifecycle,
+                            ]
+                            .map(|action| (index, action.as_str(), Some(1)))
+                        })
+                        .collect(),
                 },
             ],
             StatementControls::Cancellation => vec![
@@ -1585,7 +1617,7 @@ fn fail_running_statement(
     combine(finish_raw_registered(actor, cleanup_uri, result), releases)
 }
 
-fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
+pub(super) fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
     marker
         .split_ascii_whitespace()
         .find_map(|field| field.strip_prefix(key))
@@ -1673,7 +1705,7 @@ impl<'a> MarkedTask<'a> {
     }
 }
 
-fn release_selected_faults(
+pub(super) fn release_selected_faults(
     context: &mut ScenarioContext,
     token: &str,
     armed: impl IntoIterator<Item = (usize, &'static str)>,
@@ -1688,6 +1720,61 @@ fn release_selected_faults(
         );
     }
     result
+}
+
+const READER_LOG: &str = "reader-application-log/novarocks.INFO";
+
+fn original_reader_retired(
+    context: &ScenarioContext,
+    execution: &str,
+    backend: &str,
+) -> Result<bool> {
+    let path = context.scenario_root().join(READER_LOG);
+    let log = match fs::read_to_string(path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("read original Worker retirement evidence"),
+    };
+    let mut parts = execution.split(':');
+    let high = format!("query_high={} ", parts.next().context("reader query high")?);
+    let low = format!("query_low={} ", parts.next().context("reader query low")?);
+    let attempt = format!("attempt={} ", parts.next().context("reader attempt")?);
+    let worker = format!("backend={backend} ");
+    Ok(log.lines().any(|line| {
+        line.contains("Worker Participation execution custody retired")
+            && line.contains(&high)
+            && line.contains(&low)
+            && line.contains(&attempt)
+            && line.contains(&worker)
+    }))
+}
+
+fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &str) -> Result<()> {
+    use super::task_creation::{
+        RawBackendSession, RawCreate, ensure_accepted, observe_task_terminal_and_stopped,
+        raw_create_identity,
+    };
+    use novarocks_proto::novarocks as proto;
+
+    let next = RawBackendSession::establish(context, index)?;
+    ensure!(
+        next.backend.to_string() == process,
+        "reader holder's worker changed"
+    );
+    let mut create = RawCreate::values(&next, 1);
+    create.pipeline_dop = 1;
+    ensure_accepted(&next, &create)?;
+    observe_task_terminal_and_stopped(
+        context,
+        &next,
+        &raw_create_identity(&create),
+        proto::TaskState::Finished,
+    )?;
+    ensure!(
+        next.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+        "fresh same-worker Participation did not release"
+    );
+    Ok(())
 }
 
 fn original_reader_close_details(
@@ -1712,6 +1799,14 @@ fn original_reader_close_details(
         context.deadline(),
         &context.scenario_root().join("trino-reader-close-control"),
     )?;
+    let baseline = context.detached_work("reader-close-before")?;
+    let roles = context.recheck_live_process_launch_identities()?;
+    let timeout = context.remaining("original reader coordinator")?;
+    let coordinator = context
+        .handle()
+        .coordinator_identity(timeout)?
+        .1
+        .to_string();
     let post = actor.submit(READER_CLOSE_SQL)?;
     let details = actor.bind_query_details(&post)?;
     let mut cleanup_uri = post.next_uri()?;
@@ -1745,6 +1840,20 @@ fn original_reader_close_details(
             })
             .context("original connector reader close marker is absent")?;
         let task = MarkedTask::parse(held)?;
+        let binding = context
+            .handle()
+            .selected_execution_observation_binding(
+                backend,
+                ObservationAction::ParticipationLifecycle.as_str(),
+                &selected.token,
+                Some(task.attempt),
+            )?
+            .context("missing original reader Participation observation binding")?;
+        ensure!(
+            binding.process()?.to_string() == task.backend
+                && binding.execution()?.query_id().to_string() == task.execution,
+            "reader Participation observation names a different Task owner"
+        );
         let node: u64 = marker_value(held, "plan_node=")?.parse()?;
         let split: u64 = marker_value(held, "split_sequence=")?.parse()?;
         ensure!(
@@ -1821,6 +1930,28 @@ fn original_reader_close_details(
             details.id(),
             task.task
         ));
+        let execution = marker_value(held, "execution_id=")?;
+        context.wait_detached_work("reader-close-held", &baseline, Some(backend), "task", 1, 1)?;
+        same_worker_finished(context, backend, task.backend)?;
+        task.require_pending(&require_detail_error(&details, &error)?)?;
+        context.wait_detached_work(
+            "reader-close-sibling-finished",
+            &baseline,
+            Some(backend),
+            "task",
+            1,
+            1,
+        )?;
+        ensure!(
+            context
+                .handle()
+                .i4_participation_records(backend, &selected.token, task.attempt)?
+                .iter()
+                .all(Option::is_none)
+                && !original_reader_retired(context, execution, task.backend)?,
+            "held reader produced early Participation convergence or retirement"
+        );
+        context.action(format!("only the held Task detached on BE[{backend}], which finished and released a fresh Task before the held reader exited"));
         release_selected_faults(context, &selected.token, armed.drain(..))?;
         loop {
             context.remaining("observe original reader counters after close release")?;
@@ -1848,6 +1979,50 @@ fn original_reader_close_details(
             }
             thread::sleep(POLL);
         }
+        loop {
+            context.remaining("wait for original abort receipt and physical retirement")?;
+            let [expired, completed] = context.handle().i4_participation_records(
+                backend,
+                &selected.token,
+                task.attempt,
+            )?;
+            ensure!(
+                expired.is_none(),
+                "held reader lost its original abort to lease expiry"
+            );
+            if let Some(line) = completed {
+                ensure!(
+                    line.split_ascii_whitespace().next()
+                        == Some(PARTICIPATION_TERMINATION_COMPLETED)
+                        && marker_value(&line, "execution_id=")? == execution
+                        && marker_value(&line, "backend=")? == task.backend
+                        && marker_value(&line, "coordinator=")? == coordinator
+                        && marker_value(&line, "cause=")? == "QUERY_FAILED"
+                        && marker_value(&line, "close_epoch=")?.parse::<u64>()? > 0,
+                    "reader close did not publish the original Abort receipt"
+                );
+                if original_reader_retired(context, execution, task.backend)? {
+                    fs::write(
+                        context.scenario_root().join("reader-abort-receipt.txt"),
+                        line,
+                    )?;
+                    break;
+                }
+            }
+            thread::sleep(POLL);
+        }
+        context.wait_detached_work(
+            "reader-close-retired",
+            &baseline,
+            Some(backend),
+            "task",
+            0,
+            1,
+        )?;
+        ensure!(
+            context.recheck_live_process_launch_identities()? == roles,
+            "reader recovery replaced a role process"
+        );
         let replay = actor.get(&terminal_uri)?;
         ensure!(
             replay.status == terminal_page.status && replay.body == terminal_page.body,

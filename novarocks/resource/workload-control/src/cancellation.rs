@@ -42,6 +42,7 @@ pub enum CancellationReason {
 #[derive(Default)]
 struct State {
     reason: Option<CancellationReason>,
+    decided_at: Option<Instant>,
     success_sealed: bool,
     children: Children,
 }
@@ -183,7 +184,13 @@ impl Cancellation {
         );
         // The unpublished child has no subscribers or descendants. Wake only
         // after all cancellation and State locks have been released.
-        child.state.lock().unwrap().reason = state.reason.clone().or(inherited);
+        if let Some(reason) = state.reason.clone().or(inherited) {
+            let mut initial = child.state.lock().unwrap();
+            initial.decided_at = state
+                .decided_at
+                .or_else(|| Some(child.decision_time(&reason)));
+            initial.reason = Some(reason);
+        }
         child
     }
 
@@ -204,6 +211,15 @@ impl Cancellation {
         self.state.lock().unwrap().children.0.len()
     }
 
+    fn decision_time(&self, reason: &CancellationReason) -> Instant {
+        let now = Instant::now();
+        if matches!(reason, CancellationReason::DeadlineExceeded) {
+            self.deadline().map_or(now, |deadline| now.min(deadline))
+        } else {
+            now
+        }
+    }
+
     /// Commit one local first-wins decision without walking or waking.
     fn record_request(
         &self,
@@ -216,6 +232,7 @@ impl Cancellation {
         let outcome = match state.reason.as_ref() {
             Some(existing) => CancellationRequestOutcome::AlreadyRequested(existing.clone()),
             None => {
+                state.decided_at = Some(self.decision_time(&inherited));
                 state.reason = Some(inherited);
                 CancellationRequestOutcome::Requested
             }
@@ -310,33 +327,32 @@ impl Cancellation {
     }
 
     pub(crate) fn seal_success(&self) -> CancellationSuccessSealOutcome {
-        let inherited = self.ancestor_reason();
-        let cancelled = {
-            let mut state = self.state.lock().unwrap();
-            if state.success_sealed {
-                return CancellationSuccessSealOutcome::AlreadySealed;
-            }
-            if let Some(reason) = state.reason.clone() {
-                return CancellationSuccessSealOutcome::Cancelled(reason);
-            }
-            let deadline_reason = self
-                .deadline()
-                .filter(|deadline| Instant::now() >= *deadline)
-                .map(|_| CancellationReason::DeadlineExceeded);
-            if let Some(reason) = inherited.or(deadline_reason) {
-                state.reason = Some(reason.clone());
-                Some(reason)
-            } else {
-                state.success_sealed = true;
-                None
-            }
-        };
-        if let Some(reason) = cancelled {
-            // Propagate the reason installed while winning the seal/request race.
+        let outcome = self.record_success();
+        if let CancellationSuccessSealOutcome::Cancelled(reason) = &outcome {
             let _ = self.request(reason.clone());
-            self.changed.notify_waiters();
+        }
+        outcome
+    }
+
+    pub(crate) fn record_success(&self) -> CancellationSuccessSealOutcome {
+        let inherited = self.ancestor_reason();
+        let mut state = self.state.lock().unwrap();
+        if state.success_sealed {
+            return CancellationSuccessSealOutcome::AlreadySealed;
+        }
+        if let Some(reason) = state.reason.clone() {
+            return CancellationSuccessSealOutcome::Cancelled(reason);
+        }
+        let deadline_reason = self
+            .deadline()
+            .filter(|deadline| Instant::now() >= *deadline)
+            .map(|_| CancellationReason::DeadlineExceeded);
+        if let Some(reason) = inherited.or(deadline_reason) {
+            state.decided_at = Some(self.decision_time(&reason));
+            state.reason = Some(reason.clone());
             CancellationSuccessSealOutcome::Cancelled(reason)
         } else {
+            state.success_sealed = true;
             CancellationSuccessSealOutcome::Sealed
         }
     }
@@ -521,6 +537,35 @@ impl CancellationView {
 
     pub fn reason(&self) -> Option<CancellationReason> {
         self.cancellation().reason(&self.reclaim)
+    }
+
+    /// An original Root may start a new effect only before sealing, cancellation
+    /// and its deadline. No cancellation callback runs during this check.
+    pub fn is_open(&self) -> bool {
+        let cell = self.cancellation();
+        let state = cell.state.lock().unwrap();
+        !state.success_sealed
+            && state.reason.is_none()
+            && cell.deadline().is_none_or(|at| Instant::now() < at)
+    }
+
+    /// The original decision and monotonic time, even when the observer did
+    /// not run until much later. An expired deadline starts at its due time.
+    pub fn decision(&self) -> Option<(CancellationReason, Instant)> {
+        let cell = self.cancellation();
+        let state = cell.state.lock().unwrap();
+        if state.success_sealed {
+            return None;
+        }
+        if let Some(reason) = &state.reason {
+            return Some((
+                reason.clone(),
+                state.decided_at.expect("recorded cancellation time"),
+            ));
+        }
+        cell.deadline()
+            .filter(|at| *at <= Instant::now())
+            .map(|at| (CancellationReason::DeadlineExceeded, at))
     }
 
     /// Inspects the original cancellation without propagating it or waking

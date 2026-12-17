@@ -275,8 +275,7 @@ impl MutationAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let root_owner = owner
             .execution_owner_slot()
             .as_ref()
@@ -300,6 +299,9 @@ impl MutationAction {
         {
             self.fail(cancellation_error(reason));
         }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
+        }
         if self.selected.is_some()
             && self.preparation.future.is_none()
             && self.close.is_none()
@@ -316,6 +318,9 @@ impl MutationAction {
             self.phase = Phase::Publication;
         }
         loop {
+            if let Some(Err(error)) = &self.selected {
+                cancellation.fail(error);
+            }
             if self.preparation.future.is_none()
                 && self.close.is_none()
                 && matches!(self.phase, Phase::Admit | Phase::CloseIo)
@@ -506,6 +511,12 @@ impl MutationAction {
                         }
                     }
                     let session = self.session();
+                    if let Some(Err(error)) = &self.selected {
+                        cancellation.fail(error);
+                    }
+                    if let Some(decision) = cancellation.decision() {
+                        decision.waiting_for_publication(self.selected.is_some());
+                    }
                     if poll_mutation_publication(
                         self.publication.as_mut().unwrap(),
                         session.as_ref(),
@@ -670,6 +681,7 @@ impl GovernedStatementAction for MutationAction {
         // Move original observations and typed causes into a concrete owner.
         // Installation precedes release of any original result/source aliases.
         let mut residual = Box::new(MutationResidual {
+            local_pending: false,
             inline_tail: None,
             session: self.session(),
             publication: None,
@@ -700,6 +712,7 @@ impl GovernedStatementAction for MutationAction {
     }
 }
 struct MutationResidual {
+    local_pending: bool,
     inline_tail: Option<StatementTail>,
     session: Option<Arc<ConnectorWriteSession>>,
     publication: Option<StatementPublication>,
@@ -710,10 +723,14 @@ struct MutationResidual {
     busy: bool,
 }
 impl GovernedStatementResidual for MutationResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if self.busy {
             return Poll::Ready(Err(self.health.clone()));
         }
@@ -731,7 +748,7 @@ impl GovernedStatementResidual for MutationResidual {
             }
         }
         if let Some(publication) = self.publication.as_mut() {
-            pending |= publication.poll_retirement(cx).is_pending();
+            self.local_pending = publication.poll_retirement(cx).is_pending();
             if let Some(health) = publication.local_health_failure() {
                 self.busy = false;
                 return Poll::Ready(Err(health));
@@ -744,13 +761,14 @@ impl GovernedStatementResidual for MutationResidual {
                 return Poll::Ready(Err(health));
             }
         }
-        if pending {
+        if self.local_pending {
             self.busy = false;
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
             match io.poll_quiescent_continuing(cx) {
                 Poll::Pending => {
+                    self.local_pending = true;
                     self.busy = false;
                     return Poll::Pending;
                 }
@@ -761,6 +779,10 @@ impl GovernedStatementResidual for MutationResidual {
                 }
                 Poll::Ready(Ok(())) => {}
             }
+        }
+        if pending {
+            self.busy = false;
+            return Poll::Pending;
         }
         match self.session.as_ref().map(|s| s.cleanup_responsibility()) {
             Some(Ok(ConnectorMetadataCleanupResponsibility::Retained)) | Some(Err(_)) => {

@@ -114,6 +114,10 @@ pub const EXCHANGE_SOURCE_HANDOFF: &str = "source_data_handoff";
 pub const EXCHANGE_SOURCE_BATCH: &str = "source_batch_published";
 
 marker_registry! {
+    DETACHED_WORK => ("NOVAROCKS_DETACHED_WORK", Process, Unconditional, ["query_id", "kind", "reason", "waited_ms", "effects"]),
+    DETACHED_WORK_EXITED => ("NOVAROCKS_DETACHED_WORK_EXITED", Process, Unconditional, ["query_id", "kind", "outcome"]),
+    ROLE_FINAL_TIMEOUT => ("NOVAROCKS_ROLE_FINAL_TIMEOUT", Process, Unconditional, ["status"]),
+    PROCESS_STOP => ("NOVAROCKS_PROCESS_STOP", Process, Unconditional, ["category", "component", "detail"]),
     NATIVE_OSS_RESPONSE => ("NOVAROCKS_NATIVE_OSS_RESPONSE", Storage, Unconditional, ["host", "method", "signing", "status", "request_id"]),
     WORKER_FIRST_RUNNING_ANNOUNCE => ("NOVAROCKS_WORKER_FIRST_RUNNING_ANNOUNCE", Process, FaultInjection, ["pid"]),
     MANAGEMENT_HTTP_WRITE_EXPIRED => ("NOVAROCKS_MANAGEMENT_HTTP_WRITE_EXPIRED", Process, Unconditional, ["peer_port", "pid"]),
@@ -173,6 +177,9 @@ marker_registry! {
     MV_RECOVERY_PHASE => ("NOVAROCKS_MV_RECOVERY_PHASE", MaterializedView, FaultInjection, ["phase", "token"]),
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
     ROOT_ACK_ACCEPTED => ("NOVAROCKS_ROOT_ACK_ACCEPTED", Task, Observation(RootAcknowledgement), ["accepted_consumed", "attempt", "requested", "root"]),
+    ROOT_STAGE_ASSIGNED => ("NOVAROCKS_ROOT_STAGE_ASSIGNED", Task, Observation(TaskProtocol), ["backend", "execution_id", "generation", "slot", "stage", "task", "threads"]),
+    ROOT_STAGE_PENDING => ("NOVAROCKS_ROOT_STAGE_PENDING", Task, FaultInjection, ["backend", "execution_id", "generation", "phase", "slot", "stage", "task", "token"]),
+    ROOT_STAGE_COMPLETED => ("NOVAROCKS_ROOT_STAGE_COMPLETED", Task, FaultInjection, ["backend", "execution_id", "generation", "phase", "slot", "stage", "task", "token"]),
     ROOT_ASYNC_MEMORY_COMPLETED => ("NOVAROCKS_ROOT_ASYNC_MEMORY_COMPLETED", Task, Observation(TaskProtocol), ["after_accounted", "after_consumed", "after_positions", "after_produced", "backend", "before_accounted", "before_consumed", "before_offered", "before_positions", "before_produced", "end_sequence", "execution_id", "input_sealed", "limit", "query_generation", "stage", "task"]),
     POSITION_SHARD_DRIVER_FINISHED => ("NOVAROCKS_POSITION_SHARD_DRIVER_FINISHED", Task, Observation(TaskProtocol), ["driver_id", "emitted_rows", "execution_id", "task_key"]),
     POSITION_SHARD_DRIVER_OPENED => ("NOVAROCKS_POSITION_SHARD_DRIVER_OPENED", Task, Observation(TaskProtocol), ["driver_id", "execution_id", "task_key"]),

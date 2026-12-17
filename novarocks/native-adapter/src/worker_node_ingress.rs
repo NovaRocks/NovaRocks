@@ -394,7 +394,26 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                                 Err(error) => request_error(identity, error),
                             };
                         }
-                        self.control.renew(request, deadline).await
+                        #[cfg(novarocks_dev_controls)]
+                        let participation = request.participation();
+                        let original = self.control.renew(request, deadline).await;
+                        #[cfg(novarocks_dev_controls)]
+                        if let Ok(delivery) = &original
+                            && let WorkerParticipationReplyBody::Participation(ack) =
+                                delivery.body()
+                            && ack.outcome == OperationOutcome::Accepted
+                            && let Some(controls) = self.test_controls.get()
+                            && let Some(mut claim) = controls
+                                .claim_participation_work_failure(participation, identity)
+                                .map_err(Status::failed_precondition)?
+                        {
+                            check_operation(identity, delivery.operation())?;
+                            self.control
+                                .report_selected_work_failure(participation)
+                                .map_err(Status::failed_precondition)?;
+                            claim.record_hit().map_err(Status::failed_precondition)?;
+                        }
+                        original
                     }
                     UpdateParticipation::AdvanceDomain(request) => {
                         self.control

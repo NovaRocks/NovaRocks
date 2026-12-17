@@ -102,17 +102,42 @@ fn cancel_error_with_effect(
     )
 }
 fn publish(entry: &QueryEntry, outcome: Outcome) {
-    entry.production.lock().expect("query pipeline").outcome = Some(outcome);
+    commit_outcome(entry, outcome, false);
+}
+
+fn commit_outcome(entry: &QueryEntry, outcome: Outcome, delivery_failed: bool) {
+    let mut production = entry.production.lock().expect("query pipeline");
+    if production.closed || production.outcome.is_some() {
+        return;
+    }
+    let failure = outcome
+        .error
+        .as_ref()
+        .filter(|_| delivery_failed)
+        .map(|error| error.message.clone());
+    production.outcome = Some(outcome);
+    drop(production);
+    if let Some(message) = failure
+        && let Some(decision) = entry.registration.as_ref().and_then(|r| r.decision())
+    {
+        // Retain the exact wire error in the original outcome. The application
+        // needs the time of failure even if it already sealed session effects.
+        decision.protocol_fail(novarocks_query::session_error::QueryServiceError::new(
+            novarocks_query::session_error::QueryServiceErrorKind::Internal,
+            message,
+        ));
+    }
     entry.progress.notify_waiters();
 }
 pub(crate) fn publish_panic(entry: &QueryEntry) {
-    publish(
+    commit_outcome(
         entry,
         failed(internal_with_effect(
             entry.id.as_str(),
             "Trino query driver panicked",
             entry.external_effect_disposition(),
         )),
+        true,
     );
 }
 fn command_outcome(query_id: &str, disposition: Disposition) -> Outcome {
@@ -237,7 +262,18 @@ pub(crate) async fn run(
             return;
         }
     };
+    {
+        let mut production = entry.production.lock().expect("query pipeline");
+        if production.closed {
+            return;
+        }
+        production.delivering = true;
+    }
+    entry.requests.notify_one();
     let (output, terminal, effects, kind) = statement.into_parts_with_session();
+    // Application failures already carry their original first cause.
+    // Publishing such an outcome must not synthesize a scope cancellation.
+    let application_failure = matches!(&output, QuerySessionOutput::GovernedError(_));
     let external_effect = output.external_effect_disposition();
     // Preserve this already received fact in the original entry before any
     // delivery metadata, renderer, framing or page operation can unwind.
@@ -450,7 +486,9 @@ pub(crate) async fn run(
         Err(error) => (Some(error), original_failure_disposition),
         Ok(()) => (None, Disposition::Complete),
     };
-    publish(
+    let delivery_failed =
+        !application_failure && error.is_some() && matches!(disposition, Disposition::Fail);
+    commit_outcome(
         &entry,
         Outcome {
             replay_usage: owner.replay_usage(),
@@ -463,6 +501,7 @@ pub(crate) async fn run(
             disposition,
             effects,
         },
+        delivery_failed,
     );
 }
 /// Until the last data page is published a completed producer can still
@@ -544,6 +583,9 @@ fn initialize(
             "prepared columns differ from their admitted static shape",
         ));
     }
+    if production.closed {
+        return Ok(());
+    }
     if production.columns.is_none() {
         production.columns = Some(columns);
     }
@@ -573,6 +615,9 @@ async fn append(
         notified.as_mut().enable();
         {
             let mut production = entry.production.lock().expect("query pipeline");
+            if production.closed {
+                return Err(DriverFailure::ProtocolCommand(Disposition::Abandon));
+            }
             let retained = production.retained;
             let pipe = production.pipeline.as_mut().expect("initialized pipeline");
             // Once a row starts, its complete storage is already admitted. A
@@ -627,6 +672,9 @@ fn finish_command(entry: &QueryEntry, settlement: Settlement, requested: Disposi
         .expect("query pipeline")
         .columns
         .take();
+    if entry.production.lock().expect("query pipeline").closed {
+        return;
+    }
     let effect = settlement.owner.external_effect_disposition();
     let (outcome, actual_reason) = settlement.finish(requested);
     let (disposition, error) =
@@ -722,6 +770,9 @@ fn admit(entry: &QueryEntry, fact: StatementAdmission) {
     let mut production = entry.production.lock().expect("query pipeline");
     if let Some(original) = production.admission {
         assert_eq!(original, fact);
+        return;
+    }
+    if production.closed {
         return;
     }
     production.columns = match fact.shape {

@@ -22,6 +22,7 @@ use crate::admitted_query_context::QueryExecutionContext;
 use crate::api::StatementExternalEffectDisposition;
 use crate::api::{QueryExecutionError, QueryExecutionErrorKind};
 use crate::session_error::QueryServiceError;
+use novarocks_workload_control::QueryConcurrencyPermit;
 use std::task::{Context, Poll};
 
 /// FA retains its domain result/proof in its original typed action slots.

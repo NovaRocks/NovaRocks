@@ -983,7 +983,7 @@ impl std::fmt::Debug for CpuQueuePreparedJob {
 #[must_use = "Result delivery is distinct from the original physical actual exit"]
 pub struct ExecutorJobReceipt<T> {
     result: Option<oneshot::Receiver<Result<CpuResult, ExecutorJobFailure>>>,
-    exit: Arc<bounded_worker::BoundedWorkerActualExit>,
+    pub(crate) exit: Arc<bounded_worker::BoundedWorkerActualExit>,
     _result: std::marker::PhantomData<fn() -> T>,
 }
 impl<T: Send + 'static> ExecutorJobReceipt<T> {

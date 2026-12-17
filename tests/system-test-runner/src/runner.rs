@@ -635,9 +635,34 @@ fn run_one_inner(
         build: config.build,
     });
     context.action("cluster launched and topology barrier passed");
-    let result = scenario
-        .run(&mut context)
-        .and_then(|()| crate::scenario::check_scenario_deadline(original_deadline));
+    let name = context.name();
+    let audit = name.starts_with("task-creation/")
+        || name.starts_with("rpc-ingress/")
+        || matches!(
+            name,
+            "task-execution/multicast-normal-close-keeps-sibling"
+                | "task-execution/same-edge-normal-close-keeps-sibling"
+                | "result-delivery/slow-client-progress"
+                | "result-delivery/unread-client-progress"
+                | "result-delivery/concurrent-results-drain"
+                | "result-delivery/held-response-late-ack"
+        );
+    let result = (|| {
+        if audit {
+            context.start_work_audit()?;
+        }
+        let run = scenario.run(&mut context);
+        if let Err(error) = context.finish_work_audit() {
+            return match run {
+                Ok(()) => Err(error),
+                Err(cause) => {
+                    Err(cause.context(format!("additional detached work failure: {error:#}")))
+                }
+            };
+        }
+        run?;
+        crate::scenario::check_scenario_deadline(original_deadline)
+    })();
     if let Err(error) = &result {
         if Instant::now() >= original_deadline
             && let Some((invocation, index)) = &mut *dispatch

@@ -187,6 +187,9 @@ impl CoordinatorMetricsRegistry {
                 process_memory::ProcessMemoryGauges::register(&registry, observation)
             })
             .transpose()?;
+        if let Some(runtime) = attempt_runtime {
+            runtime.termination.register(&registry)?;
+        }
         let control_runtime = attempt_runtime
             .map(|runtime| runtime.metrics(&registry))
             .transpose()?;

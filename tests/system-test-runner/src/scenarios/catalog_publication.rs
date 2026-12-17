@@ -20,6 +20,10 @@
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
+mod termination;
+
+use super::query_concurrency::statement_work;
+use super::sql_execution_controls::SqlIntentOwner;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
@@ -90,6 +94,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PublicationScenario {
             property,
             fixture: Mutex::new(None),
+            intent: SqlIntentOwner::default(),
         }) as Box<dyn Scenario>
     })
     .collect()
@@ -97,21 +102,37 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct PublicationScenario {
     property: Property,
     fixture: Mutex<Option<PublicationFixture>>,
+    intent: SqlIntentOwner,
 }
 impl Scenario for PublicationScenario {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("catalog.publication")
+        if matches!(self.property, Property::LateCommit) {
+            ScenarioFeatures {
+                primary: "catalog.publication",
+                secondary: &["query.cancel", "trino.protocol"],
+            }
+        } else {
+            ScenarioFeatures::primary("catalog.publication")
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Capture original SQL outcomes and exact proxy or JDBC request exits",
-            ))
+            ));
+        if matches!(self.property, Property::LateCommit) {
+            declaration = declaration.with_observation(ScenarioObservation::Prelaunch(
+                "Authorize exact INSERT holds at REST admission and post-commit cleanup",
+            ));
+            statement_work::declare(&mut declaration);
+            declaration.owned_inputs.push(termination::input());
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -140,6 +161,9 @@ impl Scenario for PublicationScenario {
         );
         let fixture = PublicationFixture::start_until(root, deadline)?;
         let mut launch = publication_role_config(&fixture);
+        if matches!(self.property, Property::LateCommit) {
+            statement_work::configure(&mut launch);
+        }
         if matches!(self.property, Property::ExpiryConcurrency) {
             // Retain this FE's original file diagnostics with its scenario.
             let diagnostics = root.join("provider-diagnostics");
@@ -164,6 +188,19 @@ impl Scenario for PublicationScenario {
         *slot = Some(fixture);
         Ok(launch)
     }
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        if !matches!(self.property, Property::LateCommit) {
+            return Ok(None);
+        }
+        termination::plan(&self.intent, cluster_size, deadline).map(Some)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == WORKERS,
@@ -188,7 +225,10 @@ impl Scenario for PublicationScenario {
             deadline,
         )?;
         match self.property {
-            Property::LateCommit => late_commit(context, fixture),
+            Property::LateCommit => {
+                late_commit(context, fixture)?;
+                termination::run(context, fixture, &self.intent)
+            }
             Property::StreamDeadline => stream_deadline(context, fixture),
             Property::ExpiryConcurrency | Property::ManifestReprepare => {
                 for value in 1..=4 {
