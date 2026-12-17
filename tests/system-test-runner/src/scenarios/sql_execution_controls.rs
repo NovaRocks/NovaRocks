@@ -198,7 +198,7 @@ enum StatementRefinement<'a> {
     TerminalSplitReplay(usize),
     WorkerDrain(usize, &'a super::work_termination::Gate),
     ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
-    SubscriptionLiveness,
+    SubscriptionLiveness(&'a [(usize, &'static str)]),
     ControlRpc(Option<&'a std::path::Path>),
     StatementWork(&'a [(usize, &'static str)]),
 }
@@ -392,12 +392,22 @@ impl SqlIntentOwner {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_subscription_with_holds(specs, &[], cluster_size, deadline)
+    }
+
+    pub(super) fn freeze_subscription_with_holds(
+        &self,
+        specs: Vec<StatementSpec>,
+        holds: &[(usize, &'static str)],
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
         self.freeze_internal(
             specs,
             &[],
             cluster_size,
             deadline,
-            Some(StatementRefinement::SubscriptionLiveness),
+            Some(StatementRefinement::SubscriptionLiveness(holds)),
         )
     }
 
@@ -423,20 +433,6 @@ impl SqlIntentOwner {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<ClusterTestSessionPlan> {
-        let mut selected = BTreeSet::new();
-        for &(index, point) in holds {
-            ensure!(
-                index < specs.len()
-                    && selected.insert(index)
-                    && matches!(
-                        point,
-                        novarocks_dev_controls::HOLD_FE_COMMAND
-                            | novarocks_dev_controls::HOLD_REST_HANDOFF
-                            | novarocks_dev_controls::HOLD_COMMITTED_CLEANUP
-                    ),
-                "Invalid or duplicate statement hold"
-            );
-        }
         self.freeze_internal(
             specs,
             &[],
@@ -479,6 +475,27 @@ impl SqlIntentOwner {
             cluster_size == 3 && !specs.is_empty() && specs.len() <= 64,
             "SQL requires finite 1FE+3BE statements"
         );
+        let holds = match refinement {
+            Some(
+                StatementRefinement::StatementWork(holds)
+                | StatementRefinement::SubscriptionLiveness(holds),
+            ) => holds,
+            _ => &[],
+        };
+        let mut selected = BTreeSet::new();
+        for &(index, point) in holds {
+            ensure!(
+                index < specs.len()
+                    && selected.insert(index)
+                    && matches!(
+                        point,
+                        novarocks_dev_controls::HOLD_FE_COMMAND
+                            | novarocks_dev_controls::HOLD_REST_HANDOFF
+                            | novarocks_dev_controls::HOLD_COMMITTED_CLEANUP
+                    ),
+                "Invalid or duplicate statement hold"
+            );
+        }
         let mut plan = ClusterTestSessionPlan::new(deadline)?;
         let root = plan.reserve_transport("query-lifecycle-faults")?;
         let mut launches = BTreeMap::new();
@@ -520,10 +537,7 @@ impl SqlIntentOwner {
                     json!({"token":token, "action":"observe", "barrier":null}),
                 );
             }
-            if let Some(StatementRefinement::StatementWork(holds)) = refinement
-                && let Some(&(_, point)) =
-                    holds.iter().find(|&&(index, _)| index == statement_index)
-            {
+            if let Some(&(_, point)) = holds.iter().find(|&&(index, _)| index == statement_index) {
                 use sha2::{Digest, Sha256};
                 let directory = root.join(&token);
                 std::fs::create_dir(&directory)?;
@@ -547,8 +561,10 @@ impl SqlIntentOwner {
                     json!({"point": novarocks_dev_controls::ROLE_AFTER_WORKER_DRAIN, "token": token}),
                 );
             }
-            if matches!(refinement, Some(StatementRefinement::SubscriptionLiveness))
-                && statement_index == 0
+            if matches!(
+                refinement,
+                Some(StatementRefinement::SubscriptionLiveness(_))
+            ) && statement_index == 0
             {
                 add(
                     launches.get_mut(&RoleSlot::Coordinator).unwrap(),

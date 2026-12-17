@@ -146,6 +146,27 @@ impl ControlRpc {
             grant.execution.get() == Some(&execution) && grant.permission.cancellation().is_active()
         })
     }
+    pub(crate) fn observe_exchange_open(
+        &self,
+        receipt: &novarocks_execution_types::UpdateTaskReceipt,
+        operation: TaskOperationId,
+    ) {
+        use novarocks_execution_types::{DomainProgression, TaskDomainReceipt};
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        if self
+            .grant(execution)
+            .is_some_and(|grant| grant.target.action == Action::SubscriptionLiveness)
+            && matches!(receipt.domains(), [TaskDomainReceipt::OpenExchangeEdges { progression: DomainProgression::Apply | DomainProgression::Idempotent, opened, .. }] if !opened.is_empty())
+        {
+            eprintln!(
+                "{} execution_id={} backend={} operation_id={operation}",
+                markers::TASK_EXCHANGE_OPEN_ACK,
+                execution_id(execution),
+                task.worker_process_id()
+            );
+        }
+    }
     pub(crate) fn close_create_gate(
         &self,
         identity: TaskIdentity,

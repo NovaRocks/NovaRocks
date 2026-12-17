@@ -947,7 +947,10 @@ impl RemoteTask {
                 if self.create_ownership_proven {
                     return Ok(CreateSettlement::Created);
                 }
-                self.create_remote_unknown = true;
+                // A busy ingress proves only this send did not reach the
+                // Worker. Keep uncertainty from any earlier dispatch.
+                self.create_remote_unknown |=
+                    ack.dispatch_result() == OperationDispatchResult::TransportUnknown;
                 Ok(CreateSettlement::RetryExactRequest)
             }
             CoordinatorAction::RetryAfterProgress => Ok(CreateSettlement::RetryAfterProgress(
@@ -1103,6 +1106,14 @@ impl RemoteTask {
             .cancel
             .awaiting(ack.operation_id())
             .ok_or(TaskExecutionError::UnknownOperation)?;
+        if ack.dispatch_result()
+            == OperationDispatchResult::IngressRejected(
+                crate::operation::IngressRejection::WaitingCapacity,
+            )
+        {
+            // Keep the exact outstanding cancel while Dispatch backs off.
+            return Ok(());
+        }
         self.cancel = if ack.dispatch_result() == OperationDispatchResult::TransportUnknown {
             CancelProgress::Replay(request)
         } else {

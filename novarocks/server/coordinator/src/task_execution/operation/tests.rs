@@ -45,7 +45,7 @@ fn owner_failure_fails_the_attempt_without_replaying_or_reconciling() {
 }
 
 #[test]
-fn only_transport_unknown_replays_the_exact_operation() {
+fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
     assert_eq!(
         coordinator_action(OperationDispatchResult::TransportUnknown),
         CoordinatorAction::RetryExactRequest
@@ -58,8 +58,17 @@ fn only_transport_unknown_replays_the_exact_operation() {
         coordinator_action(OperationDispatchResult::IngressRejected(
             IngressRejection::WaitingCapacity,
         )),
-        CoordinatorAction::FailAttempt
+        CoordinatorAction::RetryExactRequest
     );
+    for reason in [
+        IngressRejection::BodyLimit,
+        IngressRejection::UnclassifiedCapacity,
+    ] {
+        assert_eq!(
+            coordinator_action(OperationDispatchResult::IngressRejected(reason)),
+            CoordinatorAction::FailAttempt
+        );
+    }
     assert_eq!(
         coordinator_action(OperationDispatchResult::NonWorkerRejected),
         CoordinatorAction::FailAttempt

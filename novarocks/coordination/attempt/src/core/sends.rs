@@ -18,7 +18,7 @@
 //! Each send references its original operation, including after an unknown reply.
 use super::*;
 use crate::dispatch::Flight;
-use crate::operation::OperationDispatchResult as D;
+use crate::operation::{CoordinatorAction, OperationDispatchResult as D, coordinator_action};
 use crate::port_projection::abort_worker_closure;
 
 impl Core {
@@ -522,7 +522,9 @@ impl Core {
         let unknown = reply
             .as_ref()
             .is_some_and(|r| r.dispatch_result() == D::TransportUnknown);
-        let mut retry = reply.is_none() || unknown;
+        let mut retry = reply.as_ref().is_none_or(|r| {
+            coordinator_action(r.dispatch_result()) == CoordinatorAction::RetryExactRequest
+        });
         match op {
             OperationIntent::CreationHeader {
                 participation: p, ..
@@ -550,7 +552,7 @@ impl Core {
                 if already {
                     retry = false;
                 } else if let Some(r) = &reply
-                    && !unknown
+                    && !retry
                 {
                     if r.is_applied() {
                         self.activate_participation(*p)?;

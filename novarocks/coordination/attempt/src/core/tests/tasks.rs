@@ -292,6 +292,80 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
         }
     }));
 }
+fn ingress_busy(op: &OperationIntent) -> OperationReply {
+    OperationReply {
+        operation_id: op.operation_id(),
+        kind: op.kind(),
+        result: OperationReplyResult::Local {
+            result: LocalDispatchResult::IngressRejected(
+                crate::operation::IngressRejection::WaitingCapacity,
+            ),
+            failure: None,
+            protocol_failure: None,
+            detail: None,
+        },
+    }
+}
+
+#[test]
+fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
+    for prior_unknown in [false, true] {
+        let (mut core, initial) = boot(start());
+        let (mut send, batch) = batches(&initial).next().unwrap();
+        let header = batch.header().unwrap();
+        let item = &batch.items()[0];
+        let p = core
+            .execution
+            .graph()
+            .participation_on_backend(batch.backend)
+            .unwrap();
+        let OperationIntent::CreateTask { identity, .. } = item else {
+            unreachable!()
+        };
+        if prior_unknown {
+            submit(&mut core, send, lost(header));
+            submit(&mut core, send, lost(item));
+            let step = core
+                .handle(
+                    core.next_deadline().unwrap(),
+                    claim(core.sources.actor),
+                    AttemptInput::Timer,
+                )
+                .unwrap();
+            send = batches(&step).next().unwrap().0;
+        }
+        let step = submit(&mut core, send, ingress_busy(header));
+        assert!(step.effects.iter().any(|effect| matches!(&effect.body,
+            EffectBody::Port(m) if matches!(m.body, Output::HeaderDispatch { settlement: Settlement::PreWorkerRejected, .. }))));
+        let step = submit(&mut core, send, ingress_busy(item));
+        assert!(!step.stop_producing && batches(&step).next().is_none());
+        assert_eq!(
+            core.execution.owner(p).unwrap().may_have_started(),
+            prior_unknown
+        );
+        assert_eq!(
+            core.execution
+                .task(identity.task_id())
+                .unwrap()
+                .may_contribute(),
+            prior_unknown
+        );
+        let due = core.next_deadline().unwrap();
+        assert!(due > core.now && due < batch.deadline);
+        let replay = core
+            .handle(due, claim(core.sources.actor), AttemptInput::Timer)
+            .unwrap();
+        let (next, retried) = batches(&replay).next().unwrap();
+        assert_ne!(next, send);
+        assert_eq!(retried.deadline, batch.deadline);
+        assert_eq!(
+            retried.header().unwrap().operation_id(),
+            header.operation_id()
+        );
+        assert_eq!(retried.items()[0].operation_id(), item.operation_id());
+    }
+}
+
 #[test]
 fn unused_first_batch_replays_the_same_header_and_creates_together() {
     let (mut core, initial) = boot(start());

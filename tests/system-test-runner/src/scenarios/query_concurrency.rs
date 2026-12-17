@@ -193,7 +193,7 @@ impl Scenario for TerminalReleasesSlot {
                     (
                         index,
                         novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
+                        Some(1),
                     )
                 })
                 .collect(),
@@ -203,7 +203,7 @@ impl Scenario for TerminalReleasesSlot {
             faults: vec![],
             observations: vec![],
         };
-        Ok(Some(self.intent.freeze_statement_work(
+        Ok(Some(self.intent.freeze_subscription_with_holds(
             vec![statement, local, spec(HELD_QUERY)],
             &[(1, novarocks_dev_controls::HOLD_FE_COMMAND)],
             cluster_size,
@@ -218,7 +218,7 @@ impl Scenario for TerminalReleasesSlot {
         let selected = self.intent.take(0)?;
         let started = Instant::now();
         let (first, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected, None)?;
+        let target = await_partition_point(context, &creates, &selected)?.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -409,8 +409,8 @@ impl Scenario for RemoteCleanupRetires {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected, Some(1))?;
-        let stream = Stream::selected(context, target, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -506,8 +506,8 @@ impl Scenario for LateParticipationAbandonment {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected, Some(1))?;
-        let stream = Stream::selected(context, target, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -1212,6 +1212,36 @@ fn await_fresh_task_create(
                 .remaining("observe q1 exact admitted TaskCreate")?
                 .min(Duration::from_millis(25)),
         );
+    }
+}
+
+fn await_partition_point(
+    context: &mut ScenarioContext,
+    before: &[usize],
+    selected: &SelectedStatement,
+) -> Result<Stream> {
+    let target = await_fresh_task_create(context, before, selected, Some(1))?;
+    let stream = Stream::selected(context, target, selected)?;
+    // A caught-up subscription can precede the opening UpdateTask reply.
+    // Pausing that reply would test the shorter RPC timeout instead.
+    let started = Instant::now();
+    loop {
+        let log = context.handle().fe_log_contents()?;
+        if log
+            .lines()
+            .any(|line| stream.matches(line, novarocks_observation_markers::TASK_EXCHANGE_OPEN_ACK))
+        {
+            context.action(format!(
+                "observed the exchange opening reply before pausing BE[{target}] for {}",
+                stream.execution
+            ));
+            return Ok(stream);
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
+            "no exchange opening receipt before the original SQL deadline: {stream:?}"
+        );
+        participation::wait(context, "observe original exchange opening reply")?;
     }
 }
 

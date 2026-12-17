@@ -138,12 +138,17 @@ pub(crate) async fn send_operations_in(
     };
     match outcome {
         Ok(response) => {
-            receipts.response(response, || {
-                // A stale target can already have occupied a lane on the
-                // replacement listener. Retire this cache generation while
-                // the exact Worker verdict continues to its original owner.
-                client.invalidate_channel_if_current(method, &acquired);
-            });
+            receipts.response(
+                response,
+                #[cfg(novarocks_dev_controls)]
+                client.control_rpc(),
+                || {
+                    // A stale target can already have occupied a lane on the
+                    // replacement listener. Retire this cache generation while
+                    // the exact Worker verdict continues to its original owner.
+                    client.invalidate_channel_if_current(method, &acquired);
+                },
+            );
             Ok(())
         }
         Err(dispatch) => {

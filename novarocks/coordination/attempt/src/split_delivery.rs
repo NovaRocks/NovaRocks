@@ -69,10 +69,7 @@ pub fn settle(ack: &OperationReply) -> SplitDeliverySettlement {
             Ok(nodes) => S::Accepted(nodes),
             Err(detail) => S::Local(detail),
         }
-    } else if matches!(
-        coordinator_action(ack.dispatch_result()),
-        CoordinatorAction::RetryExactRequest
-    ) {
+    } else if ack.dispatch_result() == crate::operation::OperationDispatchResult::TransportUnknown {
         S::Unknown("task update transport outcome is unknown".to_owned())
     } else if matches!(
         coordinator_action(ack.dispatch_result()),

@@ -212,6 +212,7 @@ marker_registry! {
     PARTICIPATION_HEADER_BEFORE_WORKER_HELD => ("NOVAROCKS_PARTICIPATION_HEADER_BEFORE_WORKER_HELD", Participation, FaultInjection, ["execution_id", "backend_index", "token"]),
     PARTICIPATION_EARLY_ABORT_ACCEPTED => ("NOVAROCKS_PARTICIPATION_EARLY_ABORT_ACCEPTED", Participation, FaultInjection, ["execution_id", "backend_index", "token"]),
     SUBSCRIPTION_POOL_EVENT => ("NOVAROCKS_SUBSCRIPTION_POOL_EVENT", Coordinator, FaultInjection, ["backend", "event", "slot"]),
+    TASK_EXCHANGE_OPEN_ACK => ("NOVAROCKS_TASK_EXCHANGE_OPEN_ACK", Coordinator, FaultInjection, ["execution_id", "backend", "operation_id"]),
     PARTICIPATION_CLEANUP_SENT => ("NOVAROCKS_PARTICIPATION_CLEANUP_SENT", Coordinator, FaultInjection, ["execution_id", "backend", "kind", "wait_ms"]),
     SUBSCRIPTION_CONNECTION_CLOSED => ("NOVAROCKS_SUBSCRIPTION_CONNECTION_CLOSED", Participation, Observation(TaskProtocol), ["connection_id", "peer", "stage", "detail"]),
     PARTICIPATION_SUBSCRIPTION => ("NOVAROCKS_PARTICIPATION_SUBSCRIPTION", Participation, Observation(TaskProtocol), ["backend", "execution_id", "generation", "connection_id", "peer", "event"]),

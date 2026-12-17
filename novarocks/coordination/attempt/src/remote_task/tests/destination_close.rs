@@ -261,6 +261,24 @@ fn destination_close_transport_unknown_replays_the_same_passive_update() {
     else {
         panic!("replay remains a task update");
     };
+    let mut busy = transport_unknown(first_envelope.operation_id(), OperationKind::UpdateTask);
+    let OperationReplyResult::Local { result, .. } = &mut busy.result else {
+        unreachable!()
+    };
+    *result =
+        LocalDispatchResult::IngressRejected(crate::operation::IngressRejection::WaitingCapacity);
+    assert_eq!(
+        producer.on_update_ack(&busy).unwrap(),
+        UpdateSettlement::RetryExactRequest
+    );
+    let OperationIntent::UpdateTask {
+        envelope, domains, ..
+    } = producer.next_update_intent().unwrap().unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(first_envelope.operation_id(), envelope.operation_id());
+    assert!(Arc::ptr_eq(&first_domains, &domains));
     // The pure carrier preserves its original immutable domain allocation.
     // Actual RPC request custody is verified by its own executor tests.
     assert!(Arc::ptr_eq(&first_domains, &replay_domains));

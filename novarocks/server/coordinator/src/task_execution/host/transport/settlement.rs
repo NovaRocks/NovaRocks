@@ -111,6 +111,7 @@ impl AcceptedReceipts {
     pub(super) fn response(
         &mut self,
         response: proto::ApplyTaskOperationsResponse,
+        #[cfg(novarocks_dev_controls)] probe: Option<&crate::test_session::control_rpc::ControlRpc>,
         on_identity_mismatch: impl FnOnce(),
     ) {
         let sent = self
@@ -128,6 +129,14 @@ impl AcceptedReceipts {
                 && let Some(retire) = on_identity_mismatch.take()
             {
                 retire();
+            }
+            #[cfg(novarocks_dev_controls)]
+            if let Some(probe) = probe
+                && !projection.reply_contract_violation
+                && projection.acknowledgement.is_applied()
+                && let AckPayload::Update(receipt) = projection.acknowledgement.payload()
+            {
+                probe.observe_exchange_open(receipt, projection.acknowledgement.operation_id());
             }
             self.next(
                 projection.acknowledgement,

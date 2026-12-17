@@ -240,7 +240,12 @@ fn subscription_probe_is_granted_once_per_role_without_repeating_statement_fault
     let mut selected = spec("SELECT 1");
     selected.faults.push((1, "participation-release-ack-hold"));
     let plan = owner
-        .freeze_subscription_liveness(vec![selected, spec("SELECT 2")], 3, deadline())
+        .freeze_subscription_with_holds(
+            vec![selected, spec("SELECT 2")],
+            &[(0, novarocks_dev_controls::HOLD_FE_COMMAND)],
+            3,
+            deadline(),
+        )
         .unwrap();
     let summary = plan.planned_launch_summaries();
     let launches = summary.as_array().unwrap();
@@ -263,8 +268,12 @@ fn subscription_probe_is_granted_once_per_role_without_repeating_statement_fault
             }
         );
     }
-    assert_eq!(owner.take(0).unwrap().faults.len(), 1);
-    assert!(owner.take(1).unwrap().faults.is_empty());
+    let first = owner.take(0).unwrap();
+    let other = owner.take(1).unwrap();
+    assert!(owner.hold_directory(&first).is_ok());
+    assert!(owner.hold_directory(&other).is_err());
+    assert_eq!(first.faults.len(), 1);
+    assert!(other.faults.is_empty());
 }
 
 #[test]

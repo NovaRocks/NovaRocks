@@ -343,7 +343,8 @@ impl QueryTaskExecution {
         let Some(row) = self.split.active.get(&operation).filter(|row| row.released) else {
             return;
         };
-        if reply.dispatch_result() == crate::operation::OperationDispatchResult::TransportUnknown
+        use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
+        if coordinator_action(reply.dispatch_result()) == CoordinatorAction::RetryExactRequest
             && self.task_by_identity_ref(row.task).is_some_and(|task| {
                 !task.update_request_matches(operation)
                     && task.normally_stood_down()
@@ -356,7 +357,14 @@ impl QueryTaskExecution {
             })
         {
             self.finish_split_no_more_input(operation);
-        } else {
+        } else if !matches!(
+            reply.dispatch_result(),
+            OperationDispatchResult::IngressRejected(
+                crate::operation::IngressRejection::WaitingCapacity
+            )
+        ) {
+            // A busy ingress leaves the original split delivery pending. It
+            // cannot publish an unknown outcome or advance the source.
             self.settle_split(operation, split_delivery::settle(reply));
         }
     }

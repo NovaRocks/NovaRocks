@@ -33,14 +33,17 @@ pub enum CoordinatorAction {
 pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction {
     let receipt = match result {
         OperationDispatchResult::WorkerReceipt(receipt) => receipt,
-        // Current Task admission fails this attempt closed. D06 may retry a
-        // provably pre-admission busy response only with a bounded owner.
-        OperationDispatchResult::IngressRejected(_) => return CoordinatorAction::FailAttempt,
+        // This tagged rejection precedes Worker admission. The original
+        // operation retains its deadline and backs off without a new identity.
+        OperationDispatchResult::IngressRejected(IngressRejection::WaitingCapacity)
+        | OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
+        OperationDispatchResult::IngressRejected(
+            IngressRejection::BodyLimit | IngressRejection::UnclassifiedCapacity,
+        ) => return CoordinatorAction::FailAttempt,
         OperationDispatchResult::NonWorkerRejected
         | OperationDispatchResult::ApplyReplyContractViolation => {
             return CoordinatorAction::FailAttempt;
         }
-        OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
     };
     match receipt.outcome() {
         OperationOutcome::Accepted | OperationOutcome::Idempotent => CoordinatorAction::Settled,
@@ -88,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn only_transport_unknown_replays_the_exact_operation() {
+    fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
         assert_eq!(
             coordinator_action(OperationDispatchResult::TransportUnknown),
             CoordinatorAction::RetryExactRequest
@@ -105,8 +108,17 @@ mod tests {
             coordinator_action(OperationDispatchResult::IngressRejected(
                 IngressRejection::WaitingCapacity,
             )),
-            CoordinatorAction::FailAttempt
+            CoordinatorAction::RetryExactRequest
         );
+        for reason in [
+            IngressRejection::BodyLimit,
+            IngressRejection::UnclassifiedCapacity,
+        ] {
+            assert_eq!(
+                coordinator_action(OperationDispatchResult::IngressRejected(reason)),
+                CoordinatorAction::FailAttempt
+            );
+        }
         assert_eq!(
             coordinator_action(OperationDispatchResult::NonWorkerRejected),
             CoordinatorAction::FailAttempt
