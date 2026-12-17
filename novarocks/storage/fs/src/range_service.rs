@@ -930,7 +930,7 @@ impl FileRangeService {
 
     fn next_request_id(&self) -> FileResult<u64> {
         self.next_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| FileError::new(FileErrorKind::Internal, "range request id exhausted"))
     }
 

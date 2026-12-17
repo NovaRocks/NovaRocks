@@ -591,7 +591,7 @@ impl RootReservationPositions {
     fn try_admit(&self, limit: usize) -> bool {
         assert!(limit < Self::CLOSED, "root position bound fits its count");
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 if state & Self::CLOSED == 0 && state < limit {
                     Some(state + 1)
                 } else {
@@ -1033,15 +1033,9 @@ impl ChannelState {
     }
 }
 
-// The pinned std Arc allocation is repr(C): two counters followed by T.
-// Account for each actual heap owner once, including alignment padding.
-#[repr(C)]
-struct RootArcAllocation<T> {
-    _strong: AtomicUsize,
-    _weak: AtomicUsize,
-    _value: T,
-}
-
+// The fixed Root window covers metadata records, their owned arrays and
+// variable payloads. Shared records count once. Reference fields are part
+// of the containing record. The scope accounts for private runtime overhead.
 struct RootCoreMetadataLayout {
     bytes: usize,
     stream_backing_bytes: usize,
@@ -1105,24 +1099,9 @@ impl RootResultChannel {
         // One budget closure for the fixed root grant, each segment and each
         // finite reservation. Reservation's second Box captures this exact
         // owner (the release closure calls its method without field splitting).
-        let bytes = (1 + segments + positions)
-            * ResultRetainedBudget::stream_credit_control_backing_bytes(ResultBufferKey::Task(
-                task,
-            ))
-            + positions * std::mem::size_of::<RetainedReservationOwner>();
-        // Source-audited pinned std 1.98.1 Darwin Box<pal::Mutex>: one for each
-        // reservation's private credit lock, ChannelState,
-        // notification batch and the common notification-exit version locks.
-        // No concurrent initialization is possible for these private credits.
-        #[cfg(target_vendor = "apple")]
-        let bytes = bytes
-            + std::alloc::Layout::array::<(isize, [u8; 56])>(positions + 3)
-                .expect("finite root mutex layouts fit usize")
-                .size()
-            // The same pinned Darwin common Notify also boxes its separate
-            // pthread condvar. Its version mutex serializes initialization.
-            + std::alloc::Layout::new::<(isize, [u8; 40])>().size();
-        bytes
+        (1 + segments + positions)
+            * ResultRetainedBudget::stream_credit_control_backing_bytes(ResultBufferKey::Task(task))
+            + positions * std::mem::size_of::<RetainedReservationOwner>()
     }
     fn bytes_owner_metadata_bytes() -> usize {
         let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
@@ -1158,32 +1137,23 @@ impl RootResultChannel {
         let payload_backing_bytes = Layout::array::<RootResultData>(RootProfileV1::DATA_POSITIONS)
             .map_err(|_| overflow())?
             .size();
-        fn callback_arc_bytes<T>(_: &T) -> usize {
-            Layout::new::<RootArcAllocation<T>>().size()
-        }
         // Construct only the same callback value on the stack. This preflight
         // does not allocate or upgrade its empty Weak metadata capability.
         let budget_wake = Self::budget_wake_callback(Weak::new());
-        #[cfg(target_vendor = "apple")]
-        let participation_custody_lock_bytes = Layout::new::<(isize, [u8; 56])>().size();
-        #[cfg(not(target_vendor = "apple"))]
-        let participation_custody_lock_bytes = 0;
         let parts = [
-            participation_custody_lock_bytes,
-            Layout::new::<RootArcAllocation<Self>>().size(),
-            Layout::new::<RootArcAllocation<PhysicalOwners>>().size(),
+            std::mem::size_of::<Self>(),
+            std::mem::size_of::<PhysicalOwners>(),
             // The unique installed Context custody replaces Task execution
             // ownership without adding a second Root data credit or Work.
-            Layout::new::<RootArcAllocation<crate::control_runtime::task::RootRetentionCustody>>()
-                .size(),
-            Layout::new::<RootArcAllocation<Observable>>().size(),
+            std::mem::size_of::<crate::control_runtime::task::RootRetentionCustody>(),
+            std::mem::size_of::<Observable>(),
             stream_backing_bytes,
             payload_backing_bytes,
             Observable::bounded_backing_bytes(Self::WRITABLE_CALLBACK_CAPACITY)
                 .map_err(RootChannelError::Observable)?,
             Observable::unbounded_subscription_backing_bytes()
                 .map_err(RootChannelError::Observable)?,
-            callback_arc_bytes(&budget_wake),
+            std::mem::size_of_val(&budget_wake),
             Self::credit_control_backing_bytes(task),
             Self::bytes_owner_metadata_bytes(),
             // The first failure retains one bounded neutral diagnostic, never
@@ -1194,7 +1164,7 @@ impl RootResultChannel {
             sum.checked_add(part).ok_or_else(overflow)
         })?;
         let already_owned_contract =
-            Layout::new::<RootArcAllocation<novarocks_result_types::RootOutputContract>>().size();
+            std::mem::size_of::<novarocks_result_types::RootOutputContract>();
         let bytes = owned_bytes
             .checked_add(already_owned_contract)
             .ok_or_else(overflow)?;
@@ -1988,7 +1958,7 @@ impl RootResultChannel {
             let limit = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
             self.physical
                 .deliveries
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < limit).then_some(n + 1)
                 })
                 .map_err(|committed| {
@@ -2264,12 +2234,7 @@ impl RootDeliveryOwner {
         }
     }
     fn backing_metadata_bytes() -> usize {
-        std::alloc::Layout::new::<[AtomicUsize; 2]>()
-            .extend(std::alloc::Layout::new::<RootDeliveryPosition>())
-            .expect("fixed root delivery Arc layout fits usize")
-            .0
-            .pad_to_align()
-            .size()
+        std::mem::size_of::<RootDeliveryPosition>()
     }
 }
 impl Clone for RootDeliveryOwner {
@@ -2871,13 +2836,9 @@ mod tests {
         assert_eq!(budget.retained_bytes_for_test(), 0);
     }
 
-    #[cfg(target_vendor = "apple")]
     #[test]
-    fn darwin_credit_controls_cover_the_notification_exit_version_mutex() {
+    fn credit_metadata_counts_the_release_callbacks_and_owned_reservation_records() {
         let (channel, _) = channel(FrozenRootOutput::CountOnly);
-        // Exercise all three root-owned mutexes and the common Notify
-        // condvar. Their Darwin pal backing is boxed outside the inline owner
-        // layouts. Private reservation locks have their own finite positions.
         let notice = channel.notification_exit_notice();
         let _ = notice.version();
         assert!(channel.state.try_lock().is_ok());
@@ -2891,20 +2852,13 @@ mod tests {
                 channel.spec.task,
             ));
         let reservation_owners = reservations * std::mem::size_of::<RetainedReservationOwner>();
-        let private_mutexes = std::alloc::Layout::array::<(isize, [u8; 56])>(reservations)
-            .unwrap()
-            .size();
-        let root_mutexes = ["channel state", "notification batch", "exit version"];
-        let root_mutex_backing =
-            root_mutexes.len() * std::alloc::Layout::new::<(isize, [u8; 56])>().size();
-        let root_condvar_backing = std::alloc::Layout::new::<(isize, [u8; 40])>().size();
         assert_eq!(
             RootResultChannel::credit_control_backing_bytes(channel.spec.task),
-            funded_controls
-                + reservation_owners
-                + private_mutexes
-                + root_mutex_backing
-                + root_condvar_backing
+            funded_controls + reservation_owners
+        );
+        assert_eq!(
+            RootDeliveryOwner::backing_metadata_bytes(),
+            std::mem::size_of::<RootDeliveryPosition>()
         );
     }
 
@@ -2918,10 +2872,8 @@ mod tests {
             .unwrap()
             .metadata_bytes;
         assert_eq!(initial, layout.bytes);
-        let actual_notification_owner =
-            std::alloc::Layout::new::<RootArcAllocation<PhysicalOwners>>().size();
-        let actual_channel_owner =
-            std::alloc::Layout::new::<RootArcAllocation<RootResultChannel>>().size();
+        let actual_notification_owner = std::mem::size_of::<PhysicalOwners>();
+        let actual_channel_owner = std::mem::size_of::<RootResultChannel>();
         let actual_queues = {
             let state = channel.state.lock().unwrap();
             state.stream.metadata_backing_bytes()

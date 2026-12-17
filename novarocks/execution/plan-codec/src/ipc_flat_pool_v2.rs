@@ -20,10 +20,7 @@
 //! Source-preflight scratch is admitted before that phase; the full combined
 //! gate precedes all schema/batch/output construction. No general writer fallback.
 
-use crate::{
-    physical_type_v2::TypeCodecError,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
-};
+use crate::{physical_type_v2::TypeCodecError, resource_source_model::LOCKED_FAMILY};
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
 use novarocks_scalar_types::{
@@ -150,7 +147,6 @@ fn prepare_core<H>(
         admission.gate()?;
     }
     if !(LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
         && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
         && cfg!(target_endian = "little"))
     {
@@ -336,7 +332,6 @@ fn prepare_from_input(
 ) -> Result<Prepared, TypeCodecError> {
     work.flush()?;
     if !(LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
         && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
         && cfg!(target_endian = "little"))
     {

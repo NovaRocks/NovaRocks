@@ -385,14 +385,13 @@ fn decode_attributes<H>(
         }
         previous = Some(entry.key.as_str());
     }
-    let map =
-        hashmap::fresh_table_layout::<String, String>(source.len()).map_err(map_layout_error)?;
-    if let Some(l) = map.layout
+    let map = hashmap::entry_layout::<String, String>(source.len()).map_err(map_layout_error)?;
+    if map.size() != 0
         && let Some(creation) = creation.as_deref_mut()
     {
         work.flush()?;
         creation
-            .observe_opaque_upper_bound(l.size())
+            .observe_opaque_upper_bound(map.size())
             .map_err(ProjectionFailure::Host)?;
     }
     work.flush()?;
@@ -421,10 +420,7 @@ fn decode_attributes<H>(
             return Err(invalid("prepared source attribute identity changed").into());
         }
     }
-    let mut owned = add(
-        size_of::<HashMap<String, String>>(),
-        map.layout.map_or(0, |layout| layout.size()),
-    )?;
+    let mut owned = add(size_of::<HashMap<String, String>>(), map.size())?;
     for entry in source {
         owned = add(owned, add(entry.key.len(), entry.value.len())?)?;
         work.step()?;
@@ -547,10 +543,11 @@ fn decode_core<H, F: ValueSchemaCreationFactory<H>>(
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), Error> {
         model.items = add(model.items, attrs.len())?;
-        let map =
-            hashmap::fresh_table_layout::<String, String>(attrs.len()).map_err(map_layout_error)?;
-        if let Some(l) = map.layout {
-            model.layout_request(l, 1).map_err(SchemaCodecError::from)?;
+        let map = hashmap::entry_layout::<String, String>(attrs.len()).map_err(map_layout_error)?;
+        if map.size() != 0 {
+            model
+                .layout_request(map, 1)
+                .map_err(SchemaCodecError::from)?;
         }
         for entry in attrs {
             model

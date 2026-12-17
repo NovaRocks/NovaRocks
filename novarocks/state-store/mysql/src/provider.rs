@@ -621,7 +621,7 @@ mod tests {
             self.shutdown_calls.fetch_add(1, Ordering::AcqRel);
             let should_fail = self
                 .shutdown_failures
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
                     remaining.checked_sub(1)
                 })
                 .is_ok();

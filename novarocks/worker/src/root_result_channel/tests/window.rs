@@ -367,9 +367,31 @@ fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
     let fixed = ROOT_FIXED_BYTES as usize;
     let limits = WorkerResultRetainedLimits::try_new(2 * fixed, 2 * fixed).unwrap();
     let budget = ResultRetainedBudget::new(limits.per_process());
-    let core = RootResultChannel::core_metadata_layout(task())
+    // Measure the visible base window with a real opened channel and no
+    // variable schema. Do not derive this test's threshold from the quote.
+    let (baseline, _) = channel(FrozenRootOutput::CountOnly);
+    let core = baseline
+        .try_ownership_snapshot()
         .unwrap()
-        .bytes;
+        .unwrap()
+        .metadata_bytes;
+    drop(baseline);
+    let over = RootResultChannel::try_open_with_memory(
+        RootResultWriteSpec {
+            task: task(),
+            contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
+        },
+        Arc::clone(&budget),
+        limits,
+        Arc::new(ExecutionHealth::default()),
+        fixed - core + 1,
+        fixed / 2,
+        None,
+    );
+    assert!(matches!(over,Err(RootChannelError::Capacity(ref refusal))
+        if refusal.resource_facts().requested == Some(fixed as u64 + 1)
+        && refusal.resource_facts().limit == Some(fixed as u64)));
+    assert_eq!(budget.retained_bytes_for_test(), 0);
     let channel = RootResultChannel::try_open_with_memory(
         RootResultWriteSpec {
             task: task(),

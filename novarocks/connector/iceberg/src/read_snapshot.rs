@@ -1002,29 +1002,18 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
             continue;
         }
         if governed_scan.is_some() && seen_manifests.len() == seen_manifests.capacity() {
-            use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
-            let index_bytes = |slots| {
-                fresh_table_layout::<ManifestReferenceKey<'_>, ()>(slots)
-                    .map(|facts| facts.request_bytes_upper_bound as u64)
-                    .map_err(|error| scan_resource_error(error.to_string()))
-            };
-            let old = index_bytes(seen_manifests.len())?;
-            let new = index_bytes(seen_manifests.len() + 1)?;
-            let peak = old
-                .checked_add(new)
-                .and_then(NonZeroU64::new)
-                .ok_or_else(|| {
-                    scan_resource_error(
-                        "Iceberg manifest path index size is unrepresentable".into(),
-                    )
-                })?;
-            path_backing
-                .reserve(peak.get())
-                .map_err(original_scan_failure)?;
+            // The receipt already holds the previous request. Spare capacity
+            // returned by the set cannot tell us how many records we charged.
+            let slots = seen_manifests
+                .len()
+                .checked_add(1)
+                .ok_or_else(owned_backing::overflow)?;
+            let requested = owned_backing::table_bytes::<ManifestReferenceKey<'_>, ()>(slots)?;
+            path_backing.grow(requested)?;
             seen_manifests
                 .try_reserve(1)
                 .map_err(|error| scan_resource_error(error.to_string()))?;
-            path_backing.release_to(new);
+            path_backing.release_to(requested);
         }
         seen_manifests.insert(key);
         let selected_spec = if let Some(selector) = selector.as_mut()

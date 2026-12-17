@@ -48,55 +48,21 @@ fn array<T>(count: usize) -> Result<Layout, FlatPoolResourceError> {
     Layout::array::<T>(count).map_err(|_| invalid("recursive reader structural layout"))
 }
 
-/// Cumulative RawVec requests for an actual private element Layout. The pinned
-/// minimum and doubling are the same source as shared Requests::growing_vec.
-fn growing_layout<W: ResourceWork>(
+/// Count the bounded child metrics or pending validation frames using the
+/// element layout supplied by the constant owner. It observes its actual
+/// reservation attempts separately during construction.
+fn element_records<W: ResourceWork>(
     requests: &mut Requests,
     element: Layout,
     count: usize,
     work: &mut W,
 ) -> Result<(), W::Error> {
-    if count == 0 || element.size() == 0 {
-        work.step()?;
-        return Ok(());
-    }
-    let minimum = if element.size() == 1 {
-        8
-    } else if element.size() <= 1024 {
-        4
-    } else {
-        1
-    };
-    let maximum = minimum.max(work.numeric(mul(count, 2))?);
-    let layout = work.numeric(
-        Layout::from_size_align(work.numeric(mul(element.size(), maximum))?, element.align())
-            .map_err(|_| invalid("recursive reader growing layout")),
+    let bytes = work.numeric(mul(element.size(), count))?;
+    let records = work.numeric(
+        Layout::from_size_align(bytes, element.align())
+            .map_err(|_| invalid("recursive reader record layout")),
     )?;
-    let additional_bytes = work.numeric(mul(layout.size(), 2))?;
-    if work.parent() {
-        work.requests(
-            work.numeric(add(requests.bytes, additional_bytes))?,
-            work.numeric(add(requests.count, 2))?,
-        )?;
-    }
-    let mut capacity = minimum;
-    let mut number = 2usize; // also covers an initial vec![one] request
-    while capacity < count {
-        capacity = work.numeric(mul(capacity, 2))?;
-        number = work.numeric(add(number, 1))?;
-        if work.parent() {
-            work.requests(
-                work.numeric(add(requests.bytes, additional_bytes))?,
-                work.numeric(add(requests.count, number))?,
-            )?;
-        }
-        work.step()?;
-    }
-    requests.bytes = work.numeric(add(requests.bytes, work.numeric(mul(layout.size(), 2))?))?;
-    requests.count = work.numeric(add(requests.count, number))?;
-    work.requests(requests.bytes, requests.count)?;
-    work.step()?;
-    Ok(())
+    requests.record(records, 1, work)
 }
 
 fn allocation_set<W: ResourceWork>(
@@ -109,9 +75,7 @@ fn allocation_set<W: ResourceWork>(
         return Ok(());
     }
     let layout = crate::btree_resources_v2::node_layout::<(usize, usize), ()>().map_err(invalid)?;
-    // Only insertions occur. Every retained node has at least one key, and no
-    // node is deleted/reallocated. Cumulative node allocations <= distinct
-    // backing identities, including the first three copied from inline slots.
+    // Include each distinct identity, including the three copied from inline slots.
     requests.record(layout, owners, work)
 }
 
@@ -129,7 +93,7 @@ fn header_requests<W: ResourceWork>(
     } else {
         requests.arc(bytes, owners, work)?;
     }
-    requests.exact_vec::<ArrayRef, _>(4, 1, work)?;
+    requests.exact_vec::<ArrayRef, _>(1, 1, work)?;
     Ok(requests)
 }
 pub(super) fn initial_header(
@@ -171,7 +135,7 @@ pub(super) fn preflight<W: ResourceWork>(
     )?;
     let mut constant_owner = 0usize;
     if input.geometry.view_fields != 0 {
-        requests.growing_vec::<i64, _>(input.geometry.view_fields, work)?; // variadic VecDeque
+        requests.exact_vec::<i64, _>(input.geometry.view_fields, 1, work)?; // variadic VecDeque
     }
     for node in input.nodes {
         let projections = work.numeric(add(2, node.list_map_ancestors))?;
@@ -189,7 +153,7 @@ pub(super) fn preflight<W: ResourceWork>(
             DataType::Struct(_) => {
                 // Direct reader child pushes; later make_array exact child
                 // collection. to_data produces an exact ArrayData child Vec.
-                requests.growing_vec::<ArrayRef, _>(node.children, work)?;
+                requests.exact_vec::<ArrayRef, _>(node.children, 1, work)?;
                 requests.exact_vec::<ArrayRef, _>(node.children, projections - 1, work)?;
                 requests.exact_vec::<ArrayData, _>(node.children, projections, work)?;
                 if node.children != 0 {
@@ -200,8 +164,8 @@ pub(super) fn preflight<W: ResourceWork>(
                 specs = 0;
             }
             DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _) => {
-                requests.exact_vec::<Buffer, _>(4, 1, work)?;
-                requests.exact_vec::<ArrayData, _>(4, 1, work)?;
+                requests.exact_vec::<Buffer, _>(1, 1, work)?;
+                requests.exact_vec::<ArrayData, _>(1, 1, work)?;
                 requests.exact_vec::<Buffer, _>(1, projections, work)?;
                 requests.exact_vec::<ArrayData, _>(1, projections, work)?;
                 requests.retained_data += work.numeric(array::<Buffer>(1))?.size();
@@ -213,7 +177,7 @@ pub(super) fn preflight<W: ResourceWork>(
                     specs = 0;
                 }
                 FlatLayout::Views => {
-                    requests.growing_vec::<Buffer, _>(node.buffer_count, work)?;
+                    requests.exact_vec::<Buffer, _>(node.buffer_count, 1, work)?;
                     requests.exact_vec::<Buffer, _>(
                         work.numeric(add(node.variadic_buffers, 1))?,
                         1,
@@ -241,7 +205,7 @@ pub(super) fn preflight<W: ResourceWork>(
                     specs = 2;
                 }
                 FlatLayout::Bits | FlatLayout::Fixed(_) => {
-                    requests.exact_vec::<Buffer, _>(4, 1, work)?;
+                    requests.exact_vec::<Buffer, _>(1, 1, work)?;
                     requests.exact_vec::<Buffer, _>(1, projections, work)?;
                     requests.retained_data += work.numeric(array::<Buffer>(1))?.size();
                     specs = 1;
@@ -259,7 +223,7 @@ pub(super) fn preflight<W: ResourceWork>(
         )?;
         // scan_data accumulates actual child metrics once at this occurrence.
         let before = requests.bytes;
-        growing_layout(
+        element_records(
             &mut requests,
             ConstantPool::scan_child_metric_layout(),
             node.children,
@@ -272,8 +236,9 @@ pub(super) fn preflight<W: ResourceWork>(
     // bounded DFS pending vector. Conservatively include every source walk.
     if !work.parent() {
         for _ in 0..5 {
-            requests.growing_vec::<novarocks_scalar_types::TypeTraversalFrame<'_>, _>(
+            requests.exact_vec::<novarocks_scalar_types::TypeTraversalFrame<'_>, _>(
                 input.nodes.len(),
+                1,
                 work,
             )?;
         }
@@ -288,7 +253,7 @@ pub(super) fn preflight<W: ResourceWork>(
             work.numeric(add(input.nodes.len(), input.geometry.maximum_depth))?,
             1,
         ))?;
-        growing_layout(
+        element_records(
             &mut requests,
             ConstantPool::flat_value_validation_stack_layout(),
             frames,

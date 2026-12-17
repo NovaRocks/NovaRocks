@@ -589,7 +589,7 @@ impl IcebergCommitOperation {
         let ordinal = self
             .inner
             .attempt_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg attempt ordinal exhausted"))?;
         let token = AttemptToken::new(self.token(), ordinal);
         let admission: Arc<dyn IcebergWriteAdmission> = self.inner.clone();
@@ -965,7 +965,7 @@ impl IcebergCommitAttempt {
             .operation
             .inner
             .object_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg object ordinal exhausted"))?;
         let scope = self.token.path_component();
         let object = ObjectIdentity::new(format!(
@@ -1288,17 +1288,8 @@ impl IcebergWriteAdmission for OperationState {
 
 impl IcebergCommitOperation {
     pub(crate) fn fixed_backing_bytes() -> Result<usize> {
-        let arc = std::mem::size_of::<[usize; 2]>();
         std::mem::size_of::<OperationState>()
-            .checked_add(arc)
-            .and_then(|n| n.checked_add(std::mem::size_of::<Semaphore>() + arc))
-            .and_then(|n| {
-                n.checked_add(if cfg!(target_os = "macos") {
-                    4 * 128
-                } else {
-                    0
-                })
-            })
+            .checked_add(std::mem::size_of::<Semaphore>())
             .ok_or_else(|| invalid("original operation backing overflow"))
     }
 }

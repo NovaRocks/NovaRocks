@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use arrow_array::{BinaryViewArray, StringViewArray};
 use arrow_buffer::Buffer;
 use novarocks_value_arrays::{
     ByteLayout,
@@ -23,41 +24,66 @@ use novarocks_value_arrays::{
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
+    cell::{Cell, RefCell},
     convert::Infallible,
 };
 
+// Keep the allocator callback allocation-free. Record addresses, never
+// dereference them. Identify the published table by its public slice only
+// after construction, without predicting the size of the enclosing allocation.
+struct Trace {
+    expected: Option<Layout>,
+    temporary: Option<usize>,
+    released: bool,
+    overlapping: [(usize, usize); 32],
+    count: usize,
+}
+impl Trace {
+    const EMPTY: Self = Self {
+        expected: None,
+        temporary: None,
+        released: false,
+        overlapping: [(0, 0); 32],
+        count: 0,
+    };
+}
 thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };
-    static TABLE_BYTES: Cell<usize> = const { Cell::new(0) };
-    static ARC_BYTES: Cell<usize> = const { Cell::new(0) };
-    static ARC_ALIGNMENT: Cell<usize> = const { Cell::new(1) };
-    static ARC_CALLS: Cell<usize> = const { Cell::new(0) };
-    static TABLE_LIVE: Cell<usize> = const { Cell::new(0) };
-    static COEXISTED: Cell<bool> = const { Cell::new(false) };
+    static TRACE: RefCell<Trace> = const { RefCell::new(Trace::EMPTY) };
 }
 struct Probe;
-fn allocated(layout: Layout) {
+fn allocated(pointer: *mut u8, size: usize, align: usize) {
     if !TRACK.try_with(Cell::get).unwrap_or(false) {
         return;
     }
-    if TABLE_BYTES.with(Cell::get) != 0 && layout.size() == TABLE_BYTES.with(Cell::get) {
-        TABLE_LIVE.with(|live| live.set(live.get() + 1));
-    }
-    if layout.size() == ARC_BYTES.with(Cell::get) && layout.align() == ARC_ALIGNMENT.with(Cell::get)
-    {
-        ARC_CALLS.with(|calls| calls.set(calls.get() + 1));
-        if TABLE_LIVE.with(Cell::get) != 0 {
-            COEXISTED.with(|value| value.set(true));
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(layout) = trace.expected {
+            if (size, align) == (layout.size(), layout.align()) {
+                trace.expected = None;
+                trace.temporary = Some(pointer.addr());
+            }
+        } else if trace.temporary.is_some() {
+            if let Some(block) = trace.overlapping.get_mut(trace.count) {
+                *block = (pointer.addr(), size);
+            }
+            trace.count = trace.count.saturating_add(1);
         }
-    }
+    });
 }
-fn released(layout: Layout) {
-    if TRACK.try_with(Cell::get).unwrap_or(false)
-        && TABLE_BYTES.with(Cell::get) != 0
-        && layout.size() == TABLE_BYTES.with(Cell::get)
-    {
-        TABLE_LIVE.with(|live| live.set(live.get().saturating_sub(1)));
+fn released(address: usize) {
+    if TRACK.try_with(Cell::get).unwrap_or(false) {
+        TRACE.with_borrow_mut(|trace| {
+            if trace.temporary == Some(address) {
+                trace.temporary = None;
+                trace.released = true;
+            }
+            // A later allocation at the same address is a different owner.
+            for block in &mut trace.overlapping {
+                if block.0 == address {
+                    *block = (0, 0);
+                }
+            }
+        });
     }
 }
 // SAFETY: Requests and pointers are delegated unchanged to System. Recording
@@ -66,27 +92,28 @@ unsafe impl GlobalAlloc for Probe {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
-            allocated(layout);
+            allocated(pointer, layout.size(), layout.align());
         }
         pointer
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
-            allocated(layout);
+            allocated(pointer, layout.size(), layout.align());
         }
         pointer
     }
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let address = pointer.addr();
         let result = unsafe { System.realloc(pointer, layout, size) };
         if !result.is_null() {
-            released(layout);
-            allocated(Layout::from_size_align(size, layout.align()).unwrap());
+            released(address);
+            allocated(result, size, layout.align());
         }
         result
     }
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        released(layout);
+        released(pointer.addr());
         unsafe { System.dealloc(pointer, layout) }
     }
 }
@@ -100,7 +127,7 @@ impl Drop for StopTracking {
 }
 
 #[test]
-fn original_view_publication_quotes_the_real_arc_table_once_with_vector_peak() {
+fn original_view_publication_counts_one_shared_payload_while_the_vector_is_live() {
     for layout in [ByteLayout::Utf8View, ByteLayout::BinaryView] {
         for count in [64, 0, 1] {
             let sources = (0..count)
@@ -130,53 +157,73 @@ fn original_view_publication_quotes_the_real_arc_table_once_with_vector_peak() {
                 row.commit(&mut global_growth, &mut uncontrolled).unwrap();
             }
             let payload = Layout::array::<Buffer>(count).unwrap();
-            let expected =
-                novarocks_scalar_types::owned_resources::layout::arc_layout(payload).unwrap();
-            TABLE_BYTES.with(|value| value.set(payload.size()));
-            ARC_BYTES.with(|value| value.set(expected.size()));
-            ARC_ALIGNMENT.with(|value| value.set(expected.align()));
-            ARC_CALLS.with(|value| value.set(0));
-            TABLE_LIVE.with(|value| value.set(0));
-            COEXISTED.with(|value| value.set(false));
-            let mut observations = 0;
-            let mut observed_before_allocation = false;
+            TRACE.set(Trace::EMPTY);
+            let observations = Cell::new(0);
+            let mut table_requests = 0;
             let stop = StopTracking;
-            TRACK.with(|value| value.set(true));
+            TRACK.set(true);
             let built = builder
-                .finish_structured_observed(&mut global_growth, &mut uncontrolled, &mut |event| {
-                    if let ValueStructure::SharedOwner(actual) = event {
-                        observations += 1;
-                        assert_eq!(actual, expected);
-                        observed_before_allocation = ARC_CALLS.with(Cell::get) == 0;
-                    }
-                    Ok::<_, Infallible>(())
-                })
+                .finish_structured_observed(
+                    &mut |request| {
+                        if request == payload {
+                            assert_eq!(observations.get(), 1);
+                            table_requests += 1;
+                            TRACE.with_borrow_mut(|trace| trace.expected = Some(request));
+                        }
+                        Ok::<_, Infallible>(())
+                    },
+                    &mut uncontrolled,
+                    &mut |event| {
+                        if let ValueStructure::SharedOwner(actual) = event {
+                            observations.set(observations.get() + 1);
+                            assert_eq!(actual, payload);
+                        }
+                        Ok(())
+                    },
+                )
                 .unwrap();
             drop(stop);
-            assert_eq!(
-                observations,
-                1,
-                "{layout:?}, {count} regions: actual_arc_calls={}, vec_arc_coexisted={}",
-                ARC_CALLS.with(Cell::get),
-                COEXISTED.with(Cell::get),
-            );
-            assert!(observed_before_allocation);
-            assert_eq!(ARC_CALLS.with(Cell::get), 1, "{layout:?}, {count} regions");
-            if count == 64 {
+            assert_eq!(observations.get(), 1);
+            assert_eq!(table_requests, usize::from(count != 0));
+            let array = built.array.as_any();
+            let buffers: &[Buffer] = if layout.is_utf8() {
+                array
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .data_buffers()
+            } else {
+                array
+                    .downcast_ref::<BinaryViewArray>()
+                    .unwrap()
+                    .data_buffers()
+            };
+            assert_eq!(buffers.len(), count);
+            assert_eq!(std::mem::size_of_val(buffers), payload.size());
+            for (buffer, source) in buffers.iter().zip(&sources) {
+                assert_eq!(buffer.as_ptr(), source.as_ptr());
+                assert_eq!(source.strong_count(), 2);
+            }
+            if count != 0 {
+                let trace = TRACE.replace(Trace::EMPTY);
+                assert!(trace.released, "temporary table did not exit");
                 assert!(
-                    COEXISTED.with(Cell::get),
-                    "original Vec and new Arc table coexist"
+                    trace.count <= trace.overlapping.len(),
+                    "allocation trace full"
                 );
-                assert_eq!(
-                    TABLE_LIVE.with(Cell::get),
-                    0,
-                    "temporary Vec actually exited"
+                let start = buffers.as_ptr().addr();
+                let end = start + payload.size();
+                assert!(
+                    trace.overlapping[..trace.count]
+                        .iter()
+                        .any(|&(address, size)| address <= start && end <= address + size),
+                    "published table was not allocated while the vector was live"
                 );
             }
             assert_eq!(built.array.len(), count);
             built.array.to_data().validate_full().unwrap();
             drop(built);
             for source in &sources {
+                assert_eq!(source.strong_count(), 1);
                 assert_eq!(source.as_slice(), b"independent long shared region");
             }
         }

@@ -27,7 +27,7 @@ use crate::{
     ipc_flat_stream_v2::{preflight_flat_constant_stream, progress::IpcReaderProgressFacts},
     ipc_recursive_stream_v2::preflight_recursive_constant_stream,
     physical_type_v2::DecodedTypeTable,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
+    resource_source_model::LOCKED_FAMILY,
 };
 use novarocks_arrow_ipc_frame::VerifierOptions;
 use novarocks_constant_types::{ConstantError, ConstantPolicy, ConstantPool};
@@ -749,11 +749,6 @@ fn cap(
     Ok(())
 }
 
-/// The shared locked author uses these actual key/value member layouts.
-fn table_node_layout() -> Result<Layout, Error> {
-    crate::btree_resources_v2::node_layout::<ConstantPoolId, ConstantPool>().map_err(shape)
-}
-
 fn initial_facts(
     count: usize,
     source: usize,
@@ -766,9 +761,8 @@ fn initial_facts(
         "constant namespace count envelope exceeded",
         work,
     )?;
-    let model_locked = LOCKED_FAMILY && LOCKED_TOOLCHAIN;
     work.step()?;
-    if !model_locked {
+    if !LOCKED_FAMILY {
         return Err(shape("constant namespace source model drift"));
     }
     let (storage, table, requests, bookkeeping) = initial_parts(count)?;
@@ -805,26 +799,11 @@ fn initial_parts(count: usize) -> Result<(usize, usize, usize, usize), Error> {
     let storage = Layout::array::<PreparedRecord<'_, '_, '_>>(count)
         .map_err(|_| shape("constant namespace prepared storage layout is unrepresentable"))?
         .size();
-    // Only insertion occurs. Every retained node has at least one entry; no
-    // node is removed or reallocated. Cumulative node requests <= input count.
-    let table = mul(table_node_layout()?.size(), count)?;
+    let entries = crate::btree_resources_v2::insertion_only::<ConstantPoolId, ConstantPool>(count)
+        .map_err(|error| shape(error.message()))?;
+    let table = entries.request_bytes_upper_bound;
     let requests = add(storage, table)?;
-    let levels = if count == 0 {
-        0
-    } else {
-        (usize::BITS - count.leading_zeros()) as usize + 1
-    };
-    let per_level = add(
-        mul(
-            11,
-            add(
-                mem::size_of::<ConstantPoolId>(),
-                mem::size_of::<ConstantPool>(),
-            )?,
-        )?,
-        12 * mem::size_of::<usize>() + 11,
-    )?;
-    let table_work = mul(count, mul(levels, per_level)?)?;
+    let table_work = entries.cumulative_work_upper_bound;
     let bookkeeping = add(requests, add(table_work, mul(count, 32)?)?)?;
     Ok((storage, table, requests, bookkeeping))
 }
@@ -1131,7 +1110,7 @@ fn prepare_core<'raw, 'table, 'control, E: NamespaceFailure, F: ValueSchemaCreat
             None => visible_record_storage(records, work)?,
         };
         let mut facts = if let Some(parent) = &mut admit {
-            if !LOCKED_FAMILY || !LOCKED_TOOLCHAIN {
+            if !LOCKED_FAMILY {
                 return Err(shape("constant namespace source model drift").into());
             }
             let parts =

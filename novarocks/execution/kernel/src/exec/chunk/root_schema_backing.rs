@@ -14,15 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Borrowed inspection of actual Arrow schema/type heap backing.
+//! Borrowed inspection of Arrow schema and type payloads and their capacities.
 //!
 //! This is only the schema/type portion of a root input proof. Standard array
-//! storage, Chunk scaffolds and the caller's pre-allocation funding remain
+//! storage, Chunk scaffolds and the caller's memory accounting remain
 //! separate obligations. Metadata is accepted only through immutable exact-Arc
 //! construction receipts. No unknown metadata map is inspected or copied.
 
 use std::alloc::Layout;
-use std::sync::atomic::AtomicUsize;
 
 use arrow::datatypes::{DataType, FieldRef, Fields, SchemaRef, TimeUnit};
 use novarocks_local_program::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
@@ -143,15 +142,6 @@ pub(crate) enum RootSchemaBackingError {
     WorkExceeded,
 }
 
-/// The exact header layout used by pinned Rust 1.98.1's ArcInner<T>:
-/// alloc/src/sync.rs, repr(C, align(2)), strong + weak + data. Layout extension
-/// also covers tail alignment and final padding, rather than guessing a size.
-#[repr(C, align(2))]
-struct ArcHeader {
-    strong: AtomicUsize,
-    weak: AtomicUsize,
-}
-
 /// One cumulative byte budget, a bounded carrier type tree walk, and bounded
 /// auxiliary work for compact provenance indices and actual array DataTypes.
 /// Aliases are charged in full every time; there is no allocation identity map.
@@ -198,14 +188,13 @@ impl<'a> RootSchemaInspection<'a> {
         Ok(())
     }
 
-    /// Full requested Arc allocation for a sized or unsized borrowed payload.
-    /// The caller must know this payload is held in an ordinary std Arc; this
-    /// does not establish allocation ownership for an arbitrary reference.
+    /// The enclosing record already includes the reference itself. Private
+    /// reference counts and padding belong to the ordinary allocation scope.
     pub(crate) fn charge_arc<T: ?Sized>(
         &mut self,
         payload: &T,
     ) -> Result<(), RootSchemaBackingError> {
-        self.charge_arc_layout(Layout::for_value(payload))
+        self.charge(std::mem::size_of_val(payload))
     }
 
     pub(crate) fn enter_auxiliary_node(
@@ -288,9 +277,9 @@ impl<'a> RootSchemaInspection<'a> {
                 self.field_own_heap(&field, source)?;
                 self.type_own_heap(field.data_type(), source, 0, false)?;
             } else {
-                // Weak pins the complete ArcInner allocation after payload
-                // destruction, but no destroyed String/map/type heap remains.
-                self.charge_arc_layout(Layout::new::<arrow::datatypes::Field>())?;
+                // A Weak retains space for the Field after its members drop.
+                // There is no longer any live text or nested metadata.
+                self.charge(size_of::<arrow::datatypes::Field>())?;
             }
         }
         self.inspected_origin_index = Some(source);
@@ -364,15 +353,6 @@ impl<'a> RootSchemaInspection<'a> {
             return Err(RootSchemaBackingError::UninspectedOriginIndex);
         }
         self.type_own_heap(data_type, origins, 0, true)
-    }
-
-    fn charge_arc_layout(&mut self, payload: Layout) -> Result<(), RootSchemaBackingError> {
-        let layout = Layout::new::<ArcHeader>()
-            .extend(payload)
-            .map_err(|_| RootSchemaBackingError::CapacityExceeded)?
-            .0
-            .pad_to_align();
-        self.charge(layout.size())
     }
 
     fn field_own_heap(
@@ -590,12 +570,7 @@ mod tests {
     }
 
     fn arc_bytes<T: ?Sized>(value: &T) -> usize {
-        Layout::new::<ArcHeader>()
-            .extend(Layout::for_value(value))
-            .unwrap()
-            .0
-            .pad_to_align()
-            .size()
+        std::mem::size_of_val(value)
     }
 
     #[test]
@@ -624,6 +599,10 @@ mod tests {
         assert_eq!(state.bytes(), expected);
         assert_eq!(state.nodes, 2);
         assert!(expected >= 8192);
+        let mut exact = RootSchemaInspection::new(expected, 8, 64);
+        exact
+            .inspect_schema(schema.schema(), &schema, &origins)
+            .unwrap();
         let mut tight = RootSchemaInspection::new(expected - 1, 8, 64);
         assert_eq!(
             tight.inspect_schema(schema.schema(), &schema, &origins),
@@ -961,18 +940,14 @@ mod tests {
     }
 
     #[test]
-    fn generic_arc_layout_covers_aligned_payload_without_unsafe() {
+    fn shared_storage_charges_only_the_aligned_payload_and_preserves_source_checks() {
         #[repr(C, align(64))]
         struct Payload([u8; 65]);
-        #[repr(C, align(2))]
-        struct Expected {
-            strong: AtomicUsize,
-            weak: AtomicUsize,
-            data: Payload,
-        }
         let mut state = inspection();
         state.charge_arc(&Payload([0; 65])).unwrap();
-        assert_eq!(state.bytes(), Layout::new::<Expected>().size());
+        assert_eq!(state.bytes(), size_of::<Payload>());
+        state.charge_arc(&[] as &[u8]).unwrap();
+        assert_eq!(state.bytes(), size_of::<Payload>());
         // Unknown schema map/table history is irrelevant: identity refuses it.
         let known = metadata(vec![]).into_schema(Fields::empty());
         let mut unknown_map = HashMap::with_capacity(4096);

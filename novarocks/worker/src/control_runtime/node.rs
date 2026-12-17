@@ -65,7 +65,7 @@ impl NodeActorIds {
     fn next(&self) -> ActorId {
         let id = self
             .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .unwrap_or_else(|_| std::process::abort());
         ActorId::new(id).expect("nonzero explicit actor identity")
     }

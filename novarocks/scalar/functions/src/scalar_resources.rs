@@ -29,7 +29,6 @@ use std::mem::size_of;
 
 use arrow_array::Int64Array;
 use arrow_buffer::Buffer;
-use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 
 #[cfg(test)]
 mod profile;
@@ -52,8 +51,8 @@ impl fmt::Display for ScalarResourceError {
 }
 impl std::error::Error for ScalarResourceError {}
 
-/// Cumulative payload Layout bytes and nonzero physical request count. The
-/// host composes its attribution extension once, outside this pure author.
+/// Estimated payload bytes and nonzero request count. The host composes
+/// its attribution extension once, outside this pure author.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScalarInvocationRequestFacts {
     bytes: usize,
@@ -147,25 +146,20 @@ impl PrimitiveBuilderOutput {
         };
 
         Ok(match self {
-            Self::Boolean => (None, array_arc_bytes_for::<BooleanArray>()?),
-            Self::Int8 => (Some(1), array_arc_bytes_for::<Int8Array>()?),
-            Self::Int16 => (Some(2), array_arc_bytes_for::<Int16Array>()?),
-            Self::Int32 => (Some(4), array_arc_bytes_for::<Int32Array>()?),
-            Self::Int64 => (Some(8), array_arc_bytes_for::<Int64Array>()?),
-            Self::Real => (Some(4), array_arc_bytes_for::<Float32Array>()?),
-            Self::Double => (Some(8), array_arc_bytes_for::<Float64Array>()?),
-            Self::Decimal128 => (Some(16), array_arc_bytes_for::<Decimal128Array>()?),
-            Self::Decimal256 => (Some(32), array_arc_bytes_for::<Decimal256Array>()?),
-            Self::Date32 => (Some(4), array_arc_bytes_for::<arrow_array::Date32Array>()?),
-            Self::TimestampMicros => (
-                Some(8),
-                array_arc_bytes_for::<arrow_array::TimestampMicrosecondArray>()?,
-            ),
-            Self::FixedSizeBinary(width) => {
-                (Some(width), array_arc_bytes_for::<FixedSizeBinaryArray>()?)
-            }
-            Self::FixedSizeBinary16 => (Some(16), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
-            Self::FixedSizeBinary32 => (Some(32), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
+            Self::Boolean => (None, size_of::<BooleanArray>()),
+            Self::Int8 => (Some(1), size_of::<Int8Array>()),
+            Self::Int16 => (Some(2), size_of::<Int16Array>()),
+            Self::Int32 => (Some(4), size_of::<Int32Array>()),
+            Self::Int64 => (Some(8), size_of::<Int64Array>()),
+            Self::Real => (Some(4), size_of::<Float32Array>()),
+            Self::Double => (Some(8), size_of::<Float64Array>()),
+            Self::Decimal128 => (Some(16), size_of::<Decimal128Array>()),
+            Self::Decimal256 => (Some(32), size_of::<Decimal256Array>()),
+            Self::Date32 => (Some(4), size_of::<arrow_array::Date32Array>()),
+            Self::TimestampMicros => (Some(8), size_of::<arrow_array::TimestampMicrosecondArray>()),
+            Self::FixedSizeBinary(width) => (Some(width), size_of::<FixedSizeBinaryArray>()),
+            Self::FixedSizeBinary16 => (Some(16), size_of::<FixedSizeBinaryArray>()),
+            Self::FixedSizeBinary32 => (Some(32), size_of::<FixedSizeBinaryArray>()),
         })
     }
 }
@@ -218,15 +212,9 @@ fn checked_add(left: usize, right: usize) -> Result<usize, ScalarResourceError> 
         .ok_or(ScalarResourceError::Arithmetic)
 }
 
-fn array_arc_bytes_for<T>() -> Result<usize, ScalarResourceError> {
-    arc_layout(Layout::new::<T>())
-        .map(|layout| layout.size())
-        .map_err(|error| match error {
-            LayoutResourceError::SourceModel => {
-                ScalarResourceError::SourceModel("scalar Arc compiler source model drift")
-            }
-            _ => ScalarResourceError::Arithmetic,
-        })
+fn primitive_metadata(array_body: usize) -> Result<usize, ScalarResourceError> {
+    let header = crate::arrow_result_custody::buffer_metadata_estimate()?;
+    checked_add(checked_add(header, header)?, array_body)
 }
 
 fn rounded_buffer_bytes(bytes: usize) -> Result<usize, ScalarResourceError> {
@@ -244,7 +232,7 @@ fn empty_builder_requests(
     // Buffer Vec, two zero-payload Bytes Arcs, actual array Arc, optional
     // force_validate BufferSpec Vec and first diagnostic remain distinct.
     let metadata = checked_add(
-        checked_add(128, array_arc)?,
+        primitive_metadata(array_arc)?,
         crate::MAX_ROW_ERROR_MESSAGE_BYTES,
     )?;
     Ok(ScalarInvocationRequestFacts {
@@ -275,11 +263,9 @@ fn primitive_builder_requests(
     };
     // The builders adopt a fixed values buffer and at most one validity
     // buffer. Finishing adds their Bytes Arcs, a Buffer Vec and the array Arc.
-    let buffer_vec = Layout::array::<Buffer>(4)
-        .map_err(|_| ScalarResourceError::Arithmetic)?
-        .size();
+    let buffer_vec = size_of::<Buffer>();
     let metadata = checked_add(
-        checked_add(128, array_arc)?,
+        primitive_metadata(array_arc)?,
         checked_add(buffer_vec, size_of::<arrow_data::BufferSpec>())?,
     )?;
     let diagnostics = if row_errors {

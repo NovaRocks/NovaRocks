@@ -702,7 +702,7 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
         control: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, EvaluationFailure> {
         self.validate_metadata()?;
-        // The lease outlives the observer's actual private backing. Returned
+        // The lease outlives the observer's temporary diagnostics. Returned
         // causes keep their original responsibility after this scope exits.
         let _helper_lease = if self.helper_memory {
             Some(crate::aggregate_helper_memory::reserve_observation_backing(
@@ -712,10 +712,6 @@ impl<K: PreparedAggregateKernel> ErasedAggregateOps for TypedOps<K> {
             None
         };
         let observed = crate::kernel_control::KernelControlObservation::new(control);
-        if _helper_lease.is_some() {
-            // Warm the fresh journal exclusively, with no control callback.
-            observed.finish(Ok(()))?;
-        }
         let control = &observed as &dyn KernelEvaluationControl;
         // Each mapping was checked before this private dispatch, and immutable
         // slot borrows keep initialization and exact owner identity unchanged.

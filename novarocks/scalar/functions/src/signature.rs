@@ -873,7 +873,7 @@ impl Bindings<'_> {
             }
             return Ok(*bound == precision);
         }
-        creation.push(&self.temporal_precisions)?;
+        creation.push(&mut self.temporal_precisions)?;
         self.temporal_precisions.push((name, precision));
         Ok(true)
     }
@@ -898,7 +898,7 @@ impl Bindings<'_> {
             }
             return Ok(*bound == width);
         }
-        creation.push(&self.character_widths)?;
+        creation.push(&mut self.character_widths)?;
         self.character_widths.push((name, width));
         Ok(true)
     }
@@ -979,7 +979,7 @@ impl Bindings<'_> {
                 | DataType::Map(_, _) => creation.ordinary_layout(ty)?,
                 _ => ty.clone(),
             };
-            creation.push(&self.entries)?;
+            creation.push(&mut self.entries)?;
             self.entries.push((name, value));
         }
         Ok(true)
@@ -1018,7 +1018,7 @@ impl Bindings<'_> {
         if self.lookup(name).is_none() {
             // Preserve original evaluation order: the NULL value is built before Vec::push.
             let value = creation.value(DataType::Null, true, ValueLogicalType::Physical)?;
-            creation.push(&self.entries)?;
+            creation.push(&mut self.entries)?;
             self.entries.push((name, value));
         }
         Ok(())
@@ -1519,7 +1519,7 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                     if matches!(ty.data_type(), DataType::LargeList(_))
                         && !bindings.is_large_list(spec)
                     {
-                        creation.push(&bindings.large_lists)?;
+                        creation.push(&mut bindings.large_lists)?;
                         bindings.large_lists.push(spec);
                     }
                     let Some(item) = creation.child(ty, 0)? else {
@@ -1542,7 +1542,7 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                     return Ok(false);
                 }
             } else {
-                creation.push(&bindings.map_order)?;
+                creation.push(&mut bindings.map_order)?;
                 bindings.map_order.push((spec, *sorted));
             }
             let DataType::Struct(fields) = entries.data_type() else {

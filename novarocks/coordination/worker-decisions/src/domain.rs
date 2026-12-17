@@ -355,12 +355,8 @@ impl TaskDomains {
             }
             return false;
         }
-        if self.closed_destinations.accepted.pop_first().is_some()
-            || self.closed_destinations.closed.pop_first().is_some()
-        {
-            return false;
-        }
-        true
+        self.closed_destinations.accepted.pop_first().is_none()
+            && self.closed_destinations.closed.pop_first().is_none()
     }
     pub fn new(
         split_nodes: impl IntoIterator<Item = PlanNodeId>,

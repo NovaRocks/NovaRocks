@@ -44,12 +44,6 @@ pub(super) struct NLargeIntState {
     base_retained: usize,
     retained: Cell<usize>,
 }
-fn allocator_retained(allocator: &HostAggregateAllocator) -> Result<usize, KernelFailure> {
-    add(
-        allocator.metadata_bytes(),
-        allocator.journal_backing_bytes(),
-    )
-}
 impl NLargeIntState {
     pub(super) fn retained_bytes(&self) -> usize {
         self.retained.get()
@@ -230,7 +224,7 @@ fn mapping_copy(
         .capacity()
         .checked_mul(size_of::<usize>())
         .ok_or(KernelFailure::ResourceExhausted)?;
-    add(allocator_retained(allocator)?, bytes)
+    add(allocator.metadata_bytes(), bytes)
 }
 impl PreparedAggregateKernel for NLargeIntKernel {
     type State = NLargeIntState;
@@ -299,7 +293,7 @@ impl PreparedAggregateKernel for NLargeIntKernel {
         let _prefix = charge.reserve_operation(operation_prefix_bytes()?)?;
         control.checkpoint(0)?;
         let allocator = HostAggregateAllocator::try_new_with_journal(host)?;
-        let base_retained = allocator_retained(&allocator)?;
+        let base_retained = allocator.metadata_bytes();
         control.checkpoint(0)?;
         Ok(NLargeIntState {
             contract: Arc::clone(&self.contract),

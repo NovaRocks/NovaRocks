@@ -225,8 +225,8 @@ pub(in crate::commit) struct RewriteFileBacking {
     pub(in crate::commit) partition: usize,
 }
 
-/// Quote the file backing before copying any decoded fragment member. The
-/// same quote covers the SDK's mutable builder while it clones the final file.
+/// Count the file payload before copying any decoded fragment member. The
+/// SDK's mutable builder and the final file carry the same projected pairs.
 pub(in crate::commit) fn rewrite_file_backing(
     fragment: &IcebergCommitFragment,
     metadata: &TableMetadata,
@@ -234,7 +234,7 @@ pub(in crate::commit) fn rewrite_file_backing(
     use std::alloc::Layout;
 
     use crate::iceberg::spec::{Datum, Literal, PrimitiveType};
-    use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
+    use novarocks_scalar_types::owned_resources::hashmap::entry_layout;
 
     fn add(total: &mut usize, extra: usize) -> Result<(), ConnectorError> {
         *total = total.checked_add(extra).ok_or_else(|| {
@@ -255,8 +255,8 @@ pub(in crate::commit) fn rewrite_file_backing(
     }
 
     fn map<T>(count: usize) -> Result<usize, ConnectorError> {
-        fresh_table_layout::<i32, T>(count)
-            .map(|facts| facts.request_bytes_upper_bound)
+        entry_layout::<i32, T>(count)
+            .map(|layout| layout.size())
             .map_err(|error| {
                 ConnectorError::new(ConnectorErrorKind::ResourceExhausted, error.to_string())
             })

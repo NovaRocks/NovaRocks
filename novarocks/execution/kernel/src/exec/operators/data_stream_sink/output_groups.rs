@@ -78,7 +78,7 @@ pub(super) fn group_output_policy(
 ) -> ScanOutputPolicy {
     output.soft_target_new_column_bytes = output
         .soft_target_new_column_bytes
-        .min((budget / groups.get()).max(1) as u64);
+        .min((budget / groups).max(1) as u64);
     output
 }
 

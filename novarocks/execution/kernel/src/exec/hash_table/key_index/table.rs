@@ -578,8 +578,8 @@ impl KeyIndex {
             && handle < prefix.classes
         {
             return Ok(StoredKey {
-                batch: handle / prefix.chunk_rows.get(),
-                row: handle % prefix.chunk_rows.get(),
+                batch: handle / prefix.chunk_rows,
+                row: handle % prefix.chunk_rows,
             });
         }
         Ok(class.key)

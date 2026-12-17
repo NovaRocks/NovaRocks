@@ -724,15 +724,15 @@ fn decode_fragment_package_factory_core<
     let prepared = prepare_package_wire_in(raw, model, limits.wire, &mut |_| Ok(()), work)?;
     let usage = prepared.projection().usage;
     if let Some(creator) = creation.as_deref_mut() {
-        // Original generated-layout Prost heap request upper. Raw input and
+        // Generated Prost record and payload extents. Raw input and
         // inline DTO bytes are borrowed source, never new allocator requests.
         creator
             .observe_opaque_upper_bound(usage.peak_requested_heap_bytes_upper)
             .map_err(ProjectionFailure::<PackageDecodeError, H>::Host)?;
     }
     let wire_package = prepared.materialize_in(&mut |_| Ok(()), work)?;
-    // Raw input, DTO root and every requested DTO heap block stay live until
-    // publication. Each decoded namespace floor carries the invoice it was
+    // Carry the raw input, DTO root and logical payload through publication.
+    // Each decoded namespace floor carries the invoice it was
     // given, so the chain keeps their maximum and never sums an invoice twice.
     let mut invoice = add(
         add(
@@ -774,6 +774,10 @@ fn decode_fragment_package_factory_core<
     // L1: owners that borrow only the DTO.
     let (metadata, _) =
         decode_package_metadata_observed(&wire_package, invoice, None, &mut |_| Ok(()), work)?;
+    invoice = add(
+        invoice,
+        crate::physical_type_v2::type_source_spare_bytes_in(&wire_package, work)?,
+    )?;
     // Types and constant pools have no retained-floor author, yet later laws
     // charge their roots; their own admitted request upper bound and inline
     // header join the invoice once.

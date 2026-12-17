@@ -321,6 +321,27 @@ fn data_file(path: String, content: DataContentType) -> DataFile {
 }
 
 #[tokio::test]
+async fn short_file_names_retain_only_distinct_records_across_growth() {
+    let fixture = Fixture::new();
+    let mut budget = Budget::new(&fixture.context);
+    let mut names = FileNames::default();
+    let mut expected = 0;
+    for byte in b'a'..=b'z' {
+        let name = char::from(byte).to_string();
+        assert!(names.insert(&name, &mut budget).await.unwrap());
+        expected += std::mem::size_of_val(&name) + name.len();
+        assert_eq!(names.backing, expected);
+        assert_eq!(budget.retained, expected);
+        let peak = budget.admitted;
+        assert!(!names.insert(&name, &mut budget).await.unwrap());
+        assert_eq!(budget.admitted, peak);
+        assert_eq!(budget.retained, expected);
+    }
+    budget.release(names.backing);
+    assert_eq!(budget.retained, 0);
+}
+
+#[tokio::test]
 async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime() {
     let fixture = Fixture::new();
     // REST tables use immutable UUID-style metadata names and log previous

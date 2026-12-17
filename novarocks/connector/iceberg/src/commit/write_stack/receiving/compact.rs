@@ -237,11 +237,7 @@ impl CompactEntry {
             IcebergCommitArtifact::FinalDelete(effect) => effect_backing_bytes(effect)?,
             _ => 0,
         };
-        let object_bytes = fragment
-            .new_object_path()
-            .map(object_path_bytes)
-            .transpose()?
-            .unwrap_or(0);
+        let object_bytes = fragment.new_object_path().map_or(0, |path| path.len());
         let retained_bytes = sum_bytes([
             retained_entry_node_bytes(),
             payload_bytes,
@@ -365,17 +361,7 @@ impl PreparedCompactEntry {
 }
 
 fn retained_entry_node_bytes() -> usize {
-    // LinkedList owns two pointer-sized links with the paid entry at the node.
-    std::mem::size_of::<(CompactEntry, [usize; 2])>()
-}
-
-fn object_path_bytes(path: &str) -> Result<usize, ConnectorError> {
-    // The owned path is an Arc<str> so the ledger can adopt its allocation.
-    let header = std::alloc::Layout::new::<[std::sync::atomic::AtomicUsize; 2]>();
-    std::alloc::Layout::array::<u8>(path.len())
-        .and_then(|bytes| header.extend(bytes))
-        .map(|(allocation, _)| allocation.pad_to_align().size())
-        .map_err(|_| corrupt("Iceberg compact object path layout overflow"))
+    std::mem::size_of::<CompactEntry>()
 }
 
 fn reserve_if_occupied(

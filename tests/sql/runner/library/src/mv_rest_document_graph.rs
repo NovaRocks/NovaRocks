@@ -1024,30 +1024,28 @@ fn verify_graph_bound_to_view(
         !expectation.interpretation_changes || interpretations.len() == 2,
         "repartition did not retain two resolvable L versions"
     );
-    for slot in [configuration] {
-        if let Some(writer) = slot.writer
-            && !reset_ids.contains(&writer)
-            && let Some(snapshot) = by_id.get(&writer)
-        {
-            ensure!(
-                slot_ids.contains(&writer),
-                "slot writer identifies a publication rather than slot snapshot"
-            );
-            let records = wire::records(&snapshot["summary"])?;
-            let parent = snapshot["parent-snapshot-id"]
-                .as_i64()
-                .and_then(|id| by_id.get(&id).copied());
-            let carrier = publication_carrier(
-                &by_id,
-                parent.and_then(|parent| parent["snapshot-id"].as_i64()),
-            )?
-            .or(parent);
-            ensure!(
-                carrier.is_none_or(|p| wire::records(&p["summary"]).is_ok_and(|r| r == records)
-                    && p["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE]),
-                "slot writer does not identify a carrying snapshot"
-            );
-        }
+    if let Some(writer) = configuration.writer
+        && !reset_ids.contains(&writer)
+        && let Some(snapshot) = by_id.get(&writer)
+    {
+        ensure!(
+            slot_ids.contains(&writer),
+            "slot writer identifies a publication rather than slot snapshot"
+        );
+        let records = wire::records(&snapshot["summary"])?;
+        let parent = snapshot["parent-snapshot-id"]
+            .as_i64()
+            .and_then(|id| by_id.get(&id).copied());
+        let carrier = publication_carrier(
+            &by_id,
+            parent.and_then(|parent| parent["snapshot-id"].as_i64()),
+        )?
+        .or(parent);
+        ensure!(
+            carrier.is_none_or(|p| wire::records(&p["summary"]).is_ok_and(|r| r == records)
+                && p["summary"][REFRESH_STATE] == snapshot["summary"][REFRESH_STATE]),
+            "slot writer does not identify a carrying snapshot"
+        );
     }
     if let Some(last) = last_publication {
         let summary = &last["summary"];

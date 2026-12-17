@@ -423,7 +423,7 @@ impl UnitObserver for UnitConstruction<'_> {
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
-            let bytes = novarocks_scalar_types::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64, ArrayRef, ExchangeFailure>(
+            let bytes = novarocks_scalar_types::owned_resources::hashmap::estimate_next_insert_bytes_observed::<i64, ArrayRef, ExchangeFailure>(
                 dictionaries.len(), dictionaries.capacity(), || observe_work(self.temporary),
             )?;
             if bytes != 0 {

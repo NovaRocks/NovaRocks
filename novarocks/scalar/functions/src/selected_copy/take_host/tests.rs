@@ -198,20 +198,15 @@ fn original_filter_null_compression_requests_the_extra_u64_word() {
 }
 
 #[test]
-fn original_array_iterator_vec_upper_keeps_minimum_capacity_for_single_slot() {
+fn by_copy_original_scratch_counts_inline_entries_and_checks_layout() {
     assert_eq!(
-        original_unreserved_vec_upper::<Option<usize>>(1).unwrap(),
-        4 * size_of::<Option<usize>>()
+        scratch_payload::<Option<usize>>(1).unwrap(),
+        size_of::<Option<usize>>()
     );
-    assert_eq!(
-        original_unreserved_vec_upper::<u32>(1).unwrap(),
-        4 * size_of::<u32>()
-    );
-    assert_eq!(
-        original_unreserved_vec_upper::<u64>(1).unwrap(),
-        4 * size_of::<u64>()
-    );
-    assert_eq!(original_unreserved_vec_upper::<u64>(0).unwrap(), 0);
+    assert_eq!(scratch_payload::<u32>(1).unwrap(), size_of::<u32>());
+    assert_eq!(scratch_payload::<u64>(0).unwrap(), 0);
+    assert_eq!(scratch_payload::<()>(usize::MAX).unwrap(), 0);
+    assert!(scratch_payload::<u64>(usize::MAX).is_err());
 }
 
 struct FlatCopyHost(std::sync::atomic::AtomicUsize);

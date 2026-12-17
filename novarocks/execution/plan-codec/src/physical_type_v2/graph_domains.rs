@@ -1015,20 +1015,7 @@ mod tests {
         assert_eq!(facts.definitions, 4);
         assert_eq!(facts.graph_edges, 2);
         assert_eq!(facts.root_occurrences, 1);
-        // Independent locked B=6 field-layout upper, not a call to the
-        // production BTree author or a claim of actual retained capacity.
-        let pointer = Layout::new::<Option<std::ptr::NonNull<()>>>();
-        let align = pointer
-            .align()
-            .max(align_of::<Node>())
-            .max(align_of::<u8>());
-        let internal = pointer.size()
-            + 4
-            + 11 * (size_of::<Node>() + size_of::<u8>())
-            + 5 * (align - 1)
-            + 12 * pointer.size()
-            + (align - 1);
-        let one_node = internal.div_ceil(align) * align;
+        let one_node = size_of::<(Node, u8)>();
         let bytes = 4 * one_node + 4 * size_of::<Node>();
         assert_eq!(facts.allocation_requests_upper_bound, 5);
         assert_eq!(facts.request_bytes_upper_bound, bytes);

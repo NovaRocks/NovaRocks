@@ -299,13 +299,8 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
     let attrs = |original: &arrow::datatypes::Metadata| {
         // Borrow Arrow attributes, then author the independent domain HashMap
         // with its original reserve and copied String invoice.
-        let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
-            String,
-            String,
-        >(original.len())
-        .unwrap();
         let mut copied = HashMap::with_capacity(original.len());
-        let mut invoice = table.request_bytes_upper_bound;
+        let mut invoice = original.len() * size_of::<(String, String)>();
         for (key, value) in original {
             let key = key.clone();
             let value = value.clone();

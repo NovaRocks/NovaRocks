@@ -477,6 +477,5 @@ pub(super) fn fixed_backing_bytes() -> Option<usize> {
             crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure_backing_bytes(3)
                 .ok()?
                 .max(IMMUTABLE_SIZE_CHANGED.len().checked_mul(4)?),
-        )?
-        .checked_add(if cfg!(target_os = "macos") { 2 * 64 } else { 0 })
+        )
 }

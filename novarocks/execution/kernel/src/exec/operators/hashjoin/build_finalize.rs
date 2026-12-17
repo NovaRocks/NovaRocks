@@ -757,10 +757,8 @@ impl FinalizeWorker {
     /// Retain exact nested cursor owners through synchronous exit. Once output
     /// is withdrawn this uses the existing normal retirement facts, no CPU grant.
     fn retire_owned(&mut self, active: &ActiveBuild) -> ExecutionResult<()> {
-        for lane in 0..2 {
-            if let (Some(worker), Some(slot)) =
-                (&mut self.projections[lane], active.projections.slot(lane))
-            {
+        for (lane, projection) in self.projections.iter_mut().enumerate() {
+            if let (Some(worker), Some(slot)) = (projection, active.projections.slot(lane)) {
                 worker.retire_owned(&slot.build)?;
             }
         }

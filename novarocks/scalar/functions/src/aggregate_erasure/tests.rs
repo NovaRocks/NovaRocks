@@ -90,7 +90,7 @@ impl crate::opaque_memory::OpaqueAllocationHost for HelperHost {
 #[test]
 fn protected_emission_reserves_both_observers_without_extra_control_callbacks() {
     for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
-        // Empty emission still creates and warms both fresh observers.
+        // Empty emission still creates both fresh observers.
         for empty in [false, true] {
             let mut owner = Owner::new(0, false);
             let plain = prepared_handle(&owner, phase);
@@ -125,8 +125,7 @@ fn protected_emission_reserves_both_observers_without_extra_control_callbacks() 
                 *control.seen.lock().unwrap(),
                 *plain_control.seen.lock().unwrap()
             );
-            let mutex_bytes = if cfg!(target_os = "macos") { 64 } else { 0 };
-            let layer = 3 * crate::MAX_ROW_ERROR_MESSAGE_BYTES + mutex_bytes;
+            let layer = 3 * crate::MAX_ROW_ERROR_MESSAGE_BYTES;
             assert_eq!(host.requests.lock().unwrap().as_slice(), [layer, layer]);
             assert_eq!(host.peak.load(Ordering::Relaxed), 2 * layer);
             assert_eq!(host.live.load(Ordering::Relaxed), 0);

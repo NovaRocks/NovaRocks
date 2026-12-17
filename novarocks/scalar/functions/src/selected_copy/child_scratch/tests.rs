@@ -187,6 +187,16 @@ fn by_copy_child_scratch_vector_every_growth_failure_latches_seven_original_caus
 #[test]
 fn by_copy_child_scratch_vector_original_std_path_has_no_host_or_journal() {
     let mut actual = ChildScratchVec::new(None);
+    let mut deny = |layout| {
+        assert_eq!(layout, Layout::array::<i32>(4).unwrap());
+        Err(CopyError::Control(KernelFailure::Cancelled))
+    };
+    let result = actual.try_push_observed(1_i32, &mut Some(&mut deny));
+    assert!(matches!(
+        result,
+        Err(CopyError::Control(KernelFailure::Cancelled))
+    ));
+    assert!(actual.is_empty());
     let mut original = Vec::new();
     for n in 0..100 {
         actual.try_push(n).unwrap();

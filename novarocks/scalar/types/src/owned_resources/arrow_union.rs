@@ -17,10 +17,7 @@
 
 //! Arrow 60.1 UnionFields::from_iter numerical constructor requests.
 //! Pure facts only: the caller owns work admission and actual storage creation.
-use super::{
-    layout::{self, LayoutResourceError},
-    vec,
-};
+use super::layout::{self, LayoutResourceError};
 use crate::ControlResourceError;
 use arrow_schema::Field;
 use std::{alloc::Layout, sync::Arc};
@@ -74,37 +71,20 @@ fn add(a: usize, b: usize) -> Result<usize, UnionFieldsRequestError> {
     a.checked_add(b)
         .ok_or(LayoutResourceError::Arithmetic.into())
 }
-fn scratch<T>(count: usize) -> Result<(usize, usize), UnionFieldsRequestError> {
-    let mut requests = 0;
-    let mut visit = |_: Layout, occurrences: usize| {
-        requests = add(requests, occurrences)?;
-        Ok(())
-    };
-    let bytes = vec::original_fresh_push_allocation_requests_observed::<T, UnionFieldsRequestError>(
-        count,
-        &mut || Ok(()),
-        &mut Some(&mut visit),
-    )?;
-    Ok((requests, bytes))
-}
-/// Arrow 60.1 first unzips into Vec<i8>/Vec<FieldRef>, then try_new pushes
-/// its own Vec<(i8, FieldRef)> and converts that Vec into the final Arc slice.
-/// Known iterator hints may reserve once; Result-shunt hints can start at zero.
-/// The original fresh-push curve bounds both, without claiming exact capacity
-/// or a private layout. Empty vectors request nothing; their final Arc still
-/// allocates its header. The owner observes this numerical work separately.
+/// The public input extents of Arrow's ID, FieldRef and pair sequences
+/// are separate from the final shared slice. Internal capacity choices are
+/// ordinary allocation costs and never authorize a larger input.
 pub fn from_iterator_requests(
     count: usize,
 ) -> Result<UnionFieldsFromIteratorRequests, UnionFieldsRequestError> {
     let payload =
         Layout::array::<(i8, Arc<Field>)>(count).map_err(|_| LayoutResourceError::Arithmetic)?;
     let final_arc = layout::arc_layout(payload)?;
-    let ids = scratch::<i8>(count)?;
-    let fields = scratch::<Arc<Field>>(count)?;
-    let pairs = scratch::<(i8, Arc<Field>)>(count)?;
+    let ids = Layout::array::<i8>(count).map_err(|_| LayoutResourceError::Arithmetic)?;
+    let fields = Layout::array::<Arc<Field>>(count).map_err(|_| LayoutResourceError::Arithmetic)?;
     Ok(UnionFieldsFromIteratorRequests {
-        scratch_requests_upper: add(add(ids.0, fields.0)?, pairs.0)?,
-        scratch_bytes_upper: add(add(ids.1, fields.1)?, pairs.1)?,
+        scratch_requests_upper: if count == 0 { 0 } else { 3 },
+        scratch_bytes_upper: add(add(ids.size(), fields.size())?, payload.size())?,
         final_arc,
     })
 }

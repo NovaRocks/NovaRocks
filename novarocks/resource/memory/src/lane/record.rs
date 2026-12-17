@@ -17,6 +17,8 @@
 
 //! Fixed records and the atomic lifetime word shared by hooks and reclamation.
 // Design: ADR-0167 (docs/adr/ADR-0167-size-banded-allocation-attribution.md)
+#[cfg(loom)]
+use crate::sync::LoomTryUpdate as _;
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 
@@ -227,7 +229,7 @@ impl LaneRecord {
     pub(crate) fn seal(&self) {
         let _ = self
             .flags
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 (flags & PRODUCTION_MASK == 0).then_some(flags | ProductionState::Sealed as u32)
             });
         self.bump_sequence();
@@ -235,7 +237,7 @@ impl LaneRecord {
     pub(crate) fn stop(&self) {
         let _ = self
             .flags
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 Some((flags & !PRODUCTION_MASK) | ProductionState::Stopped as u32)
             });
         self.bump_sequence();
@@ -243,14 +245,14 @@ impl LaneRecord {
     pub(crate) fn set_class(&self, class: ResponsibilityClass) {
         let _ = self
             .flags
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 Some((flags & !CLASS_MASK) | ((class as u32) << CLASS_SHIFT))
             });
         self.bump_sequence();
     }
     pub(crate) fn enter(&self) -> bool {
         self.flags
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 if flags & PRODUCTION_MASK == 0 {
                     flags.checked_add(ACTIVE_SCOPE)
                 } else {

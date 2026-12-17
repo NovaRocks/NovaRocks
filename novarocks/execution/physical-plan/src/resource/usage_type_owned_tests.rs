@@ -336,8 +336,7 @@ fn checked_scalar_unit() -> (
     assert_eq!(unit.requests().len(), 1);
     assert_eq!(unit.claims().len(), 2);
     // Replace only the pure producer's control container, through that same
-    // real control constructor. Its retained requests quote private headers;
-    // no private layout is reconstructed in this consumer fixture.
+    // real control constructor. Use its retained request records directly.
     let mut parts = unit.into_parts();
     let mut temporary = SourceQuote::default();
     let mut retained = SourceQuote::default();

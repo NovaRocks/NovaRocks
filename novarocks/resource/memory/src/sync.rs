@@ -31,11 +31,42 @@ pub(crate) use std::sync::{Arc, Mutex, Weak};
 // participating clone, final release, weak upgrade and strong-count query uses
 // the tracked counter, so registry/last-reference interleavings are explored.
 #[cfg(loom)]
-pub(crate) use modeled::{Arc, Weak};
+pub(crate) use modeled::{Arc, LoomTryUpdate, Weak};
 #[cfg(loom)]
 mod modeled {
-    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::{fmt, ops::Deref};
+
+    // Loom 0.7 spells the standard library's try_update operation fetch_update.
+    // Forward the original orderings and closure to the modeled atomic itself.
+    pub(crate) trait LoomTryUpdate<T> {
+        fn try_update(
+            &self,
+            set: Ordering,
+            fetch: Ordering,
+            update: impl FnMut(T) -> Option<T>,
+        ) -> Result<T, T>;
+    }
+
+    macro_rules! loom_try_update {
+        ($atomic:ty, $value:ty) => {
+            impl LoomTryUpdate<$value> for $atomic {
+                fn try_update(
+                    &self,
+                    set: Ordering,
+                    fetch: Ordering,
+                    update: impl FnMut($value) -> Option<$value>,
+                ) -> Result<$value, $value> {
+                    self.fetch_update(set, fetch, update)
+                }
+            }
+        };
+    }
+
+    loom_try_update!(AtomicI64, i64);
+    loom_try_update!(AtomicU32, u32);
+    loom_try_update!(AtomicU64, u64);
+
     struct Inner<T> {
         value: T,
         strong: AtomicUsize,

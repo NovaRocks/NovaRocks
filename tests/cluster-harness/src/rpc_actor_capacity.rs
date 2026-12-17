@@ -142,7 +142,7 @@ impl ConnectionState {
     pub(super) fn new(core: &Arc<Core>, position: OwnedSemaphorePermit) -> Result<Arc<Self>> {
         let id = core
             .next_connection_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |id| id.checked_add(1))
             .map_err(|_| anyhow::anyhow!("actor connection identity exhausted"))?;
         core.connections.fetch_add(1, Ordering::AcqRel);
         Ok(Arc::new(Self {

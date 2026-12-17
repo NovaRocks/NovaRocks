@@ -134,13 +134,8 @@ fn schema_limits() -> NodeProjectionLimits {
 fn source_attributes(original: &arrow::datatypes::Metadata) -> (HashMap<String, String>, usize) {
     // The fixture author creates this table in one explicit reserve. Its
     // source work proof includes actual copied String backing, not a floor.
-    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
-        String,
-        String,
-    >(original.len())
-    .unwrap();
     let mut output = HashMap::with_capacity(original.len());
-    let mut invoice = table.request_bytes_upper_bound;
+    let mut invoice = original.len() * size_of::<(String, String)>();
     for (key, value) in original {
         let key = key.clone();
         let value = value.clone();
@@ -512,7 +507,7 @@ type DecodedRead = Result<
 fn encode_run(
     read: &c::FrozenConnectorRead,
     ids: &[u32],
-    l: ReadScanProjectionLimits,
+    l: impl Into<Option<ReadScanProjectionLimits>>,
     stop: Option<(usize, CompileControlError)>,
 ) -> (EncodedRead, Vec<u32>) {
     let c = Control::default();
@@ -543,7 +538,7 @@ fn encode_run(
 }
 fn decode_run(
     raw: &Raw,
-    l: ReadScanProjectionLimits,
+    l: impl Into<Option<ReadScanProjectionLimits>>,
     stop: Option<(usize, CompileControlError)>,
 ) -> (DecodedRead, Vec<u32>) {
     let c = Control::default();
@@ -1098,6 +1093,24 @@ fn all_actual_success_and_ordinary_callbacks_keep_the_first_typed_cause() {
         .clear();
     prefixes(|stop| decode_run(&wrong, limits(), stop), false);
 }
+#[test]
+fn absent_read_scan_limits_preserve_the_wire_and_original_validation() {
+    let source = read(1, false, true);
+    let ids = &[u32::MAX, 0, 17];
+    let encoded = encode_run(&source, ids, None, None).0.unwrap();
+    let explicit = encode_run(&source, ids, limits(), None).0.unwrap();
+    assert_eq!(encoded, explicit);
+    let mut input = raw(&source);
+    assert_eq!(encoded.0, input.scans);
+    assert_eq!(encoded.1, input.expressions);
+    let (scans, facts) = decode_run(&input, None, None).0.unwrap();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].0, NodeId::new(u32::MAX));
+    assert_eq!(facts, decode_run(&input, limits(), None).0.unwrap().1);
+    input.scans[0].node_id = None;
+    ordinary(decode_run(&input, None, None).0);
+}
+
 #[test]
 fn actual_seven_axis_invoices_refuse_underbounds_without_publication() {
     let read = read(1, false, true);

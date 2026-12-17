@@ -199,7 +199,7 @@ impl Cancellation {
         use std::sync::atomic::Ordering;
         let sequence = self
             .fixture_next_sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .expect("Cancellation fixture child sequence exhausted");

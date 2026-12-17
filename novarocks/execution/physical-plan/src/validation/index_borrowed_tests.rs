@@ -335,7 +335,7 @@ fn every_actual_small_index_callback_preserves_three_causes_and_original_caller_
 }
 
 #[test]
-fn original_empty_output_arc_header_refuses_before_real_pending_copy_late_control() {
+fn empty_output_record_refuses_before_real_pending_copy_late_control() {
     for cause in CAUSES {
         let control = Control {
             refusal: Some((3, cause)),

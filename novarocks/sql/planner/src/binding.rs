@@ -444,7 +444,7 @@ impl SqlTableBindingAllocator {
     pub fn new_unique() -> Result<Self, String> {
         static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
         let scope = NEXT_SCOPE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map_err(|_| "SQL table binding scope space is exhausted".to_string())?;

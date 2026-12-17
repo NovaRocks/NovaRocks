@@ -85,7 +85,7 @@ fn by_schema_origin_exact_pointer_and_foreign_equal_field_are_distinct() {
         .unwrap()
         .table_request()
         .unwrap();
-    assert!(origin.buckets >= 17);
+    assert_eq!(origin.entries, 17);
     assert!(origin.request_bytes_upper_bound > 0);
 }
 

@@ -184,12 +184,14 @@ fn reserve_push<T>(
     let growth = push_growth(values)?;
     if let Some(layout) = growth.requested_backing {
         owner.request(layout)?;
-        values.try_reserve(1).map_err(|source| {
-            ExecutionFailure::from_domain(ValueError::Allocation {
-                requested: layout.size(),
-                source,
-            })
-        })?;
+        values
+            .try_reserve_exact(growth.requested_capacity - values.len())
+            .map_err(|source| {
+                ExecutionFailure::from_domain(ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+            })?;
     }
     checkpoint()
 }

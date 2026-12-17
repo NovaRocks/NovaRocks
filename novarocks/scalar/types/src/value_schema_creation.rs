@@ -16,7 +16,7 @@
 // under the License.
 
 //! Borrowed creation requests for one caller-owned type/schema construction.
-//! Exact public Layout requests and locked-library opaque byte upper bounds
+//! Public payload or request layouts and opaque library admission estimates
 //! remain separate observations. This port never creates an account or grant;
 //! control remains on the caller's independent CompileCheckpoints.
 

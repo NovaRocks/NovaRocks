@@ -26,7 +26,7 @@ use crate::{
         geometry::{add, mul},
     },
     physical_type_v2::TypeCodecError,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
+    resource_source_model::LOCKED_FAMILY,
 };
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
@@ -253,7 +253,6 @@ type HostPoolAdmit<'a, H> = dyn FnMut(&RecursivePoolWriteFacts) -> Result<(), Ho
 
 fn validate_writer_environment() -> Result<(), TypeCodecError> {
     if !(LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
         && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
         && cfg!(target_endian = "little"))
     {

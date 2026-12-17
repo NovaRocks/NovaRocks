@@ -37,9 +37,8 @@ pub(crate) struct RetentionPlan {
     pub removed_statistics_paths: BTreeSet<String>,
 }
 impl RetentionPlan {
-    /// Upper bound for the first-party retention decision's actual flat owned
-    /// copies and collection replacements, before compute()/journal clone.
-    /// This does not claim ownership or measurement of the borrowed SDK table.
+    /// Project first-party record and text payloads before compute and journal
+    /// cloning. Collection internals and the borrowed SDK table are excluded.
     pub(crate) fn owned_decision_bytes(metadata: &TableMetadata) -> Result<u64> {
         fn add(total: &mut usize, bytes: usize) -> Result<()> {
             *total = total
@@ -47,28 +46,21 @@ impl RetentionPlan {
                 .ok_or_else(|| invalid("retention backing overflow"))?;
             Ok(())
         }
-        fn tree<K, V>(n: usize) -> Result<usize> {
-            // Original ordered containers: worst sparse nodes plus a full
-            // replacement. Eleven K/V slots and twelve child pointers per node.
-            let node = 11usize
-                .checked_mul(std::mem::size_of::<K>() + std::mem::size_of::<V>())
-                .and_then(|v| v.checked_add(16 + 12 * std::mem::size_of::<usize>()))
-                .ok_or_else(|| invalid("retention tree overflow"))?;
-            n.checked_mul(2)
-                .and_then(|n| n.checked_add(2))
-                .and_then(|n| n.checked_mul(node))
-                .ok_or_else(|| invalid("retention tree overflow"))
+        fn records<T>(count: usize) -> Result<usize> {
+            std::alloc::Layout::array::<T>(count)
+                .map(|layout| layout.size())
+                .map_err(|_| invalid("retention tree overflow"))
         }
         let n = metadata.snapshots().len();
         let refs = metadata.refs().len();
         let mut total = std::mem::size_of::<Self>();
         add(
             &mut total,
-            tree::<i64, ()>(n)?
+            records::<i64>(n)?
                 .checked_mul(4)
                 .ok_or_else(|| invalid("retention scratch overflow"))?,
         )?;
-        add(&mut total, tree::<String, ()>(refs)?)?;
+        add(&mut total, records::<String>(refs)?)?;
         add(
             &mut total,
             refs.checked_mul(
@@ -93,7 +85,7 @@ impl RetentionPlan {
                 add(&mut total, key.len())?;
             }
             let properties = &snapshot.summary().additional_properties;
-            add(&mut total, tree::<String, String>(properties.capacity())?)?;
+            add(&mut total, records::<(String, String)>(properties.len())?)?;
             for (key, value) in properties {
                 add(&mut total, key.len())?;
                 add(&mut total, value.len())?;
@@ -102,18 +94,21 @@ impl RetentionPlan {
                 &mut total,
                 2 * std::mem::size_of::<TableUpdate>() + 2 * std::mem::size_of::<i64>(),
             )?;
+            let statistics = metadata.statistics_for_snapshot(snapshot.snapshot_id());
+            let partition = metadata.partition_statistics_for_snapshot(snapshot.snapshot_id());
+            if statistics.is_some() {
+                // Only statistics have a Puffin entry and a recorded length.
+                add(&mut total, std::mem::size_of::<String>())?;
+                add(&mut total, std::mem::size_of::<(String, u64)>())?;
+            }
             for path in [
-                metadata
-                    .statistics_for_snapshot(snapshot.snapshot_id())
-                    .map(|s| s.statistics_path.as_str()),
-                metadata
-                    .partition_statistics_for_snapshot(snapshot.snapshot_id())
-                    .map(|s| s.statistics_path.as_str()),
+                statistics.map(|s| s.statistics_path.as_str()),
+                partition.map(|s| s.statistics_path.as_str()),
             ]
             .into_iter()
             .flatten()
             {
-                add(&mut total, tree::<String, u64>(1)?)?;
+                add(&mut total, std::mem::size_of::<String>())?;
                 add(
                     &mut total,
                     path.len()

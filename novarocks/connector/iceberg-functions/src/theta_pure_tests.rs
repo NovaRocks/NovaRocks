@@ -1372,6 +1372,10 @@ fn theta_pure_measured_output_requests_keep_payload_offsets_and_numeric_resource
     );
     assert_eq!(facts.library_temporary_request_bytes, 131_136);
     assert_eq!(
+        facts.array_owner_request_bytes,
+        std::mem::size_of::<BinaryArray>()
+    );
+    assert_eq!(
         facts.combined_request_bytes,
         facts.state_reference_request_bytes
             + facts.offsets_request_bytes

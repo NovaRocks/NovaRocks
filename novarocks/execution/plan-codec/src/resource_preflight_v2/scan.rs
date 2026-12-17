@@ -165,7 +165,7 @@ impl Accounting<'_, '_> {
         if let Some(element) = field.repeated {
             let requests = repeated_slots(element.size, 1)?;
             self.heap(requests)?;
-            // Cumulative requests also bound copies of old backing on growth.
+            // Moving the element into its repeated field is separate work.
             self.copied(requests)?;
         }
         Ok(())
@@ -302,8 +302,7 @@ fn scan_core(
     let errors = error_heap(max_message_depth)?;
     accounting.usage.error_requested_heap_bytes_upper = errors;
     accounting.heap(errors)?;
-    // The same conservative request bound covers DecodeError construction,
-    // formatting/context writes and relocation of its growing backing.
+    // Account separately for writing and initializing the diagnostic payload.
     accounting.copied(errors)?;
     accounting.initialized(errors)?;
     accounting.message(root.layout.size)?;

@@ -654,11 +654,6 @@ impl<'a, E: PoolFailure> PoolObserver<'a, E> {
             work.flush()?;
         }
         if self.is_parent() && layout.size() != 0 {
-            if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-                return Err(
-                    ConstantError::Invalid("constant owned request source model drift").into(),
-                );
-            }
             self.facts.allocation_requests_upper_bound =
                 Self::sum(self.facts.allocation_requests_upper_bound, 1)?;
             self.facts.allocation_request_bytes_upper_bound = Self::sum(
@@ -685,21 +680,18 @@ impl<'a, E: PoolFailure> PoolObserver<'a, E> {
         if needed <= values.capacity() || std::mem::size_of::<T>() == 0 {
             return Ok(());
         }
-        // The original locked RawVec growth: actual capacity doubles and the
-        // initial allocation uses its element-size-dependent minimum.
-        let minimum = if std::mem::size_of::<T>() == 1 {
-            8
-        } else if std::mem::size_of::<T>() <= 1024 {
-            4
-        } else {
-            1
-        };
-        let capacity = values
-            .capacity()
-            .checked_mul(2)
-            .ok_or(CompileControlError::ResourceExhausted)?
-            .max(needed)
-            .max(minimum);
+        let capacity = novarocks_scalar_types::owned_resources::vec::requested_capacity(
+            values.capacity(),
+            needed,
+        )
+        .map_err(|cause| match cause {
+            novarocks_scalar_types::ControlResourceError::Control(cause) => {
+                ConstantError::Control(cause)
+            }
+            novarocks_scalar_types::ControlResourceError::SourceModel(message) => {
+                ConstantError::Invalid(message)
+            }
+        })?;
         let layout = std::alloc::Layout::array::<T>(capacity)
             .map_err(|source| ConstantError::array_backing::<T>(capacity, source))?;
         self.request(layout, work)?;
@@ -795,16 +787,9 @@ impl ConstantPool {
         ConstantBackingIdentity(Arc::as_ptr(&self.0) as usize)
     }
 
-    /// Locked Rust Arc allocation request for this owner's actual backing.
-    /// This is a layout input, not allocator usable size, RSS or a MEM grant.
-    /// Audited Rust 1.98.1 ArcInner is repr(C, align(2)): two atomic usize
-    /// counters followed by the payload; the common layout author owns the guard.
+    /// Public pool payload, independent of the reference-counting mechanism.
     pub fn backing_allocation_layout() -> std::alloc::Layout {
-        std::alloc::Layout::new::<[std::sync::atomic::AtomicUsize; 2]>()
-            .extend(std::alloc::Layout::new::<PoolBacking>())
-            .expect("fixed ConstantPool Arc layout is representable")
-            .0
-            .pad_to_align()
+        std::alloc::Layout::new::<PoolBacking>()
     }
     /// A non-Null flat semantic validation uses one Range frame, with no
     /// child expansion. Its vec! allocation requests exactly this layout.
@@ -1194,14 +1179,7 @@ impl ConstantPool {
             .checked_sub(self.0.data.get_buffer_memory_size());
         let retained = (|| {
             let mut bytes = Self::backing_allocation_layout().size();
-            let array_layout = std::alloc::Layout::for_value(self.0.array.as_ref());
-            let array_arc_header =
-                novarocks_scalar_types::owned_resources::layout::arc_layout(array_layout)
-                    .ok()?
-                    .size()
-                    .checked_sub(array_layout.size())?;
             for value in [
-                array_arc_header,
                 array_structure?,
                 data_structure?,
                 field_bytes,

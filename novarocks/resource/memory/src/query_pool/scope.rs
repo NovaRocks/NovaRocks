@@ -17,6 +17,8 @@
 
 use std::{cell::UnsafeCell, collections::BTreeMap};
 
+#[cfg(loom)]
+use crate::sync::LoomTryUpdate as _;
 use crate::{
     lane::{
         CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
@@ -113,7 +115,7 @@ impl RecordRoute {
         }
         let entered = self
             .in_flight
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & ROUTE_CLOSED == 0).then(|| state + 1)
             });
         if entered.is_ok() {

@@ -29,7 +29,7 @@ use std::sync::{
 use std::time::Instant;
 
 fn add(value: &AtomicU64, delta: u64) {
-    let _ = value.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+    let _ = value.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
         Some(n.saturating_add(delta))
     });
 }
@@ -54,7 +54,7 @@ impl PhaseCounter {
         self.elapsed_max_ns.fetch_max(elapsed, Ordering::Relaxed);
         let _ = self
             .inflight
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 Some(n.saturating_sub(1))
             });
     }

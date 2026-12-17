@@ -141,10 +141,10 @@ fn original_bytes_request_and_copy_geometry_have_independent_delta_oracle() {
     let bytes = complete(&model, &raw, limits(), &Control::default(), &mut Vec::new())
         .unwrap()
         .usage;
-    // Actual bytes::merge temporary16 plus original destination growth8+4*16.
+    // The borrowed-slice merge copies the payload twice.
     assert_eq!(
         bytes.cumulative_requested_heap_bytes_upper - empty.cumulative_requested_heap_bytes_upper,
-        16 + 8 + 4 * 16
+        2 * 16
     );
     assert_eq!(bytes.copied_bytes_upper - empty.copied_bytes_upper, 3 * 16);
     assert_eq!(

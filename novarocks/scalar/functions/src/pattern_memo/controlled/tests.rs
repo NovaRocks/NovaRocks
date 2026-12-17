@@ -200,8 +200,7 @@ fn regexp_pattern_memo_retains_residents_and_admits_old_and_new_transient_bytes_
     assert_eq!(host.blocks_with_size(RESIDENT_BYTES), MAX_RETAINED_PATTERNS);
     assert_eq!(host.blocks_with_size(OLD_BYTES), 1);
     let previous_live = host.live_bytes();
-    let program_metadata = HostAggregateAllocator::metadata_allocation_bytes()
-        + crate::aggregate_helper_memory::private_mutex_backing_bytes().unwrap();
+    let program_metadata = HostAggregateAllocator::metadata_allocation_bytes();
     memo.get_or_compile("new", &mut work, |_, work| {
         assert_eq!(host.blocks_with_size(OLD_BYTES), 1);
         assert_eq!(host.blocks_with_size(NEW_BYTES), 0);
@@ -249,8 +248,7 @@ fn regexp_pattern_memo_outer_refusals_keep_the_published_transient() {
     .unwrap();
 
     let previous_live = host.live_bytes();
-    let program_metadata = HostAggregateAllocator::metadata_allocation_bytes()
-        + crate::aggregate_helper_memory::private_mutex_backing_bytes().unwrap();
+    let program_metadata = HostAggregateAllocator::metadata_allocation_bytes();
     host.limit.store(
         previous_live + program_metadata + NEW_BYTES - 1,
         Ordering::Relaxed,

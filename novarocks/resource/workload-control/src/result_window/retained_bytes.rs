@@ -48,7 +48,7 @@ impl Counter {
     fn add(&self, bytes: u64) -> Result<(), WorkError> {
         let previous = self
             .held
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_add(bytes)
             })
             .map_err(|_| WorkError::ArithmeticOverflow)?;

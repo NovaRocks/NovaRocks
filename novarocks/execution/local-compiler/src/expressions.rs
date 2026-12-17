@@ -410,7 +410,7 @@ impl LoweredExpressions {
             if let Some(unit) = &node.expressions {
                 let id = ProgramUnitId::new(result.units.len());
                 crate::creation::before_vec_push(
-                    &result.units,
+                    &mut result.units,
                     crate::creation::borrow_scope(&mut temporary),
                     work,
                 )?;

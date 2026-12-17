@@ -21,7 +21,7 @@ use super::{CopyError, add, buffer_extent, mul};
 use crate::KernelFailure;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use arrow_schema::ArrowError;
-use std::fmt::{self, Write};
+use std::fmt;
 
 pub struct OriginalCopyData {
     // Drop text before releasing the real retained diagnostic charge.
@@ -32,6 +32,8 @@ impl OriginalCopyData {
     pub fn text(&self) -> &str {
         &self.text
     }
+    /// Retained diagnostic payload in UTF-8 bytes. The original allocation
+    /// scope observes any spare capacity in the String.
     pub fn retained_bytes(&self) -> usize {
         self.charge.bytes()
     }
@@ -111,14 +113,9 @@ impl OriginalTakeDiagnosticFacts {
             .max(fixed_offset)
             .max(index_cast);
         let display_upper = add(description_upper, "Invalid argument error: ".len())?;
-        // std String/Vec<u8> growth: initial literal hint <=2*formatted length;
-        // reserve doubles or uses required length, with minimum nonzero 8.
-        // Original description + original Display output coexist. This also
-        // covers numeric-only OffsetOverflowError's original Display.
-        let peak = add(
-            mul(2, description_upper.max(8))?,
-            mul(3, display_upper.max(8))?,
-        )?;
+        // The Arrow description and the returned Display text coexist.
+        // Private allocation overhead belongs to the active scope.
+        let peak = add(description_upper, display_upper)?;
         buffer_extent(peak, 1)?;
         Ok(Self {
             display_upper,
@@ -147,28 +144,22 @@ impl OriginalTakeDiagnosticFacts {
         mut charge: OpaqueRetainedCharge,
         reservation: &mut OpaqueReservation,
     ) -> Result<OriginalCopyData, KernelFailure> {
-        // Count the SAME borrowed Display output without allocating. No fallible
-        // control footer follows a data error. The earlier real grant already
-        // covers both description and String construction, before this call.
-        struct Count(usize);
-        impl Write for Count {
-            fn write_str(&mut self, text: &str) -> fmt::Result {
-                self.0 = self.0.checked_add(text.len()).ok_or(fmt::Error)?;
-                Ok(())
-            }
-        }
-        let mut count = Count(0);
-        fmt::write(&mut count, format_args!("{error}")).map_err(|_| {
+        // Use the original Display exactly once. No new host request or
+        // control footer is allowed to supersede the original data error.
+        let mut text = String::new();
+        fmt::write(&mut text, format_args!("{error}")).map_err(|_| {
             crate::kernel_control::invalid("original copy diagnostic extent is not representable")
         })?;
-        if count.0 > self.display_upper {
+        drop(error);
+        if text.len() > self.display_upper {
             return Err(crate::kernel_control::invalid(
-                "original copy diagnostic exceeded its pinned author envelope",
+                "original copy diagnostic exceeded its message extent",
             ));
         }
-        let text = error.to_string();
-        drop(error);
-        charge.reconcile_under_reservation(text.capacity(), reservation)?;
+        charge.reconcile_under_reservation(text.len(), reservation)?;
         Ok(OriginalCopyData { text, charge })
     }
 }
+
+#[cfg(test)]
+mod tests;

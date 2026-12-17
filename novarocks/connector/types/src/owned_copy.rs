@@ -180,18 +180,12 @@ pub(crate) trait OwnedCopy {
         if let Some(request) = facts.layout {
             self.request(request, 1)?;
         }
-        // Includes control-byte initialization and inline element moves. The
-        // actual closed key hash/probe work remains with the collection owner.
-        self.work(self.add(
-            self.mul(count, size_of::<(K, V)>())?,
-            self.add(facts.buckets, 16)?,
-        )?)?;
-        Ok(facts.buckets)
+        // One initialization per key and the inline pair payload.
+        // The collection owner accounts for hashing and comparisons.
+        self.work(self.add(count, facts.request_bytes_upper_bound)?)?;
+        Ok(count)
     }
-    /// Prefund a closed table owner's possible cleanup. Raw-table destruction
-    /// walks real control groups even after an early failure. The caller must
-    /// supply the work of its actual key/value destructors; arbitrary user Drop
-    /// implementations are not admitted by this table geometry helper.
+    /// Include traversal and the caller's per-entry destruction work.
     fn table_cleanup<K, V>(&mut self, count: usize, entry_work: usize) -> Result<(), Self::Error> {
         if self.source_invoice().is_some() {
             let facts = hashmap::fresh_table_layout::<K, V>(count)
@@ -230,10 +224,8 @@ pub(crate) trait OwnedCopy {
     }
     fn metadata_iteration(&mut self, entries: usize, traversals: usize) -> Result<(), Self::Error> {
         if self.source_invoice().is_some() {
-            // Arrow 60 Metadata has BTree cursor traversal, not a sparse
-            // RawTable scan. The existing locked insertion-only projection
-            // covers the strictly smaller full cursor/parent-link traversal;
-            // text processing remains each caller's separate operation.
+            // Use the existing ordered-entry work charge for each metadata
+            // traversal. Text processing belongs to the caller.
             let units = if entries == 0 {
                 64
             } else {

@@ -173,24 +173,8 @@ impl<H> Model<'_, '_, '_, '_, H> {
         if len == 0 {
             return Ok(());
         }
-        // The pinned Result collection uses GenericShunt's zero lower hint.
-        // Codec/Encoder are >1 and <1024 bytes from their public payload upper;
-        // RawVec's minimum4 and doubling are the actual constructor growth law.
-        let capacity = len
-            .max(4)
-            .checked_next_power_of_two()
-            .ok_or_else(|| CopyError::arithmetic(None))?;
-        let final_bytes = mul(capacity, width)?;
-        // Older prospective buffers are temporary. The final conservative
-        // private block upper belongs to its actual owning converter/encoder.
-        let mut previous = 4;
-        while previous < capacity {
-            self.opaque(mul(previous, width)?, false)?;
-            previous = previous
-                .checked_mul(2)
-                .ok_or_else(|| CopyError::arithmetic(None))?;
-        }
-        self.opaque(final_bytes, retained)
+        // Arrow owns each codec vector. Estimate its payload from the public fields.
+        self.opaque(mul(len, width)?, retained)
     }
     fn converter<'s, I>(&mut self, types: I) -> Result<(), RowConversionStructureFailure<H>>
     where

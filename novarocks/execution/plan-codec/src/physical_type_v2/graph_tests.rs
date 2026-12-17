@@ -17,7 +17,7 @@
 
 use super::graph::{Index, IndexProjectionFacts, Node};
 use super::*;
-use std::{alloc::Layout, sync::Mutex};
+use std::sync::Mutex;
 use wire::carrier_type_definition::Kind;
 
 const SOURCE: usize = 16 * 1024 * 1024;
@@ -354,20 +354,11 @@ fn graph_original_kind_duplicate_reference_and_capacity_errors_stay_ordinary() {
 }
 
 fn independent_node_upper() -> usize {
-    let pointer = Layout::new::<usize>();
-    let align = pointer.align().max(align_of::<u32>());
-    let raw = pointer.size()
-        + 4
-        + 11 * (size_of::<u32>() + pointer.size())
-        + 5 * (align - 1)
-        + 12 * pointer.size()
-        + align
-        - 1;
-    raw.div_ceil(align) * align
+    size_of::<(u32, &wire::CarrierTypeDefinition)>()
 }
 fn independent_insert_work(n: usize, node: usize) -> usize {
     let levels = (usize::BITS - n.leading_zeros()) as usize + 1;
-    n * levels * 64 + n * levels * node * 8
+    n * levels * 64 + n * node
 }
 #[test]
 fn graph_request_upper_has_independent_layout_and_zero_definition_oracles() {

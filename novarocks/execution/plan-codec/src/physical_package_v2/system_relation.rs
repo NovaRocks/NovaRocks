@@ -361,7 +361,7 @@ impl<H> UnitObserver for Observer<'_, '_, '_, '_, H> {
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
-            let n=novarocks_scalar_types::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64,ArrayRef,Failure<H>>(dictionaries.len(),dictionaries.capacity(),||self.checkpoint()).map_err(|_|invalid("system relation dictionary allocation geometry is invalid"))?;
+            let n=novarocks_scalar_types::owned_resources::hashmap::estimate_next_insert_bytes_observed::<i64,ArrayRef,Failure<H>>(dictionaries.len(),dictionaries.capacity(),||self.checkpoint()).map_err(|_|invalid("system relation dictionary allocation geometry is invalid"))?;
             self.creation
                 .borrow_mut()
                 .observe_opaque_upper_bound(n)

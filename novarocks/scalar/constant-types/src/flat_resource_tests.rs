@@ -622,18 +622,11 @@ fn allocation_dedup_inline_and_spill_keep_duplicates_and_real_view_owners_exact(
 }
 
 #[test]
-fn public_pool_backing_request_layout_has_real_payload_and_atomic_header_space() {
-    let layout = ConstantPool::backing_allocation_layout();
-    assert!(std::alloc::Layout::from_size_align(layout.size(), layout.align()).is_ok());
-    assert_eq!(layout, layout.pad_to_align());
-    assert!(layout.align() >= std::mem::align_of::<PoolBacking>());
-    assert!(
-        layout.size()
-            >= std::mem::size_of::<PoolBacking>()
-                + 2 * std::mem::size_of::<std::sync::atomic::AtomicUsize>()
+fn public_pool_backing_request_uses_its_payload_layout() {
+    assert_eq!(
+        ConstantPool::backing_allocation_layout(),
+        std::alloc::Layout::new::<PoolBacking>()
     );
-    // These are actual owner types and a locked std header property, not a
-    // PlanCodec private mirror or an allocator/RSS/MEM measurement.
 }
 
 #[test]

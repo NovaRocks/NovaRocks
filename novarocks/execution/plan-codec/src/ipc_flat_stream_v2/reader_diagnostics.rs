@@ -15,11 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Requested diagnostic allocations for the checked, one-column flat reader
-//! and its ConstantPool validation. This is not the whole reader envelope or
-//! a memory grant. Its current source audit covers Arrow 60.1.0 and
-//! Rust 1.98.1 String/RawVec growth. Cargo identity is a separate receipt. The parent owns entry/tail
-//! observations and combines this with all successful reader allocations.
+//! Diagnostic payloads for the checked one-column flat reader and ConstantPool.
+//! The parent owns entry and tail observations and combines each logical
+//! text extent with the successful reader requests.
 
 use super::{FlatConstantStream, FlatPoolResourceError};
 use crate::ipc_flat_stream_v2::resource_work::ResourceWork;
@@ -75,11 +73,7 @@ impl ReaderDiagnosticRequests {
     }
 }
 
-/// format! initially requests zero or at most twice its literal byte count.
-/// RawVec<u8> then doubles, with minimum nonzero capacity eight. For a rendered
-/// length <= L, cumulative requests are <= 8+4L. Check a possible individual
-/// capacity separately from the cumulative sum. Aggregate requests need not
-/// themselves describe one allocation Layout.
+/// One rendered diagnostic contributes its checked text extent.
 pub(crate) fn string_requests<W: ResourceWork>(
     length: usize,
     work: &mut W,
@@ -88,25 +82,12 @@ pub(crate) fn string_requests<W: ResourceWork>(
         work.step()?;
         return Ok(ReaderDiagnosticRequests::default());
     }
-    let capacity = work.numeric(mul(length, 2))?.max(8);
-    work.numeric(byte_layout(capacity))?;
-    let bytes = work.numeric(add(8, work.numeric(mul(length, 4))?))?;
-    work.requests(bytes, 1)?;
+    work.numeric(byte_layout(length))?;
+    work.requests(length, 1)?;
     work.step()?;
-    // Every growth at least doubles (or jumps to eight). This bit-length
-    // bound also allows the initial allocation, including initial capacities
-    // below eight. No rendered text or library formatter is executed here.
-    let mut remaining = capacity;
-    let mut requests = 1usize;
-    while remaining != 0 {
-        remaining >>= 1;
-        requests = work.numeric(add(requests, 1))?;
-        work.requests(bytes, requests)?;
-        work.step()?;
-    }
     Ok(ReaderDiagnosticRequests {
-        request_bytes_upper_bound: bytes,
-        allocation_requests_upper_bound: requests,
+        request_bytes_upper_bound: length,
+        allocation_requests_upper_bound: 1,
     })
 }
 
@@ -402,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn string_requested_capacities_are_checked_cumulative_requests() {
+    fn diagnostic_lengths_count_each_nonempty_payload_once() {
         let c = control();
         let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
         assert_eq!(
@@ -410,16 +391,21 @@ mod tests {
             ReaderDiagnosticRequests::default()
         );
         let one = string_requests(1, &mut work).unwrap();
-        assert_eq!(one.request_bytes_upper_bound, 12);
-        assert!(one.allocation_requests_upper_bound >= 2); // capacity2 followed by min8
+        assert_eq!(one.request_bytes_upper_bound, 1);
+        assert_eq!(one.allocation_requests_upper_bound, 1);
         assert_eq!(
             string_requests(100, &mut work)
                 .unwrap()
                 .request_bytes_upper_bound,
-            408
+            100
         );
         assert!(string_requests(usize::MAX, &mut work).is_err());
-        assert!(string_requests(isize::MAX as usize, &mut work).is_err());
+        assert_eq!(
+            string_requests(isize::MAX as usize, &mut work)
+                .unwrap()
+                .request_bytes_upper_bound,
+            isize::MAX as usize
+        );
         assert!(
             ReaderDiagnosticRequests {
                 request_bytes_upper_bound: usize::MAX,

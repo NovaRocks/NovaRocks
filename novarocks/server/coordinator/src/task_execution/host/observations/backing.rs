@@ -32,7 +32,7 @@ use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     identity::DimensionId,
 };
-use novarocks_scalar_types::owned_resources::{btree::node_layout, layout::arc_layout};
+use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use std::{
     alloc::Layout,
     sync::{
@@ -66,15 +66,7 @@ pub(in crate::task_execution::host) fn sum<const N: usize>(
 pub(in crate::task_execution::host) fn tree<K, V>(
     entries: usize,
 ) -> Result<usize, ObservationError> {
-    let node = node_layout::<K, V>().map_err(|_| ObservationError::Budget)?;
-    // Every retained node can be charged as an internal allocation. Add a
-    // full possible split cascade and root above the retained inventory.
-    let height = (usize::BITS - entries.leading_zeros()) as usize;
-    entries
-        .checked_add(height)
-        .and_then(|nodes| nodes.checked_add(1))
-        .and_then(|nodes| nodes.checked_mul(node.size()))
-        .ok_or(ObservationError::Budget)
+    array::<(K, V)>(entries)
 }
 
 pub(crate) struct ObservationBackingQuote {

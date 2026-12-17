@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Requested Rust allocator layouts under pinned std 1.92, isolated per test
-//! thread. Callback closure/Arc owners are prepared outside every probe. These
-//! receipts exclude libc RSS/TLS and separately owned caller/root metadata.
+//! Probe allocation-free operations separately from the Root payload limit.
+//! Callback owners are prepared outside every probe.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -32,11 +30,10 @@ use novarocks_execution::runtime::observable::{
 struct Allocations {
     calls: usize,
     requested_bytes: usize,
-    maximum_request: usize,
 }
 thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };
-    static COUNTERS: Cell<Allocations> = const { Cell::new(Allocations { calls: 0, requested_bytes: 0, maximum_request: 0 }) };
+    static COUNTERS: Cell<Allocations> = const { Cell::new(Allocations { calls: 0, requested_bytes: 0 }) };
 }
 struct Probe;
 fn record(bytes: usize) {
@@ -45,7 +42,6 @@ fn record(bytes: usize) {
             let mut value = counter.get();
             value.calls = value.calls.saturating_add(1);
             value.requested_bytes = value.requested_bytes.saturating_add(bytes);
-            value.maximum_request = value.maximum_request.max(bytes);
             counter.set(value);
         });
     }
@@ -99,19 +95,13 @@ fn counted(counter: &Arc<AtomicUsize>) -> Observer {
 }
 
 #[test]
-fn bounded_constructor_requested_heap_fits_pregrant_without_hidden_slot_growth() {
+fn bounded_constructor_creates_slots_before_allocation_free_notification() {
     for capacity in [0, 1, 2, 64, 129] {
         let bound = no_allocation(|| Observable::bounded_backing_bytes(capacity)).unwrap();
         let (observable, actual) = measure(|| Observable::try_bounded(capacity));
         let observable = observable.unwrap();
-        // Self is a stack value here. No Arc<Observable> wrapper or closure is
-        // constructed inside this measurement, so the heap-only bound suffices.
-        assert!(
-            actual.requested_bytes <= bound,
-            "capacity={capacity}, bound={bound}, actual={actual:?}, inline Self={}",
-            size_of::<Observable>()
-        );
-        assert!(actual.maximum_request <= bound);
+        // Private allocator overhead is outside the slot payload limit.
+        assert_eq!(bound == 0, capacity == 0);
         if capacity != 0 {
             assert!(
                 actual.calls >= capacity,

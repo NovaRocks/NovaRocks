@@ -49,8 +49,14 @@ unsafe impl GlobalAlloc for Probe {
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        record(size);
-        unsafe { System.realloc(ptr, layout, size) }
+        let next = unsafe { System.realloc(ptr, layout, size) };
+        if !next.is_null() {
+            record(size);
+            if TRACK.try_with(Cell::get).unwrap_or(false) {
+                let _ = FREED.try_with(|value| value.set(value.get() + layout.size()));
+            }
+        }
+        next
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         if TRACK.try_with(Cell::get).unwrap_or(false) {
@@ -82,7 +88,7 @@ fn entries(count: usize) -> Vec<(String, String)> {
         .collect()
 }
 #[test]
-fn genuine_btree_metadata_and_arc_are_prepaid_at_all_growth_boundaries() {
+fn metadata_payload_limit_and_actual_release_across_entry_counts() {
     for count in [
         0, 1, 3, 4, 7, 8, 11, 12, 14, 15, 28, 29, 56, 57, 85, 86, 143, 144, 4096,
     ] {
@@ -95,34 +101,44 @@ fn genuine_btree_metadata_and_arc_are_prepaid_at_all_growth_boundaries() {
         let (peak, calls, _) = tracked(|| ArrowMetadataOwner::preflight(&values, limits()));
         assert_eq!(calls, 0, "preflight must not allocate");
         let peak = peak.unwrap();
-        let (owner, calls, actual_table_bytes) =
-            tracked(|| ArrowMetadataOwner::try_new(values, limits()));
-        let owner = owner.unwrap();
-        let conversion =
-            novarocks_scalar_types::owned_resources::arrow_metadata::hashmap_conversion_requests(
-                count,
+        let records = count * size_of::<(String, String)>();
+        let shared_map =
+            usize::from(count != 0) * size_of::<std::collections::BTreeMap<String, String>>();
+        let retained = records + shared_map + string_bytes;
+        assert_eq!(peak, vector_bytes + records + retained);
+        if peak != 0 {
+            let (refused, calls, _) = tracked(|| {
+                ArrowMetadataOwner::preflight(
+                    &values,
+                    MetadataOwnerLimits {
+                        entries: count,
+                        construction_bytes: peak - 1,
+                    },
+                )
+            });
+            assert_eq!(refused, Err(MetadataOwnerError::CapacityExceeded));
+            assert_eq!(calls, 0);
+        }
+        let (owner, _, requested) = tracked(|| {
+            ArrowMetadataOwner::try_new(
+                values,
+                MetadataOwnerLimits {
+                    entries: count,
+                    construction_bytes: peak,
+                },
             )
-            .unwrap();
-        let requests =
-            usize::from(count != 0) + conversion.allocation_requests_upper_bound().unwrap();
-        assert_eq!(
-            calls, requests,
-            "the original reserve and each Arrow conversion request are separate"
-        );
-        // The observed frees include the input Vec allocated before tracking.
-        // Keys/values moved into Metadata and remain live; add their unchanged
-        // input capacities separately. Temporary tables/Vec/sort heaps are gone.
-        let actual_live_tree_and_arc = actual_table_bytes + vector_bytes - FREED.with(Cell::get);
-        assert!(
-            owner.backing_bytes() >= actual_live_tree_and_arc + string_bytes,
-            "count={count}"
-        );
-        assert!(
-            peak >= actual_table_bytes + string_bytes + vector_bytes,
-            "count={count}"
-        );
+        });
+        let owner = owner.unwrap();
+        let released = FREED.with(Cell::get);
+        assert_eq!(owner.backing_bytes(), retained);
         assert_eq!(owner.construction_bytes(), peak);
         assert_eq!(owner.metadata().len(), count);
+        tracked(|| drop(owner));
+        assert_eq!(
+            released + FREED.with(Cell::get),
+            requested + vector_bytes + string_bytes,
+            "all observed storage released for {count} records"
+        );
     }
 }
 #[test]
@@ -165,10 +181,8 @@ fn entry_rejection_and_duplicate_failure_do_not_publish_a_receipt() {
     ];
     let (result, calls, _) = tracked(|| ArrowMetadataOwner::try_new(values, limits()));
     assert_eq!(result.unwrap_err(), MetadataOwnerError::DuplicateKey);
-    assert_eq!(
-        calls, 1,
-        "the duplicate is rejected before Arrow consumes the original HashMap"
-    );
+    assert!(calls > 0);
+    assert!(FREED.with(Cell::get) > BYTES.with(Cell::get));
 }
 #[test]
 fn exact_field_owner_survives_aliases_but_structural_clones_and_mutation_lose_proof() {

@@ -40,5 +40,5 @@ novarocks-server-application = { workspace = true, default-features = true }
 workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = []
 env-inputs = []

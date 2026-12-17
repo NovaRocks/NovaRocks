@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::collections::HashMap;
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::Mutex;
 
 type Error = PureProviderCompileError<ConnectorError>;
 const SOURCE: usize = 32 * 1024 * 1024;
@@ -90,12 +90,7 @@ fn observed(
     (result, last)
 }
 fn arc<T>(n: usize) -> usize {
-    Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::array::<T>(n).unwrap())
-        .unwrap()
-        .0
-        .pad_to_align()
-        .size()
+    n * size_of::<T>()
 }
 #[allow(deprecated)]
 fn dictionary() -> Field {
@@ -284,17 +279,6 @@ fn owned_schema_count_and_copy_share_independent_dictionary_struct_and_union_req
         assert_eq!(facts.coexistence_bytes, SOURCE + bytes);
     }
     for n in [0, 1, 4, 5, 128] {
-        let mut caps = Vec::new();
-        let mut cap = 4;
-        if n != 0 {
-            loop {
-                caps.push(cap);
-                if cap >= n {
-                    break;
-                }
-                cap *= 2;
-            }
-        }
         let field = union(n);
         let (result, facts) = observed(&field, SOURCE, &Control::default());
         let actual = result.unwrap();
@@ -302,12 +286,12 @@ fn owned_schema_count_and_copy_share_independent_dictionary_struct_and_union_req
             panic!("expected Union")
         };
         assert_eq!(fields.len(), n);
-        let requests = 16 + 1 + usize::from(n != 0) * 2 + caps.len() + 1 + n * 2;
+        let requests = 16 + 1 + usize::from(n != 0) * 3 + 1 + n * 2;
         let names: usize = (0..n).map(|i| format!("u{i}").len()).sum();
         let bytes = 16 * 1024
             + 4
             + n * (size_of::<i8>() + size_of::<Arc<Field>>())
-            + caps.iter().sum::<usize>() * size_of::<(i8, Arc<Field>)>()
+            + n * size_of::<(i8, Arc<Field>)>()
             + arc::<(i8, Arc<Field>)>(n)
             + n * arc::<Field>(1)
             + names;

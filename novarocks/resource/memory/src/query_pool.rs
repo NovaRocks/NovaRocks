@@ -19,6 +19,8 @@
 
 use std::{collections::BTreeMap, io, os::unix::net::UnixDatagram};
 
+#[cfg(loom)]
+use crate::sync::LoomTryUpdate as _;
 use crate::{
     ExternalRef,
     protection::WorkerMemoryLayout,
@@ -293,7 +295,7 @@ impl MemoryPool {
 
     fn try_credit(&self, delta: i64) -> bool {
         self.accounted
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |before| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |before| {
                 before
                     .checked_add(delta)
                     .filter(|after| i128::from(*after) <= i128::from(self.capacity))

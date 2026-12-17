@@ -204,7 +204,6 @@ impl SharedFailureCause {
         }))
     }
     /// The actual private pointee, including fact and BoundedDetail header.
-    /// The caller's locked Arc-layout author adds the original Arc counters;
     /// E's already-owned pointees and diagnostic bytes are separate custody.
     pub fn record_layout<E>() -> std::alloc::Layout {
         std::alloc::Layout::new::<CauseRecord<E>>()

@@ -385,7 +385,7 @@ impl Counter {
     fn add(&self, amount: u64) {
         if self
             .value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(amount)
             })
             .is_err()

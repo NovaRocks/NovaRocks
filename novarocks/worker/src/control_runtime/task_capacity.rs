@@ -225,7 +225,7 @@ impl TaskCapacitySignal {
     pub(crate) fn capacity_returned(&self) {
         self.0
             .revision
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             })
             .unwrap_or_else(|_| std::process::abort());

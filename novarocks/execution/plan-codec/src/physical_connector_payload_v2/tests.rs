@@ -431,12 +431,9 @@ fn payload_namespace_real_wide_index_and_payload_copy_observe_actual_quantum() {
 }
 #[test]
 fn payload_namespace_bytes_and_arc_request_formulas_cover_exact_independent_layout_boundaries() {
-    request_model().unwrap();
-    let align = align_of::<AtomicUsize>();
+    crate::library_profile_v2::require_locked_bytes_request_model();
     for n in [0, 1, 64, 128, 1024] {
-        let raw = size_of::<[AtomicUsize; 2]>() + n;
-        let expected = raw.div_ceil(align) * align;
-        assert_eq!(arc_str_bytes(n).unwrap(), expected);
+        assert_eq!(arc_str_bytes(n).unwrap(), n);
     }
     assert!(
         bytes_shared_upper().unwrap()

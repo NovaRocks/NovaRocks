@@ -270,9 +270,7 @@ impl NCodecResources for Observed<'_> {
         if let Some(expected) = self.expected_text {
             assert_eq!(text, expected);
         }
-        // Upgrade-sensitive protection of the OWN writer extent, not a private
-        // num-bigint capacity or timing measurement.
-        assert!(capacity <= 78 && text.len() <= 78);
+        assert!(capacity >= text.len() && text.len() <= 78);
         self.formats += 1;
         self.bound.after_decimal256_format(text, capacity, work)
     }

@@ -24,11 +24,7 @@ use arrow_array::*;
 use arrow_buffer::Buffer;
 use arrow_data::ArrayData;
 use arrow_schema::{DataType, IntervalUnit, Schema, TimeUnit};
-use novarocks_scalar_types::owned_resources::{
-    layout::{LayoutResourceError, arc_layout},
-    profile::LOCKED_TOOLCHAIN,
-    vec::original_resize_growth,
-};
+use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
 use std::alloc::Layout;
 
 const INT64_UTF8_VALUE_REPAIRS: &[usize] = &[1, 3];
@@ -55,9 +51,9 @@ enum RecordBacking {
 }
 
 #[derive(Clone, Copy)]
-enum VecGrowthAccounting {
-    AllocationRequests,
-    LiveBacking,
+enum ViewTraversal {
+    Records,
+    HeaderOnly,
 }
 
 impl BufferRepair {
@@ -87,11 +83,12 @@ fn is_int64_utf8_dictionary(schema: &Schema) -> bool {
     })
 }
 
-/// ONE pinned private Bytes/Arc structural upper from the original custody
-/// author. Payload storage is excluded; this does not authorize bytes itself.
+/// Estimate the Arrow 60 Bytes record without the payload or Arc internals.
+/// With the pool feature disabled it carries a pointer, a length and the
+/// three-word release descriptor checked by Arrow's test_size_of_deallocation.
 pub fn original_reader_buffer_header_upper_bound() -> Result<usize, LayoutResourceError> {
     std::mem::size_of::<usize>()
-        .checked_mul(8)
+        .checked_mul(5)
         .ok_or(LayoutResourceError::Arithmetic)
 }
 
@@ -165,43 +162,9 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         count: usize,
         final_class: ReaderArrayHeaderClass,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        self.push_growth::<T>(count, final_class, VecGrowthAccounting::AllocationRequests)
-    }
-
-    fn push_growth<T>(
-        &mut self,
-        count: usize,
-        final_class: ReaderArrayHeaderClass,
-        accounting: VecGrowthAccounting,
-    ) -> Result<(), ReaderStructureFailure<H>> {
-        let mut len = 0usize;
-        while len < count {
-            let next = len.checked_add(1).ok_or(LayoutResourceError::Arithmetic)?;
-            let facts = original_resize_growth::<T>(len, len, next)?;
-            let target = facts.requested_capacity.min(count);
-            if let Some(layout) = facts.requested_backing
-                && (matches!(accounting, VecGrowthAccounting::AllocationRequests)
-                    || target == count)
-            {
-                self.layout(
-                    layout,
-                    if target == count {
-                        final_class
-                    } else {
-                        ReaderArrayHeaderClass::Temporary
-                    },
-                )?;
-            }
-            if matches!(accounting, VecGrowthAccounting::AllocationRequests) {
-                for _ in len..target {
-                    self.step()?;
-                }
-            } else {
-                // Static geometry visits allocation events rather than bytes
-                // or value counts supplied by a future, unadmitted frame.
-                self.step()?;
-            }
-            len = target;
+        self.array::<T>(count, final_class)?;
+        for _ in 0..count {
+            self.step()?;
         }
         Ok(())
     }
@@ -368,32 +331,10 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             DataType::Struct(fields) => {
                 // to_data first clones StructArray's actual children Vec.
                 self.array::<ArrayRef>(fields.len(), ReaderArrayHeaderClass::Temporary)?;
-                if !LOCKED_TOOLCHAIN {
-                    return Err(ReaderStructureFailure::SourceModel(
-                        "IPC Struct in-place collection model drift",
-                    ));
-                }
-                // StructArray::to_data collects a TrustedLen slice/map into
-                // Vec<ArrayData>; StructArray::from(ArrayData) maps that owned
-                // Vec into Vec<ArrayRef>. Pinned std may adopt/shrink it.
-                let bytes = Layout::array::<ArrayData>(fields.len())
-                    .map_err(|_| LayoutResourceError::Arithmetic)?
-                    .size();
-                let same_alignment =
-                    std::mem::align_of::<ArrayData>() == std::mem::align_of::<ArrayRef>();
-                let can_adopt = same_alignment
-                    && std::mem::size_of::<ArrayData>() >= std::mem::size_of::<ArrayRef>();
-                if can_adopt && bytes % std::mem::size_of::<ArrayRef>() == 0 {
-                    self.array::<ArrayData>(fields.len(), class)?;
-                } else {
-                    self.array::<ArrayData>(fields.len(), ReaderArrayHeaderClass::Temporary)?;
-                    let count = if can_adopt {
-                        bytes / std::mem::size_of::<ArrayRef>()
-                    } else {
-                        fields.len()
-                    };
-                    self.array::<ArrayRef>(count, class)?;
-                }
+                // Project the ArrayData input and resulting ArrayRef records
+                // separately, regardless of whether storage can be reused.
+                self.array::<ArrayData>(fields.len(), ReaderArrayHeaderClass::Temporary)?;
+                self.array::<ArrayRef>(fields.len(), class)?;
                 for field in fields {
                     self.clone_data(field.data_type(), class, variadic)?;
                 }
@@ -414,15 +355,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     },
                     ReaderArrayHeaderClass::Temporary,
                 )?;
-                // UnionFields::iter exposes an opaque non-TrustedLen iterator;
-                // its exact lower size hint enters the original minimum reserve.
-                let minimum = original_resize_growth::<ArrayData>(0, 0, 1)?.requested_capacity;
-                if !fields.is_empty() {
-                    self.array::<ArrayData>(
-                        fields.len().max(minimum),
-                        ReaderArrayHeaderClass::Temporary,
-                    )?;
-                }
+                self.array::<ArrayData>(fields.len(), ReaderArrayHeaderClass::Temporary)?;
                 for (_, field) in fields.iter() {
                     self.clone_data(field.data_type(), class, variadic)?;
                 }
@@ -438,18 +371,14 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                 )?)
                 .map_err(|_| LayoutResourceError::Arithmetic)?;
                 // ByteViewArray::to_data clones the shared buffer slice into a
-                // Vec, then inserts its view buffer at zero using original grow.
+                // Vec, then inserts its view buffer at zero.
                 self.array::<Buffer>(count, ReaderArrayHeaderClass::Temporary)?;
-                let growth = original_resize_growth::<Buffer>(
-                    count,
-                    count,
+                self.array::<Buffer>(
                     count
                         .checked_add(1)
                         .ok_or(LayoutResourceError::Arithmetic)?,
+                    ReaderArrayHeaderClass::Temporary,
                 )?;
-                if let Some(layout) = growth.requested_backing {
-                    self.layout(layout, ReaderArrayHeaderClass::Temporary)?;
-                }
             }
             _ => self.array::<Buffer>(1, ReaderArrayHeaderClass::Temporary)?,
         }
@@ -650,23 +579,12 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         self.body(ty, ReaderArrayHeaderClass::Temporary)
     }
     fn possible_vector<T>(&mut self, bound: usize) -> Result<(), ReaderStructureFailure<H>> {
-        // Number of null-bearing children is unknown before the original
-        // decoder. ONE original Vec growth envelope for at most this source
-        // field count is an opaque operation bound, not actual Vec capacity.
-        let (mut length, mut capacity, mut bytes) = (0usize, 0usize, 0usize);
-        while length < bound {
+        // At most one record per source field can carry a null bitmap.
+        let bytes = Layout::array::<T>(bound)
+            .map_err(|_| LayoutResourceError::Arithmetic)?
+            .size();
+        for _ in 0..bound {
             self.step()?;
-            let next = length
-                .checked_add(1)
-                .ok_or(LayoutResourceError::Arithmetic)?;
-            let growth = original_resize_growth::<T>(length, capacity, next)?;
-            if let Some(layout) = growth.requested_backing {
-                bytes = bytes
-                    .checked_add(layout.size())
-                    .ok_or(LayoutResourceError::Arithmetic)?;
-            }
-            length = next;
-            capacity = growth.requested_capacity;
         }
         if bytes != 0 {
             (self.opaque)(bytes, ReaderArrayHeaderClass::Temporary)
@@ -723,15 +641,15 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     self.possible_vector::<(i8, arrow_buffer::bit_chunk_iterator::BitChunkIterator<'_>)>(fields.len())?;
                     self.possible_vector::<i8>(fields.len())?;
                     // Optional skip-fully-null strategy creates two unique-ID
-                    // HashSets. Reuse the SAME original RawTable upper model.
+                    // HashSets. This is only an opaque Arrow scratch estimate.
                     let work = &mut *self.work;
-                    let upper = novarocks_scalar_types::owned_resources::hashmap::incremental_insert_allocation_upper_bound_observed::<i8, (), ReaderStructureFailure<H>>(
+                    let estimate = novarocks_scalar_types::owned_resources::hashmap::estimate_incremental_insert_bytes_observed::<i8, (), ReaderStructureFailure<H>>(
                         fields.len(), || work().map_err(ReaderStructureFailure::Creator),
                     )?;
-                    let upper = upper
+                    let estimate = estimate
                         .checked_mul(2)
                         .ok_or(LayoutResourceError::Arithmetic)?;
-                    (self.opaque)(upper, ReaderArrayHeaderClass::Temporary)
+                    (self.opaque)(estimate, ReaderArrayHeaderClass::Temporary)
                         .map_err(ReaderStructureFailure::Creator)?;
                 }
             }
@@ -859,12 +777,21 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         &mut self,
         extra: usize,
         class: ReaderArrayHeaderClass,
-        accounting: VecGrowthAccounting,
+        traversal: ViewTraversal,
     ) -> Result<(), ReaderStructureFailure<H>> {
         let all = extra
             .checked_add(2)
             .ok_or(LayoutResourceError::Arithmetic)?;
-        self.push_growth::<Buffer>(all, ReaderArrayHeaderClass::Temporary, accounting)?;
+        match traversal {
+            ViewTraversal::Records => {
+                self.pushes::<Buffer>(all, ReaderArrayHeaderClass::Temporary)?
+            }
+            ViewTraversal::HeaderOnly => {
+                // The future frame has not yet been admitted for a record walk.
+                self.array::<Buffer>(all, ReaderArrayHeaderClass::Temporary)?;
+                self.step()?;
+            }
+        }
         self.array::<Buffer>(all - 1, ReaderArrayHeaderClass::Temporary)?;
         self.layout(
             arc_layout(
@@ -1079,7 +1006,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     ReaderStructureFailure::SourceModel("IPC variadic count missing"),
                 )?)
                 .map_err(|_| LayoutResourceError::Arithmetic)?;
-                self.read_view_buffers(extra, class, VecGrowthAccounting::AllocationRequests)?;
+                self.read_view_buffers(extra, class, ViewTraversal::Records)?;
             }
             _ => self.pushes::<Buffer>(1, ReaderArrayHeaderClass::Temporary)?,
         }
@@ -1204,7 +1131,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         // execution semantic declaration is read/recreated here.
         self.array::<arrow_schema::Field>(1, ReaderArrayHeaderClass::Temporary)?;
         self.shared::<arrow_schema::Field>(ReaderArrayHeaderClass::Temporary)?;
-        // Vec<Field> in-place collect shrinks to Vec<FieldRef> before Arc slice.
+        // FieldRef sequence before sharing the slice.
         self.array::<arrow_schema::FieldRef>(1, ReaderArrayHeaderClass::Temporary)?;
         self.layout(
             arc_layout(
@@ -1257,7 +1184,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         let tail = Self::int64_utf8_view_tail(schema)?;
         let temporary = ReaderArrayHeaderClass::Temporary;
         let retained = ReaderArrayHeaderClass::Retained;
-        self.array::<i64>(4, temporary)?;
+        self.array::<i64>(1, temporary)?;
         self.read_node(
             &schema.fields()[0],
             retained,
@@ -1265,7 +1192,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
             &mut std::iter::empty(),
             &mut |_| Ok(false),
         )?;
-        self.read_view_buffers(variadic_buffers, retained, VecGrowthAccounting::LiveBacking)?;
+        self.read_view_buffers(variadic_buffers, retained, ViewTraversal::HeaderOnly)?;
         self.finish_read_node(tail.data_type(), retained)?;
         self.private_headers(INT64_UTF8_VALUE_REPAIRS.len(), retained)?;
         self.pushes::<ArrayRef>(2, temporary)
@@ -1349,7 +1276,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         if let Some(counts) = counts
             && !counts.is_empty()
         {
-            self.array::<i64>(counts.len().max(4), ReaderArrayHeaderClass::Temporary)?;
+            self.array::<i64>(counts.len(), ReaderArrayHeaderClass::Temporary)?;
         }
         let mut variadic = counts.into_iter().flat_map(|counts| counts.iter());
         for field in schema.fields() {

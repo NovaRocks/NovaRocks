@@ -340,7 +340,7 @@ impl ResultBufferSinkOperator {
                 let previous = self
                     .shared
                     .remaining_drivers
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
                         previous.checked_sub(1).filter(|next| *next >= 0)
                     })
                     .map_err(|_| fault(ResultReceiverFailure::DriverUnderflow))?;

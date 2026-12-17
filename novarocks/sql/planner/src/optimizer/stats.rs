@@ -6283,8 +6283,8 @@ mod tests {
         // Each new join group must have stamped logical_props at creation time;
         // otherwise implement() runs before the re-derive and bushy joins
         // degrade to NestLoop (M1).
-        for gid in groups_before..memo.groups.len() {
-            let props = memo.groups[gid].logical_props.as_ref();
+        for (gid, group) in memo.groups.iter().enumerate().skip(groups_before) {
+            let props = group.logical_props.as_ref();
             assert!(
                 props.is_some(),
                 "new join group {gid} must have stamped logical_props"

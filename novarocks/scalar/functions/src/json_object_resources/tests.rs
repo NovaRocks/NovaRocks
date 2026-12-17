@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Observe the private JSON reader and builder estimates before the original computation.
 use super::*;
 use arrow_array::{BooleanArray, Int64Array, UInt32Array, builder::ListBuilder};
 use arrow_buffer::NullBuffer;
@@ -267,7 +268,9 @@ fn json_object_resources_batch_envelopes_cover_actual_output_and_empty_builder()
             let text = output.as_any().downcast_ref::<StringArray>().unwrap();
             let actual_bytes: usize = text.iter().flatten().map(str::len).sum();
             assert!(actual_bytes <= resources.text_bytes);
-            let retained = output.get_array_memory_size()
+            let retained = actual_bytes
+                + std::mem::size_of_val(text.value_offsets())
+                + size_of::<StringArray>()
                 + crate::arrow_result_custody::custody_typed_node_metadata_upper_bound(
                     &DataType::Utf8,
                     2,
@@ -279,7 +282,7 @@ fn json_object_resources_batch_envelopes_cover_actual_output_and_empty_builder()
                 retained + 2 * crate::MAX_ROW_ERROR_MESSAGE_BYTES
                     <= resources.body_grant(selection.len()).unwrap()
             );
-            assert!(resources.diagnostic_grant().unwrap() >= 2 * 178);
+            assert!(resources.diagnostic_grant().unwrap() >= 178);
         }
     }
 }
@@ -340,11 +343,10 @@ fn json_object_resources_cumulative_requests_and_peak_remain_distinct_and_checke
     assert_eq!(geometry.peak_bytes, resources.body_grant(2).unwrap());
     assert!(geometry.requested_bytes > geometry.peak_bytes);
     assert!(geometry.requests > resources.row_requests);
-    // Cumulative growth arithmetic must fail before an opaque request even
-    // when the simultaneous-stock expression would still fit in usize.
-    let rows = usize::MAX / (GROWTH_REQUESTS * 4);
+    // A cumulative overflow can occur with a small simultaneous row peak.
+    resources.row_requested_bytes = usize::MAX;
     assert!(matches!(
-        JsonObjectBatchResources::default().body_geometry(rows),
+        resources.body_geometry(2),
         Err(KernelFailure::ResourceExhausted)
     ));
 }

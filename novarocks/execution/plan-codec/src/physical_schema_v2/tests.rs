@@ -520,18 +520,11 @@ fn schema_request_layout_golden_includes_empty_fields_arc_and_persistent_index()
         + Layout::array::<u32>(2).unwrap().size();
     assert_eq!(sent.allocation_requests_upper_bound, 3);
     assert_eq!(sent.allocation_request_bytes_upper_bound, send_bytes);
-    let arc = Layout::new::<[usize; 2]>()
-        .extend(Layout::array::<Arc<Field>>(2).unwrap())
-        .unwrap()
-        .0
-        .pad_to_align()
-        .size();
     let receive_bytes = Layout::array::<usize>(1).unwrap().size()
         + 2 * Layout::array::<(u32, MaterializedSchema)>(1)
             .unwrap()
             .size()
-        + Layout::array::<Arc<Field>>(2).unwrap().size()
-        + arc;
+        + 2 * Layout::array::<Arc<Field>>(2).unwrap().size();
     assert_eq!(decoded.facts().allocation_requests_upper_bound, 5);
     assert_eq!(
         decoded.facts().allocation_request_bytes_upper_bound,
@@ -542,14 +535,13 @@ fn schema_request_layout_golden_includes_empty_fields_arc_and_persistent_index()
         field_ids: vec![],
     }];
     let empty_decoded = run_decode(&empty, &read, &control).unwrap();
-    assert_eq!(empty_decoded.facts().allocation_requests_upper_bound, 4);
+    assert_eq!(empty_decoded.facts().allocation_requests_upper_bound, 3);
     assert_eq!(
         empty_decoded.facts().allocation_request_bytes_upper_bound,
         Layout::array::<usize>(1).unwrap().size()
             + 2 * Layout::array::<(u32, MaterializedSchema)>(1)
                 .unwrap()
                 .size()
-            + Layout::new::<[usize; 2]>().size()
     );
     for receive in [false, true] {
         let facts = if receive { *decoded.facts() } else { *sent };

@@ -23,7 +23,6 @@
 
 use std::alloc::Layout;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
@@ -110,21 +109,10 @@ impl RpcRootResultReply {
     }
 }
 
-/// Exact local wrapper layout under the workspace's pinned Rust 1.98.1 Arc
-/// representation. No callback, schema tree, or opaque allocator is guessed.
-/// Worker owns and covers its existing delivery issuer scaffolding.
+/// One shared ownership record and one response per sending position.
+/// Worker separately covers the delivery position.
 pub fn rpc_root_send_metadata_bytes() -> usize {
-    #[repr(C, align(2))]
-    struct ArcHeader {
-        strong: AtomicUsize,
-        weak: AtomicUsize,
-    }
-    let ownership = Layout::new::<ArcHeader>()
-        .extend(Layout::new::<RpcRootSendResources>())
-        .expect("fixed root send Arc layout fits usize")
-        .0
-        .pad_to_align();
-    ownership
+    Layout::new::<RpcRootSendResources>()
         .size()
         .checked_add(Layout::new::<RpcRootReadResponse>().size())
         .expect("fixed root reply layout fits usize")

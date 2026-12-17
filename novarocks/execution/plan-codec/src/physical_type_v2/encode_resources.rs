@@ -23,10 +23,7 @@ use super::{
     FieldRootSources, PackageTypeProjectionFacts, PackageTypeProjectionLimits, TypeCodecError,
     ValueRootSources,
 };
-use crate::{
-    btree_resources_v2 as btree,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
-};
+use crate::{btree_resources_v2 as btree, resource_source_model::LOCKED_FAMILY};
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
 use novarocks_scalar_types::CompileControlError;
@@ -186,7 +183,7 @@ impl Model {
         limits: impl Into<Option<PackageTypeProjectionLimits>>,
     ) -> Result<Self, E> {
         let limits = limits.into();
-        if !LOCKED_TOOLCHAIN || !LOCKED_FAMILY {
+        if !LOCKED_FAMILY {
             return Err(E::ResourceSource("type encoder library source model drift"));
         }
         // Borrowed root slices may alias/share allocation, so their necessary
@@ -232,11 +229,8 @@ impl Model {
                 mul(writer_sources, 256)?,
             )?,
         )?;
-        // One terminal parameter diagnostic uses bounded decimal/enum text;
-        // locked String growth <=128 requests and <=4*128 payload bytes.
-        model.requests = add(model.requests, 128)?;
-        model.bytes = add(model.bytes, 512)?;
-        model.work = add(model.work, 4 * 512 + 128 * 128)?;
+        // The closed decimal/enum diagnostic fits one 128-byte text payload.
+        model.request(array::<u8>(128)?, 1)?;
         model.facts(limits)?;
         Ok(model)
     }
@@ -443,12 +437,7 @@ mod tests {
         model.facts(limits()).unwrap()
     }
     fn tree_bytes() -> usize {
-        // Independent Rust1.92 B=6 layout bound, including private-order
-        // padding. This is a request upper, not retained Set capacity.
-        let pointer = std::mem::size_of::<usize>();
-        let align = std::mem::align_of::<usize>().max(std::mem::align_of::<u32>());
-        let raw = pointer + 4 + 11 * 4 + 5 * (align - 1) + 12 * pointer + align - 1;
-        raw.div_ceil(align) * align
+        size_of::<(u32, ())>()
     }
     #[test]
     fn initial_id_sets_and_strict_validator_nodes_have_independent_request_layouts() {
@@ -458,10 +447,10 @@ mod tests {
         assert_eq!(actual.expanded_node_count, 0);
         // Root counts alone admit only the two ID sets and the diagnostic;
         // no strict validator stack is charged before its actual type.
-        assert_eq!(actual.allocation_requests_upper_bound, 2 + 7 + 128);
+        assert_eq!(actual.allocation_requests_upper_bound, 2 + 7 + 1);
         assert_eq!(
             actual.allocation_request_bytes_upper_bound,
-            9 * tree_bytes() + 512
+            9 * tree_bytes() + 128
         );
         assert_eq!(
             actual.coexisting_source_and_request_bytes_upper_bound,
@@ -469,10 +458,10 @@ mod tests {
         );
         // Writer-only roots request no strict Value-validator heap stack.
         let writer = facts(&Model::new(4096, 0, 0, 2, 7, limits()).unwrap());
-        assert_eq!(writer.allocation_requests_upper_bound, 7 + 128);
+        assert_eq!(writer.allocation_requests_upper_bound, 7 + 1);
         assert_eq!(
             writer.allocation_request_bytes_upper_bound,
-            7 * tree_bytes() + 512
+            7 * tree_bytes() + 128
         );
         let mut strict = Model::new(4096, 2, 3, 2, 4, limits()).unwrap();
         strict.strict_nodes(5).unwrap();
@@ -688,12 +677,19 @@ mod tests {
                 work.step().unwrap();
             }
             assert_eq!(destination[254], 254);
+            // One diagnostic text payload. Exercise both limits independently.
             let mut bound = limits();
-            bound.max_allocation_requests = 127;
-            assert!(matches!(
-                Model::new(0, 0, 0, 0, 0, bound),
-                Err(E::Control(CompileControlError::ResourceExhausted))
-            ));
+            bound.max_allocation_requests = 1;
+            bound.max_allocation_request_bytes = 128;
+            Model::new(0, 0, 0, 0, 0, bound).unwrap();
+            for (requests, bytes) in [(0, 128), (1, 127)] {
+                bound.max_allocation_requests = requests;
+                bound.max_allocation_request_bytes = bytes;
+                assert!(matches!(
+                    Model::new(0, 0, 0, 0, 0, bound),
+                    Err(E::Control(CompileControlError::ResourceExhausted))
+                ));
+            }
             assert_eq!(*control.trace.lock().unwrap(), vec![0]);
         }
     }

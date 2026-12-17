@@ -1509,10 +1509,7 @@ mod tests {
             let cause = Arc::new(83);
             let published = Cell::new(false);
             let refused = Cell::new(false);
-            let table = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::array::<Buffer>(1).unwrap(),
-            )
-            .unwrap();
+            let table = std::alloc::Layout::array::<Buffer>(1).unwrap();
             let result = context.decode_structured_observed(
                 &source(&input, ByteLayout::Utf8),
                 &ReachableRows::all(1),

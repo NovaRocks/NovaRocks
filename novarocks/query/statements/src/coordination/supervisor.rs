@@ -1164,7 +1164,7 @@ impl ProcessQueryIdAllocator {
         sequence: &AtomicU64,
     ) -> Result<QueryExecutionId, QueryExecutionError> {
         let previous = sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current
                     .checked_add(1)
                     .filter(|next| *next <= i64::MAX as u64)

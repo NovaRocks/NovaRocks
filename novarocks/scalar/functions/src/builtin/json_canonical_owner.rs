@@ -283,9 +283,6 @@ impl PreparedInvocationScalarKernel for PreparedJsonCanonical {
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<JsonCanonicalInstance>()
             + crate::aggregate_host_allocator::HostAggregateAllocator::metadata_allocation_bytes()
-            // Unsupported platforms cannot construct an instance; this is
-            // only the known journal backing of a supported instance.
-            + crate::aggregate_helper_memory::private_mutex_backing_bytes().unwrap_or(0)
     }
     fn instance_inline_allocation_bytes(&self) -> usize {
         std::mem::size_of::<JsonCanonicalInstance>()
@@ -332,9 +329,7 @@ impl InvocationScalarKernelInstance for JsonCanonicalInstance {
         result.map_err(crate::ScalarInvocationFailure::from)
     }
     fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.allocator.metadata_bytes()
-            + self.allocator.journal_backing_bytes()
+        std::mem::size_of::<Self>() + self.allocator.metadata_bytes()
     }
 }
 
@@ -419,5 +414,4 @@ impl JsonCanonicalOwner {
 }
 
 #[cfg(test)]
-#[path = "json_canonical_owner_tests.rs"]
 mod tests;

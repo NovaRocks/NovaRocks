@@ -527,15 +527,18 @@ fn original_arc_numeric_author_keeps_plain_diagnostics_and_parent_first_cause() 
     use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
     // These are genuine pure Layout/Arc request-author inputs, not forged
     // slices or a claim that an enormous Connector source was allocated.
-    for (n, message) in [
-        (usize::MAX, "connector identity layout overflow"),
-        (
-            isize::MAX as usize,
-            "connector identity Arc layout overflow",
-        ),
-    ] {
-        assert!(matches!(arc_u8_slice_bytes_for_mode(n, false),
-            Err(ConnectorPayloadCodecError::InvalidShape(actual)) if actual == message));
+    let largest = isize::MAX as usize;
+    assert_eq!(
+        arc_u8_slice_bytes_for_mode(largest, false).unwrap(),
+        largest
+    );
+    for n in [usize::MAX, largest + 1] {
+        assert!(matches!(
+            arc_u8_slice_bytes_for_mode(n, false),
+            Err(ConnectorPayloadCodecError::InvalidShape(
+                "connector identity layout overflow"
+            ))
+        ));
         for pending in [0, 254, 255] {
             for cause in CAUSES {
                 let c = Control::default();
@@ -584,6 +587,6 @@ fn original_arc_numeric_author_keeps_plain_diagnostics_and_parent_first_cause() 
             ConnectorPayloadCodecError::InvalidShape("numeric")
         ));
     }
-    assert_eq!(arc_u8_slice_bytes_for_mode(0, true).unwrap(), 16);
-    assert_eq!(arc_u8_slice_bytes_for_mode(3, true).unwrap(), 24);
+    assert_eq!(arc_u8_slice_bytes_for_mode(0, true).unwrap(), 0);
+    assert_eq!(arc_u8_slice_bytes_for_mode(3, true).unwrap(), 3);
 }

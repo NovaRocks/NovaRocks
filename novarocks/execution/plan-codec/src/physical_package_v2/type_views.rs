@@ -100,11 +100,6 @@ pub(crate) fn capture_source_input_reserve<'source, T>(
     source: &Vec<T>,
     additional: usize,
 ) -> Result<SourceInputReserve<'source>, TypeViewError> {
-    if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-        return Err(TypeViewError::SourceModel(
-            "source input Vec reserve model drift",
-        ));
-    }
     let next_len = add(source.len(), additional)?;
     let capacity = source.capacity();
     let old_backing = if size_of::<T>() == 0 || capacity == 0 {

@@ -102,8 +102,7 @@ fn scalar_resource_failure(cause: KernelFailure) -> WindowEvaluationFailure {
 
 // The original update never renders a payload value in its Data message. This
 // structural count covers its static reader/comparison diagnostics, type Debug
-// and both original stage/ordinal formatters' temporary String growth. It is
-// not a per-row UTF8 estimate or a bounded diagnostic truncation policy.
+// and the stage and ordinal formatter outputs, in UTF-8 bytes.
 fn update_diagnostic_operation_bytes(
     contract: &WindowCallContract,
     context: WindowInvocationContext,
@@ -133,10 +132,7 @@ fn update_diagnostic_operation_bytes(
         context.call_ordinal(), crate::aggregate_format::AggregateFailureStage::Update
             .message("failed to downcast to FixedSizeBinaryArray; tracked scalar comparison type mismatch; float comparison is not ordered"))
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    count
-        .0
-        .checked_mul(4)
-        .ok_or(KernelFailure::ResourceExhausted)
+    Ok(count.0)
 }
 
 // The ONE original frame computation accepts an explicitly checked source

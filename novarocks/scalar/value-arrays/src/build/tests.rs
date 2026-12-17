@@ -1448,10 +1448,7 @@ fn view_table_structure_refusal_precedes_publication_and_keeps_original_sources(
                 )
                 .unwrap();
             }
-            let expected = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                Layout::array::<Buffer>(count).unwrap(),
-            )
-            .unwrap();
+            let expected = Layout::array::<Buffer>(count).unwrap();
             let cause = Arc::new(71);
             let mut byte_arrays = 0;
             let mut shared_tables = 0;

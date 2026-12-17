@@ -41,10 +41,9 @@ impl From<crate::ValueTypeError> for MetadataMaterializationError {
     }
 }
 
-/// Borrow ONE actual original allocation request before any host-specific
-/// attribution band or admission. Repetitions name original clone occurrences;
-/// they do not merge several small requests into one tagged allocation.
-/// This callback neither allocates, grants, nor publishes an allocator fact.
+/// Describe one record or payload layout before host admission.
+/// Repetitions count clone occurrences and remain separate for the host.
+/// This callback neither grants storage nor measures allocator overhead.
 pub type MetadataAllocationLoan<'a, E> =
     &'a mut dyn FnMut(std::alloc::Layout, usize) -> Result<(), E>;
 fn allocation<E>(
@@ -228,11 +227,10 @@ fn original_map_backing_observed<E: From<MetadataMaterializationError>>(
     values: &Metadata,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<usize, E> {
-    // The original staging map proves this paired immutable owner, but its
-    // buckets no longer describe Arrow 60's attached Arc<BTreeMap> backing.
+    // The staging map proves the origin. Count the retained records and
+    // shared payload separately from the original reservation.
     origin.table_request().map_err(E::from)?;
-    let mut bytes = super::arrow_metadata::hashmap_conversion_requests(values.len())
-        .and_then(|requests| requests.retained_backing_upper_bound())
+    let mut bytes = super::arrow_metadata::retained_backing_upper_bound(values.len())
         .map_err(metadata_model_error)
         .map_err(E::from)?;
     observe()?;
@@ -1279,8 +1277,7 @@ impl MetadataSidecarRequest {
         // unused foreign-root slots; the full original count bounds that trim.
         // Positive typed/inherited roots occupy their actual owned carrier,
         // not the smaller plain Field representation. Origins are retained
-        // until publication; the separate FieldRef vector cannot reuse this
-        // carrier allocation through in-place iterator specialization.
+        // until publication. Account for the FieldRef sequence independently.
         let input_fields =
             std::alloc::Layout::array::<OriginalFieldMaterialization>(original_roots)
                 .map_err(|_| MetadataMaterializationError::Arithmetic)?;

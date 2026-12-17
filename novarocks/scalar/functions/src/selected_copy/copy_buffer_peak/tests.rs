@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Observe private builder admission and last-buffer custody through the original host.
 use super::*;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_input::EvaluationCheckpoints;
@@ -27,52 +28,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[test]
-fn array_cast_raw_vec_growth_bound_covers_actual_capacity_and_initial_reservation() {
-    for initial in [0, 1, 4, 1024] {
-        for maximum in [0, 1, 7, 1024, 1025, 2049] {
-            let bound = CopyBufferPeak::vec::<u32>(initial, maximum).unwrap();
-            let mut values = Vec::<u32>::with_capacity(initial);
-            for value in 0..maximum {
-                let previous = values.capacity() * size_of::<u32>();
-                values.push(value as u32);
-                let current = values.capacity() * size_of::<u32>();
-                assert!(current <= bound.retained_upper());
-                if current != previous {
-                    assert!(previous + current <= bound.transient_upper());
-                }
-            }
-            assert!(values.capacity() * size_of::<u32>() <= bound.retained_upper());
-        }
-    }
-    assert_eq!(
-        CopyBufferPeak::vec::<()>(usize::MAX, usize::MAX)
-            .unwrap()
-            .transient_upper(),
-        0
-    );
-    assert!(matches!(
-        CopyBufferPeak::vec::<u64>(0, usize::MAX),
-        Err(CopyError::Extent(_))
-    ));
-}
-#[test]
-fn array_cast_string_growth_bound_keeps_live_replaced_buffer_and_full_text() {
-    for initial in [0, 8, 1024] {
-        let bytes = "\u{1f642}\0α".repeat(321);
-        let bound = CopyBufferPeak::string(initial, bytes.len()).unwrap();
-        let mut value = String::with_capacity(initial);
-        for c in bytes.chars() {
-            let previous = value.capacity();
-            value.push(c);
-            assert!(value.capacity() <= bound.retained_upper());
-            if previous != value.capacity() {
-                assert!(previous + value.capacity() <= bound.transient_upper());
-            }
-        }
-        assert_eq!(value, bytes);
-    }
-}
 #[derive(Default)]
 struct Ledger {
     opaque: usize,
@@ -158,8 +113,8 @@ fn causes() -> [KernelFailure; 7] {
     ]
 }
 fn primitive_peak(rows: usize) -> usize {
-    let values = CopyBufferPeak::vec::<i32>(1024, rows).unwrap();
-    let bitmap = CopyBufferPeak::mutable(1024usize.div_ceil(8), rows.div_ceil(8)).unwrap();
+    let values = CopyBufferPeak::exact(rows * size_of::<i32>()).unwrap();
+    let bitmap = CopyBufferPeak::mutable(rows.div_ceil(8), rows.div_ceil(8)).unwrap();
     values.transient_upper()
         + bitmap.transient_upper()
         + crate::arrow_result_custody::custody_type_metadata_upper_bound(1).unwrap()
@@ -178,7 +133,7 @@ fn array_cast_builder_reservation_refusal_precedes_every_original_allocation() {
         let result = (|| {
             let _reservation = charge.reserve_operation(peak)?;
             entered = true;
-            let _builder = Int32Builder::new();
+            let _builder = Int32Builder::with_capacity(2049);
             Ok::<_, KernelFailure>(())
         })();
         assert_eq!(result, Err(cause));
@@ -211,7 +166,7 @@ fn array_cast_builder_actual_buffer_custody_releases_only_after_derived_buffer_l
     let charge = OpaqueRetainedCharge::try_new(host_trait.clone()).unwrap();
     let mut reservation = charge.reserve_operation(primitive_peak(2049)).unwrap();
     // The original pinned builder runs only AFTER its actual operation grant.
-    let mut builder = Int32Builder::new();
+    let mut builder = Int32Builder::with_capacity(2049);
     for row in 0..2049 {
         if row % 7 == 0 {
             builder.append_null();

@@ -18,13 +18,14 @@
 //! A finite BE root producer; publication and consumption have separate owners.
 
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
-use std::alloc::Layout;
 use std::mem::ManuallyDrop;
 #[cfg(novarocks_dev_controls)]
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[cfg(novarocks_dev_controls)]
@@ -778,23 +779,10 @@ impl RpcRootResultSession {
     ) -> Result<Arc<Self>, TaskIoError> {
         // All fixed session/issuer/callback scaffolds are covered before
         // creating them. Cursor/batch-clone heaps use separate scratch credit.
-        #[repr(C, align(2))]
-        struct Header {
-            strong: AtomicUsize,
-            weak: AtomicUsize,
-        }
-        fn arc<T>() -> usize {
-            Layout::new::<Header>()
-                .extend(Layout::new::<T>())
-                .expect("fixed Arc layout fits usize")
-                .0
-                .pad_to_align()
-                .size()
-        }
-        let metadata_bytes = arc::<Self>()
-            + arc::<RootSessionState>()
-            + arc::<RpcRootWork>()
-            + arc::<RpcRootPreparationChild>()
+        let metadata_bytes = std::mem::size_of::<Self>()
+            + std::mem::size_of::<RootSessionState>()
+            + std::mem::size_of::<RpcRootWork>()
+            + std::mem::size_of::<RpcRootPreparationChild>()
             + root_exit_metadata_bytes(ROOT_CLEANUP).map_err(|source| {
                 io_error(RootProducerReserveFailure::Layout {
                     steps: ROOT_CLEANUP_PHASES.len(),
@@ -806,16 +794,14 @@ impl RpcRootResultSession {
             )
             .map_err(io_error)?
             + RootInputAuthority::initial_backing_bytes()
-            + arc::<WakeBridge>()
-            + arc::<Arc<dyn Fn() + Send + Sync>>()
+            + std::mem::size_of::<WakeBridge>()
+            + std::mem::size_of::<Arc<dyn Fn() + Send + Sync>>()
             + 2 * std::mem::size_of::<std::sync::Weak<Arc<dyn Fn() + Send + Sync>>>()
-            + arc::<RootMetadataReservation>()
+            + std::mem::size_of::<RootMetadataReservation>()
             + weak_core_backing_bytes()
             // Two persistent summaries plus one serial freeze action's
             // bounded rendering/normalization temporaries, never a source.
             + 4 * novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
-        #[cfg(target_vendor = "apple")]
-        let metadata_bytes = metadata_bytes + 3 * Layout::new::<(isize, [u8; 56])>().size();
         let metadata = channel
             .try_reserve_metadata(metadata_bytes)
             .map_err(io_error)?;

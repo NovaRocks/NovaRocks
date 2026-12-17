@@ -26,7 +26,7 @@ use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelFailure, ScalarResourceError,
 };
-use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
+use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreationFactory,
     ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageHold,
@@ -46,9 +46,6 @@ fn source(error: WorkError) -> CompileControlError {
 }
 fn extent(bytes: usize) -> Result<u64, CompileControlError> {
     u64::try_from(bytes).map_err(|_| source(WorkError::ArithmeticOverflow))
-}
-fn layout_error(error: LayoutResourceError) -> CompileControlError {
-    CompileControlError::Source(SharedFailureCause::new(error))
 }
 
 struct Backing {
@@ -73,9 +70,7 @@ impl Backing {
         initial: usize,
         snapshot: bool,
     ) -> Result<Arc<Self>, CompileControlError> {
-        let holder = arc_layout(Layout::new::<Self>())
-            .map_err(layout_error)?
-            .size();
+        let holder = Layout::new::<Self>().size();
         let bytes = initial
             .checked_add(holder)
             .ok_or_else(|| source(WorkError::ArithmeticOverflow))?;
@@ -114,12 +109,7 @@ pub(super) struct RootAllocator {
 }
 impl RootAllocator {
     fn new(window: &ResultWindowAlias) -> Result<Arc<Self>, CompileControlError> {
-        let holder = Backing::new(
-            window,
-            arc_layout(Layout::new::<Self>())
-                .map_err(layout_error)?
-                .size(),
-        )?;
+        let holder = Backing::new(window, Layout::new::<Self>().size())?;
         Ok(Arc::new(Self {
             backing: Backing::new(window, 0)?,
             _holder: holder,
@@ -281,17 +271,13 @@ impl ValueSchemaCreationFactory<CompileControlError> for RootFactory<'_> {
     where
         E: From<LayoutResourceError>,
     {
-        visit(arc_layout(Layout::new::<Backing>())?)
+        visit(Layout::new::<Backing>())
     }
     fn begin_scope_observed<O>(
         &self,
         observe: &mut dyn FnMut(Layout) -> Result<(), O>,
     ) -> Result<Self::Scope<'_>, ValueSchemaScopeBeginFailure<O, CompileControlError>> {
-        observe(
-            arc_layout(Layout::new::<Backing>())
-                .map_err(|cause| ValueSchemaScopeBeginFailure::Creator(layout_error(cause)))?,
-        )
-        .map_err(ValueSchemaScopeBeginFailure::Observer)?;
+        observe(Layout::new::<Backing>()).map_err(ValueSchemaScopeBeginFailure::Observer)?;
         self.begin_scope()
             .map_err(ValueSchemaScopeBeginFailure::Creator)
     }

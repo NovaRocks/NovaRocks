@@ -106,7 +106,7 @@ impl ParticipationReadyNotice {
     pub(super) fn notify(&self) {
         self.0
             .version
-            .fetch_update(Ordering::Release, Ordering::Relaxed, |version| {
+            .try_update(Ordering::Release, Ordering::Relaxed, |version| {
                 version.checked_add(1)
             })
             .unwrap_or_else(|_| std::process::abort());

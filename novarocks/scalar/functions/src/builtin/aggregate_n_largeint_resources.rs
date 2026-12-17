@@ -42,12 +42,8 @@ impl NCodecBudgetPolicyV1 {
     }
 }
 
-// The original codec owns a preallocated 78-byte String before invoking
-// signed-i256 Display. The maximum text is 77 magnitude digits plus a sign,
-// so chunked writes do not grow it. Keep the existing conservative 86-byte
-// OWN reservation and the separate unchanged library policy invoice.
-const FORMAT_STRING_PEAK: usize = 86;
-const FORMAT_STRING_CAPACITY: usize = 78;
+// The codec requests 77 magnitude digits and one sign byte.
+const FORMAT_STRING_BYTES: usize = 78;
 
 pub(super) struct NCodecReservation {
     // Body text is destroyed before this inline lease. Keep the OWN loan until
@@ -82,7 +78,7 @@ impl NCodecResources for BoundNCodecResources<'_> {
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<Self::Reservation, KernelFailure> {
         flush(work)?;
-        let returned_string = self.reserve(FORMAT_STRING_PEAK)?;
+        let returned_string = self.reserve(FORMAT_STRING_BYTES)?;
         let library = self.reserve(NCodecBudgetPolicyV1::FORMAT_INVOICE)?;
         Ok(NCodecReservation {
             _library: library,
@@ -91,12 +87,11 @@ impl NCodecResources for BoundNCodecResources<'_> {
     }
     fn after_decimal256_format(
         &mut self,
-        _text: &str,
-        capacity: usize,
+        text: &str,
+        _capacity: usize,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
-        // This drift assertion cannot replace admission before the call.
-        if capacity > FORMAT_STRING_CAPACITY {
+        if text.len() > FORMAT_STRING_BYTES {
             return Err(internal(
                 "min_n/max_n decimal256 formatter exceeded its owned String extent",
             ));
@@ -142,12 +137,6 @@ fn bytes<T>(count: usize) -> Result<usize, KernelFailure> {
         .map(|layout| layout.size())
         .map_err(|_| KernelFailure::ResourceExhausted)
 }
-fn arc_bytes<T>() -> Result<usize, KernelFailure> {
-    novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<T>())
-        .map(|layout| layout.size())
-        .map_err(|_| KernelFailure::ResourceExhausted)
-}
-
 /// Separate named estimates for the original stable sort and Arrow work unit.
 /// They are neither measured rates nor private allocation upper bounds.
 pub(super) struct NLibraryBudgetPolicyV1;
@@ -253,14 +242,7 @@ impl NEmissionGeometry {
             } else {
                 0
             };
-            let flat = if self.values == 0 {
-                0
-            } else {
-                mul(
-                    2,
-                    bytes::<Option<AggScalarValue>>(mul(2, self.values)?.max(4))?,
-                )?
-            };
+            let flat = bytes::<Option<AggScalarValue>>(self.values)?;
             let mut own = add(
                 bytes::<Option<AggScalarValue>>(self.rows)?,
                 bytes::<Option<AggScalarValue>>(self.values)?,
@@ -272,8 +254,8 @@ impl NEmissionGeometry {
                 offsets,
                 values,
                 validity,
-                arc_bytes::<ListArray>()?,
-                arc_bytes::<FixedSizeBinaryArray>()?,
+                size_of::<ListArray>(),
+                size_of::<FixedSizeBinaryArray>(),
             ] {
                 own = add(own, term)?;
             }
@@ -286,13 +268,12 @@ impl NEmissionGeometry {
                 2 + usize::from(self.has_empty_state),
             )
         } else {
-            let (data_peak, data_capacity) = default_vector::<u8>(1024, self.encoded, 8)?;
-            let (offset_peak, offset_capacity) =
-                default_vector::<i32>(1025, add(self.rows, 1)?, 4)?;
-            // Original finish resets a fresh i32 Vec with its minimum4 elements.
+            let (data_peak, data_capacity) = default_vector::<u8>(1024, self.encoded)?;
+            let (offset_peak, offset_capacity) = default_vector::<i32>(1025, add(self.rows, 1)?)?;
+            // Finish resets the offsets with one i32 sentinel.
             let own = add(
-                add(add(data_peak, offset_peak)?, bytes::<i32>(4)?)?,
-                arc_bytes::<BinaryArray>()?,
+                add(add(data_peak, offset_peak)?, size_of::<i32>())?,
+                size_of::<BinaryArray>(),
             )?;
             (
                 own,
@@ -313,18 +294,16 @@ impl NEmissionGeometry {
         })
     }
 }
-fn default_vector<T>(
-    initial: usize,
-    demand: usize,
-    minimum: usize,
-) -> Result<(usize, usize), KernelFailure> {
-    if demand <= initial {
-        let bytes = bytes::<T>(initial)?;
-        return Ok((bytes, bytes));
-    }
-    let capacity = add(mul(2, demand)?.max(initial), minimum)?;
-    let retained = bytes::<T>(capacity)?;
-    Ok((mul(2, retained)?, retained))
+// Arrow's default constructor and the estimated payload can coexist.
+// Its private capacity and intermediate reallocations belong to the library.
+fn default_vector<T>(initial: usize, demand: usize) -> Result<(usize, usize), KernelFailure> {
+    let retained = bytes::<T>(initial.max(demand))?;
+    let peak = if demand > initial {
+        add(bytes::<T>(initial)?, retained)?
+    } else {
+        retained
+    };
+    Ok((peak, retained))
 }
 pub(super) struct NEmissionFacts {
     pub(super) operation: usize,

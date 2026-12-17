@@ -541,18 +541,12 @@ impl LocalExchanger {
         if self.remaining_producers.load(Ordering::Acquire) != 0 {
             return false;
         }
-        let in_memory_empty = {
-            let guard = self.inner.lock().expect("local exchanger lock");
-            guard
-                .partitions
-                .get(partition)
-                .expect("local exchanger partition")
-                .is_empty()
-        };
-        if !in_memory_empty {
-            return false;
-        }
-        true
+        let guard = self.inner.lock().expect("local exchanger lock");
+        guard
+            .partitions
+            .get(partition)
+            .expect("local exchanger partition")
+            .is_empty()
     }
 
     pub(crate) fn partition_buffered_chunks(&self, partition: usize) -> Option<(usize, usize)> {

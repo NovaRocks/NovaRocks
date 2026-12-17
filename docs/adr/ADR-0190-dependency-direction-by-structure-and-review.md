@@ -17,6 +17,8 @@ partially-supersedes:
 partially-superseded-by:
   - id: ADR-0194
     scope: "Only the statement that global Clippy remains warning-only and strictness is deferred; dependency governance, resource estimation, and all other conclusions remain active"
+  - id: ADR-0342
+    scope: "Only the build-time compiler identity checks for resource projections. Library source checks, admission estimates and dependency governance remain active."
 date: 2026-10-21
 provenance:
   - "discussion: 2026-10-20 dependency governance through Rust generic mechanisms"
@@ -26,7 +28,7 @@ code-anchors:
   - "deny.toml (advisories, bans, licenses, sources)"
   - "tools/ci/lib/build_capabilities.sh (unused dependency integration)"
   - "novarocks/rpc/trust/clippy.toml (disallowed-methods, disallowed-types)"
-  - "novarocks/functions/build.rs (scalar Arrow request model)"
+  - "novarocks/scalar/functions/build.rs (scalar Arrow request model)"
 ---
 
 ## 问题

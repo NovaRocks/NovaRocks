@@ -432,8 +432,8 @@ impl<A: Actor> Drop for ReplyNotificationJob<A> {
 }
 
 /// Payload/handle layouts, not a claim that an old request's fee covers them.
-/// The caller must also price its pinned Arc allocation header, actual mutex
-/// allocation layout and executor queue position in the original R geometry.
+/// The caller accounts for executor queue positions separately. The
+/// owning scope tracks private Arc and mutex allocations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReplyNotificationGeometry {
     pub shared_payload_bytes: usize,

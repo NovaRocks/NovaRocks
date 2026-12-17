@@ -72,9 +72,13 @@ impl<'a, E> ScalarConstruction<'a, E> {
     }
     pub(crate) fn collected_vec<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
         if let Some(observer) = self.observer() {
-            let upper = vec::original_fresh_push_requests::<T, Failure<E>>(len, &mut || {
-                observer(ValueConstructionRequest::Work(1)).map_err(Failure::Observer)
-            })?;
+            // An opaque collection contributes its element payload only.
+            for _ in 0..len {
+                observer(ValueConstructionRequest::Work(1)).map_err(Failure::Observer)?;
+            }
+            let upper = Layout::array::<T>(len)
+                .map_err(|_| layout::LayoutResourceError::Arithmetic)?
+                .size();
             if upper != 0 {
                 observer(ValueConstructionRequest::OpaqueUpper(upper))
                     .map_err(Failure::Observer)?;
@@ -99,11 +103,18 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.collected_vec::<Arc<Field>>(len)?;
         self.arc_slice::<Arc<Field>>(len)
     }
-    pub(crate) fn push<T>(&mut self, values: &Vec<T>) -> Result<(), Failure<E>> {
+    pub(crate) fn push<T>(&mut self, values: &mut Vec<T>) -> Result<(), Failure<E>> {
         if let Some(observer) = self.observer() {
             let facts = vec::push_growth(values)?;
             if let Some(layout) = facts.requested_backing {
                 observer(ValueConstructionRequest::Exact(layout)).map_err(Failure::Observer)?;
+                values
+                    .try_reserve_exact(facts.requested_capacity - values.len())
+                    .map_err(|_| {
+                        novarocks_scalar_types::ControlResourceError::from(
+                            novarocks_scalar_types::CompileControlError::ResourceExhausted,
+                        )
+                    })?;
             }
         }
         Ok(())
@@ -150,33 +161,23 @@ impl<'a, E> ScalarConstruction<'a, E> {
     ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, Failure<E>> {
         self.publish_facts(arguments)
     }
-    /// Exact existing `format!("col{}", ordinal+1)` role-label operation only.
-    /// Rust 1.98.1 fmt::Arguments estimates twice the literal bytes (the first
-    /// piece is nonempty), alloc::fmt constructs that String, and String's two
-    /// writes use the original RawVec reserve geometry. This is a cumulative
-    /// temporary operation upper, not a general diagnostic-format model.
     pub(crate) fn col_name(&mut self, index: usize) -> Result<String, Failure<E>> {
+        use std::fmt::Write;
+        let ordinal = index
+            .checked_add(1)
+            .ok_or(layout::LayoutResourceError::Arithmetic)?;
+        let digits = ordinal.ilog10() as usize + 1;
+        let len = "col"
+            .len()
+            .checked_add(digits)
+            .ok_or(layout::LayoutResourceError::Arithmetic)?;
         if let Some(observer) = self.observer() {
-            let ordinal = index
-                .checked_add(1)
-                .ok_or(layout::LayoutResourceError::Arithmetic)?;
-            let digits = ordinal.ilog10() as usize + 1;
-            let initial = "col"
-                .len()
-                .checked_mul(2)
-                .ok_or(layout::LayoutResourceError::Arithmetic)?;
-            let target = "col"
-                .len()
-                .checked_add(digits)
-                .ok_or(layout::LayoutResourceError::Arithmetic)?;
             observer(ValueConstructionRequest::Work(digits)).map_err(Failure::Observer)?;
-            let growth = vec::original_resize_growth::<u8>("col".len(), initial, target)?;
-            let upper = initial
-                .checked_add(growth.requested_backing.map_or(0, |layout| layout.size()))
-                .ok_or(layout::LayoutResourceError::Arithmetic)?;
-            observer(ValueConstructionRequest::OpaqueUpper(upper)).map_err(Failure::Observer)?;
         }
-        Ok(format!("col{}", index + 1))
+        self.array::<u8>(len)?;
+        let mut name = String::with_capacity(len);
+        write!(&mut name, "col{ordinal}").expect("writing to a String cannot fail");
+        Ok(name)
     }
     pub(crate) fn cloned_data_type(&mut self, ty: &DataType) -> Result<DataType, Failure<E>> {
         novarocks_scalar_types::clone_data_type_with_construction(ty, self.observer())
@@ -514,3 +515,6 @@ pub(crate) fn binding_owner_failure<H>(
         OwnerFailure::Construction(error) => error,
     }
 }
+
+#[cfg(test)]
+mod tests;

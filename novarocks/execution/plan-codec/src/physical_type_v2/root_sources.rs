@@ -104,31 +104,34 @@ type RoleGroups<'a> = [Option<(WriterTypeRootRole, &'a Vec<raw::ConnectorWriteFi
 // One closed role decomposition is reused by preparation and visitation. It
 // preserves original optional IDs/tokens rather than authenticating them.
 fn writer_roles(recipe: &raw::FrozenWriterRecipe) -> Result<RoleGroups<'_>, TypeCodecError> {
-    use WriterTypeRootRole::*;
-    use raw::connector_write_input_shape::Kind;
     let input = recipe.input.as_ref().ok_or(TypeCodecError::InvalidShape(
         "writer type roots input is absent",
     ))?;
-    Ok(
-        match input.kind.as_ref().ok_or(TypeCodecError::InvalidShape(
-            "writer type roots input kind is absent",
-        ))? {
-            Kind::Data(input) => [Some((Data, &input.fields)), None],
-            Kind::RowLineage(input) => [
-                Some((RowLineageData, &input.data_fields)),
-                Some((RowLineageIdentity, &input.row_identity_fields)),
-            ],
-            Kind::PositionDelete(input) => [
-                Some((PositionDeleteIdentity, &input.identity_fields)),
-                Some((PositionDeletePartition, &input.partition_source_fields)),
-            ],
-            Kind::DeletionVector(input) => [
-                Some((DeletionVectorIdentity, &input.identity_fields)),
-                Some((DeletionVectorPartition, &input.partition_source_fields)),
-            ],
-            Kind::EqualityDelete(input) => [Some((EqualityDelete, &input.equality_fields)), None],
-        },
-    )
+    let kind = input.kind.as_ref().ok_or(TypeCodecError::InvalidShape(
+        "writer type roots input kind is absent",
+    ))?;
+    Ok(writer_field_groups(kind))
+}
+
+fn writer_field_groups(kind: &raw::connector_write_input_shape::Kind) -> RoleGroups<'_> {
+    use WriterTypeRootRole::*;
+    use raw::connector_write_input_shape::Kind;
+    match kind {
+        Kind::Data(input) => [Some((Data, &input.fields)), None],
+        Kind::RowLineage(input) => [
+            Some((RowLineageData, &input.data_fields)),
+            Some((RowLineageIdentity, &input.row_identity_fields)),
+        ],
+        Kind::PositionDelete(input) => [
+            Some((PositionDeleteIdentity, &input.identity_fields)),
+            Some((PositionDeletePartition, &input.partition_source_fields)),
+        ],
+        Kind::DeletionVector(input) => [
+            Some((DeletionVectorIdentity, &input.identity_fields)),
+            Some((DeletionVectorPartition, &input.partition_source_fields)),
+        ],
+        Kind::EqualityDelete(input) => [Some((EqualityDelete, &input.equality_fields)), None],
+    }
 }
 
 fn add(left: usize, right: usize) -> Result<usize, TypeCodecError> {
@@ -142,6 +145,54 @@ fn mul(left: usize, right: usize) -> Result<usize, TypeCodecError> {
 fn backing<T>(values: &Vec<T>) -> Result<usize, TypeCodecError> {
     mul(values.capacity(), size_of::<T>())
 }
+
+// Wire admission counts initialized records. Once Prost has materialized
+// the DTO, the type graph also borrows the unused slots of these vectors.
+// Include just that difference once, using the actual backing capacities.
+pub(crate) fn type_source_spare_bytes_in(
+    package: &raw::FragmentPackage,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<usize, TypeCodecError> {
+    fn spare<T>(items: &Vec<T>) -> Result<usize, TypeCodecError> {
+        mul(items.capacity() - items.len(), size_of::<T>())
+    }
+
+    let mut bytes = add(spare(&package.schemas)?, spare(&package.constants)?)?;
+    bytes = add(bytes, spare(&package.writes)?)?;
+    let source = package.source_fields.as_ref();
+    if let Some(fields) = source {
+        bytes = add(bytes, spare(&fields.field_facts)?)?;
+    }
+    for table in [
+        package.types.as_ref(),
+        source.and_then(|fields| fields.shape.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        bytes = add(bytes, spare(&table.carriers)?)?;
+        bytes = add(bytes, spare(&table.fields)?)?;
+        bytes = add(bytes, spare(&table.value_types)?)?;
+        bytes = add(bytes, spare(&table.logical_types)?)?;
+    }
+    // The execution and source root floors also include field list backing.
+    // Visit each header, independent of the number of fields. Absent writer
+    // shapes have no arrays and keep their original validation point.
+    for schema in &package.schemas {
+        bytes = add(bytes, spare(&schema.field_ids)?)?;
+        work.step()?;
+    }
+    for recipe in &package.writes {
+        if let Some(kind) = recipe.input.as_ref().and_then(|input| input.kind.as_ref()) {
+            for (_, fields) in writer_field_groups(kind).into_iter().flatten() {
+                bytes = add(bytes, spare(fields)?)?;
+            }
+        }
+        work.step()?;
+    }
+    Ok(bytes)
+}
+
 fn gate<H>(
     facts: &mut PackageTypeRootSourceFacts,
     package: &raw::FragmentPackage,
@@ -761,6 +812,88 @@ mod tests {
         // Unknown references/absent Writer field IDs/tokens are retained sources,
         // deliberately not type-root legality or a recipe admission proof.
         assert!(invoke(&fixture(), &Control::default()).is_ok());
+    }
+
+    #[test]
+    fn type_source_spare_counts_only_unused_slots_in_both_namespaces() {
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+        let mut package = raw::FragmentPackage::default();
+        assert_eq!(type_source_spare_bytes_in(&package, &mut work).unwrap(), 0);
+        let entries = &mut package.types.get_or_insert_default().fields;
+        entries.reserve(7);
+        entries.push(Default::default());
+        let expected = (entries.capacity() - 1) * size_of_val(&entries[0]);
+        let source = package.source_fields.get_or_insert_default();
+        let entries = &mut source.shape.get_or_insert_default().carriers;
+        entries.reserve(9);
+        entries.push(Default::default());
+        let expected = expected + (entries.capacity() - 1) * size_of_val(&entries[0]);
+        assert_eq!(
+            type_source_spare_bytes_in(&package, &mut work).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn type_source_spare_includes_schema_ids_and_both_writer_roles_once() {
+        use raw::connector_write_input_shape::Kind;
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+        let mut ids = Vec::with_capacity(19);
+        ids.extend([0, 4, 4]);
+        let mut data = Vec::with_capacity(7);
+        data.push(field(Some(0)));
+        let identity = Vec::with_capacity(5);
+        let expected = (ids.capacity() - ids.len()) * size_of::<u32>()
+            + (data.capacity() - data.len() + identity.capacity())
+                * size_of::<raw::ConnectorWriteFieldBinding>();
+        let package = raw::FragmentPackage {
+            schemas: vec![raw::SchemaDefinition {
+                id: 1,
+                field_ids: ids,
+            }],
+            writes: vec![recipe(Kind::RowLineage(
+                raw::ConnectorWriteRowLineageInput {
+                    data_fields: data,
+                    row_identity_fields: identity,
+                },
+            ))],
+            ..Default::default()
+        };
+        let top = (package.schemas.capacity() - package.schemas.len())
+            * size_of::<raw::SchemaDefinition>()
+            + (package.writes.capacity() - package.writes.len())
+                * size_of::<raw::FrozenWriterRecipe>();
+        assert_eq!(
+            type_source_spare_bytes_in(&package, &mut work).unwrap(),
+            top + expected
+        );
+    }
+
+    #[test]
+    fn type_source_spare_keeps_decode_controls_and_defers_absent_writer_shape() {
+        let mut package = raw::FragmentPackage::default();
+        package.writes.push(raw::FrozenWriterRecipe::default());
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+        type_source_spare_bytes_in(&package, &mut work).unwrap();
+        assert!(matches!(
+            writer_roles(&package.writes[0]),
+            Err(TypeCodecError::InvalidShape(
+                "writer type roots input is absent"
+            ))
+        ));
+        package.schemas.resize_with(255, Default::default);
+        for cause in CAUSES {
+            let control = Control::refusing(1, cause.clone());
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+            assert_control(
+                type_source_spare_bytes_in(&package, &mut work).unwrap_err(),
+                cause,
+            );
+            assert_eq!(control.trace(), [0, 256]);
+        }
     }
 
     #[test]

@@ -1354,10 +1354,10 @@ fn wake_keeps_exact_core_arc_tail_after_shutdown_and_pool_owner_drop() {
     let registration = register(&pool, &job);
     let wake = registration.wake_handle();
     let pointer = wake.core.as_ptr();
-    let header = Layout::new::<[std::sync::atomic::AtomicUsize; 2]>();
-    let (inner, _) = header.extend(Layout::new::<Core>()).unwrap();
-    assert_eq!(weak_core_backing_bytes(), inner.pad_to_align().size());
-    assert!(weak_core_backing_bytes() >= std::mem::size_of::<Core>() + header.size());
+    assert_eq!(
+        weak_core_backing_bytes(),
+        std::mem::size_of_val(pool.core.as_ref())
+    );
     pool.shutdown().unwrap();
     drop(registration);
     drop(job);

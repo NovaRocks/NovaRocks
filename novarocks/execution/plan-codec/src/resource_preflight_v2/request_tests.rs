@@ -207,14 +207,14 @@ fn request_payload_presence_and_order_have_independent_wire_counts_and_storage_f
     };
     assert_eq!(lambda.parameter_value_type_ids, [0, u32::MAX, 7]);
     assert_eq!(lambda.result_value_type_id, Some(0));
-    let live_vec_backing = entries.capacity() * size_of::<wire::UnitCallRequest>()
-        + decoded.fragment.as_ref().unwrap().nodes.capacity() * size_of::<wire::PhysicalNode>()
-        + actual.arguments.capacity() * size_of::<wire::OriginalFunctionArgument>()
-        + lambda.parameter_value_type_ids.capacity() * size_of::<u32>();
-    assert!(live_vec_backing > 0);
+    let occupied_records = entries.len() * size_of::<wire::UnitCallRequest>()
+        + decoded.fragment.as_ref().unwrap().nodes.len() * size_of::<wire::PhysicalNode>()
+        + actual.arguments.len() * size_of::<wire::OriginalFunctionArgument>()
+        + lambda.parameter_value_type_ids.len() * size_of::<u32>();
+    assert!(occupied_records > 0);
     assert!(
         projection.usage.cumulative_requested_heap_bytes_upper
-            >= projection.usage.error_requested_heap_bytes_upper + live_vec_backing
+            >= projection.usage.error_requested_heap_bytes_upper + occupied_records
     );
 }
 
