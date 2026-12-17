@@ -19,7 +19,8 @@
 //! Only foreign materialization is held; protocol, rows and cleanup stay real.
 use super::*;
 use novarocks_memory::{
-    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope, QueryContext,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryTrackingContext,
+    QueryContext,
     attribution::{AttributingAllocator, binding},
     lane::RecordRef,
 };
@@ -624,7 +625,7 @@ impl Drop for SenderExitCapture {
 struct PendingOriginalSender {
     boundary: Arc<SenderExitBoundary>,
     _capture: SenderExitCapture,
-    _memory: MemoryScope,
+    _memory: MemoryTrackingContext,
 }
 impl std::future::Future for PendingOriginalSender {
     type Output = ();
@@ -725,7 +726,7 @@ impl ParticipationHostInstance for SenderInstance {
             )
             .unwrap();
         let memory = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )

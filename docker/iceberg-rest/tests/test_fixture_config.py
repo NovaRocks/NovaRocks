@@ -70,6 +70,10 @@ class FixtureConfigTests(unittest.TestCase):
         role_values = [role.read_bytes() for role in roles]
         self.assertEqual(len(set(role_values)), 4)
         marker = self.output / "coordinator-state.sqlite"
+        self.assertFalse(marker.exists())
+        self.assertNotIn("NOVAROCKS_STATE_STORE_PATH", env_values(self.output / "env.sh"))
+        for role in roles:
+            self.assertNotIn("novarocks.state-store", role.with_name("novarocks.properties").read_text())
         marker.write_bytes(b"caller-owned state")
         self.render()
         self.assertEqual((self.output / "role-bindings.json").read_bytes(), before)

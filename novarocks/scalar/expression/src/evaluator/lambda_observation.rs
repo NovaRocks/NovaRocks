@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::compiler::lambda::LambdaReuseScope;
+use crate::test_catalogue::{Collection, Legacy, Numeric, Text, Value as ValueBundle, installed};
 use crate::testkit::{
     CountingAllocator, HarnessControl, PassThroughCallHost, constant_policy,
     expression_text::{TextColumn, TextContext, type_expression_text},
@@ -101,8 +102,13 @@ fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprS
             .collect(),
     )
     .unwrap();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[
+        &Numeric,
+        &Collection,
+        &ValueBundle,
+        &novarocks_conversion_functions::ConversionFunctions,
+        &Legacy,
+    ]);
     let parameters = SemanticParameters::default();
     let typed = type_expression_text(
         text,
@@ -561,7 +567,7 @@ fn array_invocation_frames_leave_inherited_row_errors_out_of_body_demand() {
 #[test]
 fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
     use arrow::array::{Decimal128Array, Int64Array, StringArray, StringViewArray};
-    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+
     use novarocks_failure_types::kernel_reason::NUMERIC_OUT_OF_RANGE;
     use novarocks_functions::{
         DataFailureReason, FunctionArgument, PreparedPureKernel, ScalarInvocationActivation,
@@ -569,7 +575,7 @@ fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
     };
     use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
 
-    let catalog = shared_installed_builtin_owner_catalogue();
+    let catalog = installed(&[&Numeric]);
     let wide = format!("{}1536B", "0".repeat(512));
     let bad = "170141183460469231731687303715884105728B";
     let values = [wide.as_str(), bad, "0.9B"];
@@ -739,7 +745,7 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
         testkit::{CallBinding, CallCase, CompileRecorder},
     };
     use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
-    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = installed(&[&Text]);
     let wide = format!("{},x", "a".repeat(128));
     let texts = [wide.as_str(), "bad", "a:b"];
     let separators = [",", "", ":"];

@@ -79,7 +79,12 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
     use std::collections::BTreeMap;
     use std::sync::{Arc, atomic::AtomicBool};
 
-    let unit = rng_unit(BoundMode::Input, false, false);
+    let unit = rng_unit(
+        crate::test_catalogue::random(),
+        BoundMode::Input,
+        false,
+        false,
+    );
     let use_id = unit.root(RootOrdinal::new(0)).unwrap().use_id;
     let PreparedPureKernel::Scalar(prepared) = unit.calls()[&use_id].prepared() else {
         panic!("expected the actual installed RAND owner");
@@ -168,7 +173,12 @@ fn two_compiled_roots_share_structure_and_keep_separate_actual_demand() {
     use arrow::array::{BooleanArray, Int64Array};
     use std::sync::Arc;
 
-    let unit = rng_unit(BoundMode::Input, true, false);
+    let unit = rng_unit(
+        crate::test_catalogue::random(),
+        BoundMode::Input,
+        true,
+        false,
+    );
     let input = RecordBatch::try_new(
         unit.scopes()[0].schema().clone(),
         vec![

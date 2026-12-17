@@ -542,7 +542,7 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
     .unwrap_or_else(|error| panic!("the runtime-filter package extracts: {error:?}"));
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
     let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let functions = crate::test_catalogue::random();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),
         // The result is published by one root sink driver.
@@ -858,9 +858,6 @@ fn state(session: Arc<LoopbackSession>) -> Arc<RuntimeState> {
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled runtime filter compile tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_runtime_filter_session(Some(session as execution::RuntimeFilterSessionRef)),

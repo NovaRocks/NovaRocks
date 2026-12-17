@@ -97,7 +97,6 @@ fn delete_where_expr<'a>(
 }
 
 pub(crate) async fn load_delete_target(
-    state: &DmlExecutionKernel,
     target: &TargetBackend,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
@@ -110,7 +109,6 @@ pub(crate) async fn load_delete_target(
     .await?;
     crate::mv::domain::iceberg_guard::reject_from_admitted_iceberg_table(
         target_binding.planning_pin(),
-        state.mv_readiness().as_ref(),
         target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Delete,
         target_binding.metadata(),
@@ -120,7 +118,6 @@ pub(crate) async fn load_delete_target(
 }
 
 pub(super) async fn describe_predicate_delete(
-    state: &DmlExecutionKernel,
     statement: &PreparedPredicateDelete,
     target: &TargetBackend,
     target_ref: &str,
@@ -128,7 +125,7 @@ pub(super) async fn describe_predicate_delete(
     connector_context: &ConnectorRequestContext,
     parameters: &SqlPreparedParameters,
 ) -> Result<(Query, QueryLocalTableOverlay), DmlExecutionError> {
-    let target_binding = load_delete_target(state, target, planning_pin, connector_context).await?;
+    let target_binding = load_delete_target(target, planning_pin, connector_context).await?;
     if !statement.target.branch_is_explicit() {
         return Ok((
             super::absorption::predicate_query(target, statement.selection.clone())?,

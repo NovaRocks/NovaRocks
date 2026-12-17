@@ -49,7 +49,7 @@ impl PureCompileControl for Control {
 }
 // Actual owners and independently authored records only; this is not the Server seal.
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(&["rand", "if", "round"])
+    crate::test_catalogue::controls(&["rand", "if", "round"])
 }
 fn options() -> LocalCompileOptions {
     LocalCompileOptions {

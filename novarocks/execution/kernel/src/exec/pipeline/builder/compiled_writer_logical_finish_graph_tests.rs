@@ -20,8 +20,8 @@
 mod logical_finish_graph {
     use super::*;
     use crate::runtime::task::io::ExchangeReceiverKey;
-    use novarocks_physical_plan as p;
     use novarocks_connector_api::connector::write_stack::RootRowKind;
+    use novarocks_physical_plan as p;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SUMMARY_EDGE: p::EdgeId = p::EdgeId::new(77);
@@ -239,7 +239,7 @@ mod logical_finish_graph {
                     sink_io_max_blocking_threads: 1,
                 },
                 theta_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         );
@@ -386,7 +386,6 @@ mod logical_finish_graph {
             None,
             Some(WRITER_FINST),
             None,
-            baseline.mem_tracker(),
             Some(fixture.runtime.clone()),
             baseline.error_state().clone(),
         ));
@@ -546,7 +545,6 @@ mod logical_finish_graph {
             None,
             Some(FINISH_FINST),
             None,
-            finish_original.mem_tracker(),
             Some(fixture.runtime.clone()),
             finish_original.error_state().clone(),
         ));

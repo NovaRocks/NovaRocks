@@ -287,7 +287,7 @@ impl ExecutionExchangeRegistry {
         };
         let scope = memory
             .as_ref()
-            .and_then(QueryMemoryBinding::memory_scope)
+            .map(QueryMemoryBinding::memory_context)
             .cloned();
         let install = || {
             self.unit_slots.register(
@@ -305,9 +305,9 @@ impl ExecutionExchangeRegistry {
             )
         };
         let slots = if let Some(scope) = scope.as_ref() {
-            scope
-                .run(install)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?
+            scope.run(install).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            })?
         } else {
             install()
         }?;
@@ -528,7 +528,7 @@ pub(crate) struct ExchangeInputUnit {
 
 #[expect(
     clippy::large_enum_variant,
-    reason = "The consumer takes the decoded Unit and its original funding by value without a heap allocation per Unit."
+    reason = "The consumer takes the decoded Unit and its storage by value without a heap allocation per Unit."
 )]
 pub(crate) enum ExchangeUnitPoll {
     Unit(ExchangeInputUnit),
@@ -544,7 +544,6 @@ pub(crate) struct ExchangeHandoffObligation {
     slots: ExchangeSlotInstance,
     consumer: u64,
     through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-    _through_backing: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
     #[cfg(novarocks_dev_controls)]
     observe: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -684,20 +683,11 @@ impl ExchangeReceiverPin {
         &self,
         through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
     ) -> Result<ExchangeHandoffObligation, ExchangeFailure> {
-        self.handoff_with_backing(through, None)
-    }
-
-    pub(crate) fn handoff_with_backing(
-        &self,
-        through: Vec<(ExchangeStreamIdentity, ExchangeUnitSequence)>,
-        backing: Option<novarocks_scalar_types::ValueTypeStorageLifetime>,
-    ) -> Result<ExchangeHandoffObligation, ExchangeFailure> {
         Ok(ExchangeHandoffObligation {
             receiver: Arc::clone(&self.receiver),
             slots: self.consumer_owner()?.slots,
             consumer: self.consumer,
             through,
-            _through_backing: backing,
             #[cfg(novarocks_dev_controls)]
             observe: None,
         })
@@ -784,7 +774,7 @@ impl ExchangeReceiverPin {
                 Err(_) => format!(" decode_ns={decode_ns} outcome=failed"),
             },
         );
-        let mut decoded = match decoded {
+        let decoded = match decoded {
             Ok(unit) => unit,
             Err(failure) => {
                 let original = owner
@@ -792,7 +782,7 @@ impl ExchangeReceiverPin {
                     .error()
                     .unwrap_or_else(|| failure.into_execution());
                 #[cfg(novarocks_dev_controls)]
-                if let Some(scope) = owner.slots.memory_scope() {
+                if let Some(scope) = owner.slots.memory_context() {
                     use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
                     let fact = original.failure_fact();
                     let detail = original.safe_detail_for_fact(fact);
@@ -808,7 +798,7 @@ impl ExchangeReceiverPin {
                                     scope.query().generation(),
                                     limit.limit_bytes,
                                     limit.allocated_bytes,
-                                    limit.delta_bytes,
+                                    fact.resource().and_then(|facts| facts.requested).expect("decoded memory request"),
                                 );
                                 if let Some(growth) = fact.resource().and_then(|facts| facts.required_growth) {
                                     use std::fmt::Write;
@@ -828,11 +818,7 @@ impl ExchangeReceiverPin {
         if state.canceled {
             return Err(exchange_stopped());
         }
-        if let Some(tracker) = state.mem_tracker.clone() {
-            drop(state);
-            decoded.chunk.transfer_to(&tracker);
-            state = self.receiver.mu.lock().expect("exchange receiver");
-        }
+
         state.recv_deserialize_ns = state.recv_deserialize_ns.saturating_add(decode_ns);
         state.recv_chunks = state.recv_chunks.saturating_add(1);
         state.recv_rows = state.recv_rows.saturating_add(decoded.chunk.len() as u128);
@@ -863,7 +849,7 @@ impl ExchangeReceiverPin {
             return Ok(None);
         }
         let eof = owner.local_eof.get_or_init(|| {
-            if let Some(scope) = owner.slots.memory_scope() {
+            if let Some(scope) = owner.slots.memory_context() {
                 return scope
                     .check_limit()
                     .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause));

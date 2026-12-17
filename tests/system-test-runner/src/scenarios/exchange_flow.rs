@@ -532,7 +532,10 @@ impl QueryJob {
                     "the node query limit did not originate in the held attempt on its Worker: {terminal:?}"
                 );
                 let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
-                super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
+                super::execution_failure::assert_node_query_memory_fact(fact, terminal.failure_detail.as_deref(), limit)?;
+                let detail = terminal.failure_detail.as_deref().context("original memory failure detail")?;
+                let memory = novarocks_execution_types::local_memory::LocalMemoryLimitFacts::from_failure(fact,detail)
+                    .context("original query memory refusal")?;
                 let resource = fact.resource().expect("checked node query limit resources");
                 ensure!(
                     terminal.worker_participations_converged,
@@ -545,6 +548,9 @@ impl QueryJob {
                     "worker_process_id": identity.worker_process_id().to_string(),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
+                    "failure_fact": format!("{fact:?}"),
+                    "failure_detail": detail,
+                    "allocated_bytes": memory.allocated_bytes,
                     "committed_bytes": resource.committed,
                     "limit_bytes": resource.limit,
                     "requested": resource.requested,

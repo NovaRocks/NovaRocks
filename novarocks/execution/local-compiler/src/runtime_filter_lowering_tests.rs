@@ -34,11 +34,9 @@ use novarocks_expression_types::{
     BoundFunction, ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 use novarocks_functions::{
-    AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
-    AggregateStateFormatIdentity, CallArgumentUses, CallEffectInput, EngineFunctionCatalogBuilder,
-    FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
-    FunctionResultType, InstalledPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi, ScopedRelationalEffects,
+    AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions, CallArgumentUses,
+    CallEffectInput, FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind,
+    FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterNullSemantics, FilterProducerKind,
@@ -1645,34 +1643,7 @@ fn try_aggregate_topn_typed(
 
 /// COUNT, as the real builtin catalogue installs it.
 fn count_catalog() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("count", FunctionKind::Aggregate)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    builder
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.aggregate/count/v1").unwrap(),
-            kind: FunctionKind::Aggregate,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new("builtin.aggregate/count/derived-v1")
-                    .unwrap(),
-                implementation: PureImplementationId::try_new(
-                    "builtin.aggregate/count/selected-v1",
-                )
-                .unwrap(),
-                abi: PureKernelAbi::AggregateWindowV1,
-            },
-            aggregate_state_format: Some(
-                AggregateStateFormatIdentity::try_new("novarocks/count/state-v1").unwrap(),
-            ),
-        }])
-        .unwrap()
+    crate::test_catalogue::relational(&[("count", FunctionKind::Aggregate)])
 }
 
 /// `COUNT(*)` as the real resolver binds it.

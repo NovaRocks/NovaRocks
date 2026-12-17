@@ -454,7 +454,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn pure_seal_digest_tracks_installed_lifecycle_support() {
+    fn pure_seal_checks_scalar_admission_and_preserves_installation_order_independence() {
         use novarocks_functions::{
             FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
             FunctionValueType, FunctionVisibility, PureCallLifecycle,
@@ -509,19 +509,23 @@ mod tests {
                     &CompositionControl,
                 )
                 .unwrap();
-            let (record, version) = entry.checked_installation().unwrap();
+            let installation = entry.checked_installation().unwrap();
+            assert_eq!(
+                installation.support(),
+                novarocks_functions::InstallationSupport::RegisteredScalar
+            );
+            let record = installation.identity();
             let admission = entry.admit_selected_lifecycle_observed(
                 &selected.selected,
                 selected.logical_argument_count,
                 PureCallLifecycle::Scalar,
                 &CompositionControl,
             );
-            (record.clone(), version, admission)
+            (record.clone(), admission)
         };
-        let (supported_record, supported_version, admitted) = lookup(&supported_seal);
-        let (other_record, other_version, refused) = lookup(&other_seal);
+        let (supported_record, admitted) = lookup(&supported_seal);
+        let (other_record, refused) = lookup(&other_seal);
         assert_eq!(supported_record, other_record);
-        assert_ne!(supported_version, other_version);
         assert!(admitted.is_ok());
         assert!(matches!(
             refused,
@@ -549,13 +553,13 @@ mod tests {
                 novarocks_functions::KernelFailure::InvalidProgram(_)
             ))
         ));
-        assert_eq!(lookup(&reordered_seal).1, supported_version);
+        assert_eq!(lookup(&reordered_seal).0, supported_record);
 
         assert_eq!(
             supported_seal.catalog.digest(),
             reordered_seal.catalog.digest()
         );
-        assert_ne!(supported_seal.catalog.digest(), other_seal.catalog.digest());
+        assert_eq!(supported_seal.catalog.digest(), other_seal.catalog.digest());
     }
 
     /// The production seal holds exactly the definitions with installed pure

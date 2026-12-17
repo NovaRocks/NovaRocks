@@ -144,6 +144,7 @@ fn compare(null: bool, id: Option<&str>) {
         let full = input(null);
         let target = target_type(null, id);
         let program = compiled(
+            crate::catalogue::numeric(),
             FunctionValueType::new(full.data_type().clone(), true),
             FunctionValueType::new(target.clone(), true),
             Source::Column,

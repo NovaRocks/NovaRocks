@@ -132,9 +132,7 @@ impl From<IoSpawnRefused> for ExecutionFailure {
 }
 
 fn task_actor_memory_failure(cause: novarocks_memory::lane::CoverageError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
-        novarocks_memory::PooledFundingError::Coverage(cause),
-    ))
+    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
 }
 
 /// Waiting stopped at the existing shutdown deadline. The original live actor
@@ -360,7 +358,7 @@ impl IoExecutor {
     pub(crate) fn spawn_task_actor<F>(
         &self,
         owner: &TaskExecutionControl,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         make: impl FnOnce() -> F,
     ) -> Result<JoinHandle<()>, ExecutionFailure>
@@ -682,10 +680,8 @@ mod tests {
 
     #[test]
     fn m03a_sink_io_observes_actual_construction_poll_and_unstarted_drop() {
+        use novarocks_memory::LaneShards;
         use novarocks_memory::lane::RecordRef;
-        use novarocks_memory::{
-            AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
-        };
         struct Captures {
             seen: Arc<Mutex<Vec<(RecordRef, RecordRef)>>>,
             owner: LaneShards,
@@ -703,15 +699,9 @@ mod tests {
             }
         }
 
-        let authority =
-            MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap();
-        let account = || {
-            authority
-                .create_account(AccountKind::Work, ExternalRef::NONE)
-                .unwrap()
-        };
-        let a = account().create_lane_shards();
-        let b = account().create_lane_shards();
+        let manager = crate::runtime::execution_runtime::test_memory_manager();
+        let a = manager.create_service_observation();
+        let b = manager.create_service_observation();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let services = services();
         let executor = services.sink_io();

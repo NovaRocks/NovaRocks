@@ -365,9 +365,13 @@ fn independent_installed_manifest_seals_the_actual_checked_identity_dispatch() {
             &control,
         )
         .unwrap();
-    let (implementation, version) = entry.checked_installation().unwrap();
+    let installation = entry.checked_installation().unwrap();
+    assert_eq!(
+        installation.support(),
+        crate::InstallationSupport::RegisteredScalar
+    );
+    let implementation = installation.identity();
     assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
-    assert_eq!(version, "identity-v1");
     let fresh = forward
         .prepare_fresh(
             fixture.input(),

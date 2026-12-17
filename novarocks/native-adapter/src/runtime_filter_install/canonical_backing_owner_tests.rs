@@ -61,10 +61,7 @@ impl ValueSchemaCreationScope<TypeConstructionError> for RecordedScope<'_> {
         self.quotes.borrow_mut()[self.id].requests.push(layout);
         Ok(())
     }
-    fn observe_opaque_upper_bound(
-        &mut self,
-        bytes: usize,
-    ) -> Result<(), TypeConstructionError> {
+    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), TypeConstructionError> {
         self.actual.observe_opaque_upper_bound(bytes)?;
         self.quotes.borrow_mut()[self.id].opaque.push(bytes);
         Ok(())
@@ -123,8 +120,8 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
             false,
         );
         let wire = domain(&declared);
-        let tracker = MemTracker::new_root("RF canonical independent physical backing");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("RF canonical independent physical backing");
+        tracker.reject_above(1024 * 1024);
         let stop = ConnectorStopOwner::new();
         let control = crate::worker_test_support::PureConnectorCompileControl(stop.view());
         let creation = creator(tracker.clone(), &control);
@@ -223,9 +220,7 @@ fn runtime_filter_canonical_late_owner_keeps_timezone_without_layout_cache_or_ma
             .iter()
             .map(Layout::size)
             .try_fold(
-                TypeScope::reservation_allocation_layout()
-                    .unwrap()
-                    .size(),
+                TypeScope::reservation_allocation_layout().unwrap().size(),
                 usize::checked_add,
             )
             .unwrap();

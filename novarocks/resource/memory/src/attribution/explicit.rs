@@ -27,9 +27,18 @@ pub struct ExplicitOwner {
 }
 #[derive(Clone, Debug)]
 enum ExplicitRecord {
+    Context(crate::MemoryTrackingContext),
     Lane(Lane),
-    Prepaid(crate::sync::Arc<crate::lane::RecordOwner>),
 }
+impl crate::MemoryTrackingContext {
+    /// Holds the original context until the container releases its storage.
+    pub fn explicit_owner(&self) -> ExplicitOwner {
+        ExplicitOwner {
+            lane: Some(ExplicitRecord::Context(self.clone())),
+        }
+    }
+}
+
 impl Lane {
     /// Bind explicit allocator facts to this original lane without opening
     /// a writer or authorizing growth.
@@ -57,20 +66,14 @@ impl ExplicitOwner {
             lane: Some(ExplicitRecord::Lane(lane)),
         }
     }
-    pub(crate) fn for_prepaid(record: crate::sync::Arc<crate::lane::RecordOwner>) -> Self {
-        Self {
-            lane: Some(ExplicitRecord::Prepaid(record)),
-        }
-    }
-
     pub(crate) fn uncovered() -> Self {
         Self { lane: None }
     }
     /// This diagnostic identity grants no access after the owner is dropped.
     pub fn reference(&self) -> Option<RecordRef> {
         self.lane.as_ref().map(|owner| match owner {
+            ExplicitRecord::Context(context) => context.record_ref(),
             ExplicitRecord::Lane(lane) => lane.reference(),
-            ExplicitRecord::Prepaid(record) => record.reference(),
         })
     }
     fn binding(&self) -> RecordRef {
@@ -99,21 +102,10 @@ impl ExplicitOwner {
     /// Assigns the actual process queue backing to this owner, including when
     /// the caller is running inside query delivery preparation.
     pub fn reserve_deque<T>(&self, queue: &mut std::collections::VecDeque<T>, additional: usize) {
-        self.run_precredited(|| queue.reserve(additional));
-    }
-
-    /// Attributes already covered backing ahead of an enclosing ordinary
-    /// delivery group. The caller holds the exact original credit throughout.
-    pub(crate) fn try_run_precredited<T>(&self, step: impl FnOnce() -> T) -> Option<T> {
-        let binding = self.bind();
-        binding.previous?;
-        Some(step())
-    }
-
-    pub(crate) fn run_precredited<T>(&self, step: impl FnOnce() -> T) -> T {
         let _binding = self.bind();
-        step()
+        queue.reserve(additional);
     }
+
     /// Calls an allocation operation through the wrapped global allocator using
     /// this exact requested layout. Ok must mean a real successful allocation;
     /// it must publish neither additional small facts nor a duplicate token.
@@ -191,103 +183,4 @@ pub(crate) fn run_unattributed<T>(operation: impl FnOnce() -> T) -> T {
     let owner = ExplicitOwner::uncovered();
     let _binding = owner.bind();
     operation()
-}
-
-pub(crate) fn try_run_bound<T>(lane: &Lane, operation: impl FnOnce() -> T) -> Option<T> {
-    let previous = unsafe { binding::try_install_explicit(lane.reference()) }?;
-    let _step = ExplicitStep {
-        previous: Some(previous),
-        _thread: PhantomData,
-    };
-    Some(operation())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::attribution::AttributingAllocator;
-    use crate::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority, TeardownEvidence};
-    use std::alloc::{GlobalAlloc, System};
-    #[test]
-    fn funded_small_facts_are_counted_once_and_survive_teardown_then_growth() {
-        let mut config = AuthorityConfig::new(1 << 20, 1 << 20, 0);
-        config.max_accounts = 4;
-        config.max_active_owners = 4;
-        config.metadata_budget_bytes = 16 * 1024;
-        let authority = MemoryAuthority::new(config).unwrap();
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let domain = account.create_domain(128).unwrap();
-        let owner = ExplicitOwner::new(domain.lane().clone());
-        let allocator = AttributingAllocator::new(System);
-        let small = Layout::from_size_align(64, 8).unwrap();
-        let grown = Layout::from_size_align(96, 8).unwrap();
-        let pointer = owner
-            .allocate_with(small, || {
-                // SAFETY: nonzero valid layout, checked successful allocation.
-                std::ptr::NonNull::new(unsafe { allocator.alloc(small) }).ok_or(())
-            })
-            .unwrap();
-        binding::flush_current();
-        let sample = domain.lane().record().snapshot();
-        assert_eq!(
-            (
-                sample.tagged_bytes,
-                sample.r1_small_bytes,
-                sample.outstanding
-            ),
-            (0, 64, 1)
-        );
-        assert_eq!(domain.settle().accepted_live, 64);
-        let before = authority.pressure_projection();
-        assert_eq!(domain.snapshot().committed, 128);
-        account
-            .retire(&TeardownEvidence {
-                tasks_exited: true,
-                operators_destroyed: true,
-                io: &[],
-                now_ns: 1,
-            })
-            .unwrap();
-        assert_eq!(
-            domain.lane().responsibility_class(),
-            crate::lane::ResponsibilityClass::Residual
-        );
-        assert_eq!(domain.snapshot().committed, 64);
-        assert_eq!(authority.pressure_projection().query_pressure(), 0);
-        assert_eq!(
-            before.root_committed - authority.pressure_projection().root_committed,
-            64
-        );
-        let before_fault = crate::lane::global_store()
-            .faults
-            .snapshot()
-            .residual_growth_events;
-        // SAFETY: one live block, exact old/new layouts, no duplicate facts.
-        let pointer = unsafe {
-            owner.resize_with(small, grown, || {
-                std::ptr::NonNull::new(allocator.realloc(pointer.as_ptr(), small, grown.size()))
-                    .ok_or(())
-            })
-        }
-        .unwrap();
-        binding::flush_current();
-        assert_eq!(domain.lane().record().snapshot().r1_small_bytes, 96);
-        assert_eq!(
-            crate::lane::global_store()
-                .faults
-                .snapshot()
-                .residual_growth_events,
-            before_fault + 1
-        );
-        assert_eq!(domain.settle().accepted_live, 96);
-        // SAFETY: the sole successful block is released through the same owner.
-        unsafe {
-            owner.deallocate_with(grown, || allocator.dealloc(pointer.as_ptr(), grown));
-        }
-        binding::flush_current();
-        assert_eq!(domain.lane().record().snapshot().outstanding, 0);
-        authority.reclaim_idle_funding();
-    }
 }

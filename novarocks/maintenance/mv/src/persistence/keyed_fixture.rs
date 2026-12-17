@@ -354,7 +354,7 @@ pub fn sample_keyed_projection(
         .expect("keyed projection")
 }
 
-/// Reconstruct the typed current facts for unit-only readiness sources. This
+/// Reconstruct the typed current facts for test sources. This
 /// creates no management admission; those tests use their explicit test-only
 /// admission helper separately.
 pub fn observed_current_keyed(

@@ -122,13 +122,10 @@ fn unpivot_extension_failure(source: arrow::error::ArrowError) -> ExecutionFailu
 #[path = "unpivot_processor/size_probe.rs"]
 mod size_probe;
 
-use std::sync::Arc;
-
 use arrow::array::{Array, ArrayRef, make_array};
 use arrow_data::transform::MutableArrayData;
 
 use crate::exec::chunk::Chunk;
-use crate::runtime::mem_tracker::MemTracker;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
 use novarocks_local_program::SlotId;
 
@@ -141,26 +138,18 @@ pub(crate) fn next_bounded_output_with_construction(
     max_output_rows: usize,
     max_output_bytes: usize,
     hint: &mut Option<usize>,
-    tracker: Option<&Arc<MemTracker>>,
+
     factory: &dyn crate::exec::pipeline::operator::input_construction::InputConstructionFactory,
     control: &dyn novarocks_functions::KernelEvaluationControl,
     build: impl FnMut(usize) -> ExecutionResult<Chunk>,
 ) -> ExecutionResult<(Chunk, usize)> {
-    use crate::exec::pipeline::operator::input_construction::ConstructionFailure;
     next_bounded_output_core(
         remaining,
         max_output_rows,
         max_output_bytes,
         hint,
         build,
-        |mut chunk| {
-            if let Some(tracker) = tracker {
-                chunk
-                    .try_transfer_to(tracker)
-                    .map_err(ConstructionFailure::Memory)?;
-            }
-            Ok(chunk)
-        },
+        Ok,
         |chunk| {
             size_probe::output_size_with_construction(chunk, factory, control)
                 .map_err(size_probe::UnpivotProbeFailure::into_execution)

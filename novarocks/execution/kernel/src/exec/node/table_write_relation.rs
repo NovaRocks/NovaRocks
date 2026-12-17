@@ -32,6 +32,8 @@
 //!
 //! [`Chunk`]: crate::exec::chunk::Chunk
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::mem::size_of;
 
 use arrow::datatypes::Schema;
@@ -1060,7 +1062,6 @@ mod writer_template_creator_tests {
     use super::*;
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     use crate::exec::pipeline::pipeline::representation_construction_profile;
-    use crate::runtime::mem_tracker::MemTracker;
     fn genuine_template() -> (
         WriterMultiplexRelationTemplate,
         crate::runtime::runtime_state::RuntimeState,
@@ -1092,7 +1093,7 @@ mod writer_template_creator_tests {
     #[test]
     fn actual_compiled_writer_template_creates_schema_only_after_owner_and_keeps_last_projection() {
         let (template, state) = genuine_template();
-        let tracker = MemTracker::new_root("compiled writer relation last field");
+        let tracker = LayoutProbe::new("compiled writer relation last field");
         let factory = try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1125,7 +1126,7 @@ mod writer_template_creator_tests {
     #[test]
     fn actual_compiled_writer_template_first_limit_refusal_never_publishes_schema() {
         let (template, state) = genuine_template();
-        let tracker = MemTracker::new_root("compiled writer relation first refusal");
+        let tracker = LayoutProbe::new("compiled writer relation first refusal");
         let factory = try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1133,7 +1134,7 @@ mod writer_template_creator_tests {
         )
         .unwrap();
         let installed = tracker.current();
-        tracker.install_limit_once(installed + 1).unwrap();
+        tracker.reject_above(installed + 1);
         let mut relation = WriterRelationPreparation::compiled(template);
         let error = relation.prepare(Some(&factory)).unwrap_err();
         assert!(matches!(

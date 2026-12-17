@@ -99,7 +99,7 @@ enum OutputMode {
     NoCount,
     InvalidHeaders,
     Failure(QueryFailureReason),
-    LocalMemoryLimit(novarocks_execution_types::TaskIdentity),
+    LocalMemoryLimit(novarocks_execution_types::TaskIdentity, bool),
     FailureWithEffect(QueryFailureReason, StatementExternalEffectDisposition),
 }
 
@@ -558,7 +558,7 @@ impl QuerySession for Session {
             OutputMode::Counted(_)
             | OutputMode::NoCount
             | OutputMode::Failure(_)
-            | OutputMode::LocalMemoryLimit(_)
+            | OutputMode::LocalMemoryLimit(..)
             | OutputMode::FailureWithEffect(_, _) => {
                 (StatementKind::Insert, StatementOutputShape::Rows)
             }
@@ -610,7 +610,9 @@ impl QuerySession for Session {
         // command. A held return models the original action still exiting.
         let selected_error = match self.state.mode {
             OutputMode::Failure(reason) => Some(originating_error(reason)),
-            OutputMode::LocalMemoryLimit(task) => Some(settlement::local_memory_limit_error(task)),
+            OutputMode::LocalMemoryLimit(task, raised) => {
+                Some(settlement::local_memory_limit_error(task, raised))
+            }
             OutputMode::FailureWithEffect(reason, effect) => {
                 Some(originating_error(reason).attach_external_effect_disposition(effect))
             }

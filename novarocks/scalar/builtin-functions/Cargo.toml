@@ -37,11 +37,17 @@ novarocks-value-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-conversion-functions.workspace = true
 
+novarocks-system-functions.workspace = true
+
+novarocks-mv-functions.workspace = true
+
 [dev-dependencies]
+novarocks-failure-types.workspace = true
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
+arrow-select.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

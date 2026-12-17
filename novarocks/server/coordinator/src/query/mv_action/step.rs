@@ -31,7 +31,6 @@ use super::{
 };
 use crate::query::statement_publication::StatementPublication;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use crate::state_store::execution::StateStoreOriginalOwner;
 use aggregate::AggregatePhase;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{
@@ -50,7 +49,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_state_store::StateStoreExecutionRequests;
 use source::{PhaseFuture, StepPreparedKind, StepSource};
 use std::{
     sync::Arc,
@@ -76,7 +74,6 @@ impl MvStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         request: StepRequest,
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
@@ -85,17 +82,17 @@ impl MvStepOriginal {
             StepRequest::Create(request) => {
                 let CreateRequest { target, statement } = *request;
                 super::control_create::MvCreateStepOriginal::new(
-                    input, io, store, target, statement, context, wake,
+                    input, io, target, statement, context, wake,
                 )
                 .map(Box::new)
                 .map(Self::Create)
             }
             StepRequest::Control(request) => {
-                super::control::MvControlStepOriginal::new(input, io, store, request, context, wake)
+                super::control::MvControlStepOriginal::new(input, io, request, context, wake)
                     .map(Box::new)
                     .map(Self::Control)
             }
-            refresh => MvRefreshStepOriginal::new(input, io, store, refresh, context, wake)
+            refresh => MvRefreshStepOriginal::new(input, io, refresh, context, wake)
                 .map(Box::new)
                 .map(Self::Refresh),
         }
@@ -137,14 +134,13 @@ impl MvStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
         match self {
-            Self::Refresh(step) => step.poll_business(store, owner, cx),
-            Self::Control(step) => step.poll_business(store, owner, cx),
-            Self::Create(step) => step.poll_business(store, owner, cx),
+            Self::Refresh(step) => step.poll_business(owner, cx),
+            Self::Control(step) => step.poll_business(owner, cx),
+            Self::Create(step) => step.poll_business(owner, cx),
         }
     }
     pub(super) fn poll_closed(
@@ -164,7 +160,6 @@ pub(super) struct MvRefreshStepOriginal {
     request: Option<StepRequest>,
     attempt: MvRefreshAttemptIdentity,
     io: Arc<MetadataIoAdmission>,
-    requests: Arc<dyn StateStoreExecutionRequests>,
     context: ConnectorRequestContext,
     wake: Arc<MvWake>,
     transition: Option<MvRefreshTransition>,
@@ -201,10 +196,8 @@ struct StepExecution {
     call_context: Option<ConnectorRequestContext>,
     published: Option<Result<MvRefreshPublicationFinalizationFacts, MvProviderFailure>>,
     committed_rows: Option<u64>,
-    projected: Option<Result<(), MvProviderFailure>>,
     failure: Option<MvPhaseFailure>,
     phase: Phase,
-    projection_started: bool,
     closing_started: bool,
     terminal_recorded: bool,
     terminal_record_failure: Option<QueryServiceError>,
@@ -214,7 +207,6 @@ impl MvRefreshStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         request: StepRequest,
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
@@ -222,14 +214,6 @@ impl MvRefreshStepOriginal {
         // All concrete phases, including the original publication Call,
         // borrow this same already-positive MIO through its weak port.
         let context = context.with_io_admission(io.clone());
-        let requests = Arc::new(
-            store
-                .execution_requests(
-                    input.state_store.transaction_deadline,
-                    Some(context.deadline()),
-                )
-                .map_err(QueryServiceError::from_failure_cause)?,
-        );
         let root = io
             .root_capacity()
             .map_err(super::original_error)?
@@ -260,7 +244,6 @@ impl MvRefreshStepOriginal {
             request: Some(request),
             attempt,
             io,
-            requests,
             context,
             wake,
             transition: None,
@@ -285,10 +268,8 @@ impl MvRefreshStepOriginal {
                 call_context: None,
                 published: None,
                 committed_rows: None,
-                projected: None,
                 failure: None,
                 phase: Phase::Activate,
-                projection_started: false,
                 closing_started: false,
                 terminal_recorded: false,
                 terminal_record_failure: None,
@@ -386,7 +367,6 @@ impl MvRefreshStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
@@ -413,7 +393,6 @@ impl MvRefreshStepOriginal {
                 self.attempt.clone(),
                 self.context.clone(),
                 self.io.clone(),
-                self.requests.clone(),
                 cancellation,
                 self.wake.clone(),
                 original,
@@ -461,7 +440,6 @@ impl MvRefreshStepOriginal {
             execution: &mut self.execution,
             input: &self.input,
             io: &self.io,
-            store,
             owner,
         };
         // Transfer the prepared result kind once, before a result phase borrows the body.
@@ -707,8 +685,7 @@ impl StepExecution {
                 }
             });
             if let (Some(source), Some(terminal)) = (&self.source, terminal) {
-                // All original CPU borrowers have now actually exited. A
-                // projection failure cannot rewrite an Applied commit as Unknown.
+                // All original CPU borrowers have now actually exited.
                 let settled = if terminal == EffectDisposition::CommitUnknown
                     && let Some((evidence, observation)) = self
                         .publication
@@ -741,7 +718,6 @@ struct StepPort<'a, 'owner> {
     execution: &'a mut StepExecution,
     input: &'a Arc<CommandInput>,
     io: &'a Arc<MetadataIoAdmission>,
-    store: &'a StateStoreOriginalOwner,
     owner: &'a mut GovernedActionContext<'owner>,
 }
 impl MvRefreshProgressPort for StepPort<'_, '_> {
@@ -1008,6 +984,25 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         return Poll::Ready(());
                     }
                     self.execution.committed_rows = session.mv_command_rows();
+                    self.execution.future = Some(source.verify_committed());
+                    self.execution.phase = Phase::Received;
+                }
+                Phase::Received => {
+                    if let Err(error) = std::task::ready!(self.execution.poll_phase(cx)) {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
+                    if let Err(error) = source.record_terminal(EffectDisposition::KnownCommitted) {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
+                    self.execution.terminal_recorded = true;
+                    let publication = self.execution.publication.as_mut().unwrap();
+                    publication.local_finalization = Some(Ok(()));
+                    if let Err(error) = publication.freeze_terminal() {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
                     match source.published_facts() {
                         Ok(Some(facts)) => self.execution.published = Some(Ok(facts)),
                         Ok(None) => self.execution.reject_execution(service(
@@ -1015,10 +1010,8 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         )),
                         Err(error) => self.execution.reject_execution(error),
                     }
-                    self.execution.phase = Phase::Received;
                     return Poll::Ready(());
                 }
-                Phase::Received => return Poll::Ready(()),
             }
         }
     }
@@ -1026,99 +1019,6 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
         &self,
     ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>> {
         self.execution.published.as_ref().map(|r| r.as_ref())
-    }
-    fn poll_project_known_committed(
-        &mut self,
-        cx: &mut Context<'_>,
-        _target: &MvTarget,
-    ) -> Poll<()> {
-        if self.execution.projected.is_some() {
-            return Poll::Ready(());
-        }
-        let source = self.execution.source.as_ref().unwrap().clone();
-        if !self.execution.projection_started {
-            let result: Result<(), QueryServiceError> = (|| {
-                let publication = self.execution.publication.as_ref().unwrap();
-                let needed = publication
-                    .committed_needed_arc()
-                    .ok_or_else(|| service("MV projection lost the received commit"))?;
-                let finite = publication
-                    .existing_finalization_context()
-                    .map_err(super::original_error)?
-                    .cloned()
-                    .ok_or_else(|| {
-                        service("MV necessary finalization has no original finite context")
-                    })?;
-                let obligation = self
-                    .io
-                    .existing_metadata_obligation(&self.execution.root, &finite)
-                    .map_err(QueryServiceError::from_failure_cause)?;
-                let requests = self
-                    .store
-                    .existing_obligation_requests(
-                        self.input.state_store.transaction_deadline,
-                        obligation,
-                    )
-                    .map_err(QueryServiceError::from_failure_cause)?;
-                // The exact Applied publication is already interpreted and
-                // validated by the product. Close its original management
-                // responsibility BEFORE requesting Current convergence: that
-                // observation consumes the pending committed effect itself.
-                // The precommit CPU borrower has actually exited at this cut.
-                source.record_terminal(EffectDisposition::KnownCommitted)?;
-                self.execution.terminal_recorded = true;
-                self.execution.future = Some(source.project(needed, finite, requests));
-                self.execution.projection_started = true;
-                Ok(())
-            })();
-            if let Err(error) = result {
-                self.execution.fail(error.clone());
-                self.execution.projected = Some(Err(provider_error(
-                    error,
-                    self.execution.publication.as_ref(),
-                )));
-                return Poll::Ready(());
-            }
-        }
-        let result = match self.execution.poll_phase(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(result) => result,
-        };
-        match result {
-            Ok(()) => {
-                self.execution.projected = Some(Ok(()));
-                self.execution
-                    .publication
-                    .as_mut()
-                    .unwrap()
-                    .local_finalization = Some(Ok(()));
-            }
-            Err(error) => {
-                self.execution
-                    .publication
-                    .as_mut()
-                    .unwrap()
-                    .local_finalization = Some(Err(error.service.to_string()));
-                self.execution.fail(error.clone());
-                self.execution.projected = Some(Err(provider_error(
-                    error.service,
-                    self.execution.publication.as_ref(),
-                )));
-            }
-        }
-        if let Err(error) = self
-            .execution
-            .publication
-            .as_mut()
-            .unwrap()
-            .freeze_terminal()
-        {
-            self.execution.fail(error);
-        }
-        Poll::Ready(())
-    }
-    fn projection_outcome(&self) -> Option<&Result<(), MvProviderFailure>> {
-        self.execution.projected.as_ref()
     }
 }
 fn new_publication(
@@ -1831,10 +1731,10 @@ mod publication_migration_tests {
     }
 
     #[test]
-    fn known_committed_publication_keeps_its_fact_when_projection_fails() {
+    fn known_committed_publication_keeps_its_fact_when_finalization_fails() {
         let error = product_failure(MvProductError::new(
             MvProductErrorKind::KnownCommittedFinalizeFailed,
-            "projector store unavailable",
+            "finalization failed",
         ))
         .domain
         .unwrap();
@@ -1843,7 +1743,7 @@ mod publication_migration_tests {
             error.kind(),
             MvApplicationErrorKind::KnownCommittedFinalizeFailed
         );
-        assert!(error.message().contains("projector store unavailable"));
+        assert!(error.message().contains("finalization failed"));
     }
 
     #[test]

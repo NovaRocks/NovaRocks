@@ -326,7 +326,12 @@ fn compiled_write_layout_sends_exact_keys_beside_the_logical_write_inputs() {
     assert_eq!(branch.output_columns(), root.output_layout().slots());
     assert_eq!(branch.output_columns().last(), Some(output_key));
 
-    let chunks = run_compiled_write_layout_component_for_test(program, |batch| {
+    let mut execution =
+        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
+    novarocks_builtin_functions::contribute_builtin_functions(execution.catalog_builder_mut())
+        .unwrap();
+    let functions = Arc::new(execution.seal().unwrap());
+    let chunks = run_compiled_write_layout_component_for_test(program, functions, |batch| {
         assert_eq!(batch.num_columns(), 1);
         let partition = batch
             .column(0)

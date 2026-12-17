@@ -19,8 +19,9 @@
 //! delegates to the same real expression allocator. The constructor owner has
 //! its separate original port: this is not a sweep of private Arrow requests,
 //! typed-construction callbacks, GLOBAL, or a physical peak bound. Existing
-//! positive MemTracker-limit tests remain the actual capacity-refusal oracle.
+//! positive LayoutProbe-limit tests remain the actual capacity-refusal oracle.
 use super::*;
+
 use novarocks_functions::opaque_memory::OpaqueAllocationHost;
 use std::{alloc::Layout, ptr::NonNull, sync::Mutex};
 

@@ -18,11 +18,13 @@
 use super::*;
 use crate::exec::pipeline::builder::{unpivot_program, unpivot_rows};
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use arrow::array::Int64Array;
 
 fn runtime_factory(
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     error: &Arc<RuntimeErrorState>,
 ) -> Arc<dyn InputConstructionFactory> {
     try_runtime_input_construction_factory(
@@ -67,13 +69,13 @@ fn prepared(
     program: Arc<LocalProgram>,
     factory: Arc<dyn InputConstructionFactory>,
     error: Arc<RuntimeErrorState>,
-    tracker: Arc<MemTracker>,
+    _tracker: Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Box<dyn Operator> {
     let declaration =
         CompiledUnpivotProcessorFactory::try_new(program, ProgramNodeId::new(1), error).unwrap();
     let mut operator = declaration.create(1, 0);
-    operator.set_mem_tracker(tracker);
+
     operator.set_construction_factory(factory);
     operator.bind_runtime_state(state).unwrap();
     operator.prepare().unwrap();
@@ -84,8 +86,8 @@ fn prepared(
 fn compiled_unpivot_output_and_slot_retain_actual_creator_after_operator_exit() {
     let program = unpivot_program();
     let program_weak = Arc::downgrade(&program);
-    let tracker = MemTracker::new_root("compiled Unpivot last output owner");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
+    let tracker = LayoutProbe::new("compiled Unpivot last output owner");
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let error = state.error_state();
     let error_weak = Arc::downgrade(&error);
     let factory = runtime_factory(&tracker, &error);
@@ -150,8 +152,8 @@ fn compiled_unpivot_output_and_slot_retain_actual_creator_after_operator_exit() 
 #[test]
 fn compiled_unpivot_candidate_refusal_preserves_typed_limit_and_original_input() {
     let program = unpivot_program();
-    let tracker = MemTracker::new_root("compiled Unpivot candidate refusal");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
+    let tracker = LayoutProbe::new("compiled Unpivot candidate refusal");
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let error = state.error_state();
     let factory = runtime_factory(&tracker, &error);
     let source = input(&program, factory.as_ref(), error.clone());
@@ -175,7 +177,7 @@ fn compiled_unpivot_candidate_refusal_preserves_typed_limit_and_original_input()
         crate::exec::pipeline::step::NextStep::Runnable
     ));
     let before = tracker.current();
-    tracker.install_limit_once(before + 1).unwrap();
+    tracker.reject_above(before + 1);
     // Observe rollback before the caller's distinct failure cleanup. The
     // high-level TestDriver performs that cleanup as soon as drive fails.
     let failure = operator.drive_for_test(&state).unwrap_err();
@@ -225,8 +227,8 @@ fn compiled_unpivot_candidate_refusal_preserves_typed_limit_and_original_input()
 #[test]
 fn compiled_unpivot_cancel_preserves_original_caller_cause_before_candidate_creation() {
     let program = unpivot_program();
-    let tracker = MemTracker::new_root("compiled Unpivot original cancellation cause");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
+    let tracker = LayoutProbe::new("compiled Unpivot original cancellation cause");
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let error = state.error_state();
     let factory = runtime_factory(&tracker, &error);
     let source = input(&program, factory.as_ref(), error.clone());

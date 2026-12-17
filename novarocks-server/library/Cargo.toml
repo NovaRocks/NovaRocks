@@ -39,10 +39,7 @@ novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-secret.workspace = true
 novarocks-connector-api.workspace = true
-novarocks-state-store.workspace = true
-novarocks-state-store-runtime.workspace = true
 novarocks-sql.workspace = true
-novarocks-state-store-sqlite.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-worker.workspace = true
 novarocks-workload-control.workspace = true
@@ -115,10 +112,6 @@ novarocks-sql-testkit.workspace = true
 novarocks-test-compile-to-execute.workspace = true
 novarocks-worker = { workspace = true }
 arrow-schema.workspace = true
-# `server_binary_smoke` spawns the real `novarocks` binary and drives it over
-# MySQL; `state_store_app_config` asserts config/composition by direct call.
-# Domain behaviour belongs to its owner crate, the SQL suites or the system
-# scenarios — not to this package.
 tempfile.workspace = true
 
 [package.metadata.novarocks.test]

@@ -101,13 +101,9 @@ fn registered_roles_route_unbound_and_shadowed_allocations_and_release_to_the_or
     let unbound = Block::allocate(1024);
     assert_eq!(role_of(unbound.reference()), driver.index());
 
-    let authority = common::authority(64 * 1024);
-    let outer_account = common::work(&authority);
-    let closed_account = common::work(&authority);
-    closed_account.retire(&common::exited()).unwrap();
-    let outer = outer_account.create_lane_shards();
+    let outer = common::manager().create_service_observation();
     assert_eq!(outer.coverage(), Ok(()));
-    let uncovered = closed_account.create_lane_shards();
+    let uncovered = common::uncovered();
     assert!(uncovered.coverage().is_err());
     let mut observation = OwnerStepObservation::default();
     let shadowed = outer.run(|| uncovered.run_observed(&mut observation, || Block::allocate(2048)));

@@ -98,7 +98,7 @@ impl<K: Send> InputPreparation<K> for IdentityPreparation {
         self.observed.receivers[self.index]
             .accepted
             .fetch_add(1, Ordering::SeqCst);
-        input.accept(None)
+        input.accept()
     }
     fn prepare(
         &mut self,

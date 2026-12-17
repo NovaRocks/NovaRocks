@@ -15,36 +15,38 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL-authored Window input roots at the runtime funding boundary.
-use super::filter_conjunction_actual_sql_compiler_tests::compiler_results;
-use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
 use crate::{
     exec::{
         chunk::{Chunk, ChunkSchema},
         operators::compiled_window::CompiledWindowProcessorFactory,
         pipeline::operator_factory::OperatorFactory,
     },
-    runtime::{mem_tracker::MemTracker, query_memory::QueryMemoryBinding},
+    runtime::layout_probe::LayoutProbe,
 };
 use arrow::{
     array::{ArrayRef, Int32Array, Int64Array},
     datatypes::DataType,
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_memory::{AccountKind, ExternalRef};
+use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::sync::Arc;
 
 #[test]
 fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
-    let source = sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         "SELECT first_value(bitwise_left_shift(v,c)) OVER () AS r FROM fixture.ndv_null_contract",
         &[("v", DataType::Int64), ("c", DataType::Int32)],
     );
     let mut found = None;
-    for program in compiler_results(&source, &installed_builtin_owner_catalogue()).into_values() {
+    for program in compiler_results(&source, &functions).into_values() {
         let program = Arc::new(program.unwrap());
         for (index, node) in program.graph().nodes().iter().enumerate() {
             if matches!(node.kind(), ProgramNodeKind::Analytic { .. }) {
@@ -83,13 +85,10 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let execution =
             QueryExecutionId::new(QueryId::new(37, 303), AttemptId::new(1).unwrap()).unwrap();
-        let account = runtime
-            .memory_authority()
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let binding =
-            QueryMemoryBinding::try_new(execution, runtime.memory_authority().clone(), account)
-                .unwrap();
+        let binding = crate::runtime::query_memory::test_query_memory_binding(
+            execution,
+            runtime.memory_manager().clone(),
+        );
         let task = novarocks_execution_types::TaskIdentity::new(
             execution,
             novarocks_execution_types::StageId::new(1).unwrap(),
@@ -102,7 +101,7 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
                 query_id: Some(execution.query_id()),
                 task_key: None,
                 instance_ordinal: None,
-                mem_tracker: None,
+
                 runtime_filter_session: None,
                 execution_runtime: Some(runtime),
                 query_memory: funded.then_some(binding),
@@ -119,8 +118,8 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             CompiledWindowProcessorFactory::try_new(program.clone(), node, state.error_state())
                 .unwrap();
         let mut operator = factory.create(1, 0);
-        let tracker = MemTracker::new_root("window scalar funding fixture");
-        operator.set_mem_tracker(tracker.clone());
+        let tracker = LayoutProbe::new("window scalar funding fixture");
+
         // Typed construction is a separate capability from scalar query funding.
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -164,13 +163,17 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
 /// The RF fixture separately authors a new complete checked occurrence.
 pub(crate) fn scan_shift_source() -> (
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
-    novarocks_functions::PureEngineFunctionCatalog,
+    Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) {
-    let source = sql_source_with_columns(
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_columns_in(
+        functions.clone(),
         "SELECT bitwise_left_shift(v,c) AS r FROM fixture.ndv_null_contract",
         &[("v", DataType::Int64), ("c", DataType::Int32)],
     );
-    let functions = installed_builtin_owner_catalogue();
     (source, functions)
 }
 

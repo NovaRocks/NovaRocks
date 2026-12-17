@@ -205,10 +205,10 @@ async fn serve_connection(
         }
     };
 
-    let writes = Arc::new(ConnectionWrites {
-        immediate_only: AtomicBool::new(accepted_after_deadline),
-        ..Default::default()
-    });
+    let writes = Arc::new(ConnectionWrites::default());
+    writes
+        .immediate_only
+        .store(accepted_after_deadline, Ordering::Relaxed);
     let response_writes = writes.clone();
     let monitor = socket.clone();
     let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
@@ -216,21 +216,15 @@ async fn serve_connection(
         let writes = response_writes.clone();
         let monitor = monitor.clone();
         request.extensions_mut().insert(facts);
+        request.extensions_mut().insert(writes.clone());
         async move {
-            // HTTP/1 polls one service future at a time. A bodyless GET
-            // may still be waiting for the outcome of the drain itself.
-            let waiting = request.method() == hyper::Method::GET
-                && hyper::body::Body::is_end_stream(request.body());
-            writes.waiting_for_get.store(waiting, Ordering::Relaxed);
-            let result = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = monitor.disconnected() => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
                 result = router.oneshot(request.map(Body::new)) => {
                     Ok(writes.wrap(result.expect("HTTP router is infallible")))
                 }
-            };
-            writes.waiting_for_get.store(false, Ordering::Relaxed);
-            result
+            }
         }
     });
     let socket = ManagedSocket {
@@ -252,16 +246,17 @@ async fn serve_connection(
         }
         tokio::select! {
             biased;
-            _ = write_deadline(state, writes.immediate_only.load(Ordering::Relaxed)) => {
-                if state.closing || !writes.waiting_for_get.load(Ordering::Relaxed) {
+            _ = write_deadline(state, accepted_after_deadline || closing) => {
+                // A pending result poll has no response to truncate. Cancellation
+                // starts at this very deadline. Stop keep-alive, allow only an
+                // immediate write, and still interrupt it on final listener close.
+                if state.closing || !writes.result_poll.load(Ordering::Relaxed) {
                     break Exit::WriteDeadline;
                 }
-                // There is no response to cut off yet. Give the original
-                // request the same immediate writes as a newly accepted
-                // connection, without renewing the deadline or keep-alive.
                 writes.immediate_only.store(true, Ordering::Relaxed);
+                closing = true;
                 connection.as_mut().graceful_shutdown();
-            }
+            },
             _ = &mut idle => break Exit::Idle,
             _ = writes.expired() => break Exit::ResponseTimeout,
             result = &mut connection => break if result.is_ok() { Exit::Finished } else { Exit::Interrupted },
@@ -276,8 +271,8 @@ async fn serve_connection(
     exit
 }
 
-async fn write_deadline(state: Stop, immediate_only: bool) {
-    if (state.closing || !immediate_only)
+async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
+    if (state.closing || !accepted_after_deadline)
         && let Some(deadline) = state.write_deadline
     {
         tokio::time::sleep_until(deadline.into()).await;
@@ -286,18 +281,27 @@ async fn write_deadline(state: Stop, immediate_only: bool) {
     }
 }
 
+/// Mark the current HTTP/1 request while the coordinator waits for a result.
+/// A subsequent request on the same connection never inherits this state.
+pub fn mark_result_poll(request: &axum::extract::Request) {
+    if let Some(writes) = request.extensions().get::<Arc<ConnectionWrites>>() {
+        writes.result_poll.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Only the responses bearing a policy are wrapped. Multiple responses on
 /// the connection share one observer; a management GET never starts a SQL timer.
 #[derive(Default)]
 struct ConnectionWrites {
+    result_poll: AtomicBool,
+    immediate_only: AtomicBool,
     observer: OnceLock<Box<dyn ResponseWrites>>,
     installed: Notify,
-    waiting_for_get: AtomicBool,
-    immediate_only: AtomicBool,
 }
 
 impl ConnectionWrites {
     fn wrap(&self, mut response: Response) -> Response {
+        self.result_poll.store(false, Ordering::Relaxed);
         let Some(policy) = response.extensions_mut().remove::<ResponsePolicy>() else {
             return response;
         };
@@ -319,7 +323,7 @@ impl ConnectionWrites {
     }
 }
 
-/// After the write deadline a connection may still complete immediate
+/// After the write deadline new connections may still complete immediate
 /// reads. A full socket does not grant another interval to finish a response.
 struct ManagedSocket {
     stream: Box<dyn HttpStream>,

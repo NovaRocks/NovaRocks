@@ -18,7 +18,7 @@
 //! Actual IsNull, Not and stateful Boolean boundary units.
 
 use super::{
-    Fixture, Shape, author, catalogue, compile_project_unit, compile_project_unit_with_layout,
+    Fixture, author, compile_project_unit, compile_project_unit_with_layout,
     fixture_constant_policy, integer_argument, project_port, round_value, unit_draft,
 };
 use crate::testkit::{add_call, checked_constants, fixture_scope};
@@ -57,13 +57,11 @@ fn unary(builder: &mut BoundExprSetBuilder, child: ExprId, negated: bool) -> Exp
         .unwrap()
 }
 
-pub fn unary_program(case: UnaryCase) -> Fixture {
+pub fn unary_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
+    case: UnaryCase,
+) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = if matches!(case, UnaryCase::NotFilter) {
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-    } else {
-        Arc::new(catalogue(Shape::Decimal))
-    };
     let flag = ValueId::new(901);
     let decimal_value = ValueId::new(71);
     let bool_type = FunctionValueType::new(DataType::Boolean, true);

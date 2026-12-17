@@ -63,8 +63,6 @@ novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-connector-api.workspace = true
-novarocks-state-store.workspace = true
-novarocks-state-store-runtime.workspace = true
 novarocks-mv.workspace = true
 novarocks-trino-http.workspace = true
 novarocks-native-adapter.workspace = true
@@ -92,8 +90,6 @@ novarocks-mv = { workspace = true }
 novarocks-catalog = { workspace = true }
 novarocks-query = { workspace = true }
 novarocks-secret.workspace = true
-novarocks-state-store-sqlite.workspace = true
-novarocks-state-store-testkit.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }

@@ -20,7 +20,9 @@ use crate::exec::chunk::{ArrayNormalizationStep, ChunkSlotSchema};
 use crate::exec::pipeline::operator::input_construction::{
     ConstructionFailure, try_runtime_input_construction_factory,
 };
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::runtime_state::RuntimeErrorState;
 use arrow::array::{ArrayRef, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -46,7 +48,7 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
     )
     .unwrap();
     let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
-    let tracker = MemTracker::new_root("canonical schema root proof");
+    let tracker = LayoutProbe::new("canonical schema root proof");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),

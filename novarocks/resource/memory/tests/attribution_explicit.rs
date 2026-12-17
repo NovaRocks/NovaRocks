@@ -43,7 +43,7 @@ fn shared_record_indexes_grow_outside_the_callers_task() {
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let open_task = |stage| {
         query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(stage))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(stage))
             .unwrap()
     };
     let first = open_task(1);
@@ -202,10 +202,9 @@ fn data(p: NonNull<[u8]>) -> NonNull<u8> {
 }
 #[test]
 fn explicit_source_wins_over_ambient_and_failed_operations_preserve_facts() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let lane = q.create_lane_shards();
-    let other = q.create_lane_shards();
+    let manager = manager();
+    let lane = manager.create_service_observation();
+    let other = manager.create_service_observation();
     let r = R1::new(lane.clone());
     let mut p = other.run(|| r.allocate(layout(512)).unwrap());
     r.check();
@@ -245,9 +244,8 @@ fn explicit_source_wins_over_ambient_and_failed_operations_preserve_facts() {
 }
 #[test]
 fn resize_routes_zero_requests_and_alignment_changes_have_exact_physical_facts() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let lane = q.create_lane_shards();
+    let manager = manager();
+    let lane = manager.create_service_observation();
     let r = R1::new(lane.clone());
     for sizes in [vec![0, 64, 128, 512, 1024, 64, 0], vec![0, 512, 0]] {
         let mut old = layout(sizes[0]);
@@ -288,9 +286,8 @@ fn resize_routes_zero_requests_and_alignment_changes_have_exact_physical_facts()
 }
 #[test]
 fn hashbrown_insert_grow_clear_and_shrink_match_live_requested_bytes() {
-    let a = authority(1 << 20);
-    let q = work(&a);
-    let r = R1::new(q.create_lane_shards());
+    let manager = manager();
+    let r = R1::new(manager.create_service_observation());
     let mut map = hashbrown::HashMap::with_hasher_in(
         std::collections::hash_map::RandomState::new(),
         r.clone(),
@@ -315,35 +312,22 @@ fn hashbrown_insert_grow_clear_and_shrink_match_live_requested_bytes() {
     assert_eq!(r.bytes(), 0);
 }
 #[test]
-fn residual_tagged_to_small_shrink_is_a_transfer_without_growth_fault() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let lane = q.create_lane_shards();
-    let r = R1::new(lane.clone());
+fn tagged_to_small_shrink_preserves_original_explicit_owner() {
+    let r = R1::new(manager().create_service_observation());
     let p = r.allocate(layout(600)).unwrap();
-    q.retire(&exited()).unwrap();
-    let before = global_store().faults.snapshot().residual_growth_events;
     let p = unsafe { r.shrink(data(p), layout(600), layout(128)).unwrap() };
     r.check();
-    assert_eq!(
-        global_store().faults.snapshot().residual_growth_events,
-        before
-    );
     let p = unsafe { r.grow(data(p), layout(128), layout(512)).unwrap() };
     r.check();
-    assert_eq!(
-        global_store().faults.snapshot().residual_growth_events,
-        before + 1
-    );
     unsafe { r.deallocate(data(p), layout(512)) };
     r.check();
+    assert_eq!(r.bytes(), 0);
 }
 #[test]
 fn nested_explicit_helpers_without_ambient_flush_on_each_exit_and_unwind() {
-    let a = authority(65_536);
-    let q = work(&a);
-    let x = R1::new(q.create_lane_shards());
-    let y = R1::new(q.create_lane_shards());
+    let manager = manager();
+    let x = R1::new(manager.create_service_observation());
+    let y = R1::new(manager.create_service_observation());
     let p = x
         .owner
         .allocate_with(layout(600), || {

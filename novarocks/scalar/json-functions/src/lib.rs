@@ -164,13 +164,14 @@ fn declaration(
         environment_dependencies: Box::new([]),
     };
     Ok(ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects,
         implementation_id: PureImplementationId::try_new(format!(
             "builtin.scalar/{}/json-value-v1",
             operation.name()
         ))?,
-        support_version: "json-value-row-v1",
         result_type: if operation.constructs() {
             Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false }))
         } else if operation.null_on_error() {

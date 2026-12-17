@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::typed_fixture,
@@ -32,8 +34,7 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker, runtime_state::RuntimeErrorState,
-        tracked_state_allocator::expression_allocation_host,
+        runtime_state::RuntimeErrorState, tracked_state_allocator::expression_allocation_host,
     },
 };
 use arrow::{
@@ -56,8 +57,8 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-pub(super) fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("content apply original test tracker");
+pub(super) fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("content apply original test tracker");
     let factory = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -71,7 +72,7 @@ pub(super) fn work_owner() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>)
 
 pub(super) fn ports<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 ) -> BulkWork<'a> {
     BulkWork {
         owner,

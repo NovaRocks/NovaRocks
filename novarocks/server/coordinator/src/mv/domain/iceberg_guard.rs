@@ -82,7 +82,6 @@ impl IcebergMvUserMutation {
 pub fn reject_if_iceberg_mv_table_with_ports(
     connector_control: &dyn ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -98,7 +97,6 @@ pub fn reject_if_iceberg_mv_table_with_ports(
     reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
         &exact_lease,
-        readiness,
         target,
         mutation,
         context,
@@ -112,7 +110,6 @@ pub fn reject_if_iceberg_mv_table_with_ports(
 pub fn reject_if_iceberg_mv_table_with_planning_pin_and_context(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -231,7 +228,6 @@ pub(crate) fn check_iceberg_mv_table_mutation(
 pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -241,17 +237,17 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
     }
 
     let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
-        super::readiness::application_error(format!(
+        super::application::application_error(format!(
             "parse Iceberg catalog identity for MV guard: {error}"
         ))
     })?;
     if exact_lease.binding().descriptor().instance_id != instance_id {
-        return Err(super::readiness::application_error(
+        return Err(super::application::application_error(
             "MV mutation guard planning pin does not match the target connector",
         ));
     }
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::readiness::connector_application_error)?;
+        .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
         instance_id,
         namespace: Arc::from(target.namespace.as_str()),
@@ -267,31 +263,22 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
             context: context.clone(),
         })
         .await
-        .map_err(super::readiness::connector_application_error)?;
-    reject_bound_iceberg_mv_table_async(
-        exact_lease,
-        readiness,
-        target,
-        mutation,
-        context,
-        identity,
-        binding,
-    )
-    .await
-    .map(drop)
+        .map_err(super::application::connector_application_error)?;
+    reject_bound_iceberg_mv_table_async(exact_lease, target, mutation, context, identity, binding)
+        .await
+        .map(drop)
 }
 
 /// Same original guard algorithm, with the selected generation's governed binding CPU.
 pub(crate) async fn reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
     cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
-    guarded_iceberg_table_object_with_cpu(exact_lease, readiness, target, mutation, context, cpu)
+    guarded_iceberg_table_object_with_cpu(exact_lease, target, mutation, context, cpu)
         .await
         .map(drop)
 }
@@ -299,7 +286,6 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_governed_planning_pin_and_co
 /// Carry the exact object checked by the original MV guard to a later effect.
 pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     exact_lease: &ConnectorControlPlanningPin,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -310,17 +296,17 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     }
 
     let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
-        super::readiness::application_error(format!(
+        super::application::application_error(format!(
             "parse Iceberg catalog identity for MV guard: {error}"
         ))
     })?;
     if exact_lease.binding().descriptor().instance_id != instance_id {
-        return Err(super::readiness::application_error(
+        return Err(super::application::application_error(
             "MV mutation guard planning pin does not match the target connector",
         ));
     }
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::readiness::connector_application_error)?;
+        .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
         instance_id,
         namespace: Arc::from(target.namespace.as_str()),
@@ -339,23 +325,14 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
             cpu,
         )
         .await
-        .map_err(super::readiness::connector_application_error)?;
-    reject_bound_iceberg_mv_table_async(
-        exact_lease,
-        readiness,
-        target,
-        mutation,
-        context,
-        identity,
-        binding,
-    )
-    .await
-    .map(Some)
+        .map_err(super::application::connector_application_error)?;
+    reject_bound_iceberg_mv_table_async(exact_lease, target, mutation, context, identity, binding)
+        .await
+        .map(Some)
 }
 
 async fn reject_bound_iceberg_mv_table_async(
     exact_lease: &ConnectorControlPlanningPin,
-    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
@@ -363,13 +340,13 @@ async fn reject_bound_iceberg_mv_table_async(
     binding: novarocks_connector_api::connector::ConnectorTableObjectBinding,
 ) -> Result<ConnectorTableObjectId, novarocks_query::session_error::QueryServiceError> {
     if binding.metadata.identity != identity {
-        return Err(super::readiness::application_error(
+        return Err(super::application::application_error(
             "connector loaded a different table while checking the MV mutation guard",
         ));
     }
     let documents = exact_lease
         .derive_document_storage_lease()
-        .map_err(super::readiness::connector_application_error)?;
+        .map_err(super::application::connector_application_error)?;
     let object_id = binding.object_id;
     let request = crate::mv::domain::staged_create::keyed_request(
         &documents,
@@ -385,7 +362,6 @@ async fn reject_bound_iceberg_mv_table_async(
 /// Apply the same user mutation guard using the already-admitted table.
 pub(crate) fn reject_from_admitted_iceberg_table(
     exact_lease: &ConnectorControlPlanningPin,
-    _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -395,15 +371,15 @@ pub(crate) fn reject_from_admitted_iceberg_table(
         return Ok(());
     }
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
-        .map_err(super::readiness::connector_application_error)?;
+        .map_err(super::application::connector_application_error)?;
     let documents = exact_lease
         .derive_document_storage_lease()
-        .map_err(super::readiness::connector_application_error)?;
+        .map_err(super::application::connector_application_error)?;
     if metadata.identity.instance_id.as_str() != target.catalog
         || metadata.identity.namespace.as_ref() != target.namespace
         || metadata.identity.table.as_ref() != target.table
     {
-        return Err(super::readiness::application_error(
+        return Err(super::application::application_error(
             "MV mutation guard target differs from its admitted table",
         ));
     }
@@ -426,7 +402,7 @@ fn check_iceberg_mv_observation(
                 error,
             ),
         ) => {
-            return Err(super::readiness::connector_application_error(error));
+            return Err(super::application::connector_application_error(error));
         }
         Err(error) => {
             return Err(
@@ -437,10 +413,10 @@ fn check_iceberg_mv_observation(
         }
     };
     if novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
-        .map_err(super::readiness::connector_application_error)?
+        .map_err(super::application::connector_application_error)?
         .is_some()
     {
-        return Err(super::readiness::application_error(private_state_denial(
+        return Err(super::application::application_error(private_state_denial(
             target,
         )));
     }
@@ -464,7 +440,7 @@ fn materialized_view_denial(
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
 ) -> novarocks_query::session_error::QueryServiceError {
-    super::readiness::application_error(format!(
+    super::application::application_error(format!(
         "table {}.{}.{} is a materialized view; {}",
         target.catalog,
         target.namespace,

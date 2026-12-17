@@ -70,7 +70,7 @@ fn original_production_frame_values_keep_memory_scope_through_alias_last_free() 
         eprintln!(
             "Frame source={name} rows=4096 values_capacity={} record={reference:?} scope={:?}",
             backing.capacity(),
-            binding.memory_scope().unwrap().record_ref()
+            binding.memory_context().record_ref()
         );
         for argument in input.columns() {
             let source_data = argument.to_data();
@@ -79,7 +79,7 @@ fn original_production_frame_values_keep_memory_scope_through_alias_last_free() 
             // SAFETY: both integer inputs came from their standard Vec
             // producers under the same shipping GLOBAL, outside any grant.
             let original = unsafe { original_shift_tag(source) };
-            assert_ne!(original, binding.memory_scope().unwrap().record_ref());
+            assert_ne!(original, binding.memory_context().record_ref());
         }
         let slice = output.slice(10, 3000);
         let sliced_backing = slice

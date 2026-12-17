@@ -468,7 +468,7 @@ pub(crate) fn bind_compiled_scan(
         .register_read_execution(scan_node, execution.clone())
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     // The provider is opened only when the source is bound, after the Task's
-    // admission installed its fragment tracker.
+    // admission installed its Task memory scope.
     let provider_factory = execution.provider_factory();
     let runtime = task.runtime.clone();
     let provider_request = request.clone();

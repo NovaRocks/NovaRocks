@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::fragment_fixture::rng_subset;
 use super::fragment_fixture::{compile, install_claims, options, package};
 use arrow_schema::DataType;
-use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression::testkit::{

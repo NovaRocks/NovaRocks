@@ -640,7 +640,7 @@ impl Fixture {
         let budget = ResultRetainedBudget::new(limits.per_process());
         let health =
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default());
-        let root = RootResultChannel::try_open(
+        let root = RootResultChannel::try_open_with_memory(
             RootResultWriteSpec {
                 task: identity,
                 contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
@@ -648,6 +648,9 @@ impl Fixture {
             Arc::clone(&budget),
             limits,
             Arc::clone(&health),
+            0,
+            novarocks_native_adapter::root_result_reader::root_send_metadata_layout_bytes(),
+            None,
         )
         .unwrap();
         let completion_runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1671,8 +1674,14 @@ async fn two_ack_only_sends_share_one_fixed_reservation_each() {
         read_holders_busy()
     );
     drop(first);
-    drop(second);
-    drop(filler);
+    // The original read and the deferred request retire asynchronously.
+    // Keep the second response alive while waiting for their actual exit.
+    wait_until(|| fixture.control.metrics_snapshot().requests <= 1);
+    let remaining = fixture.root.try_ownership_snapshot().unwrap().unwrap();
+    assert_eq!((remaining.deliveries, remaining.metadata_holders), (1, 1));
+    let replacement = owned(fixture.reader.read(&request).await);
+    assert_eq!(replacement.reply().accepted_consumed, request.consumed());
+    drop((replacement, second, filler));
     assert!(fixture.root.physical_idle());
 }
 
@@ -2565,7 +2574,7 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let service = manager.create_service_observation();
     let query = manager.open_query(ExternalRef::new(20, 714), None).unwrap();
     let releasing_task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

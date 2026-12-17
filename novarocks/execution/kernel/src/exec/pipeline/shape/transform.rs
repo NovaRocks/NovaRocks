@@ -23,7 +23,6 @@ use crate::exec::pipeline::operator::{
     ExitObservation, FinishWatch, InputConstructionFactory, InputEncodingPolicy,
 };
 use crate::runtime::{
-    mem_tracker::MemTracker,
     profile::OperatorProfiles,
     runtime_state::RuntimeState,
     task::{ExecutionResult, io::TaskEventSink},
@@ -51,12 +50,7 @@ impl<K: TransformKernel + InputEncodingPolicy + OperatorLifecycle, P: InputPrepa
     ) {
         self.kernel.bind_connector_turn(turn, observation);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation
-            .set_mem_tracker(Arc::clone(&tracker));
-        self.kernel.set_mem_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.receiver
             .preparation

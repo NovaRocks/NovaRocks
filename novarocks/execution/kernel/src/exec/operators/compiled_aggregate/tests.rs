@@ -21,6 +21,8 @@ use super::aggregate_fixture::{
 };
 use super::family_fixture::{FixtureControl, int64};
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailureCause, PipelineOperation};
 use arrow::array::{Array, Int64Array};
 use novarocks_expression::RequiredExpressionRowError;
@@ -34,7 +36,7 @@ fn processor() -> (
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     processor_for_count(false)
 }
@@ -44,7 +46,7 @@ fn processor_for_count(
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     processor_for_key_count(
         distinct,
@@ -63,7 +65,7 @@ fn processor_for_key_count(
     CompiledAggregateProcessor,
     Chunk,
     Arc<RuntimeErrorState>,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -158,7 +160,7 @@ fn processor_for_key_count(
     let error = Arc::new(RuntimeErrorState::default());
     let factory =
         CompiledAggregateProcessorFactory::try_new(program, node, Arc::clone(&error)).unwrap();
-    let tracker = MemTracker::new_root("CompiledAggregateFailureLatchTest");
+    let tracker = LayoutProbe::new("CompiledAggregateFailureLatchTest");
     let mut processor = CompiledAggregateProcessor {
         name: factory.name,
         program: factory.program,
@@ -173,7 +175,7 @@ fn processor_for_key_count(
         direct_input: None,
         construction: None,
         control: RuntimeKernelControl::new(Arc::clone(&error)),
-        tracker: Some(Arc::clone(&tracker)),
+
         instances: None,
         key_table: None,
         states: None,
@@ -182,7 +184,8 @@ fn processor_for_key_count(
         failed: None,
         topn: None,
     };
-    processor.set_mem_tracker(Arc::clone(&tracker));
+
+    processor.control.observe_allocations(tracker.clone());
     processor.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         Arc::clone(&tracker),
         Arc::clone(&error),
@@ -229,7 +232,7 @@ fn aggregate_filter_preserves_the_batch_memory_refusal() {
     let schema = processor.prepared_output().unwrap();
     let owner = processor.control.construction_owner(schema).unwrap();
     let before = tracker.current();
-    tracker.install_limit_once(before + 1).unwrap();
+    tracker.reject_above(before + 1);
     let mask = BooleanArray::from(vec![Some(true), None]);
     let mut scratch = AggregateFilterScratch::default();
     let error = scratch
@@ -591,7 +594,7 @@ fn compiled_aggregate_reports_resource_refusal_before_discarding_unpublished_wor
         output: prefix,
         offset: 0,
     });
-    tracker.install_limit_once(tracker.current() + 1).unwrap();
+    tracker.reject_above(tracker.current() + 1);
     let first = with_context(&state, |ctx| {
         let mut step = ctx.operator_step(7, PipelineOperation::Finishing);
         processor.finish(&mut step).unwrap_err()
@@ -810,4 +813,99 @@ fn compiled_aggregate_output_steps_emit_each_group_once_at_fixed_boundaries() {
     );
     drop(last);
     assert_eq!(tracker.current(), 0);
+}
+
+fn bound_aggregate_state(limit: u64) -> RuntimeState {
+    use crate::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    let manager = LocalMemoryManager::for_worker(1 << 26, 0, limit).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(3),
+        )
+        .unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, task)
+        .unwrap()
+        .for_operator(None);
+    RuntimeState::default().with_query_memory(Some(binding))
+}
+
+#[test]
+fn compiled_aggregate_real_limit_reaches_the_original_error_before_reentry() {
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let (mut processor, input, _, _) = processor();
+    let state = bound_aggregate_state(100 * 1024);
+    processor.bind_runtime_state(&state).unwrap();
+    let task = state.query_memory().unwrap().memory_context();
+    let mut held = task.growth();
+    held.set_bytes(90 * 1024).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(20 * 1024 - 8, 8).unwrap();
+    let observable = state.error_state().stop_observable();
+    let generation = observable.generation();
+    let first = task
+        .run(|| {
+            // SAFETY: original pointer and layout are returned to the allocator below.
+            let block = unsafe { allocator.alloc(layout) };
+            assert!(!block.is_null());
+            let failure = processor.apply_for_test(&state, input.clone()).unwrap_err();
+            unsafe { allocator.dealloc(block, layout) };
+            failure
+        })
+        .unwrap();
+    let fact = first.failure_fact();
+    let resource = fact.resource().unwrap();
+    assert_eq!(resource.committed, Some(90 * 1024));
+    assert_eq!(resource.requested, Some(20 * 1024));
+    assert_eq!(resource.required_growth, None);
+    assert!(state.error().unwrap().same_occurrence(&first));
+    assert_failed_reentry(&mut processor, &first, &input);
+    assert_eq!(observable.generation(), generation + 1);
+    drop(held);
+    assert_eq!(task.accounted_bytes(), 0);
+    assert_eq!(task.query().outstanding_growth_bytes(), 0);
+}
+
+#[test]
+fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indices() {
+    let program = super::schema_prepare_tests::count_star_program();
+    let state = bound_aggregate_state(1 << 23);
+    let memory = state
+        .query_memory()
+        .unwrap()
+        .operator_memory_context()
+        .unwrap();
+    let factory = CompiledAggregateProcessorFactory::try_new(
+        program.clone(),
+        program.graph().root(),
+        state.error_state(),
+    )
+    .unwrap();
+    let tracker = LayoutProbe::new("empty count star");
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
+        tracker.clone(),
+        state.error_state(),
+    ));
+
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    assert_eq!(memory.peak_bytes(), Some(0));
+    let mut driver = crate::exec::pipeline::test_driver::TestDriver::new(operator.as_mut(), &state);
+    driver.signal_eos().unwrap();
+    let result = driver.advance_to_boundary().unwrap().output.unwrap();
+    assert_eq!(result.len(), 1);
+    let count = result.columns()[0]
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    assert_eq!(count.value(0), 0);
+    assert!(memory.peak_bytes().unwrap() > std::mem::size_of::<usize>() as u64);
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 0);
 }

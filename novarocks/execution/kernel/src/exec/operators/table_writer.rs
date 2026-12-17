@@ -37,6 +37,8 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 #[cfg(test)]
 use crate::exec::pipeline::shape::TransformStart;
 use crate::exec::pipeline::writer_failure::WriterFailure;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 fn writer_contract(detail: impl std::fmt::Display) -> ExecutionFailure {
     WriterFailure::FrozenContract {
@@ -102,8 +104,8 @@ impl novarocks_failure_types::FailureProjection for WriterArrowFailure {
 
 use std::collections::VecDeque;
 use std::mem::size_of;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryBuilder, Int8Array, Int32Array, Int64Array, new_null_array,
@@ -142,7 +144,6 @@ use crate::exec::pipeline::{
     shape::{ControlStep, HydrateInput, Transform, TransformKernel, child::ChildStep},
     step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason},
 };
-use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::observable::ObserverSubscription;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
@@ -187,7 +188,7 @@ pub(crate) trait WriterPageProjection: Send {
         &mut self,
         factory: Option<&Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     ) -> ExecutionResult<()>;
-    fn set_mem_tracker(&mut self, _tracker: Arc<MemTracker>) {}
+
     fn bind_runtime_state(&mut self, _state: &RuntimeState) -> ExecutionResult<()> {
         Ok(())
     }
@@ -340,8 +341,7 @@ impl TableWriterOperatorFactory {
         };
         let target = plan.target;
         let fragment_encoder = Arc::clone(&plan.fragment_encoder);
-        let result_tracker = Arc::new(Mutex::new(None));
-        let result_tracker_for_actor = Arc::clone(&result_tracker);
+
         let writer = AsyncWriterOwner::new_dormant(
             Arc::clone(&plan.execution),
             request,
@@ -352,10 +352,6 @@ impl TableWriterOperatorFactory {
                     fragment_encoder.as_ref(),
                     accepted_rows,
                     fragments,
-                    result_tracker_for_actor
-                        .lock()
-                        .expect("table writer result tracker lock")
-                        .clone(),
                 )
             }),
         );
@@ -391,9 +387,7 @@ impl TableWriterOperatorFactory {
             writer_completion: None,
             emitted_row_count: false,
             next_auxiliary: 0,
-            result_tracker,
-            pending_output_tracker: None,
-            aggregate_tracker: None,
+
             profiles: None,
             blocked_checks: AtomicUsize::new(0),
             writer_queue_blocked_time: BlockedDuration::default(),
@@ -450,13 +444,11 @@ enum TableWriterState {
 
 struct EncodedFragment {
     bytes: Vec<u8>,
-    _accounting: Option<TrackedBytes>,
 }
 
 struct WriterCompletion {
     accepted_rows: u64,
     fragments: VecDeque<EncodedFragment>,
-    _index_accounting: Option<TrackedBytes>,
 }
 
 type TableWriterStep = Transform<TableWriterOperator, HydrateInput>;
@@ -491,9 +483,7 @@ struct TableWriterOperator {
     writer_completion: Option<WriterCompletion>,
     emitted_row_count: bool,
     next_auxiliary: usize,
-    result_tracker: Arc<Mutex<Option<Arc<MemTracker>>>>,
-    pending_output_tracker: Option<Arc<MemTracker>>,
-    aggregate_tracker: Option<Arc<MemTracker>>,
+
     profiles: Option<OperatorProfiles>,
     blocked_checks: AtomicUsize,
     writer_queue_blocked_time: BlockedDuration,
@@ -517,7 +507,6 @@ fn encode_writer_completion(
     fragment_encoder: &dyn ConnectorCommitFragmentEncoder,
     accepted_rows: u64,
     fragments: &[novarocks_connector_api::connector::write_stack::ConnectorCommitFragment],
-    tracker: Option<Arc<MemTracker>>,
 ) -> ExecutionResult<WriterCompletion> {
     let mut encoded = VecDeque::with_capacity(fragments.len());
     for fragment in fragments {
@@ -528,25 +517,13 @@ fn encode_writer_completion(
             )
         })?;
         validate_fragment_extent(bytes.len()).map_err(writer_arrow)?;
-        let accounting = tracker
-            .as_ref()
-            .map(|tracker| TrackedBytes::try_new(bytes.capacity(), Arc::clone(tracker)))
-            .transpose()?;
-        encoded.push_back(EncodedFragment {
-            bytes,
-            _accounting: accounting,
-        });
+
+        encoded.push_back(EncodedFragment { bytes });
     }
-    let index_bytes = encoded
-        .capacity()
-        .saturating_mul(size_of::<EncodedFragment>());
-    let index_accounting = tracker
-        .map(|tracker| TrackedBytes::try_new(index_bytes, tracker))
-        .transpose()?;
+
     Ok(WriterCompletion {
         accepted_rows,
         fragments: encoded,
-        _index_accounting: index_accounting,
     })
 }
 
@@ -570,28 +547,6 @@ impl OperatorLifecycle for TableWriterOperator {
 
     fn name(&self) -> &str {
         &self.name
-    }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.projection.set_mem_tracker(Arc::clone(&tracker));
-        self.writer.set_mem_tracker(Arc::clone(&tracker));
-        let result_tracker = MemTracker::new_child("ConnectorWriterResult", &tracker);
-        *self
-            .result_tracker
-            .lock()
-            .expect("table writer result tracker lock") = Some(result_tracker);
-        self.pending_output_tracker =
-            Some(MemTracker::new_child("WriterMultiplexOutput", &tracker));
-        let has_partials = self.partial_aggregate.is_some();
-        #[cfg(test)]
-        let has_partials = has_partials || self.local_partial_source.is_some();
-        if has_partials {
-            let aggregate_tracker = MemTracker::new_child("WriterPartialAggregate", &tracker);
-            if let Some(partial) = self.partial_aggregate.as_mut() {
-                partial.set_mem_tracker(aggregate_tracker.clone());
-            }
-            self.aggregate_tracker = Some(aggregate_tracker);
-        }
     }
 
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
@@ -621,9 +576,7 @@ impl OperatorLifecycle for TableWriterOperator {
                     recipe.error.clone(), owner.as_ref(),
                 )?;
                 partial.set_construction_factory(factory.clone());
-                if let Some(tracker) = self.aggregate_tracker.as_ref() {
-                    partial.set_mem_tracker(tracker.clone());
-                }
+
                 if let Some(profiles) = self.profiles.as_ref() {
                     partial.set_profiles(profiles.clone());
                 }
@@ -685,17 +638,7 @@ impl OperatorLifecycle for TableWriterOperator {
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.activate(state)?;
         }
-        let scope = state
-            .query_memory()
-            .and_then(|memory| memory.memory_scope());
-        if scope.is_some() {
-            // The finish actor accounts for actual encoded backing before
-            // the Provider releases deletion authority.
-            self.result_tracker
-                .lock()
-                .expect("table writer result tracker lock")
-                .take();
-        }
+        let scope = state.query_memory().map(|memory| memory.memory_context());
         let result = state
             .sink_io_executor()
             .map_err(crate::runtime::task::ExecutionFailure::from)
@@ -1041,13 +984,8 @@ impl TableWriterOperator {
         if self.aggregate_output.is_none()
             && let Some(child) = self.partial_aggregate.as_mut()
             && child.runnable()
-            && let Some(mut output) = child.advance(ctx)?
+            && let Some(output) = child.advance(ctx)?
         {
-            if let Some(tracker) = self.aggregate_tracker.as_ref() {
-                output
-                    .try_transfer_to(tracker)
-                    .map_err(ExecutionFailure::from_domain)?;
-            }
             self.aggregate_output = Some(output);
             self.aggregate_output_row = 0;
             self.next_auxiliary = 0;
@@ -1409,26 +1347,21 @@ impl TableWriterOperator {
                 columns.push(new_null_array(channel.data_type(), 1));
             }
         }
-        self.track_output(
+        let mut output = self.track_output(
             RecordBatch::try_new(
                 self.relation.schema()?.chunk_schema().arrow_schema_ref(),
                 columns,
             )
             .map_err(writer_arrow)?,
-        )
+        )?;
+        output.retain_source_buffer_funding(aggregate);
+        Ok(output)
     }
 
     fn track_output(&self, batch: RecordBatch) -> ExecutionResult<Chunk> {
-        let mut chunk = Chunk::try_new_with_chunk_schema(
-            batch,
-            Arc::clone(self.relation.schema()?.chunk_schema()),
-        )?;
-        if let Some(tracker) = self.pending_output_tracker.as_ref() {
-            chunk
-                .try_transfer_to(tracker)
-                .map_err(ExecutionFailure::from_domain)?;
-        }
-        Ok(chunk)
+        self.writer.check_output_memory()?;
+        Chunk::try_new_with_chunk_schema(batch, Arc::clone(self.relation.schema()?.chunk_schema()))
+            .map_err(Into::into)
     }
 
     fn fail_attempt(&mut self) {
@@ -1517,11 +1450,6 @@ impl TableWriterOperator {
             "WriterSparsePartialRows",
             i64::try_from(self.sparse_partial_rows).unwrap_or(i64::MAX),
         );
-        if let Some(tracker) = self.aggregate_tracker.as_ref() {
-            profiles
-                .common
-                .counter_set_bytes("WriterPartialAggregatePeakBytes", tracker.peak());
-        }
     }
 }
 
@@ -1641,7 +1569,6 @@ pub(crate) mod tests {
     use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
     use crate::exec::pipeline::global_driver_executor::{DriverGroupCompletion, DriverRunner};
     use crate::exec::pipeline::task_context::TaskContext;
-    use crate::runtime::mem_tracker::MemTracker;
 
     fn poll_until<F: FnMut() -> bool>(mut pred: F, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
@@ -1671,19 +1598,13 @@ pub(crate) mod tests {
     }
 
     fn test_runtime_state() -> RuntimeState {
-        test_runtime_state_with_mem(None)
-    }
-
-    fn test_runtime_state_with_mem(mem_tracker: Option<Arc<MemTracker>>) -> RuntimeState {
         test_runtime_state_with_partitioning_buffer(
             crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            mem_tracker,
         )
     }
 
     fn test_runtime_state_with_partitioning_buffer(
         partitioning_buffer_bytes: usize,
-        mem_tracker: Option<Arc<MemTracker>>,
     ) -> RuntimeState {
         let runtime = Arc::new(
             crate::runtime::ExecutionRuntime::new(
@@ -1701,20 +1622,25 @@ pub(crate) mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test execution runtime"),
         );
-        RuntimeState::for_local_execution(None, None, None, None, None, mem_tracker, Some(runtime))
+        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
     }
 
     fn install_construction(operator: &mut dyn Operator, state: &RuntimeState) {
-        let tracker = state
-            .mem_tracker()
-            .unwrap_or_else(|| MemTracker::new_root("writer input construction fixture"));
-        // Bind the actual allocation host used by compiled finite-input
-        // custody, on the same tracker as this operation's construction owner.
-        operator.set_mem_tracker(tracker.clone());
+        install_observed_construction(
+            operator,
+            state,
+            LayoutProbe::new("writer input construction fixture"),
+        );
+    }
+    fn install_observed_construction(
+        operator: &mut dyn Operator,
+        state: &RuntimeState,
+        tracker: Arc<LayoutProbe>,
+    ) {
         let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().expect("actual runtime construction profile"),
             tracker, state.error_state(),
@@ -2979,7 +2905,7 @@ pub(crate) mod tests {
         let program = Arc::new(
             novarocks_local_compiler::compile_fragment(
                 validated,
-                &novarocks_builtin_functions::testkit::rng_subset(),
+                &crate::test_catalogue::random(),
                 novarocks_local_compiler::LocalCompileOptions {
                     pipeline_dop: std::num::NonZeroUsize::MIN,
                     root_sink_dop: None,
@@ -3070,7 +2996,7 @@ pub(crate) mod tests {
             RelationEffectContext, SemanticParameters,
         };
         let original =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+            crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -3119,7 +3045,7 @@ pub(crate) mod tests {
             .unwrap();
         let selected = Arc::new(bound.selected);
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),MemTracker::new_root("writer real prepared COUNT source"),state.error_state(),
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),LayoutProbe::new("writer real prepared COUNT source"),state.error_state(),
         ).unwrap();
         let owner = factory.begin_compiled_layout_construction(&output).unwrap();
         owner
@@ -3773,11 +3699,10 @@ pub(crate) mod tests {
             ChunkSchema::try_ref_from_schema_and_slot_ids(schema.as_ref(), &[slot_id])
                 .expect("oversized partial schema");
         let mut partial = Chunk::new_with_chunk_schema(batch, chunk_schema);
-        let memory = MemTracker::new_root("large writer partial");
-        partial
-            .try_transfer_to(&memory)
-            .expect("charge source backing");
-        let state = test_runtime_state_with_mem(Some(memory.clone()));
+        let memory = LayoutProbe::new("large writer partial");
+        partial.attach_test_source(&memory);
+        let binding = crate::runtime::query_memory::limited_test_binding();
+        let state = test_runtime_state().with_query_memory(Some(binding.clone()));
         let factory = writer_factory_with_target(&node, &state, WRITER_TARGET_BYTES);
         let mut operator = factory.create_operator(1, 0);
         operator
@@ -3786,7 +3711,7 @@ pub(crate) mod tests {
                 OneShotPartial::new(partial),
             )));
 
-        install_construction(&mut operator, &state);
+        install_observed_construction(&mut operator, &state, memory.clone());
         operator.prepare().expect("prepare");
         operator.bind_runtime_state(&state).expect("bind");
         operator.activate(&state).expect("activate");
@@ -3819,8 +3744,7 @@ pub(crate) mod tests {
             return;
         }
 
-        let limit = memory.current() + (64 * 1024);
-        memory.install_limit_once(limit).unwrap();
+        let first = crate::runtime::query_memory::exceed_test_limit(&binding);
         let error = failure(
             &mut operator,
             &state,
@@ -3831,7 +3755,7 @@ pub(crate) mod tests {
         assert_eq!(fact.class(), FailureClass::Resource);
         let resource = fact.resource().expect("original memory budget facts");
         assert_eq!(resource.dimension, ResourceDimension::Bytes);
-        assert_eq!(resource.limit, Some(limit as u64));
+        assert_eq!(fact, first.failure_fact());
         assert!(
             operator
                 .drive_for_test(&state)
@@ -3932,7 +3856,7 @@ pub(crate) mod tests {
                 .expect("wide partial schema");
         let partial = Chunk::new_with_chunk_schema(batch, chunk_schema);
 
-        let state = test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes, None);
+        let state = test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes);
         let factory = writer_factory_with_target(&node, &state, target_bytes);
         let mut operator = factory.create_operator(1, 0);
         operator
@@ -4053,8 +3977,7 @@ pub(crate) mod tests {
             let stats = Arc::new(WriteExecutionStats::default());
             let execution =
                 Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(3, size));
-            let state =
-                test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes, None);
+            let state = test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes);
             let factory =
                 writer_factory_with_target(&writer_fixture(execution), &state, target_bytes);
             let mut operator = factory.create(1, 0);
@@ -4556,8 +4479,8 @@ pub(crate) mod tests {
             append_gate: Arc::clone(&append_gate),
             abort_gate: Arc::clone(&abort_gate),
         });
-        let memory = MemTracker::new_root("table-writer-cancel-test");
-        let runtime_state = Arc::new(test_runtime_state_with_mem(Some(Arc::clone(&memory))));
+        let memory = LayoutProbe::new("table-writer-cancel-test");
+        let runtime_state = Arc::new(test_runtime_state());
         let factory = writer_factory(&writer_fixture(execution), runtime_state.as_ref());
         let mut writer = factory.create(1, 0);
         bind(&mut writer, runtime_state.as_ref());
@@ -4565,7 +4488,11 @@ pub(crate) mod tests {
             0,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(OneChunkSource {
-                    chunk: Some(input_chunk(vec![1, 2, 3])),
+                    chunk: Some({
+                        let mut chunk = input_chunk(vec![1, 2, 3]);
+                        chunk.attach_test_source(&memory);
+                        chunk
+                    }),
                 })),
                 writer,
                 Box::new(crate::exec::pipeline::shape::Transform::hydrating(
@@ -4590,30 +4517,7 @@ pub(crate) mod tests {
             }
         }
         assert!(memory.current() > 0, "queued Arrow input must be charged");
-        // Find the actor's actual installed queue owner after PipelineDriver
-        // has rebound the operator trackers. Compiled schemas and prepared
-        // creators remain live until driver retirement and are not queue data.
-        fn collect_writer_queues(root: &Arc<MemTracker>, queues: &mut Vec<Arc<MemTracker>>) {
-            if root.label() == "ConnectorWriterQueue" {
-                queues.push(root.clone());
-            }
-            for child in root.children() {
-                collect_writer_queues(&child, queues);
-            }
-        }
-        let mut queues = Vec::new();
-        collect_writer_queues(&memory, &mut queues);
-        assert_eq!(
-            queues.len(),
-            1,
-            "one actual actor queue belongs to this driver"
-        );
-        let queued_input = queues.pop().unwrap();
-        assert!(
-            queued_input.current() > 0,
-            "actual queue owns the in-flight Arrow input"
-        );
-
+        let queued_input = memory.clone();
         let fragment = Arc::new(TaskContext::new(
             None,
             Arc::clone(&runtime_state),
@@ -4667,11 +4571,6 @@ pub(crate) mod tests {
             0,
             "cancel must release queued Arrow input"
         );
-        assert!(
-            memory.current() > 0,
-            "live driver retains its compiled schema/creator owners while abort is pending"
-        );
-
         abort_gate.notify_one();
         assert!(poll_until(
             || !task.has_pending_finish(),
@@ -4762,8 +4661,8 @@ pub(crate) mod tests {
         use crate::exec::pipeline::{shape::StepOperator, step::InputResult};
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(stats.clone()).with_fragments(0, 0));
-        let memory = MemTracker::new_root("writer child handoff");
-        let state = test_runtime_state_with_mem(Some(memory.clone()));
+        let memory = LayoutProbe::new("writer child handoff");
+        let state = test_runtime_state();
         let (factory, projection_layout) =
             TableWriterOperatorFactory::for_test_fixture_with_projection_layout(
                 &writer_fixture(execution),
@@ -4777,8 +4676,6 @@ pub(crate) mod tests {
         operator
             .kernel_for_test_mut()
             .replace_partial_aggregate_for_test(sink(child.clone()));
-
-        operator.set_mem_tracker(memory.clone());
 
         install_construction(&mut operator, &state);
         operator.prepare().unwrap();
@@ -4942,7 +4839,7 @@ pub(crate) mod tests {
     fn terminal_writer_keeps_pending_finish_until_actor_handle_exits() {
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(stats));
-        let runtime_state = test_runtime_state_with_mem(None);
+        let runtime_state = test_runtime_state();
         let mut writer =
             writer_factory(&writer_fixture(execution), &runtime_state).create_operator(1, 0);
 

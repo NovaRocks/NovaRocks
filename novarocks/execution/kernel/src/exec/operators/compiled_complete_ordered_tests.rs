@@ -22,6 +22,8 @@
 
 use super::super::super::super::{Event, session_for};
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::ArrayRef;
 
 #[derive(Clone, Copy, Debug)]
@@ -317,9 +319,9 @@ fn run_complete_typed(
     key_type: FunctionValueType,
 ) {
     let mut f = complete_fixture_with_types(mode, dop, key_type.clone(), int64(true));
-    let tracker = MemTracker::new_root("complete-ordered-pipeline");
-    tracker.install_limit_once(64 << 20).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-pipeline");
+    tracker.reject_above(64 << 20);
+    f.input.attach_test_source(&tracker);
     let producer = session_for(&f.program, f.producer);
     let (scan, input) = f.program.scan_inputs().iter().next().unwrap();
     let ProgramNodeKind::Scan {
@@ -524,14 +526,12 @@ fn compiled_ordered_complete_preparation_releases_refused_final_stage_before_bin
         KernelFailure::ResourceExhausted,
     ] {
         let f = complete_fixture(CompleteMode::Single, 2);
-        let tracker = MemTracker::new_root("complete-ordered-final-refusal");
-        tracker
-            .install_limit_once(if cause == KernelFailure::ResourceExhausted {
-                1
-            } else {
-                64 << 20
-            })
-            .unwrap();
+        let tracker = LayoutProbe::new("complete-ordered-final-refusal");
+        tracker.reject_above(if cause == KernelFailure::ResourceExhausted {
+            1
+        } else {
+            64 << 20
+        });
         let runtime = state(tracker.clone());
         let factory = CompiledAggregateProcessorFactory::prepare_ordered(
             f.program.clone(),
@@ -544,7 +544,7 @@ fn compiled_ordered_complete_preparation_releases_refused_final_stage_before_bin
         let session = session_for(&f.program, f.producer);
         let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
         let mut control = RuntimeKernelControl::new(runtime.error_state());
-        control.bind_mem_tracker(tracker.clone());
+        control.observe_allocations(tracker.clone());
         if cause != KernelFailure::ResourceExhausted {
             runtime.error_state().set_error(cause.clone());
         }
@@ -577,14 +577,14 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     )
     .unwrap();
     let mut f = complete_fixture_with_payload(CompleteMode::ZeroCalls, 1, ty.clone());
-    let tracker = MemTracker::new_root("complete-ordered-largeint-source");
-    tracker.install_limit_once(64 << 20).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-largeint-source");
+    tracker.reject_above(64 << 20);
+    f.input.attach_test_source(&tracker);
     let runtime = state(tracker.clone());
     let creation = construction(&tracker, &runtime);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(runtime.error_state());
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let producer = session_for(&f.program, f.producer);
     let (&scan_id, _) = f.program.scan_inputs().iter().next().unwrap();
     let ProgramNodeKind::Scan {
@@ -654,7 +654,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
     connector_host.begin(std::time::Instant::now() + std::time::Duration::from_secs(30));
     operator.bind_connector_turn(turn, connector_host.observation());
-    operator.set_mem_tracker(tracker.clone());
+
     operator.set_construction_factory(creation.clone());
     operator.set_task_event_sink(effects.clone());
     operator.prepare().unwrap();
@@ -786,8 +786,8 @@ fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_pro
 #[test]
 fn compiled_ordered_complete_pending_endpoint_cannot_run_or_bind_on_the_local_partial() {
     let f = complete_fixture(CompleteMode::Single, 2);
-    let tracker = MemTracker::new_root("complete-ordered-pending-endpoint");
-    tracker.install_limit_once(64 << 20).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-pending-endpoint");
+    tracker.reject_above(64 << 20);
     let runtime = state(tracker.clone());
     let creation = construction(&tracker, &runtime);
     let factory = CompiledAggregateProcessorFactory::prepare_ordered(

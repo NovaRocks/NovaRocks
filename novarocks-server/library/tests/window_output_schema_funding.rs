@@ -21,7 +21,7 @@
 )]
 
 //! Actual original Analytic constructor under Server's sole GLOBAL allocator.
-//! Live schema aliases survive the last original Task memory scope.
+//! Live schema aliases survive the last original Task memory context.
 use arrow::datatypes::{DataType, Field};
 use novarocks_execution::{
     runtime::function_set::ExecutionFunctionSetBuilder,
@@ -68,12 +68,12 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 
 fn functions() -> PureEngineFunctionCatalog {
@@ -349,17 +349,15 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
         .unwrap()
         .encode_to_vec()
 }
-fn construction_tracker() -> Arc<novarocks_execution::runtime::mem_tracker::MemTracker> {
-    let tracker = novarocks_execution::runtime::mem_tracker::MemTracker::new_root(
-        "typed schema funding test",
-    );
-    tracker.install_limit_once(64 << 20).unwrap();
+fn construction_tracker() -> Arc<novarocks_execution::runtime::layout_probe::LayoutProbe> {
+    let tracker =
+        novarocks_execution::runtime::layout_probe::LayoutProbe::new("typed schema funding test");
+    tracker.reject_above(64 << 20);
     tracker
 }
 fn compile(
     bytes: &[u8],
     binding: &QueryMemoryBinding,
-    tracker: &Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
     preparation: &novarocks_worker::PreparationControlLoan<'_>,
     journal: &mut ProjectMetadataJournal,
 ) -> CompiledTaskProgram {
@@ -373,7 +371,6 @@ fn compile(
             CompiledTaskOptions {
                 pipeline_dop: NonZeroUsize::MIN,
             },
-            Arc::clone(tracker),
             &Control,
             &mut type_host,
             &mut project_host,
@@ -409,7 +406,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut compile_journal = ProjectMetadataJournal::default();
-        let compiled = compile(&bytes, &binding, &tracker, &loan, &mut compile_journal);
+        let compiled = compile(&bytes, &binding, &loan, &mut compile_journal);
         let node = compiled.program().graph().root();
         assert!(matches!(
             compiled.program().graph().nodes()[node.index()].kind(),
@@ -452,7 +449,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         );
         eprintln!(
             "WINDOW_GLOBAL scope={:?} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?}",
-            binding.memory_scope().unwrap().record_ref(),
+            binding.memory_context().record_ref(),
             schema_first,
             root_field.name().as_ptr(),
             root_field.name().capacity(),
@@ -465,7 +462,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         for reference in [first, second] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
             eprintln!("WINDOW_GLOBAL live token={reference:?} snapshot={snapshot:?}");
-            assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(reference, binding.memory_context().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         if let (DataType::Struct(original), DataType::Struct(copied)) = (
@@ -486,7 +483,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         drop(occurrence);
         drop(earlier);
         drop(bytes);
-        let query = binding.memory_scope().unwrap().query().clone();
+        let query = binding.memory_context().query().clone();
         let retained_bytes = query.accounted_bytes();
         assert!(retained_bytes > 0);
         assert_eq!(query.pool().residual_bytes(), 0);
@@ -525,7 +522,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
-        let compiled = compile(&bytes, &binding, &tracker, &loan, &mut journal);
+        let compiled = compile(&bytes, &binding, &loan, &mut journal);
         let node = compiled.program().graph().root();
         let original_label = Arc::clone(
             &compiled.program().graph().nodes()[node.index()]
@@ -590,7 +587,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         for occurrence in &output.occurrences {
             eprintln!(
                 "WINDOW_GRAPH scope={:?} label_bytes={} site={:?} facts={:?}",
-                binding.memory_scope().unwrap().record_ref(),
+                binding.memory_context().record_ref(),
                 label_bytes,
                 occurrence.site,
                 occurrence.journal.facts,
@@ -616,8 +613,8 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
                 a, b,
                 "distinct runtime schemas retain the original funded label"
             );
-            assert_eq!(a, binding.memory_scope().unwrap().record_ref());
-            assert_eq!(b, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(a, binding.memory_context().record_ref());
+            assert_eq!(b, binding.memory_context().record_ref());
         }
         drop(output);
     }

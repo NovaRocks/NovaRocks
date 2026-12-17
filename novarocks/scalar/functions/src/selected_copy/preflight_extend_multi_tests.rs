@@ -594,3 +594,86 @@ fn multi_extend_union_padding_selects_first_nullable_field_and_sliced_sparse_row
         assert_eq!(ints.value(union.value_offset(1)), 22);
     }
 }
+
+#[test]
+fn raw_arrow_map_entries_noncontiguous_copy_preserves_dictionary_constructor_guard() {
+    use crate::KernelFailure;
+    use arrow_array::{Int32Array, ListArray, StructArray};
+    let segments = [0, 2].map(|start| ExtendSegment {
+        source: 0,
+        start,
+        len: 1,
+        repeats: 1,
+        nulls: 0,
+    });
+    for dictionary_len in [127, 128] {
+        let values = dictionary(
+            Arc::new(StringArray::from_iter_values(
+                (0..dictionary_len).map(|i| format!("entry-{i}")),
+            )),
+            vec![0; 4],
+        );
+        let entries = StructArray::new(
+            vec![
+                Arc::new(Field::new("key", DataType::Int32, false)),
+                Arc::new(Field::new("value", values.data_type().clone(), true)),
+            ]
+            .into(),
+            vec![Arc::new(Int32Array::from(vec![1; 4])), values],
+            None,
+        );
+        let list: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(Field::new("entries", entries.data_type().clone(), false)),
+            OffsetBuffer::new(vec![0, 1, 2, 3, 4].into()),
+            Arc::new(entries),
+            None,
+        ));
+        let run = |observer: &mut dyn FnMut(bool) -> Result<(), KernelFailure>| {
+            preflight_extend_multi(&[list.as_ref()], &segments, 2, observer)
+        };
+        let mut calls = 0;
+        let result = run(&mut |_| {
+            calls += 1;
+            Ok(())
+        });
+        if dictionary_len == 127 {
+            result.unwrap();
+            let data = list.to_data();
+            let mut copy = MutableArrayData::new(vec![&data], false, 2);
+            copy.try_extend(0, 0, 1).unwrap();
+            copy.try_extend(0, 2, 3).unwrap();
+            let out = arrow_array::make_array(copy.freeze());
+            let list = out.as_any().downcast_ref::<ListArray>().unwrap();
+            let entries = list
+                .values()
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .unwrap();
+            let values = entries
+                .column(1)
+                .as_any()
+                .downcast_ref::<DictionaryArray<Int8Type>>()
+                .unwrap();
+            assert_eq!(values.values().len(), 127);
+        } else {
+            assert!(matches!(result, Err(CopyError::Extent(_))));
+        }
+        for stop in 0..calls {
+            let cause =
+                KernelFailure::Operational(crate::KernelDiagnostic::new("raw copy original cause"));
+            let mut at = 0;
+            let result = run(&mut |_| {
+                assert!(at <= stop);
+                let current = at;
+                at += 1;
+                if current == stop {
+                    Err(cause.clone())
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(result, Err(CopyError::Control(actual)) if actual == cause));
+            assert_eq!(at, stop + 1);
+        }
+    }
+}

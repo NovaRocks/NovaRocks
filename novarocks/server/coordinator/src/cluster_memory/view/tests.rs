@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+
 use super::*;
 use crate::cluster_memory::{
     ClusterMemoryFailure as Reason, MemoryEnd,
@@ -23,7 +25,7 @@ use crate::cluster_memory::{
 use novarocks_cluster_types::testkit::worker_process_id;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-    lane::SLOT_QUANTUM_BYTES as MIB,
+    attribution::AttributingAllocator, lane::SLOT_QUANTUM_BYTES as MIB,
 };
 
 #[test]
@@ -32,13 +34,24 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let direct = query
-        .open_memory_scope(&attempt, MemoryConsumer::Named("RuntimeFilter"))
+        .open_memory_context(&attempt, MemoryConsumer::Named("RuntimeFilter"))
         .unwrap();
-    let task_credit = task.try_prepaid(950 * MIB).unwrap();
-    let direct_credit = direct.try_prepaid(100 * MIB).unwrap();
+    const KIB: u64 = 1024;
+    let allocator = AttributingAllocator::new(System);
+    let blocks = [(&task, 950), (&direct, 100)].map(|(context, kib)| {
+        let bytes = kib * KIB;
+        let mut growth = context.growth();
+        growth.set_bytes(bytes).unwrap();
+        // Account for the eight-byte tag. Only the allocation outlives the context.
+        let layout = Layout::from_size_align(bytes as usize - 8, 8).unwrap();
+        let ptr = growth.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!ptr.is_null());
+        assert_eq!(growth.remaining_bytes(), 0);
+        (ptr, layout)
+    });
     let id = worker_process_id();
     let member = MemoryMember {
         process_id: id,
@@ -68,8 +81,8 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
     view.nodes.get_mut(&id).unwrap().record(at, Ok(read()));
     let q = QueryId::new(1, 2);
     let bytes = view.scores(&BTreeSet::from([id])).queries[&q].total;
-    assert_eq!(bytes, u128::from(1050 * MIB));
-    assert!(bytes > u128::from(1024 * MIB));
+    assert_eq!(bytes, u128::from(1050 * KIB));
+    assert!(bytes > u128::from(1024 * KIB));
     let end = Some(MemoryEnd::Business {
         at,
         failure: Some(Reason::Pressure),
@@ -89,7 +102,10 @@ fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_tran
         previous(end, view.positive_last_balance(q), at),
         Wait::Cleared
     );
-    assert_eq!(read().residual_bytes, (1050 * MIB) as i64);
-    drop((task_credit, direct_credit));
+    assert_eq!(read().residual_bytes, (1050 * KIB) as i64);
+    for (ptr, layout) in blocks {
+        // SAFETY: each live allocation is freed once with its original layout.
+        unsafe { allocator.dealloc(ptr, layout) };
+    }
     assert_eq!(read().accounted_bytes, 0);
 }

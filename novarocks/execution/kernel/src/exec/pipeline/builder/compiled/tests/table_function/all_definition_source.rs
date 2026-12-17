@@ -23,8 +23,7 @@ use std::sync::Mutex;
 use arrow::array::StringArray;
 use novarocks_expression_types::{BoundFunction, DefinitionControl, ExpressionCallClaim};
 use novarocks_functions::{
-    CallArgumentUses, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
-    FunctionSpecializationFailure, InstalledPureKernel, ScopedExpressionEffects,
+    CallArgumentUses, EngineFunctionCatalog, FunctionSpecializationFailure, ScopedExpressionEffects,
 };
 use novarocks_physical_plan::{FrozenCallError, PhysicalCallBinding};
 use novarocks_plan_codec::physical_package_v2::{
@@ -47,33 +46,7 @@ struct SourceFixture {
 }
 
 fn scalar_catalogue(actual: &EngineFunctionCatalog) -> PureEngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
-    for name in ["concat", "abs"] {
-        let definition = actual.definition(name, FunctionKind::Scalar).unwrap();
-        builder.register(definition.clone()).unwrap();
-        for overload in definition.binding_declaration().unwrap().overloads() {
-            let declaration = actual
-                .pure_overload_declaration_observed(
-                    definition.binding_declaration().unwrap().function_id(),
-                    FunctionKind::Scalar,
-                    &overload.identity,
-                    &FixtureControl,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: definition
-                    .binding_declaration()
-                    .unwrap()
-                    .function_id()
-                    .clone(),
-                kind: FunctionKind::Scalar,
-                implementation: declaration.implementation().clone(),
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(installed).unwrap()
+    novarocks_functions::testkit::scalar_subset(actual, &["concat", "abs"])
 }
 fn scalar_binding(
     functions: &EngineFunctionCatalog,
@@ -167,7 +140,11 @@ fn source_fixture() -> SourceFixture {
             constant: Some(pool.value(1).unwrap()),
         },
     ];
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_string_functions::StringFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     let functions = scalar_catalogue(&actual);
     let (metadata_only, _) = scalar_binding(&actual, "get_json_string", &arguments);
     assert!(matches!(

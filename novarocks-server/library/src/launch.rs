@@ -16,7 +16,7 @@
 // under the License.
 
 //! Pure server launch resolution. This module performs no logging, runtime,
-//! StateStore, directory, or listener side effect.
+//! directory, or listener side effect.
 
 mod role_inputs;
 

@@ -39,7 +39,6 @@ enum Phase {
     Stage,
     Publish,
     Abort,
-    Project,
     Register,
     Finished,
     Poisoned,
@@ -151,7 +150,7 @@ impl MvProductOperations {
                                 "MV CREATE publish reported a different target than it staged",
                             )));
                         } else {
-                            transition.phase = Phase::Project;
+                            transition.phase = Phase::Register;
                         }
                     }
                 },
@@ -172,20 +171,6 @@ impl MvProductOperations {
                         );
                         transition.finish(Err(result));
                     }
-                },
-                Phase::Project => match execution.poll_install_created_projection(
-                    cx,
-                    transition.operation,
-                    transition.created.as_ref().unwrap(),
-                ) {
-                    Poll::Pending => {
-                        transition.phase = phase;
-                        return Poll::Pending;
-                    }
-                    Poll::Ready(Err(error)) => {
-                        transition.finish(Err(known_committed_finalize_failure(error)));
-                    }
-                    Poll::Ready(Ok(())) => transition.phase = Phase::Register,
                 },
                 Phase::Register => match execution.poll_register_target(
                     cx,
@@ -249,14 +234,6 @@ impl MvCreateProgressPort for ImmediateCreate<'_> {
         staged: &MvStagedTarget,
     ) -> Poll<Result<(), MvProviderFailure>> {
         Poll::Ready(self.provider.abort_staged_target(operation, staged))
-    }
-    fn poll_install_created_projection(
-        &mut self,
-        _: &mut Context<'_>,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        Poll::Ready(self.provider.install_created_projection(operation, target))
     }
     fn poll_register_target(
         &mut self,

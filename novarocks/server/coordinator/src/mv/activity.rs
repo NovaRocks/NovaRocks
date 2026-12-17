@@ -21,7 +21,7 @@ use novarocks_mv::activity::CanonicalMvTarget;
 
 use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 
-/// Adapts a coordinator repository target to the product's provider-neutral key.
+/// Adapts a coordinator SQL target to the product's provider-neutral key.
 pub(crate) fn canonical_mv_target(target: &MvTarget) -> CanonicalMvTarget {
     CanonicalMvTarget::from_parts(target.catalog.as_deref(), &target.database, &target.name)
 }

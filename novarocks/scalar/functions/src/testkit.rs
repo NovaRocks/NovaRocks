@@ -27,7 +27,7 @@ pub use control::*;
 pub use counting_allocator::CountingAllocator;
 
 #[cfg(test)]
-use crate::{EngineFunctionCatalogBuilder, PureEngineFunctionCatalog};
+use crate::PureEngineFunctionCatalog;
 
 #[cfg(test)]
 // Only the definitions contributed by this package are present.
@@ -41,8 +41,72 @@ pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFu
 
 #[cfg(test)]
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
-    let metadata = crate::builtin::catalogue::builtin_engine_function_catalog();
-    let mut builder = EngineFunctionCatalogBuilder::new();
+    install_pure_definitions(crate::builtin::catalogue::builtin_engine_function_catalog())
+}
+
+/// Construct the binding metadata for only the families used by a test.
+pub fn bundle_metadata(
+    bundles: &[&dyn crate::FunctionBundleContributor],
+) -> crate::EngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    for bundle in bundles {
+        bundle.contribute(&mut builder).unwrap();
+    }
+    builder.seal_bound().unwrap()
+}
+
+/// Use the checked pure part of the supplied families for test compilation.
+pub fn installed_bundles(
+    bundles: &[&dyn crate::FunctionBundleContributor],
+) -> std::sync::Arc<crate::PureEngineFunctionCatalog> {
+    std::sync::Arc::new(install_pure_definitions(&bundle_metadata(bundles)))
+}
+
+/// Install the requested scalars using the checks of the original authors.
+pub fn scalar_subset(
+    metadata: &crate::EngineFunctionCatalog,
+    names: &[&str],
+) -> crate::PureEngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    let mut ids = Vec::new();
+    for name in names {
+        let definition = metadata
+            .definition(name, crate::FunctionKind::Scalar)
+            .unwrap();
+        ids.push(
+            definition
+                .binding_declaration()
+                .unwrap()
+                .function_id()
+                .clone(),
+        );
+        builder.register(definition.clone()).unwrap();
+    }
+    builder
+        .seal_checked_pure(
+            metadata
+                .checked_pure_installations()
+                .filter(|entry| ids.contains(&entry.identity().function)),
+        )
+        .unwrap()
+}
+
+/// Assemble only the contributions supplied by this test. The same builder
+/// validates registration, merge order and checked installations as production.
+pub fn installed_functions(
+    contribute: impl FnOnce(
+        &mut crate::EngineFunctionCatalogBuilder,
+    ) -> Result<(), crate::FunctionCatalogError>,
+) -> crate::PureEngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    contribute(&mut builder).unwrap();
+    install_pure_definitions(&builder.seal_bound().unwrap())
+}
+
+fn install_pure_definitions(
+    metadata: &crate::EngineFunctionCatalog,
+) -> crate::PureEngineFunctionCatalog {
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();
@@ -53,8 +117,8 @@ pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
         .unwrap()
 }
 
-/// A minimal identity author for catalogue and preparation tests. Only the
-/// checked support profile changes when preparation is disabled.
+/// A minimal identity author for catalogue and preparation tests. The two
+/// variants have the same metadata and differ in actual admission.
 pub fn identity_scalar(
     name: &'static str,
     visibility: crate::FunctionVisibility,
@@ -106,6 +170,8 @@ pub fn identity_scalar(
                 description: "",
             },
             overloads: vec![ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature: Signature::new(vec![TypeSpec::Int32], TypeSpec::Int32),
                 effects: FunctionEffectDeclaration {
                     value_stability: FunctionVolatility::Immutable,
@@ -118,11 +184,6 @@ pub fn identity_scalar(
                     environment_dependencies: Box::new([]),
                 },
                 implementation_id: PureImplementationId::try_new("test/identity/v1").unwrap(),
-                support_version: if refuse_preparation {
-                    "identity-denied-v1"
-                } else {
-                    "identity-v1"
-                },
                 result_type: Some(|arguments, _, _| {
                     Ok(crate::authoring::ScalarResultType::Declared {
                         nullable: arguments[0].nullable(),
@@ -193,6 +254,8 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
                 description: "",
             },
             overloads: vec![ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature: Signature::new(vec![TypeSpec::Utf8], TypeSpec::Utf8),
                 effects: FunctionEffectDeclaration {
                     value_stability: FunctionVolatility::Immutable,
@@ -205,7 +268,6 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
                     environment_dependencies: Box::new([]),
                 },
                 implementation_id: PureImplementationId::try_new("test/text_identity/v1").unwrap(),
-                support_version: "text-identity-v1",
                 result_type: Some(|arguments, _, _| {
                     Ok(crate::authoring::ScalarResultType::Declared {
                         nullable: arguments[0].nullable(),

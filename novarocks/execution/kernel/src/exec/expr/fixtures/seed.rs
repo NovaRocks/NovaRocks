@@ -17,8 +17,8 @@
 
 //! Checked RAND fixture with the original physical Project, Filter and Limit.
 use super::{FixtureControl, options, package_admission};
+use crate::test_catalogue::random;
 use arrow::datatypes::DataType;
-use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::testkit::{
     ClaimAuthor, add_call, declare_call_controls, finish_unit, register_call_requests,
@@ -470,7 +470,7 @@ fn package_with_dictionary(
 }
 
 pub(crate) fn program(mode: RandArgument, twin: bool) -> Arc<LocalProgram> {
-    let functions = rng_subset();
+    let functions = random();
     let source = package(&functions, mode, twin);
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)

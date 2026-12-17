@@ -32,6 +32,7 @@ use crate::common::binary_operator::{test_operator, test_predicate};
 use crate::compiler::SqlCompileControl;
 use Bound::{Exclusive, Inclusive, Unbounded};
 use ConnectorValue::Integer;
+use novarocks_scalar_types::OperatorFunction;
 
 const VALUES: [Option<i32>; 7] = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(6)];
 
@@ -900,4 +901,29 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
     assert_eq!(segment.low(), &Inclusive(point(1_000_000)));
     assert_eq!(segment.high(), &Exclusive(point(1_001_000)));
     work.finish().unwrap();
+}
+
+#[test]
+fn membership_requires_the_original_group_domain_and_operator() {
+    let positive = membership([integer(2)]);
+    assert!(extract(&positive).exact);
+    let smallint = |value| TypedExpr {
+        value_type: FunctionValueType::new(DataType::Int16, false),
+        ..integer(value)
+    };
+    let other = test_predicate(OperatorFunction::InList, vec![smallint(1), smallint(2)]);
+    for replacement in [
+        other,
+        test_predicate(OperatorFunction::Add, vec![d(), integer(2)]),
+    ] {
+        let mut changed = positive.clone();
+        let ExprKind::FunctionCall { binding, .. } = &mut changed.kind else {
+            unreachable!()
+        };
+        let ExprKind::FunctionCall { binding: other, .. } = replacement.kind else {
+            unreachable!()
+        };
+        *binding = other;
+        check_shape(&extract(&changed), All, false);
+    }
 }

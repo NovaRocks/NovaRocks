@@ -18,6 +18,8 @@
 use super::*;
 use crate::exec::pipeline::builder::compiled_statistics_writer_fixture;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use novarocks_local_program::{PreparedWriterAggregateCall, PreparedWriterAggregateCalls};
 
@@ -48,7 +50,7 @@ impl From<novarocks_local_program::PreparedWriterCallsError> for PreparedFixture
 
 struct Source {
     state: RuntimeState,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     factory: Arc<dyn InputConstructionFactory>,
     calls: PreparedWriterAggregateCalls,
     input: StaticLayout,
@@ -56,7 +58,7 @@ struct Source {
 }
 fn source_fixture() -> Source {
     let (program, _binding, state) = compiled_statistics_writer_fixture();
-    let tracker = MemTracker::new_root("prepared-writer-original-owner");
+    let tracker = LayoutProbe::new("prepared-writer-original-owner");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -144,7 +146,7 @@ fn create(source: &Source) -> Box<dyn Operator> {
         owner.as_ref(),
     )
     .unwrap();
-    operator.set_mem_tracker(source.tracker.clone());
+
     operator.set_construction_factory(source.factory.clone());
     operator
 }
@@ -253,7 +255,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
     let baseline = source.tracker.current();
-    source.tracker.install_limit_once(baseline).unwrap();
+    source.tracker.reject_above(baseline);
     let before = source.tracker.allocated();
     let failure = CompiledWriterPartialFactory::create_prepared_in(
         source.calls.clone(),

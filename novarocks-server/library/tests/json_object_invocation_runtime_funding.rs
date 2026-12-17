@@ -29,7 +29,6 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_execution::runtime::{
-    mem_tracker::{process_mem_tracker, query_tracker_label},
     query_memory::QueryMemoryBinding,
     scalar_memory::test_support::{RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest},
     task::ExecutionFailureCause,
@@ -63,17 +62,17 @@ fn binding_with_limit(query: i64, limit: u64) -> (Arc<LocalMemoryManager>, Query
         .open_query(ExternalRef::new(37, query as u64), Some(limit))
         .unwrap();
     let scope = context
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
     (manager, binding)
 }
 
 #[test]
-fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_thread() {
+fn native_json_task_keeps_original_backing_until_last_backing_alias_on_another_thread() {
     let _isolated = JSON_TEST_OWNER
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -86,8 +85,6 @@ fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_t
         &["json_parse"],
         &binding,
     );
-    let query = binding.execution().query_id();
-    let label = query_tracker_label(query.high(), query.low());
     let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
         program.clone(),
         site(&program),
@@ -96,20 +93,15 @@ fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_t
         Some(binding.clone()),
     )
     .unwrap();
-    let tracker = process_mem_tracker()
-        .children()
-        .into_iter()
-        .find(|tracker| tracker.label() == label)
-        .expect("the original task created this query tracker");
     let input = batch_for_arguments(
         &program,
         vec![Arc::new(StringArray::from(vec![
             Some("null"),
             None,
-            Some("[1,2]"),
+            Some(format!(r#"["{}"]"#, "x".repeat(8192)).as_str()),
         ]))],
     );
-    let output = frame.evaluate(&input).unwrap();
+    let output = publish_driver_step(&binding, || frame.evaluate(&input).unwrap());
     let json = output.as_any().downcast_ref::<LargeBinaryArray>().unwrap();
     assert!(matches!(
         Node::from_root(json.value(0)).unwrap().kind().unwrap(),
@@ -133,21 +125,17 @@ fn native_json_task_keeps_original_tracker_until_last_backing_alias_on_another_t
     drop(frame);
     drop(program);
     drop(runtime);
-    let retained = tracker.current();
-    assert!(
-        retained > 0,
-        "the task has exited and backing is still live"
-    );
-
+    let query = close_original_task(binding);
     for alias in aliases {
         drop(alias);
-        assert_eq!(tracker.current(), retained);
     }
+    let retained = query.pool().residual_bytes();
+    assert!(retained > 0);
     let shared = last.clone();
     drop(last);
-    assert_eq!(tracker.current(), retained);
+    assert_eq!(query.pool().residual_bytes(), retained);
     std::thread::spawn(move || drop(shared)).join().unwrap();
-    assert_eq!(tracker.current(), 0);
+    assert_eq!(query.pool().residual_bytes(), 0);
 }
 
 #[test]
@@ -209,7 +197,7 @@ fn publish_driver_step<T>(binding: &QueryMemoryBinding, body: impl FnOnce() -> T
 }
 
 fn close_original_task(binding: QueryMemoryBinding) -> QueryContext {
-    let query = binding.memory_scope().unwrap().query().clone();
+    let query = binding.memory_context().query().clone();
     let retained = query.accounted_bytes();
     assert!(retained > 0);
     assert_eq!(query.pool().residual_bytes(), 0);
@@ -604,7 +592,7 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
         drop(publish_driver_step(&binding, || {
             frame.evaluate(&warm).unwrap()
         }));
-        let scope = binding.memory_scope().unwrap();
+        let scope = binding.memory_context();
         let baseline = scope.accounted_bytes();
         assert!(scope.peak_bytes() < LOW_LIMIT);
         let process_before = novarocks_server_application::memory_observation::snapshot();
@@ -691,7 +679,7 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     )
     .unwrap();
 
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_context();
     let baseline = scope.accounted_bytes();
     let process_before = novarocks_server_application::memory_observation::snapshot();
     let output = binding
@@ -770,7 +758,7 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
         .open_query(ExternalRef::new(414, 415), None)
         .unwrap();
     let owner = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RuntimeFilter"),
         )
@@ -780,7 +768,7 @@ fn static_json_regex_is_charged_to_the_task_until_the_last_program_alias_exits()
         novarocks_execution_types::AttemptId::new(1).unwrap(),
     )
     .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, owner).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, owner).unwrap();
     let pattern = "a".repeat(1024);
     let sql = format!(
         r#"SELECT JSON_EXISTS(doc, 'strict $.x ? (@ like_regex "^{pattern}$")' ERROR ON ERROR)

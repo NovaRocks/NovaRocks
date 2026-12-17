@@ -346,7 +346,7 @@ impl PreparedRuntimeFilterTransport {
             novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
         >,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        let memory = work.memory_scope().cloned().zip(delivery);
+        let memory = work.memory_context().cloned().zip(delivery);
         let sender = self.sender;
         let worker = runtime.spawn_with_obligation(work, async move {
             let Some((scope, delivery)) = memory else {
@@ -359,7 +359,7 @@ impl PreparedRuntimeFilterTransport {
                 || sender,
             ) {
                 Ok(future) => future,
-                Err(cause) => return delivery.report_scope_failure(cause),
+                Err(cause) => return delivery.report_context_failure(cause),
             };
             let mut future = std::pin::pin!(future);
             std::future::poll_fn(|cx| {
@@ -372,7 +372,7 @@ impl PreparedRuntimeFilterTransport {
                 }
                 match outcome {
                     Poll::Ready(Err(cause)) => {
-                        delivery.report_scope_failure(cause);
+                        delivery.report_context_failure(cause);
                         Poll::Ready(())
                     }
                     Poll::Ready(Ok(())) => Poll::Ready(()),

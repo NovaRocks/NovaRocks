@@ -40,7 +40,7 @@ pub struct TaskExecutionMeasurements {
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
     multicast_sink: OnceLock<PlanNodeId>,
-    memory: OnceLock<novarocks_memory::MemoryScopeObservation>,
+    memory: OnceLock<novarocks_memory::MemoryTrackingObservation>,
     memory_samples: Mutex<MemorySamples>,
 }
 
@@ -90,7 +90,7 @@ impl MemorySamples {
 }
 
 impl TaskExecutionMeasurements {
-    pub fn bind_memory(&self, memory: novarocks_memory::MemoryScopeObservation) {
+    pub fn bind_memory(&self, memory: novarocks_memory::MemoryTrackingObservation) {
         assert!(
             self.memory.set(memory).is_ok(),
             "one memory observer per Task"
@@ -292,11 +292,13 @@ impl TaskExecutionMeasurements {
     /// stopped. Only the kept physical operator prefix is copied out.
     pub fn operator_snapshot(&self) -> (Vec<OperatorStatistics>, bool) {
         let operators = self.operators.lock().expect("Task operator inventory");
-        // Reserve the envelope and every base row before admitting optional
-        // profile counters. Base counter names are static and shorter than
-        // 24 bytes. The per-counter allowance covers the two nested protobuf
-        // length-delimited fields and the largest signed value encoding.
-        const BASE_ROW_BOUND: usize = SAFE_DETAIL_MAX_BYTES + 64 + 4 * (24 + 24);
+        // Protobuf base row: one-byte tags, up to ten bytes per varint
+        // (signed node ID, input/output rows, time and peak), label with
+        // two-byte length, counter truncation flag, and the row's own tag
+        // and up to three length bytes at the 64-counter limit. Static
+        // counter names fit in 24 bytes. Each counter's additional 24 bytes
+        // cover both nested headers and the largest signed value.
+        const BASE_ROW_BOUND: usize = 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
             .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
         let statistics = operators
@@ -332,6 +334,7 @@ pub struct OperatorMeasurement {
     published: Counter,
     received: Counter,
     profile_alias: OnceLock<SafeDetail>,
+    instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
 
 fn attach_diagnostics(
@@ -403,6 +406,22 @@ impl Counter {
 }
 
 impl OperatorMeasurement {
+    pub(crate) fn register_instance(&self) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .get_or_insert_with(Vec::new);
+    }
+
+    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryTrackingObservation) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .as_mut()
+            .expect("registered operator instance")
+            .push(sample);
+    }
+
     pub(crate) fn input_rows(&self, rows: u64) {
         self.input.add(rows);
     }
@@ -429,6 +448,14 @@ impl OperatorMeasurement {
 
     fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStatistics {
         let mut row = OperatorStatistics::new(node, label);
+        if let Some(instances) = self.instances.lock().expect("operator instances").as_ref() {
+            let peak = instances
+                .iter()
+                .map(|scope| scope.peak_bytes())
+                .max()
+                .unwrap_or(0);
+            row = row.with_peak_memory_bytes(peak);
+        }
         if let Ok(Some(value)) = self.input.final_value() {
             row = row.with_input_rows(value);
         }
@@ -503,6 +530,7 @@ mod tests {
         task.attach_profile_diagnostics(vec![
             OperatorStatistics::new(2, SafeDetail::new("ScanSource").unwrap())
                 .with_rows(99, 99)
+                .with_peak_memory_bytes(99)
                 .with_counters(vec![
                     counter("readerOpens", 99),
                     counter("ConnectorWholeFilesPruned", 3),
@@ -511,6 +539,10 @@ mod tests {
         let (with_profile, truncated) = task.operator_snapshot();
         assert!(!truncated);
         assert_eq!(without_profile[0].input_rows(), Some(0));
+        assert_eq!(
+            with_profile[0].peak_memory_bytes(),
+            without_profile[0].peak_memory_bytes()
+        );
         assert_eq!(without_profile[0].output_rows(), Some(9));
         assert_eq!(
             with_profile[0].input_rows(),
@@ -528,6 +560,38 @@ mod tests {
                 counter("readerOpens", 1),
             ]
         );
+    }
+
+    #[test]
+    fn auxiliary_registration_cannot_invent_an_instance_peak() {
+        let task = TaskExecutionMeasurements::default();
+        task.receiver_measurement(1).unwrap().received_rows(7);
+        task.register_profile_operator(&crate::runtime::profile::CompiledOperatorProfile {
+            label: "profile".to_owned(),
+            sources: Box::from([novarocks_local_program::DiagnosticSourceNodeId::new(2)]),
+        });
+        task.attach_profile_diagnostics(vec![
+            OperatorStatistics::new(2, SafeDetail::new("profile").unwrap())
+                .with_peak_memory_bytes(12),
+        ]);
+        let (rows, truncated) = task.operator_snapshot();
+        assert!(!truncated);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.peak_memory_bytes().is_none()));
+    }
+
+    #[test]
+    fn counter_clipping_preserves_the_independently_measured_peak() {
+        let sample =
+            OperatorStatistics::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
+        let diagnostics = OperatorStatistics::new(1, SafeDetail::new("scan").unwrap())
+            .with_peak_memory_bytes(128)
+            .with_counters(vec![counter("optional", 7)]);
+        let mut remaining = 0;
+        let actual = attach_diagnostics(sample, &diagnostics, &mut remaining);
+        assert_eq!(actual.peak_memory_bytes(), Some(64));
+        assert!(actual.counters().is_empty());
+        assert!(actual.counters_truncated());
     }
 
     #[test]
@@ -551,3 +615,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod instance_tests;

@@ -1701,6 +1701,8 @@ message TaskOperatorStatistics {
   // which is a different fact from a counter that did not fit.
   repeated TaskOperatorCounter counters = 6;  // <= 64
   bool counters_truncated = 7;
+  // Maximum across measured instances. Absent when no instance reported.
+  optional uint64 peak_memory_bytes = 8;
 }
 
 // The bounded, redacted operator observation frozen at first actual stop.

@@ -19,6 +19,8 @@
 //! interleaved across representative batches and include repeated occurrences.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::datatypes::{Field, Fields};
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
@@ -31,7 +33,7 @@ fn intern(
     types: &[FunctionValueType],
     rows: &[usize],
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) {
     let keys = input(arrays, types, rows, owner);
     let hashes = index_hash(&keys, index, tracker, owner);
@@ -50,7 +52,7 @@ fn intern(
 fn index(
     types: &[FunctionValueType],
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> KeyIndex {
     let spec = KeySpec::new(types, &vec![NullPolicy::Equal; types.len()], owner, &|| {
         Ok(())

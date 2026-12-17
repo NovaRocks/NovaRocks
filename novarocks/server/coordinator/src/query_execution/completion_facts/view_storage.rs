@@ -44,11 +44,13 @@ pub(super) struct ViewReadFunctions {
     pub(super) authorization: Option<Arc<dyn MvReadAuthorization>>,
 }
 
-#[derive(Clone, Eq, PartialEq)]
-enum ViewStorageUse {
+use novarocks_mv::rewrite_index::RewriteHit;
+
+enum ViewStorageUse<'a> {
     NamedRead,
+    Inventory,
     Historical(MvHistoricalRead),
-    Rewrite,
+    Rewrite(&'a RewriteHit, &'a HashSet<TableIdentity>),
 }
 
 impl CoordinatorCatalogFacts {
@@ -146,14 +148,13 @@ impl CoordinatorCatalogFacts {
         })
     }
 
-    pub(crate) async fn qualify_indexed_view_storage(
+    // System-table freshness comes from the statement's public inventory.
+    // It neither discovers nor populates rewrite hints.
+    pub(super) async fn qualify_inventory_storage(
         &self,
         expected: &novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
         let _round = self.resolving.lock().await;
-        if self.owners.view_read_functions.is_none() {
-            return Ok(None);
-        }
         let materializer = self.materializer()?;
         let Some(view) = materializer
             .retained_indexed_view(&expected.identity)
@@ -171,7 +172,60 @@ impl CoordinatorCatalogFacts {
         self.qualify_view_storage(
             &materializer,
             view,
-            ViewStorageUse::Rewrite,
+            ViewStorageUse::Inventory,
+            &self.mv_access(),
+            &mut HashSet::new(),
+        )
+        .await
+    }
+
+    fn invalidate_hit(&self, hit: &RewriteHit) {
+        let current = crate::mv::domain::rewrite_prep::admitted_runtime(
+            self.owners.catalog_application.as_deref(),
+            &hit.candidate.public_name.instance_id,
+        );
+        self.owners
+            .materialized_views
+            .remove_if_same(current, &hit.candidate);
+    }
+
+    pub(crate) async fn qualify_indexed_view_storage(
+        &self,
+        hit: &RewriteHit,
+        physical: &HashSet<TableIdentity>,
+    ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
+        let _round = self.resolving.lock().await;
+        if self.owners.view_read_functions.is_none() {
+            return Ok(None);
+        }
+        let materializer = self.materializer()?;
+        let Some(view) = materializer
+            .retained_indexed_view(&hit.candidate.public_name)
+            .await?
+        else {
+            self.invalidate_hit(hit);
+            return Ok(None);
+        };
+        if view.planning_pin.control_runtime_id() != hit.runtime {
+            return Ok(None);
+        }
+        if let Some(current) = &view.current {
+            if current.version.uuid != hit.candidate.view_uuid
+                || !matches!(
+                    current.kind,
+                    novarocks_connector_types::ConnectorObjectKind::MaterializedView { .. }
+                )
+            {
+                self.invalidate_hit(hit);
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+        self.qualify_view_storage(
+            &materializer,
+            view,
+            ViewStorageUse::Rewrite(hit, physical),
             &self.mv_access(),
             &mut HashSet::new(),
         )
@@ -182,7 +236,7 @@ impl CoordinatorCatalogFacts {
         &self,
         materializer: &CatalogServiceMaterializer<'_>,
         view: ConnectorQueryViewMaterialization,
-        usage: ViewStorageUse,
+        usage: ViewStorageUse<'_>,
         access: &MvReadAccess,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
@@ -202,7 +256,10 @@ impl CoordinatorCatalogFacts {
                 .get(&(edge.clone(), access.clone()))
                 .cloned(),
             ViewStorageUse::NamedRead => bindings.mv_view_reads.lock().await.get(&key).cloned(),
-            ViewStorageUse::Rewrite => bindings.mv_rewrite_reads.lock().await.get(&key).cloned(),
+            ViewStorageUse::Rewrite(..) => None,
+            ViewStorageUse::Inventory => {
+                bindings.mv_inventory_reads.lock().await.get(&key).cloned()
+            }
         };
         if let Some(result) = cached {
             return Ok(result);
@@ -239,9 +296,10 @@ impl CoordinatorCatalogFacts {
                     .await
                     .insert(key, qualified.clone());
             }
-            ViewStorageUse::Rewrite => {
+            ViewStorageUse::Rewrite(..) => {}
+            ViewStorageUse::Inventory => {
                 bindings
-                    .mv_rewrite_reads
+                    .mv_inventory_reads
                     .lock()
                     .await
                     .insert(key, qualified.clone());
@@ -254,7 +312,7 @@ impl CoordinatorCatalogFacts {
         &self,
         materializer: &CatalogServiceMaterializer<'_>,
         view: &ConnectorQueryViewMaterialization,
-        usage: &ViewStorageUse,
+        usage: &ViewStorageUse<'_>,
         access: &MvReadAccess,
         active: &mut HashSet<TableIdentity>,
     ) -> Result<Option<QualifiedMvStorageRead>, SqlCompileError> {
@@ -264,13 +322,24 @@ impl CoordinatorCatalogFacts {
         let context = &self.scope.connector_context;
         let expected = match usage {
             ViewStorageUse::Historical(edge) => Some(edge),
-            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite => None,
+            ViewStorageUse::NamedRead | ViewStorageUse::Inventory | ViewStorageUse::Rewrite(..) => {
+                None
+            }
         };
         let Some(candidate) = observe_mv_storage_candidate_in_query(
             view,
             expected,
             &self.scope.bindings,
             context.clone(),
+            |object| {
+                if let ViewStorageUse::Rewrite(hit, _) = usage
+                    && object != &hit.candidate.storage_object_id
+                {
+                    self.invalidate_hit(hit);
+                    return false;
+                }
+                true
+            },
         )
         .await?
         else {
@@ -278,7 +347,9 @@ impl CoordinatorCatalogFacts {
         };
         let policy = match usage {
             ViewStorageUse::Historical(_) => None,
-            ViewStorageUse::NamedRead | ViewStorageUse::Rewrite => Some(candidate.read_policy()?),
+            ViewStorageUse::NamedRead | ViewStorageUse::Inventory | ViewStorageUse::Rewrite(..) => {
+                Some(candidate.read_policy()?)
+            }
         };
         let definition = &view.definition;
         let admitted = match (
@@ -303,6 +374,14 @@ impl CoordinatorCatalogFacts {
             }
             return Ok(None);
         };
+        if let ViewStorageUse::Rewrite(_, physical) = usage
+            && !crate::mv::domain::rewrite_prep::binding_sources_requested(
+                &candidate.current.versions.binding_document,
+                physical,
+            )
+        {
+            return Ok(None);
+        }
         let children = candidate.historical_children()?;
 
         let query = read_stored_mv_query(&definition.raw_sql, &definition.identity)?;
@@ -456,7 +535,7 @@ impl CoordinatorCatalogFacts {
             ViewStorageUse::NamedRead => {
                 self.apply_named_policy(&definition.identity, freshness, policy)?
             }
-            ViewStorageUse::Rewrite => rewrite_eligible(
+            ViewStorageUse::Inventory | ViewStorageUse::Rewrite(..) => rewrite_eligible(
                 freshness,
                 policy.expect("rewrite has its view policy"),
                 self.mv_query_started_at(freshness)?,

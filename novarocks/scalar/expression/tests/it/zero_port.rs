@@ -16,6 +16,7 @@
 // under the License.
 
 //! Constant-only inputs evaluated through the production unit compiler.
+use crate::catalogue::{Numeric, installed};
 use arrow::{
     array::ArrayRef,
     record_batch::{RecordBatch, RecordBatchOptions},
@@ -97,7 +98,7 @@ pub(super) fn primitive(
             all_ports: None,
         },
         constant_policy(),
-        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &installed(&[&Numeric]),
         &mut work,
     );
     work.finish_result(compiled, ExprCompileError::from)

@@ -23,7 +23,7 @@
 //! catalog, MV and statistics facts have been installed.
 
 use crate::column_value_type::ColumnValueType;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -220,44 +220,19 @@ impl SqlFinalPlanCompileRequest {
             catalog_qualifications,
         };
 
-        // MV computation uses the default semantics. Decide before publishing
-        // discovery needs so an optional candidate cannot affect the base query.
-        let mv_enabled = common.session.optimizer_settings.mv_rewrite_enabled()
-            && consumer_has_default_computation_semantics;
         let initial_catalog =
             CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
-                query.clone(),
+                query,
                 &[],
                 &[],
                 common.session.current_catalog.as_deref(),
                 &common.session.current_database,
                 TableLookupMode::SchemaOnly,
-                if mv_enabled { 1 } else { 0 },
+                0,
                 common.catalog_qualifications.clone(),
                 common.statement_relation.is_some(),
             )?;
-        let mut seen_relations = HashSet::new();
-        let referenced_relations = initial_catalog
-            .needs()
-            .iter()
-            .map(|need| need.relation().clone())
-            .filter(|relation| seen_relations.insert(relation.clone()))
-            .collect::<Vec<_>>();
-
-        let step = if mv_enabled && !referenced_relations.is_empty() {
-            let need = MaterializedViewNeed::try_new(CompileNeedId::new(0), referenced_relations)
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
-                .with_relation_needs(&query_catalog_needs(&common, &initial_catalog));
-            CompilerStep::need(
-                SqlNeedBatch::MaterializedViews(vec![need].into_boxed_slice()),
-                CompilerContinuation::materialized_view(SqlMaterializedViewCompletionState {
-                    common,
-                    query: Box::new(query),
-                }),
-            )
-        } else {
-            catalog_or_analyze_step(common, initial_catalog, None, &control)?
-        };
+        let step = catalog_or_analyze_step(common, initial_catalog, &control)?;
         Ok(SqlCompileRequest::pending(step, limits))
     }
 }
@@ -327,14 +302,14 @@ struct FinalPlanCommon {
 }
 
 pub(crate) struct SqlMaterializedViewCompletionState {
-    common: FinalPlanCommon,
-    query: Box<novarocks_sql_parser::ast::Query>,
+    catalog: SqlCatalogCompletionState,
+    analyzed: SqlAnalyzedQuery,
+    next_need_ordinal: u32,
 }
 
 pub(crate) struct SqlCatalogCompletionState {
     common: FinalPlanCommon,
     catalog: CatalogCompletionState,
-    mv_definitions: Option<MvRewriteDefinitionIndex>,
 }
 impl SqlCatalogCompletionState {
     pub(super) fn is_discovery_round(&self) -> bool {
@@ -490,31 +465,61 @@ pub(super) fn resume_materialized_view(
             MaterializedViewOutcome::Missing { .. } => {}
         }
     }
-    let additional_relations = definitions
-        .iter()
-        // Keep rejected definitions for the late eligibility diagnostic.
-        // Eligible definitions already carry their exact target scan and
-        // only contribute source relations to catalog completion.
-        .filter(|definition| definition.completion_query_semantics_supported())
-        .flat_map(SqlMvRewriteDefinitionFacts::completion_catalog_relations)
-        .collect::<Vec<_>>();
-    let mv_definitions = MvRewriteDefinitionIndex::try_new(definitions)
-        .map_err(|error| SqlCompileError::Compilation(format!("MV completion facts: {error}")))?;
-    // This continuation was issued only after collecting a relation of the
-    // same executable query. Complete those needs before the optional inputs.
-    let catalog = CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
-        *state.query,
-        &[],
-        &[],
-        state.common.session.current_catalog.as_deref(),
-        &state.common.session.current_database,
-        TableLookupMode::SchemaOnly,
-        1,
-        state.common.catalog_qualifications.clone(),
-        state.common.statement_relation.is_some(),
-    )?
-    .with_deferred_rewrite_relations(additional_relations);
-    catalog_or_analyze_step(state.common, catalog, Some(mv_definitions), control)
+    let SqlMaterializedViewCompletionState {
+        catalog,
+        mut analyzed,
+        next_need_ordinal,
+    } = state;
+    if !definitions.is_empty() {
+        let definitions = MvRewriteDefinitionIndex::try_new(definitions).map_err(|error| {
+            SqlCompileError::Compilation(format!("MV completion facts: {error}"))
+        })?;
+        analyzed.mv_rewrite = super::mv_rewrite::analyze_candidates(
+            &definitions,
+            &catalog.catalog.rewrite_catalog()?,
+            &analyzed.logical_plan,
+            &analyzed.factory,
+            &analyzed.function_catalog,
+            &super::mv_rewrite::SqlMvCandidateNormalization {
+                settings: analyzed.settings.clone(),
+                decimal_overflow_policy: analyzed.decimal_overflow_policy,
+                sealed_functions: Arc::clone(&analyzed.sealed_functions),
+            },
+            analyzed.constant_policy,
+            control,
+            false,
+        )?;
+    }
+    statistics_or_optimize_step(catalog.common, analyzed, next_need_ordinal, control)
+}
+
+fn rewrite_or_statistics_step(
+    catalog: SqlCatalogCompletionState,
+    analyzed: SqlAnalyzedQuery,
+    ordinal: u32,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    if catalog.common.consumer_has_default_computation_semantics
+        && analyzed.settings.mv_rewrite_enabled()
+    {
+        let relations = catalog.catalog.rewrite_relations();
+        if !relations.is_empty() {
+            let need = MaterializedViewNeed::try_new(CompileNeedId::new(ordinal), relations)
+                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+            let next_need_ordinal = ordinal.checked_add(1).ok_or_else(|| {
+                SqlCompileError::InvalidRequest("MV completion ordinal overflow".into())
+            })?;
+            return Ok(CompilerStep::need(
+                SqlNeedBatch::MaterializedViews(Box::from([need])),
+                CompilerContinuation::materialized_view(SqlMaterializedViewCompletionState {
+                    catalog,
+                    analyzed,
+                    next_need_ordinal,
+                }),
+            ));
+        }
+    }
+    statistics_or_optimize_step(catalog.common, analyzed, ordinal, control)
 }
 
 pub(super) fn resume_catalog(
@@ -539,7 +544,7 @@ fn query_catalog_needs(
     catalog: &CatalogCompletionState,
 ) -> Box<[CatalogRelationNeed]> {
     let needs = catalog.needs().iter().cloned();
-    if common.consumer_has_default_computation_semantics && catalog.is_query_catalog_round() {
+    if common.consumer_has_default_computation_semantics {
         needs
             .map(CatalogRelationNeed::with_fresh_mv_storage)
             .collect()
@@ -551,30 +556,18 @@ fn query_catalog_needs(
 fn catalog_or_analyze_step(
     common: FinalPlanCommon,
     catalog: CatalogCompletionState,
-    mv_definitions: Option<MvRewriteDefinitionIndex>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     if !catalog.needs().is_empty() {
         let needs = query_catalog_needs(&common, &catalog);
-        let state = SqlCatalogCompletionState {
-            common,
-            catalog,
-            mv_definitions,
-        };
+        let state = SqlCatalogCompletionState { common, catalog };
         return Ok(CompilerStep::need(
             SqlNeedBatch::CatalogRelations(needs),
             CompilerContinuation::catalog(state),
         ));
     }
 
-    analyze_completed_catalog(
-        SqlCatalogCompletionState {
-            common,
-            catalog,
-            mv_definitions,
-        },
-        control,
-    )
+    analyze_completed_catalog(SqlCatalogCompletionState { common, catalog }, control)
 }
 
 fn analyze_completed_catalog(
@@ -633,7 +626,7 @@ fn analyze_catalog_relations(
         let analyzed = analyzed.ok_or_else(|| {
             SqlCompileError::InvalidRequest("Catalog analysis did not publish a plan".into())
         })?;
-        return statistics_or_optimize_step(state.common, analyzed, next_need_ordinal, control);
+        return rewrite_or_statistics_step(state, analyzed, next_need_ordinal, control);
     }
     let needs = TableSequencePass::needs(&occurrences);
     Ok(CompilerStep::need(
@@ -657,12 +650,7 @@ pub(super) fn resume_table_sequence(
             SqlCompileError::InvalidRequest("Table sequence analysis still needs arguments".into())
         })?;
     pass.check_consumed()?;
-    statistics_or_optimize_step(
-        state.catalog.common,
-        analyzed,
-        state.next_need_ordinal,
-        control,
-    )
+    rewrite_or_statistics_step(state.catalog, analyzed, state.next_need_ordinal, control)
 }
 
 fn analyze_with_completed_catalog(
@@ -675,7 +663,6 @@ fn analyze_with_completed_catalog(
         &state.common,
         state.catalog.query().clone(),
         &fact_catalog,
-        state.mv_definitions.as_ref(),
         Some(pass),
         control,
     )
@@ -685,7 +672,6 @@ fn analyze_with_catalog(
     common: &FinalPlanCommon,
     query: novarocks_sql_parser::ast::Query,
     catalog: &dyn crate::catalog::PlannerTableProvider,
-    mv_definitions: Option<&MvRewriteDefinitionIndex>,
     table_sequence: Option<&TableSequencePass>,
     control: &SqlCompileControl,
 ) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
@@ -726,7 +712,7 @@ fn analyze_with_catalog(
         &catalog,
         common.functions.as_ref(),
         Arc::clone(&common.sealed_functions),
-        mv_definitions,
+        None,
         common.constant_policy,
         control.clone(),
     );

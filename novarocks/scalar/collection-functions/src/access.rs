@@ -39,12 +39,12 @@ const INVALID: DataFailureReason =
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let element = Profile::new("element_at", "map-element-at-profile-v1")?;
+    let element = Profile::new("element_at")?;
     let mut overloads = vec![array_access(&element, ArrayAccess::Element)];
     overloads.extend(map_access(&element, MapAccess::Element));
     element.install(builder, Public, overloads)?;
 
-    let array = Profile::new("__array_element_at", "array-element-at-profile-v1")?;
+    let array = Profile::new("__array_element_at")?;
     array.install(
         builder,
         Public,
@@ -53,16 +53,16 @@ pub(super) fn register(
             array_access(&array, ArrayAccess::HelperBigInt),
         ],
     )?;
-    let subscript = Profile::new("__array_subscript", "array-element-at-profile-v1")?;
+    let subscript = Profile::new("__array_subscript")?;
     subscript.install(
         builder,
         Hidden,
         vec![array_access(&subscript, ArrayAccess::Subscript)],
     )?;
 
-    let map = Profile::new("__map_element_at", "map-element-at-profile-v1")?;
+    let map = Profile::new("__map_element_at")?;
     map.install(builder, Public, map_access(&map, MapAccess::Helper))?;
-    let subscript = Profile::new("__map_subscript", "map-element-at-profile-v1")?;
+    let subscript = Profile::new("__map_subscript")?;
     subscript.install(
         builder,
         Hidden,

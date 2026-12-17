@@ -1294,8 +1294,6 @@
 | `node.location` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.pool` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.prefer-ipv6-address` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Preferred address family |
-| `novarocks.application.state-store-policy.max-attempts` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Attempts |
-| `novarocks.application.state-store-policy.operation-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.catalog.skip-catalogs` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Literal catalog names skipped by NovaRocks |
 | `novarocks.cluster.backend-announce-initial-backoff-ms` | `novarocks.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
 | `novarocks.cluster.backend-announce-interval-ms` | `novarocks.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds |
@@ -1471,14 +1469,6 @@
 | `novarocks.server.coordinator-drain-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.server.frontend-cleanup-timeout-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.server.coordinator-cleanup-timeout-ms |
 | `novarocks.server.frontend-drain-timeout-ms` | `novarocks.properties` | coordinator | retired (rename explicit key) |  | novarocks-server-application | novarocks.server.coordinator-drain-timeout-ms |
-| `novarocks.state-store.cluster-id` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | SQLite cluster ID |
-| `novarocks.state-store.limits.max-key-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
-| `novarocks.state-store.limits.max-page-size` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Items |
-| `novarocks.state-store.limits.max-transaction-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
-| `novarocks.state-store.limits.max-transaction-operations` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Operations |
-| `novarocks.state-store.limits.max-value-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
-| `novarocks.state-store.limits.transaction-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.state-store.path` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | SQLite database file |
 | `hms.warehouse` | `novarocks/catalog-extensions/*.properties` | coordinator | required |  | novarocks-iceberg | Hive warehouse |
 | `iceberg.rest.allowed-credential-origins` | `novarocks/catalog-extensions/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Additional literal origins that may receive role-local REST credentials |
 | `iceberg.rest.server-routing-headers` | `novarocks/catalog-extensions/*.properties` | coordinator | supported |  | novarocks-iceberg | Permitted server-supplied REST routing header names |

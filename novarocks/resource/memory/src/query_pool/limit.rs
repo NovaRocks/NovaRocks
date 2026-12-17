@@ -31,7 +31,6 @@ pub struct ExceededMemoryLimit {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryLimitStatus {
     Open,
-    Publishing,
     Exceeded(ExceededMemoryLimit),
 }
 
@@ -70,15 +69,34 @@ impl AttemptMemoryLimit {
     }
 
     pub fn status(&self) -> MemoryLimitStatus {
-        match self.state.load(Ordering::Acquire) {
-            READY => MemoryLimitStatus::Exceeded(ExceededMemoryLimit {
-                limit_bytes: self.limit.load(Ordering::Relaxed),
-                allocated_bytes: self.allocated.load(Ordering::Relaxed),
-                delta_bytes: self.delta.load(Ordering::Relaxed),
-            }),
-            PUBLISHING => MemoryLimitStatus::Publishing,
-            _ => MemoryLimitStatus::Open,
+        self.read_status(|| {})
+    }
+
+    fn read_status(&self, observed_writer: impl FnOnce()) -> MemoryLimitStatus {
+        let mut state = self.state.load(Ordering::Acquire);
+        if state == OPEN {
+            return MemoryLimitStatus::Open;
         }
+        if state == PUBLISHING {
+            observed_writer();
+            // The writer performs only four atomic stores after claiming the slot.
+            #[cfg(not(loom))]
+            std::hint::spin_loop();
+            state = self.state.load(Ordering::Acquire);
+            while state == PUBLISHING {
+                #[cfg(loom)]
+                loom::thread::yield_now();
+                #[cfg(not(loom))]
+                std::thread::yield_now();
+                state = self.state.load(Ordering::Acquire);
+            }
+        }
+        debug_assert_eq!(state, READY);
+        MemoryLimitStatus::Exceeded(ExceededMemoryLimit {
+            limit_bytes: self.limit.load(Ordering::Relaxed),
+            allocated_bytes: self.allocated.load(Ordering::Relaxed),
+            delta_bytes: self.delta.load(Ordering::Relaxed),
+        })
     }
 }
 
@@ -185,25 +203,25 @@ mod tests {
         loom::model(checks_first_successful_registration);
     }
 
-    fn checks_incomplete_publication() {
+    #[cfg(not(loom))]
+    #[test]
+    fn a_reader_waits_for_the_claim_but_a_competing_report_does_not() {
         let query = QueryBytes::new(100);
         let attempt = AttemptMemoryLimit::new();
         let first = query.apply(110).unwrap();
         assert!(attempt.claim());
         attempt.limit.store(first.limit_bytes, Ordering::Relaxed);
-        assert_eq!(attempt.status(), MemoryLimitStatus::Publishing);
-        query.report(Some(&attempt), 10);
-        assert_eq!(attempt.status(), MemoryLimitStatus::Publishing);
-        attempt.publish(first);
+        std::thread::scope(|threads| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let source = &attempt;
+            let reader = threads.spawn(move || source.read_status(|| tx.send(()).unwrap()));
+            rx.recv().unwrap();
+            query.report(Some(&attempt), 10);
+            query.report(Some(&attempt), -120);
+            attempt.publish(first);
+            assert_eq!(reader.join().unwrap(), MemoryLimitStatus::Exceeded(first));
+        });
         assert_eq!(attempt.status(), MemoryLimitStatus::Exceeded(first));
-    }
-
-    #[test]
-    fn an_incomplete_publication_can_be_observed_without_waiting() {
-        #[cfg(not(loom))]
-        checks_incomplete_publication();
-        #[cfg(loom)]
-        loom::model(checks_incomplete_publication);
     }
 
     #[cfg(loom)]

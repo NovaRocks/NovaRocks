@@ -21,7 +21,7 @@ use novarocks_execution::exec::pipeline::operator::input_construction::{
     ConstructionFailure, InputConstructionFactory, try_runtime_input_construction_factory,
 };
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionFailureCause};
-use novarocks_execution::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+use novarocks_execution::runtime::{layout_probe::LayoutProbe, runtime_state::RuntimeErrorState};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 #[test]
@@ -79,7 +79,7 @@ fn declared_schema() -> ChunkSchema {
     ChunkSchema::try_new_typed(vec![], ValueTypeStorageLifetime::pure()).unwrap()
 }
 fn factory(
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     error: Arc<RuntimeErrorState>,
 ) -> Arc<dyn InputConstructionFactory> {
     try_runtime_input_construction_factory(
@@ -93,7 +93,7 @@ fn factory(
 
 #[test]
 fn claim_box_keeps_its_own_finite_storage_after_factory_and_control_exit() {
-    let tracker = MemTracker::new_root("actual claim Box");
+    let tracker = LayoutProbe::new("actual claim Box");
     let error = Arc::new(RuntimeErrorState::default());
     let controller = Arc::downgrade(&error);
     let factory = factory(&tracker, error);
@@ -114,7 +114,7 @@ fn claim_box_keeps_its_own_finite_storage_after_factory_and_control_exit() {
 
 #[test]
 fn claim_box_memory_and_original_stop_refuse_before_the_constructor_runs() {
-    let tracker = MemTracker::new_root("claim constructor admission");
+    let tracker = LayoutProbe::new("claim constructor admission");
     let error = Arc::new(RuntimeErrorState::default());
     let factory = factory(&tracker, error.clone());
     let initial = tracker.current();
@@ -127,7 +127,7 @@ fn claim_box_memory_and_original_stop_refuse_before_the_constructor_runs() {
     let requests = tracker.current() - initial;
     drop(sample);
     assert_eq!(tracker.current(), initial);
-    tracker.install_limit_once(initial + requests - 1).unwrap();
+    tracker.reject_above(initial + requests - 1);
     let entered = std::cell::Cell::new(false);
     let refusal = create_scan_stream(&schema, factory.as_ref(), |storage| {
         entered.set(true);
@@ -542,7 +542,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         assert_readers(0, 0);
         let op = source.bind(BoundScanRanges::None).unwrap();
         let (mut host, turn) = ConnectorTurnControl::new();
-        let tracker = MemTracker::new_root("first provider scan chunk");
+        let tracker = LayoutProbe::new("first provider scan chunk");
         let reports = Arc::new(RuntimeErrorState::default());
         let mut stream = op
             .stream_source()

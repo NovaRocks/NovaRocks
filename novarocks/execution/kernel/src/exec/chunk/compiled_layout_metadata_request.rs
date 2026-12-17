@@ -248,8 +248,8 @@ mod tests {
         use crate::exec::pipeline::operator::ConstructionFailure;
         let facts = original_compiled_schema_metadata_request(source, &Control).unwrap();
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("typed schema recipe observation");
-        tracker.install_limit_once(16 * 1024 * 1024).unwrap();
+            crate::runtime::layout_probe::LayoutProbe::new("typed schema recipe observation");
+        tracker.reject_above(16 * 1024 * 1024);
         let host = Arc::new(ActualHost {
             original: TrackedInputConstructionHost::new(tracker.clone()),
             requests: AtomicUsize::new(0),

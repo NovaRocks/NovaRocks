@@ -41,12 +41,14 @@ pub enum Source {
     Rounded,
 }
 pub fn ordered_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
     op: OperatorFunction,
     ty: DataType,
     source_kind: Source,
     truth_only: bool,
 ) -> Fixture {
     ordered_value_program(
+        functions,
         op,
         FunctionValueType::new(ty, true),
         source_kind,
@@ -54,14 +56,13 @@ pub fn ordered_program(
     )
 }
 pub fn ordered_value_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
     op: OperatorFunction,
     scalar: FunctionValueType,
     source_kind: Source,
     truth_only: bool,
 ) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut builder = unit_draft();
     let flag = FunctionValueType::new(DataType::Boolean, true);
     let right_type = if matches!(source_kind, Source::JsonParseRight) {
@@ -173,6 +174,7 @@ pub fn ordered_value_program(
         }
     };
     let expr = crate::testkit::claim_author::add_catalogue_predicate(
+        &functions,
         &mut builder,
         &mut source_pools,
         op,

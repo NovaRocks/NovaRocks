@@ -24,7 +24,6 @@ use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, CoordinatorCompletionPorts, CoordinatorPlanningCpuSource,
 };
 use crate::query_execution::logical_execution::OriginalComputationStart;
-use crate::state_store::execution::StateStoreOriginalOwner;
 use io_source::ReadMetadataIoSource;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
@@ -39,7 +38,6 @@ use novarocks_query::session_control::{
     StatementActionValue,
 };
 use novarocks_resource_api::SharedDependency;
-use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
@@ -71,7 +69,6 @@ pub(super) struct ReadPreparationInput {
     pub(super) provider: Arc<CoordinatorCompletionCustody>,
     pub(super) planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     pub(super) io: Arc<ReadMetadataIoSource>,
-    pub(super) state_store: Option<Arc<dyn StateStoreExecutionRequests>>,
     #[cfg(novarocks_dev_controls)]
     pub(super) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -174,7 +171,6 @@ pub(super) async fn prepare_read(
                 cpu: &input.planning_cpu,
             },
             input.io,
-            input.state_store,
             #[cfg(novarocks_dev_controls)]
             rewrite,
         )
@@ -222,82 +218,17 @@ type Preparation = Pin<
     >,
 >;
 
-/// The original statement's shared metadata/StateStore ports. A multi-stage
+/// The original statement's shared metadata ports. A multi-stage
 /// SET retains this same packet; a scalar stage never closes these ports.
 pub(super) struct ReadServices {
-    state_store: Option<StateStoreOriginalOwner>,
     io: Arc<ReadMetadataIoSource>,
 }
 impl ReadServices {
-    pub(super) fn new(
-        state_store: Option<StateStoreOriginalOwner>,
-        io: Arc<ReadMetadataIoSource>,
-    ) -> Self {
-        Self { state_store, io }
+    pub(super) fn new(io: Arc<ReadMetadataIoSource>) -> Self {
+        Self { io }
     }
     pub(super) fn io(&self) -> &Arc<ReadMetadataIoSource> {
         &self.io
-    }
-    fn retain_state_store_health(
-        health: &mut Option<StatementBackendHealthFailure>,
-        cause: novarocks_state_store::StateStoreExecutionFailure,
-    ) {
-        if health.is_none() {
-            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                "Read StateStore original custody failed",
-                Arc::new(cause),
-            ));
-        }
-    }
-    pub(super) fn poll_state_store(
-        &self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) {
-        if let Some(source) = self.state_store.as_ref()
-            && let Err(cause) = source.poll_progress(cx)
-        {
-            Self::retain_state_store_health(health, cause);
-        }
-    }
-    pub(super) fn state_store_quiescent(
-        &self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) -> bool {
-        match self
-            .state_store
-            .as_ref()
-            .map(|source| source.poll_actual_quiescent(cx))
-        {
-            None | Some(Ok(true)) => true,
-            Some(Ok(false)) => false,
-            Some(Err(cause)) => {
-                Self::retain_state_store_health(health, cause);
-                false
-            }
-        }
-    }
-    pub(super) fn poll_state_store_closed(
-        &mut self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        if let Some(health) = health.as_ref() {
-            return Poll::Ready(Err(health.clone()));
-        }
-        match self
-            .state_store
-            .as_mut()
-            .map(|source| source.poll_closed(cx))
-        {
-            None | Some(Poll::Ready(Ok(()))) => Poll::Ready(Ok(())),
-            Some(Poll::Pending) => Poll::Pending,
-            Some(Poll::Ready(Err(cause))) => {
-                Self::retain_state_store_health(health, cause);
-                Poll::Ready(Err(health.as_ref().unwrap().clone()))
-            }
-        }
     }
     /// Only the original never-started I/O author can withdraw its proposal.
     /// Call at the whole-statement unstarted cut, never between scalar stages.
@@ -452,7 +383,7 @@ impl ReadStageTail {
 }
 
 /// The single Read composes these same packets; their declaration order keeps
-/// the original StateStore/I/O/stage/observer/receipt/health Drop sequence.
+/// the original I/O/stage/observer/receipt/health Drop sequence.
 pub(super) struct ReadTail {
     pub(super) services: ReadServices,
     pub(super) read_stage: ReadStageTail,
@@ -491,13 +422,11 @@ impl ReadTail {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        let state_store_quiescent = self.services.state_store_quiescent(cx, &mut self.health);
         match self.poll_required_exit(cx) {
-            Poll::Ready(Ok(())) if state_store_quiescent => {
+            Poll::Ready(Ok(())) => {
                 self.read_stage.stage.retire_unlaunched();
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(Ok(())) => Poll::Pending,
             result => result,
         }
     }
@@ -505,20 +434,7 @@ impl ReadTail {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        let state_store_closed = match self.services.poll_state_store_closed(cx, &mut self.health) {
-            Poll::Ready(Ok(())) => true,
-            Poll::Pending => false,
-            Poll::Ready(Err(health)) => return Poll::Ready(Err(health)),
-        };
-        // MIO still advance while StateStore close is Pending.
-        match self.poll_required_exit(cx) {
-            Poll::Ready(Ok(())) if state_store_closed => {
-                self.read_stage.stage.retire_unlaunched();
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Ok(())) => Poll::Pending,
-            result => result,
-        }
+        self.poll_business_exit(cx)
     }
 }
 impl GovernedStatementResidual for ReadTail {
@@ -626,11 +542,6 @@ impl ReadStatementAction {
         }
 
         if self.error.is_none() && self.read.is_some() {
-            // Actual physical footer, not an idle projection's final settlement,
-            // is the preparation-to cut. Unknown remains in the tail.
-            if !tail.services.state_store_quiescent(cx, &mut tail.health) {
-                return Poll::Pending;
-            }
             let io = tail
                 .services
                 .io()
@@ -740,8 +651,6 @@ impl ReadStatementAction {
                 Poll::Ready(Err(_)) => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
             }
-            // Error delivery also hands the same tail to QA. It does not
-            // retire an idle StateStore Original or discard its evidence.
             self.result_transferred = true;
             return Poll::Ready(Err(self.error.take().unwrap()));
         }
@@ -789,16 +698,7 @@ impl GovernedStatementAction for ReadStatementAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        // Newly borrowed phases are dispatched in the same poll, including
-        // Pending. No borrower wake is needed to discover its own new request.
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
-        let result = self.poll_read(owner, cx);
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
-        result
+        self.poll_read(owner, cx)
     }
 }
 #[cfg(novarocks_dev_controls)]
@@ -852,30 +752,8 @@ pub(super) fn build_read_action(
         .compiler
         .validate_original_read_runtime()
         .map_err(|error| internal_error(error.to_string()))?;
-    let state_store = environment
-        .state_store
-        .as_ref()
-        .map(|binding| {
-            let owner = binding.for_root(scope.clone())?;
-            let requests: Arc<dyn StateStoreExecutionRequests> =
-                Arc::new(owner.execution_requests(binding.transaction_deadline, deadline)?);
-            Ok::<_, novarocks_state_store::StateStoreExecutionFailure>((owner, requests))
-        })
-        .transpose()
-        .map_err(|cause| {
-            QueryServiceError::from_failure_cause(cause)
-                .reconcile_local_stop_observation(&cancellation)
-        })?;
-    let dependencies = environment
-        .state_store
-        .as_ref()
-        .map_or(&[][..], |binding| binding.blocking_dependency_facts());
-    let local = local_preparation_profile_with_dependencies(dependencies)
+    let local = local_preparation_profile_with_dependencies(&[])
         .map_err(|error| internal_error(error.to_string()))?;
-    let (state_store_owner, state_store_requests) = match state_store {
-        Some((owner, requests)) => (Some(owner), Some(requests)),
-        None => (None, None),
-    };
     let io = ReadMetadataIoSource::new(scope.clone(), local.clone());
     // This same host-local preparation remains a Source through encoding.
     // Exact selected Provider/service facts are added before their effects.
@@ -918,7 +796,6 @@ pub(super) fn build_read_action(
         provider: Arc::clone(&provider),
         planning_cpu: Arc::clone(&planning_cpu),
         io: Arc::clone(&io),
-        state_store: state_store_requests,
         #[cfg(novarocks_dev_controls)]
         observation: observation.clone(),
         #[cfg(novarocks_dev_controls)]
@@ -935,7 +812,7 @@ pub(super) fn build_read_action(
         provider_close,
         provider_close_result: None,
         tail: Some(Box::new(ReadTail {
-            services: ReadServices::new(state_store_owner, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
             health: None,
         })),
@@ -1242,7 +1119,7 @@ mod tests {
         );
         let original = io.original().unwrap();
         let mut tail = ReadTail {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
@@ -1312,7 +1189,7 @@ mod tests {
             "the refused request never acquires a physical permit"
         );
         let mut tail = ReadTail {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
@@ -1338,10 +1215,10 @@ mod tests {
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let mut tail = ReadTail {
-            services: ReadServices::new(
-                None,
-                ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap()),
-            ),
+            services: ReadServices::new(ReadMetadataIoSource::new(
+                root.owner.scope(),
+                local_preparation_profile().unwrap(),
+            )),
             read_stage: ReadStageTail {
                 stage: StatementStageAdmission::new(root.owner.scope()),
                 exit: None,

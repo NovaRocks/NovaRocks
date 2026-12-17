@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 
 #[test]
 fn by_window_output_keeps_the_original_arrival_boundaries() {
@@ -33,8 +35,8 @@ fn by_window_output_keeps_the_original_arrival_boundaries() {
         ],
         false,
     );
-    let tracker = MemTracker::new_root("window output continuation");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("window output continuation");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = operator(&program, Some(tracker.clone()));
     operator.prepare().unwrap();
     let state = RuntimeState::default();

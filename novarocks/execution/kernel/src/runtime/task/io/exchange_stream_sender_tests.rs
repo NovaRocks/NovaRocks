@@ -523,7 +523,7 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
     let manager = LocalMemoryManager::for_worker(64 << 20, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -545,7 +545,7 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
         Arc::new(Observable::new()),
         None,
         Some(ExchangeCallMemory {
-            scope: scope.clone(),
+            context: scope.clone(),
             control: Arc::new(RuntimeErrorState::default()),
         }),
     )
@@ -554,7 +554,8 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
     let range = sender.publish(&first, false).unwrap();
     assert_eq!(range.data_sequence, Some(1));
 
-    let prior = scope.try_prepaid(limit).unwrap();
+    let mut prior = scope.growth();
+    prior.set_bytes(limit).unwrap();
     let layout = Layout::from_size_align(1024, 8).unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
     let payload = scope
@@ -1367,22 +1368,12 @@ fn shared_scheduler_sends_for_the_next_query_under_its_own_observation() {
     use novarocks_memory::lane::RecordRef;
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    let authority = crate::runtime::execution_runtime::test_memory_authority();
-    let account = || {
-        authority
-            .create_account(
-                novarocks_memory::AccountKind::Work,
-                novarocks_memory::ExternalRef::NONE,
-            )
-            .unwrap()
-    };
-    let first_account = account();
-    let next_account = account();
-    let first_owner = first_account.create_lane_shards();
-    let next_owner = next_account.create_lane_shards();
+    let manager = crate::runtime::execution_runtime::test_memory_manager();
+    let first_owner = manager.create_service_observation();
+    let next_owner = manager.create_service_observation();
     let expected = next_owner.explicit_owner().reference().unwrap();
     let transport = Scripted::granting();
-    let service = authority.root().create_lane_shards();
+    let service = manager.create_service_observation();
     let scheduler = ExchangeUnitSendScheduler::try_new(1, 1024, Some(service.clone())).unwrap();
     let service_origin = first_owner.run(|| {
         scheduler.update_state(|_| crate::runtime::execution_services::test_attributed_allocation())
@@ -1397,7 +1388,7 @@ fn shared_scheduler_sends_for_the_next_query_under_its_own_observation() {
         .unwrap();
     let attempt = Arc::new(novarocks_memory::AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, novarocks_memory::MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, novarocks_memory::MemoryConsumer::Stage(1))
         .unwrap();
     task.run(|| {
         use crate::runtime::execution_services::test_attributed_allocation;
@@ -2239,7 +2230,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         )
         .unwrap();
     group
-        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec(), None))
+        .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
         .unwrap();
     assert_eq!(transport.retries.lock().unwrap().len(), 1);
     group.cancel();

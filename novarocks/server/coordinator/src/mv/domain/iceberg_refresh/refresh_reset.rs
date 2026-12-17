@@ -147,7 +147,6 @@ pub(super) async fn reset_to_current_view(
         replace: true,
         comment: None,
         policy: Default::default(),
-        refresh: Default::default(),
         select_sql: sql.clone(),
         select_query: query,
         storage: crate::mv::domain::application::MvCreateStorage {

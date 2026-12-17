@@ -434,3 +434,125 @@ fn independent_single_utf8_view_copy_releases_source_and_funds_the_last_result_b
         assert_eq!(host.0.load(Ordering::SeqCst), 0);
     }
 }
+
+#[test]
+fn list_and_map_broadcast_copies_keep_their_host_receipt_until_the_last_alias_drops() {
+    use crate::{
+        FunctionValueType, KernelFailure,
+        testkit::{CountingAllocator, EvaluationRecorder},
+    };
+    use arrow_array::{Int32Array, MapArray, StructArray};
+    use arrow_buffer::NullBuffer;
+    fn list(nullable: bool) -> ArrayRef {
+        let values: ArrayRef = Arc::new(Int32Array::from(vec![
+            None,
+            Some(7),
+            None,
+            Some(8),
+            None,
+            Some(9),
+        ]));
+        let raw: ArrayRef = Arc::new(
+            ListArray::try_new(
+                Arc::new(
+                    Field::new("authored-item", DataType::Int32, true).with_metadata(
+                        std::collections::HashMap::<String, String>::from([(
+                            "unknown-child-fact".into(),
+                            "preserved".into(),
+                        )]),
+                    ),
+                ),
+                OffsetBuffer::new(ScalarBuffer::from(vec![0, 3, 3, 5, 6])),
+                values,
+                nullable.then(|| NullBuffer::from(vec![true, true, false, true])),
+            )
+            .unwrap(),
+        );
+        crate::test_value_ingress::array_for_binding(
+            &raw,
+            &FunctionValueType::new(raw.data_type().clone(), nullable),
+        )
+        .unwrap()
+    }
+    fn map(nullable: bool, sorted: bool) -> ArrayRef {
+        let keys: ArrayRef = Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5]));
+        let values: ArrayRef =
+            Arc::new(Int32Array::from(vec![None, Some(20), None, None, Some(50)]));
+        let fields = vec![
+            Arc::new(Field::new("key", DataType::Int32, false)),
+            Arc::new(Field::new("value", DataType::Int32, true).with_metadata(
+                std::collections::HashMap::<String, String>::from([(
+                    "value-fact".into(),
+                    "NULL values still count".into(),
+                )]),
+            )),
+        ]
+        .into();
+        let entries = StructArray::new(fields, vec![keys, values], None);
+        let raw: ArrayRef = Arc::new(
+            MapArray::try_new(
+                Arc::new(
+                    Field::new("actual-entries", entries.data_type().clone(), false).with_metadata(
+                        std::collections::HashMap::<String, String>::from([(
+                            "entry-fact".into(),
+                            "original".into(),
+                        )]),
+                    ),
+                ),
+                OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2, 4, 5])),
+                entries,
+                nullable.then(|| NullBuffer::from(vec![true, true, false, true])),
+                sorted,
+            )
+            .unwrap(),
+        );
+        crate::test_value_ingress::array_for_binding(
+            &raw,
+            &FunctionValueType::new(raw.data_type().clone(), nullable),
+        )
+        .unwrap()
+    }
+
+    use crate::selected_copy::{CopyIndices, CopyOperationError, take_copy_in};
+    use arrow_array::UInt64Array;
+
+    let indices = CopyIndices::UInt64(Arc::new(UInt64Array::from(vec![0; 7])));
+    for source in [list(true), map(true, false)] {
+        for row in [1, 2, 3] {
+            let scalar = source.slice(row, 1);
+            let refused = Arc::new(CountingAllocator::new(0));
+            assert!(matches!(
+                take_copy_in(
+                    scalar.clone(),
+                    indices.clone(),
+                    (),
+                    refused.clone(),
+                    &EvaluationRecorder::new(false, None)
+                ),
+                Err(CopyOperationError::Control(
+                    KernelFailure::ResourceExhausted
+                ))
+            ));
+            assert_eq!(refused.outstanding(), 0);
+
+            let host = Arc::new(CountingAllocator::new(usize::MAX));
+            let copied = take_copy_in(
+                scalar,
+                indices.clone(),
+                (),
+                host.clone(),
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+            let copied_bytes = copied.new_buffer_stock();
+            let retained = host.outstanding();
+            assert!(copied_bytes > 0);
+            assert!(retained >= copied_bytes);
+            let alias = copied.values().clone();
+            drop(copied);
+            assert_eq!(host.outstanding(), retained);
+            drop(alias);
+            assert_eq!(host.outstanding(), 0);
+        }
+    }
+}

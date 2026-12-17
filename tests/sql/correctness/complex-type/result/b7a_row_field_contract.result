@@ -4,3 +4,14 @@ outer_id	inner_value	parent_null	positional
 1	7	false	11
 2	NULL	false	12
 3	NULL	true	13
+
+-- query 6
+-- types	integer	integer	integer
+x	y	p
+17	23	23
+NULL	NULL	NULL
+
+-- query 7
+-- types	bigint	varchar(3)
+x	y
+7	abc

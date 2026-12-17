@@ -70,15 +70,8 @@ pub(crate) fn bind_assert_true(
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     let function = novarocks_functions::FunctionId::try_new(ASSERT_TRUE_ID)
         .expect("frozen assertion identity");
-    let overload = novarocks_functions::FunctionOverloadId::try_new(match arguments.len() {
-        1 => "builtin.scalar/assert_true/(bool)->bool;strict;legacy",
-        2 => "builtin.scalar/assert_true/(bool,utf8)->bool;strict;legacy",
-        _ => return Err(FunctionBindingError::NoMatchingOverload),
-    })
-    .expect("frozen assertion overload");
-    catalog.finish_scalar_binding(
+    catalog.resolve_trusted_scalar_binding(
         &function,
-        &overload,
         FunctionBindingRequest {
             expected_result_type: None,
             arguments,

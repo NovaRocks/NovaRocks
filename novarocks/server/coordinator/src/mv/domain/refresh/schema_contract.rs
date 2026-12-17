@@ -23,7 +23,7 @@ use crate::mv::domain::storage_observation::{
 };
 use novarocks_mv::persistence::codec::{BindingOccurrence, InterpretationDocument};
 use novarocks_mv::persistence::identity::FieldIdentity;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::runtime_bindings::{
     MvRuntimeBindings, reconstruct_keyed_runtime_bindings,
 };
@@ -40,10 +40,10 @@ pub(crate) struct MvOccurrenceFieldRebind {
 }
 
 pub(crate) fn validate_projection_target(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     observation: &MvSchemaValidationObservation,
 ) -> Result<MvRuntimeBindings, String> {
-    let target = projection.facts.target();
+    let target = projection.target();
     let observed = observation.table();
     if target.catalog() != Some(observed.instance_id.as_str())
         || target.namespace() != observed.namespace.as_ref()
@@ -53,7 +53,7 @@ pub(crate) fn validate_projection_target(
             "MV target schema observation belongs to another requested locator".to_string(),
         );
     }
-    reconstruct_keyed_runtime_bindings(&projection.facts, observation.exact_schema())
+    reconstruct_keyed_runtime_bindings(projection, observation.exact_schema())
 }
 
 /// Schema version may advance after a rename or an unrelated added column.
@@ -122,9 +122,9 @@ pub(crate) fn validate_relation_occurrence_schema(
 /// Aggregate state is interpreted only by validated L, never by a schema-contract version.
 pub fn validate_aggregate_schema_contract_metadata<'a>(
     target: &IcebergMvTarget,
-    projection: &'a StoredKeyedMvProjection,
+    projection: &'a MvKeyedDocumentProjection,
 ) -> Result<&'a InterpretationDocument, String> {
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     if interpretation.aggregates.is_empty() {
         return Err(format!(
             "Iceberg aggregate MV {}.{}.{} has no aggregate interpretation",
@@ -135,7 +135,7 @@ pub fn validate_aggregate_schema_contract_metadata<'a>(
 }
 
 pub(crate) fn validate_aggregate_schema_contract_for_base(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     occurrence: &BindingOccurrence,
     base_observation: &MvSourceSchemaObservation,
     target_observation: &MvSchemaValidationObservation,
@@ -170,23 +170,17 @@ mod tests {
         .unwrap()
     }
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::repeated(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::repeated(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11))
             .build()
-            .unwrap(),
-        }
+            .unwrap()
     }
 
     fn target_observation(
-        projection: &StoredKeyedMvProjection,
+        projection: &MvKeyedDocumentProjection,
         metadata_version: ConnectorCommittedVersion,
     ) -> MvSchemaValidationObservation {
-        let facts = &projection.facts;
+        let facts = &projection;
         let target = &facts.interpretation().target;
         let mut seen = std::collections::BTreeSet::new();
         let fields = target
@@ -276,7 +270,7 @@ mod tests {
     #[test]
     fn exact_target_observation_reconstructs_l_bindings_and_rejects_generation_drift() {
         let projection = projection();
-        let observed = target_observation(&projection, projection.facts.metadata_version().clone());
+        let observed = target_observation(&projection, projection.metadata_version().clone());
         let bindings = validate_projection_target(&projection, &observed).unwrap();
         assert_eq!(bindings.outputs.len(), 1);
         assert!(bindings.aggregates.is_empty());
@@ -297,7 +291,7 @@ mod tests {
     #[test]
     fn repeated_objects_keep_distinct_occurrence_rename_facts() {
         let projection = projection();
-        let occurrences = &projection.facts.binding().occurrences;
+        let occurrences = &projection.binding().occurrences;
         let object = novarocks_mv::persistence::exact_revision::restore_persisted_object(
             &occurrences[0].object_id,
         )
@@ -321,7 +315,7 @@ mod tests {
     #[test]
     fn same_locator_cannot_rebind_a_replaced_source_object() {
         let projection = projection();
-        let occurrence = &projection.facts.binding().occurrences[0];
+        let occurrence = &projection.binding().occurrences[0];
         let observed = source_observation(occurrence, b"replacement-object", false);
         assert!(
             validate_relation_occurrence_schema(occurrence, &observed)

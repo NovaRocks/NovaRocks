@@ -413,7 +413,7 @@ async fn blocked_tcp_write_exits_without_waiting_for_another_body_poll() {
 }
 
 #[tokio::test]
-async fn pending_get_can_deliver_the_drain_decision_but_cannot_keep_the_connection_alive() {
+async fn pending_result_poll_can_deliver_the_drain_decision_but_cannot_keep_the_connection_alive() {
     let (mut client, server, peer) = sockets().await;
     let (stop, stopped) = watch::channel(Stop::default());
     let started = Arc::new(Notify::new());
@@ -422,7 +422,8 @@ async fn pending_get_can_deliver_the_drain_decision_but_cannot_keep_the_connecti
     let outcome = decision.clone();
     let router = Router::new().route(
         "/",
-        get(move || async move {
+        get(move |request: axum::extract::Request| async move {
+            super::mark_result_poll(&request);
             ready.notify_one();
             outcome.notified().await;
             "original deadline"

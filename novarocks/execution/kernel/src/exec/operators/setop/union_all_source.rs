@@ -188,9 +188,7 @@ mod tests {
         ));
         // Publication and last-producer close precede any wait registration.
         // The frozen generation must still force a poll of the retained row.
-        shared
-            .push_chunk(shared.queue_mem_tracker(&state).as_ref(), one_row_chunk())
-            .unwrap();
+        shared.push_chunk(one_row_chunk()).unwrap();
         shared.producer_finished();
         assert!(wait.is_ready());
         let data = source.drive(&mut context).unwrap();
@@ -217,7 +215,7 @@ mod tests {
         let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(5, 3), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
@@ -225,14 +223,12 @@ mod tests {
         let control = crate::runtime::runtime_state::RuntimeErrorState::default();
         let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = ValueConversionContext::default();
-        let step =
-            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
-        let state = RuntimeState::default();
+        let step = DriverStep::new(&control, &mut turn, &mut conversions)
+            .with_memory_context(Some(&scope));
+        let _state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
-        let tracker = shared.queue_mem_tracker(&state);
-        shared
-            .publish_chunk(tracker.as_ref(), one_row_chunk(), Some(&step))
-            .unwrap();
+
+        shared.publish_chunk(one_row_chunk(), Some(&step)).unwrap();
 
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(1024, 8).unwrap();
@@ -256,9 +252,7 @@ mod tests {
     fn non_zero_source_driver_does_not_drain_shared_queue() {
         let state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
-        shared
-            .push_chunk(shared.queue_mem_tracker(&state).as_ref(), one_row_chunk())
-            .unwrap();
+        shared.push_chunk(one_row_chunk()).unwrap();
 
         let factory = UnionAllSourceFactory::new(shared.clone(), 7);
         let mut inactive = factory.create(2, 1);

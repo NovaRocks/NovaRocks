@@ -92,8 +92,11 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
 fi
 
 if [[ "$mode" == --loom || "$mode" == --all ]]; then
-  for model in lane_loom owner_loom ledger_loom query_pool; do
+  for model in lane::loom_tests:: query_pool::; do
     printf 'Running bounded Loom models: %s\n' "$model"
+    cases="$(RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg loom" \
+      cargo test -p novarocks-memory --lib --release --locked --offline "$model" -- --list)"
+    grep -q ': test$' <<< "$cases" || fail "No Loom tests matched $model"
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg loom" \
       cargo test -p novarocks-memory --lib --release --locked --offline \
       "$model" -- --test-threads=1
@@ -113,17 +116,15 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
       --lib --locked --offline "$module" -- --test-threads=1
   done
   # Select the actual source targets, including the standalone reconcile binary.
-  # owner_lifetime and lane_lifecycle drive funded-domain FactToken publication,
-  # release and store dereference after authority/account exit.
-  for source in novarocks/resource/memory/tests/attribution_*.rs novarocks/resource/memory/tests/allocator_observation.rs \
-    novarocks/resource/memory/tests/owner_lifetime.rs novarocks/resource/memory/tests/lane_lifecycle.rs; do
+  for source in novarocks/resource/memory/tests/attribution_*.rs \
+    novarocks/resource/memory/tests/allocator_observation.rs novarocks/resource/memory/tests/hook_contract.rs; do
     target="${source##*/}"
     target="${target%.rs}"
     printf 'Running System-backend Miri integration checks: %s\n' "$target"
     rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
       --test "$target" --locked --offline -- --test-threads=1
   done
-  printf 'Running System-backend Miri query memory checks\n'
+  printf 'Running System-backend Miri query, attribution and lifetime checks\n'
   rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
-    --test it --locked --offline query_context -- --test-threads=1
+    --test it --locked --offline -- --test-threads=1 query_context attribution_ owner_lifetime lane_observation availability::declined_optional
 fi

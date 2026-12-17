@@ -117,23 +117,10 @@ impl ConfigPair {
         let be_control_grpc_port = be_control_grpc.port();
         let output = runtime.path().canonicalize().unwrap();
         let log = format!("log.path={}/logs/server.log\n", output.display());
-        let state = format!(
-            "novarocks.state-store.path={}/frontend-state.sqlite\n",
-            output.display()
-        );
         let lifecycle_fault_dir = output.join("query-lifecycle-faults");
         std::fs::create_dir_all(&lifecycle_fault_dir).expect("create lifecycle fault directory");
 
-        let fe_config = write_config(
-            runtime.path(),
-            "fe",
-            true,
-            fe_http_port,
-            0,
-            None,
-            &log,
-            &state,
-        );
+        let fe_config = write_config(runtime.path(), "fe", true, fe_http_port, 0, None, &log, "");
         let be_config = write_config(
             runtime.path(),
             "be",

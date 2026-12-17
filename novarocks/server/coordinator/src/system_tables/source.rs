@@ -23,8 +23,8 @@ use novarocks_connector_api::connector::{
     DiscoveryRelationKind,
 };
 use novarocks_mv::freshness::MvSourceObservation;
+use novarocks_mv::management::MvListedManageability;
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
-use novarocks_mv::readiness::MvListedManageability;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
@@ -223,8 +223,8 @@ pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) principal: Option<&'a str>,
 }
 
-/// Implementations retain the original statement pins, I/O owner, CPU sources
-/// and StateStore requests in their stable Source until actual close. Borrowing
+/// Implementations retain the original statement pins, I/O owner and CPU
+/// sources in their stable Source until actual close. Borrowing
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
 pub(crate) trait StatementSystemTableSource: Send + Sync {

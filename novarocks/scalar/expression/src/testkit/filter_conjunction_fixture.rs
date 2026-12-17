@@ -29,7 +29,6 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
@@ -134,17 +133,25 @@ fn cast(
 }
 
 fn comparison(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     left: ExprId,
     op: OperatorFunction,
     right: ExprId,
 ) -> ExprId {
-    crate::testkit::claim_author::add_catalogue_predicate(draft, pools, op, vec![left, right])
-        .unwrap()
+    crate::testkit::claim_author::add_catalogue_predicate(
+        functions,
+        draft,
+        pools,
+        op,
+        vec![left, right],
+    )
+    .unwrap()
 }
 
 fn count_eq_zero(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     count: &(ValueId, FunctionValueType),
@@ -159,7 +166,14 @@ fn count_eq_zero(
         FunctionValueType::new(DataType::Int64, false),
         TrinoCastMode::Implicit,
     );
-    comparison(draft, pools, left, OperatorFunction::Equal, right)
+    comparison(
+        functions,
+        draft,
+        pools,
+        left,
+        OperatorFunction::Equal,
+        right,
+    )
 }
 
 fn present_date(draft: &mut BoundExprSetBuilder, max: &(ValueId, FunctionValueType)) -> ExprId {
@@ -239,11 +253,17 @@ fn rand_lt_half(
         FunctionValueType::new(DataType::Float64, false),
         TrinoCastMode::Implicit,
     );
-    comparison(draft, pools, random, OperatorFunction::LessThan, half)
+    comparison(
+        functions,
+        draft,
+        pools,
+        random,
+        OperatorFunction::LessThan,
+        half,
+    )
 }
 
-pub fn fixture(shape: FilterShape) -> Fixture {
-    let catalog = installed_builtin_owner_catalogue();
+pub fn fixture(catalog: PureEngineFunctionCatalog, shape: FilterShape) -> Fixture {
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
         expression_semantic_depth: 256,
     });
@@ -266,12 +286,12 @@ pub fn fixture(shape: FilterShape) -> Fixture {
     };
     let first = match shape {
         FilterShape::TwoCounts | FilterShape::CountAndRandom => {
-            count_eq_zero(&mut draft, &mut constants, &values[0])
+            count_eq_zero(&catalog, &mut draft, &mut constants, &values[0])
         }
         FilterShape::DateAndRandom => present_date(&mut draft, &values[0]),
     };
     let second = match shape {
-        FilterShape::TwoCounts => count_eq_zero(&mut draft, &mut constants, &values[1]),
+        FilterShape::TwoCounts => count_eq_zero(&catalog, &mut draft, &mut constants, &values[1]),
         FilterShape::CountAndRandom | FilterShape::DateAndRandom => {
             rand_lt_half(&mut draft, &mut constants, &mut authors, &catalog)
         }

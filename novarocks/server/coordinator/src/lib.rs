@@ -64,7 +64,6 @@ pub use server::{
 
 #[cfg(test)]
 mod state_family;
-pub(crate) mod state_store;
 pub(crate) mod statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;

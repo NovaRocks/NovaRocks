@@ -30,7 +30,7 @@ use crate::{
 use arrow_schema::DataType;
 use novarocks_scalar_types::{FunctionValueType, TemporalType, ValueKind, ValueLogicalType};
 
-pub(crate) fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
+pub fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
     value.logical_type() == ValueLogicalType::Physical
         && matches!(
             value.value_type().kind(),
@@ -114,7 +114,7 @@ impl AggregateMaintenanceContract {
 
     /// Rehydrate only a selected fixed-integral receipt whose two lanes
     /// were reduced from exactly cancelled contributions.
-    pub(crate) fn extremum_delta_from_integral_summary<'rows>(
+    pub fn extremum_delta_from_integral_summary<'rows>(
         &self,
         positive: AggregateExtremumState<'rows>,
         negative: AggregateExtremumState<'rows>,

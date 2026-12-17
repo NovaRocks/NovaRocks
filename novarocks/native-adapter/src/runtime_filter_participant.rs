@@ -119,17 +119,14 @@ impl WorkerRuntimeFilterParticipantFactory {
                 "invalid runtime filter transport policy: {error:?}"
             ))
         })?;
-        let delivery = sender_work
-            .memory_scope()
-            .cloned()
-            .map(RuntimeFilterMemoryDelivery::for_scope);
-        let state = match &delivery {
-            Some(delivery) => {
-                WorkerRuntimeFilterParticipant::from_install_with_memory(&install, delivery.clone())
-            }
-            None => WorkerRuntimeFilterParticipant::from_install(install.clone()),
-        }?;
-        let reporting = delivery.is_some();
+        let scope = sender_work.memory_context().ok_or_else(|| {
+            RuntimeFilterContractError::invalid_contract(
+                "runtime filter installation requires the Participation memory scope",
+            )
+        })?;
+        let delivery = RuntimeFilterMemoryDelivery::for_context(scope.clone());
+        let state =
+            WorkerRuntimeFilterParticipant::from_install_with_memory(&install, delivery.clone())?;
         let prepare = || {
             let transport = GrpcRuntimeFilterEnvelopeSink::prepare(&self.runtime);
             let participant = RuntimeFilterParticipant::from_installed(
@@ -139,19 +136,14 @@ impl WorkerRuntimeFilterParticipantFactory {
                 transport_policy,
                 transport.sink.clone(),
             )?;
-            let reporter = reporting.then(|| sender_work.delivery_failure_reporter());
+            let reporter = sender_work.delivery_failure_reporter();
             Ok::<_, RuntimeFilterContractError>((participant, transport, reporter))
         };
-        let (participant, transport, reporter) = match &delivery {
-            Some(delivery) => delivery
-                .prepare(prepare)
-                .map_err(RuntimeFilterContractError::from_memory_failure)?,
-            None => prepare(),
-        }?;
-        if let Some((delivery, reporter)) = delivery.as_ref().zip(reporter) {
-            delivery.install_failure_reporter(reporter);
-        }
-        transport.start_with_memory(self.runtime.clone(), sender_work, delivery);
+        let (participant, transport, reporter) = delivery
+            .prepare(prepare)
+            .map_err(RuntimeFilterContractError::from_memory_failure)??;
+        delivery.install_failure_reporter(reporter);
+        transport.start_with_memory(self.runtime.clone(), sender_work, Some(delivery));
         Ok(participant)
     }
 }
@@ -1071,7 +1063,6 @@ mod tests {
 
     use arrow::datatypes::DataType;
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-    use novarocks_execution::runtime::mem_tracker::MemTracker;
     use novarocks_execution::runtime_filter::{
         LogicalVersion, RuntimeFilterBindOutcome, RuntimeFilterChannelId,
         RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterFinalDomain,
@@ -1114,7 +1105,6 @@ mod tests {
                 novarocks_execution::runtime_filter::RuntimeFilterBindingId,
                 Arc<WorkerRuntimeFilterSession>,
             >,
-            memory: Arc<MemTracker>,
             transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
         ) -> Result<Arc<Self>, RuntimeFilterContractError> {
             let state = Arc::new(WorkerRuntimeFilterParticipant::new(
@@ -1124,7 +1114,6 @@ mod tests {
                 consumer_sessions,
                 Arc::new(BackendIngressDedupe::new(16_384)),
                 Arc::new(AtomicBool::new(false)),
-                memory,
             ));
             Self::from_installed(
                 execution_id,
@@ -1296,7 +1285,6 @@ mod tests {
             transport_policy(),
             BTreeMap::from([(producer.binding_id(), session)]),
             BTreeMap::new(),
-            MemTracker::new_root("runtime_filter_final_domain_completion_test"),
             Arc::new(DiscardSink),
         )
         .expect("FinalDomain participant");
@@ -1856,7 +1844,6 @@ mod tests {
             transport_policy(),
             BTreeMap::new(),
             BTreeMap::from([(consumer_contract.binding_id(), target_session)]),
-            MemTracker::new_root("runtime_filter_remote_consumer_test"),
             Arc::new(DiscardSink),
         )
         .expect("target participant");
@@ -1877,7 +1864,6 @@ mod tests {
             transport_policy(),
             BTreeMap::from([(producer.binding_id(), source_session)]),
             BTreeMap::new(),
-            MemTracker::new_root("runtime_filter_remote_source_test"),
             Arc::new(ForwardingSink {
                 target: Arc::clone(&target),
             }),
@@ -2043,7 +2029,6 @@ mod tests {
             transport_policy(),
             BTreeMap::from([(producer.binding_id(), session)]),
             BTreeMap::new(),
-            MemTracker::new_root("runtime_filter_inbound_contribution_retry_test"),
             Arc::new(DiscardSink),
         )
         .expect("aggregator participant");
@@ -2260,7 +2245,6 @@ mod tests {
             transport_policy(),
             BTreeMap::new(),
             BTreeMap::from([(consumer_contract.binding_id(), target_session)]),
-            MemTracker::new_root("runtime_filter_remote_unavailable_test"),
             Arc::new(DiscardSink),
         )
         .expect("target participant");

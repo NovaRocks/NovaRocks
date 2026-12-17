@@ -39,7 +39,6 @@ use crate::{
     runtime::{
         ExecutionRuntime,
         execution_runtime::test_execution_runtime_with_slice,
-        mem_tracker::MemTracker,
         runtime_state::RuntimeState,
         task::{
             CompiledWriterBindings, ExecutionResult, io::NoopTaskEventSink,
@@ -55,18 +54,8 @@ fn prepare_delivery(
     sink: RecordingSink,
 ) -> PreparedPipelineExecution {
     let state = Arc::new(
-        RuntimeState::for_local_execution(
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(MemTracker::new_root(
-                "compiled scheduler contention fixture",
-            )),
-            Some(runtime.clone()),
-        )
-        .with_test_query_memory(),
+        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime.clone()))
+            .with_test_query_memory(),
     );
     prepare_compiled_program_with_sink_materializer(
         program,
@@ -97,16 +86,8 @@ fn collect_compiled_batches(
     let runtime = test_execution_runtime_with_slice(slice);
     let result: ExecutionResult<DeliveredBatches> = (|| {
         let state = Arc::new(
-            RuntimeState::for_local_execution(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(MemTracker::new_root("compiled time slice batch fixture")),
-                Some(runtime.clone()),
-            )
-            .with_test_query_memory(),
+            RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime.clone()))
+                .with_test_query_memory(),
         );
         let delivered = DeliveryBuffer::default();
         let sink = Box::new(RecordingSink::new(delivered.clone()));

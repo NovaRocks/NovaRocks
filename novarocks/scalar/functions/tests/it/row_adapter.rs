@@ -121,10 +121,11 @@ fn factory_catalogue(
             description: "",
         },
         overloads: vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature,
             effects,
             implementation_id: PureImplementationId::try_new("test/row-body/v1").unwrap(),
-            support_version: "test-v1",
             result_type,
             static_row_error: None,
             refine_effects: None,

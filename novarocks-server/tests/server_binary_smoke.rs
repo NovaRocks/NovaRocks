@@ -273,6 +273,13 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     pair.release_fe();
     let mut coordinator = spawn_novarocks("fe", pair.fe_config.path(), &coordinator_debug_env);
     assert_role_scoped_surfaces(&pair);
+    assert!(
+        !pair
+            .runtime
+            .path()
+            .join("data/fe/novarocks/coordinator-state.sqlite")
+            .exists()
+    );
     coordinator
         .interrupt_and_wait(Duration::from_secs(10))
         .expect("shut down FE cleanly");
@@ -284,6 +291,13 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
 
     let mut all_in_one = spawn_all_in_one(&pair, &[]);
     assert_role_scoped_surfaces(&pair);
+    assert!(
+        !pair
+            .runtime
+            .path()
+            .join("data/fe/novarocks/coordinator-state.sqlite")
+            .exists()
+    );
     all_in_one
         .request_termination()
         .expect("send SIGTERM to all-in-one roles");
@@ -375,11 +389,17 @@ fn binary_rejects_removed_and_ambiguous_launch_shapes() {
         "UnreadableFile(NotADirectory)",
     );
     assert!(!pair.runtime.path().join("logs").exists());
-    assert!(!pair.runtime.path().join("frontend-state.sqlite").exists());
+    assert!(
+        !pair
+            .runtime
+            .path()
+            .join("data/fe/novarocks/coordinator-state.sqlite")
+            .exists()
+    );
 }
 
 /// Cross-role bind overlap must fail in launch preflight, before logging,
-/// StateStore creation, or a listener side effect. The reserved port is
+/// data directory creation, or a listener side effect. The reserved port is
 /// released solely so a mistaken late bind would be observable here.
 #[test]
 fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
@@ -388,7 +408,6 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
     let conflict_port = pair.fe_http_port;
-    let state_store = pair.runtime.path().join("preflight-state.sqlite");
     let log_dir = pair.runtime.path().join("preflight-logs");
     let log = format!(
         "log.path={}/server.log\n",
@@ -421,10 +440,7 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
         0,
         None,
         &log,
-        &format!(
-            "novarocks.state-store.path={}/preflight-state.sqlite\n",
-            pair.runtime.path().canonicalize().unwrap().display()
-        ),
+        "",
     );
     pair.release_all();
     let output = run_binary(&[
@@ -447,7 +463,10 @@ fn all_in_one_preflight_conflict_has_no_startup_side_effects() {
         diagnostics.contains("bind endpoint conflict"),
         "{diagnostics}"
     );
-    assert!(!state_store.exists(), "preflight created StateStore");
+    assert!(
+        !pair.runtime.path().join("data/conflicting-fe").exists(),
+        "preflight created FE data"
+    );
     assert!(!log_dir.exists(), "preflight created log directory");
     let rebound = TcpListener::bind(("127.0.0.1", conflict_port))
         .expect("preflight must not start conflicting RPC listener");
@@ -717,6 +736,8 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     ]);
     assert!(preview.status.success(), "{preview:?}");
     let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert!(!report.to_string().contains("state-store"));
+    assert!(!report.to_string().contains("coordinator-state.sqlite"));
     let role = &report["roles"][0];
     assert_eq!(role["role"], "worker");
     assert_eq!(role["node"], "from-cli");

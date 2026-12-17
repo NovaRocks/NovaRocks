@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
@@ -28,7 +30,6 @@ use novarocks_connector_types::ConnectorError;
 use novarocks_local_program::SlotId;
 
 use super::*;
-use crate::runtime::mem_tracker::MemTracker;
 
 fn declared_schema(with_column: bool) -> ChunkSchemaRef {
     declared_schema_at(with_column, SlotId::new(17))
@@ -57,7 +58,7 @@ fn declared_schema_at(with_column: bool, slot: SlotId) -> ChunkSchemaRef {
 }
 
 fn actual_factory(
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 ) -> Arc<dyn InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -70,7 +71,7 @@ fn actual_factory(
 
 #[test]
 fn typed_page_initial_chunk_keeps_only_its_finite_creator_and_frozen_slots() {
-    let tracker = MemTracker::new_root("initial typed page");
+    let tracker = LayoutProbe::new("initial typed page");
     let error = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default());
     let controller = Arc::downgrade(&error);
     let factory = actual_factory(&tracker, error);
@@ -99,7 +100,7 @@ fn typed_page_initial_chunk_keeps_only_its_finite_creator_and_frozen_slots() {
 #[test]
 fn typed_count_only_page_and_final_wrapper_refusal_use_the_actual_owner() {
     use crate::runtime::task::ExecutionFailureCause;
-    let tracker = MemTracker::new_root("count-only page constructor");
+    let tracker = LayoutProbe::new("count-only page constructor");
     let factory = actual_factory(
         &tracker,
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -119,9 +120,7 @@ fn typed_count_only_page_and_final_wrapper_refusal_use_the_actual_owner() {
     // This same constructor has only scope metadata and its final batch
     // Arc requests: one byte below its real successful total refuses that
     // final wrapper without changing the provider's row-count semantics.
-    tracker
-        .install_limit_once(initial + request_bytes - 1)
-        .unwrap();
+    tracker.reject_above(initial + request_bytes - 1);
     let error = converter
         .convert_with_factory(SourcePage::zero_channel(7), factory.as_ref())
         .unwrap_err();
@@ -140,7 +139,7 @@ fn typed_count_only_page_and_final_wrapper_refusal_use_the_actual_owner() {
 
 #[test]
 fn typed_page_original_stop_precedes_source_errors_without_constructing_a_chunk() {
-    let tracker = MemTracker::new_root("page original stop");
+    let tracker = LayoutProbe::new("page original stop");
     let error = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default());
     let factory = actual_factory(&tracker, error.clone());
     let initial = tracker.current();
@@ -250,21 +249,16 @@ fn accounted_page_moves_one_existing_charge_to_the_chunk() {
         .expect("freeze provider output charge");
     let page = SourcePage::try_new_accounted(3, vec![column], output_memory)
         .expect("accounted source page");
-    let tracker = MemTracker::new_root("converted connector chunk");
-    let mut chunk =
-        SourcePageConverter::with_output_schema(declared_schema_at(true, SlotId::new(1)))
-            .convert(page)
-            .expect("convert accounted page");
-    chunk.transfer_to(&tracker);
+    let chunk = SourcePageConverter::with_output_schema(declared_schema_at(true, SlotId::new(1)))
+        .convert(page)
+        .expect("convert accounted page");
     assert_eq!(retained.load(Ordering::Acquire), bytes);
-    assert_eq!(tracker.current(), 0, "the page must not be charged twice");
 
     let shared = chunk.clone();
     drop(chunk);
     assert_eq!(retained.load(Ordering::Acquire), bytes);
     drop(shared);
     assert_eq!(retained.load(Ordering::Acquire), 0);
-    assert_eq!(tracker.current(), 0);
 }
 
 #[test]
@@ -421,7 +415,7 @@ fn frozen_scan_map_retags_buffers_and_keeps_parent_value_nulls_and_one_lease() {
     let page = SourcePage::try_new_accounted(4, vec![source], lease).expect("page");
     let schema = frozen_map_schema(arrow::datatypes::DataType::Int32);
     let mut converter = SourcePageConverter::with_output_schema(Arc::clone(&schema));
-    let mut chunk = converter.convert(page).expect("frozen map output");
+    let chunk = converter.convert(page).expect("frozen map output");
     assert_eq!(
         chunk.columns()[0].data_type(),
         schema.slots()[0].data_type()
@@ -439,13 +433,6 @@ fn frozen_scan_map_retags_buffers_and_keeps_parent_value_nulls_and_one_lease() {
     assert_eq!(map.value_length(1), 0);
     assert_eq!(map.values().null_count(), 1);
     assert_eq!(map.value_length(2), 1);
-    let tracker = MemTracker::new_root("frozen map output");
-    chunk.transfer_to(&tracker);
-    assert_eq!(
-        tracker.current(),
-        0,
-        "retag must keep the existing provider lease"
-    );
     assert_eq!(retained.load(Ordering::Acquire), bytes);
     let cloned = chunk.clone();
     drop(chunk);
@@ -539,9 +526,6 @@ fn shared_page_backing_survives_early_page_and_source_exit() {
     let mut second = SourcePageConverter::with_output_schema(second_schema)
         .convert(second)
         .unwrap();
-    let tracker = MemTracker::new_root("shared page input");
-    first.clone().transfer_to(&tracker);
-    second.try_transfer_to(&tracker).unwrap();
     let slice = second
         .slice_typed_observed::<ExecutionFailure, _>(1, 1, ValueTypeStorageLifetime::pure(), |_| {
             Ok(())
@@ -569,7 +553,6 @@ fn shared_page_backing_survives_early_page_and_source_exit() {
         retained.load(Ordering::Acquire),
         source_bytes + independent_bytes + copy_bytes
     );
-    assert_eq!(tracker.current(), 0);
     drop(projection);
     drop(extracted);
     assert_eq!(
@@ -589,7 +572,7 @@ fn dictionary_pages_reconcile_both_frozen_string_layouts_without_rebuilding_valu
     use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
     let values: ArrayRef = Arc::new(StringArray::from(vec![Some("abc"), None]));
-    let tracker = MemTracker::new_root("dictionary source");
+    let tracker = LayoutProbe::new("dictionary source");
     let factory = actual_factory(
         &tracker,
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),

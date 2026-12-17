@@ -88,9 +88,6 @@ fn prepare(
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled scan tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),

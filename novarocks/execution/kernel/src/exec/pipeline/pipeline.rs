@@ -39,7 +39,6 @@ use super::operator::input_construction::{
 };
 use super::operator_factory::OperatorFactory;
 use super::task_context::TaskContext;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::OperatorProfiles;
 use tracing::debug;
 
@@ -112,7 +111,7 @@ impl Pipeline {
         for i in 0..self.dop {
             let mut operators = Vec::with_capacity(self.op_factories.len());
             let mut operator_profiles = Vec::new();
-            let mem_root = ctx.runtime_state().mem_tracker();
+
             let mut source_idx = None;
             let mut sink_idx = None;
             let driver_id = ctx.next_driver_id();
@@ -148,21 +147,35 @@ impl Pipeline {
                     }
                     sink_idx = Some(idx);
                 }
-                let mut op = factory.create(self.dop, i);
-                let operator_mem_tracker = mem_root.as_ref().map(|root| {
-                    MemTracker::new_child(format!("operator {}: {}", idx, op.name()), root)
+                let control = ctx.runtime_state().error_state();
+                let measurement = control.execution_measurements().and_then(|measurements| {
+                    let identity = factory.compiled_operator_profile()?;
+                    let node = identity.single_plan_node_id()?;
+                    measurements.driver_operator(
+                        node,
+                        factory.measurement_operator_name()?,
+                        &identity.label,
+                    )
                 });
-                if let Some(tracker) = operator_mem_tracker.as_ref() {
-                    op.set_mem_tracker(Arc::clone(tracker));
-                }
+                let binding = ctx
+                    .runtime_state()
+                    .query_memory()
+                    .cloned()
+                    .map(|binding| binding.for_operator(measurement.clone()));
+                let memory = binding
+                    .as_ref()
+                    .and_then(|binding| binding.operator_memory_context())
+                    .cloned();
+                let mut op = factory.create(self.dop, i);
                 // Keep the original-input root edge outside ordinary input
                 // construction. Its permit and actual-exit owner stay intact.
-                let construction_factory = if op.creates_typed_storage()
-                    && operator_mem_tracker.is_some()
-                {
+                let construction_factory = if op.creates_typed_storage() {
                     Some(try_task_input_construction_factory(
                         representation_construction_profile().map_err(ConstructionFailure::from)?,
-                        operator_mem_tracker.clone(),
+                        #[cfg(test)]
+                        ctx.runtime_state().construction_probe.clone(),
+                        #[cfg(all(not(test), novarocks_dev_controls))]
+                        None,
                         ctx.runtime_state().error_state(),
                     )?)
                 } else {
@@ -196,22 +209,20 @@ impl Pipeline {
                             CompiledSchemaSite::FinalResult => program.graph().root(),
                         };
                         let layout = program.graph().nodes()[node.index()].output_layout();
-                        observer.prepare(&program, site, layout, &mut || op.prepare())?;
+                        observer.prepare(&program, site, layout, &mut || {
+                            op.prepare_with_memory(memory.as_ref())
+                        })?;
                     }
-                    _ => op.prepare()?,
+                    _ => op.prepare_with_memory(memory.as_ref())?,
                 }
-                op.bind_runtime_state(ctx.runtime_state())?;
-                let control = ctx.runtime_state().error_state();
-                let measurement = control.execution_measurements().and_then(|measurements| {
-                    let identity = factory.compiled_operator_profile()?;
-                    let node = identity.single_plan_node_id()?;
-                    measurements.driver_operator(
-                        node,
-                        factory.measurement_operator_name()?,
-                        &identity.label,
-                    )
-                });
-                let mut instance = OperatorInstance::new(idx, op, operator_mem_tracker, control);
+                let state = ctx
+                    .runtime_state()
+                    .as_ref()
+                    .clone()
+                    .with_query_memory(binding);
+                op.bind_runtime_state(&state)?;
+                let mut instance = OperatorInstance::new(idx, op, control);
+                instance.memory = memory;
                 instance.measurement = measurement;
                 operators.push(instance);
             }

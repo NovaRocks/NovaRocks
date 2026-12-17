@@ -21,7 +21,8 @@
 use super::super::window_fixture::package_typed;
 use super::*;
 use crate::exec::pipeline::test_driver::TestDriver;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionKind;
 
@@ -78,7 +79,7 @@ fn by_window_compiled_nan_keys_are_disfavored_across_partitions() {
             ]
         })
         .collect::<Vec<_>>();
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
     let catalogue =
         crate::exec::pipeline::builder::compiled::window_fixture::window_catalog_from_actual(
             &[
@@ -115,9 +116,9 @@ fn by_window_compiled_nan_keys_are_disfavored_across_partitions() {
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    let tracker = MemTracker::new_root("original function-major BY probe");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    operator.set_mem_tracker(tracker.clone());
+    let tracker = LayoutProbe::new("original function-major BY probe");
+    tracker.reject_above(64 * 1024 * 1024);
+
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),

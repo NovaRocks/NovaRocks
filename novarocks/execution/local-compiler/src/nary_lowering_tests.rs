@@ -50,7 +50,7 @@ impl PureCompileControl for Control {
     }
 }
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::rng_subset()
 }
 fn options() -> LocalCompileOptions {
     LocalCompileOptions {

@@ -61,7 +61,6 @@ use crate::exec::pipeline::{
     shape::{Transform, TransformKernel},
     step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter::RuntimeFilterProducerFailure;

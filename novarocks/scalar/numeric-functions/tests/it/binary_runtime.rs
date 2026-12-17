@@ -122,8 +122,12 @@ fn check_binary(
             &control,
         )
         .unwrap();
-    let (installed, support) = installed.checked_installation().unwrap();
-    assert_eq!(support, "numeric-binary-profile-v1");
+    let installation = installed.checked_installation().unwrap();
+    assert_eq!(
+        installation.support(),
+        novarocks_functions::InstallationSupport::RegisteredScalar
+    );
+    let installed = installation.identity();
     assert_eq!(
         installed.implementation.implementation.as_str(),
         format!("builtin.scalar/{name}/selected-v1")

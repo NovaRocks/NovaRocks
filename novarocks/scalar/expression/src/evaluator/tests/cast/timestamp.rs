@@ -27,6 +27,7 @@ use novarocks_scalar_types::TrinoCastMode;
 fn timestamp_narrowing_uses_no_function_instances() {
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let program = compiled_cast(
+            crate::test_catalogue::numeric(),
             FunctionValueType::new(DataType::Timestamp(TimeUnit::Nanosecond, None), true),
             FunctionValueType::new(DataType::Timestamp(TimeUnit::Microsecond, None), true),
             Source::Column,

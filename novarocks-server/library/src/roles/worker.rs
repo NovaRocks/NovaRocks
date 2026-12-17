@@ -57,12 +57,7 @@ pub async fn run_until_shutdown(
     let (memory_stop_request, memory_stop) = role_stop_channel();
     let mut memory_task = host
         .take_memory_notification_pump()
-        .map(|(pump, exchanges)| {
-            tokio::spawn(async move {
-                pump.run_until_with(memory_stop.wait(), || exchanges.poll_memory_pool_decrease())
-                    .await
-            })
-        });
+        .map(|pump| tokio::spawn(async move { pump.run_until(memory_stop.wait()).await }));
     #[cfg(novarocks_dev_controls)]
     let ready = host
         .hold_role_test_point(novarocks_native_adapter::role_test_control::BEFORE_READY)

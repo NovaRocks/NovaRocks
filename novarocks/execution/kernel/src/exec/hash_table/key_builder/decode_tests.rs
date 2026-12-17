@@ -18,7 +18,7 @@
 use super::*;
 use crate::{
     exec::{chunk::ArrayPathStep, pipeline::operator::ConstructionFailure},
-    runtime::mem_tracker::MemTracker,
+    runtime::layout_probe::LayoutProbe,
 };
 use arrow::{
     array::{Array, Int32Array, StringArray},
@@ -54,7 +54,7 @@ impl KernelEvaluationControl for Control {
 fn owner() -> Box<dyn InputConstructionOwner> {
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("canonical decoder construction test"),
+        LayoutProbe::new("canonical decoder construction test"),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
     ).unwrap();
     let declaration = crate::exec::chunk::typed_fixture::layout(

@@ -54,12 +54,12 @@ fn binding(limit: u64) -> QueryMemoryBinding {
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(37, 1), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 fn source() -> package::FragmentPackage {
     use novarocks_proto::value_type as logical;
@@ -202,7 +202,7 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
         assert_eq!(token(value), reference);
     }
     let before = global_store().snapshot_ref(reference).unwrap();
-    assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
+    assert_eq!(reference, binding.memory_context().record_ref());
     assert!(before.outstanding > 64);
     let array = StructArray::new(
         vec![Arc::clone(&field)].into(),
@@ -216,7 +216,7 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     drop(source);
     let retained = global_store().snapshot_ref(reference).unwrap();
     assert!(retained.outstanding > 64 && retained.tagged_bytes > 0);
-    let query = binding.memory_scope().unwrap().query().clone();
+    let query = binding.memory_context().query().clone();
     let retained_bytes = query.accounted_bytes();
     assert!(retained_bytes > 0);
     assert_eq!(query.pool().residual_bytes(), 0);
@@ -255,10 +255,10 @@ fn materialized_type_metadata_hits_original_task_limit_before_publication() {
         .unwrap()
         .unwrap();
     // The original type host produced real retained field metadata in the
-    // original Task scope. The native receiver uses this publication check after
+    // original Task memory context. The native receiver uses this publication check after
     // preparing the complete package and dormant execution.
     use novarocks_execution_types::failure::FailureProjection;
-    let scope = binding.memory_scope().unwrap();
+    let scope = binding.memory_context();
     assert!(scope.query().accounted_bytes() > scope.query().limit_bytes() as i64);
     let exceeded = scope.check_limit().unwrap_err();
     let before = binding.check_publication().unwrap_err();
@@ -271,7 +271,7 @@ fn materialized_type_metadata_hits_original_task_limit_before_publication() {
     assert_eq!(facts.requested, Some(exceeded.delta_bytes));
     assert!(journal.facts.is_some());
     drop(table);
-    assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
+    assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn original_type_host_preserves_original_worker_stop() {
         panic!("expected original Worker interruption: {error:?}");
     };
     assert!(std::ptr::eq(original.cause(), accepted.cause()));
-    assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
+    assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
 }
 
 fn preparation_identity(

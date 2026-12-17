@@ -627,7 +627,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
     Arc::new(
         compile_fragment(
             validated,
-            &novarocks_builtin_functions::testkit::rng_subset(),
+            &crate::test_catalogue::random(),
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
                 root_sink_dop: root_sink.then(|| NonZeroUsize::new(1).unwrap()),
@@ -1611,8 +1611,11 @@ mod statistics {
     /// No erased aggregate implementation or legacy adapter is registered.
     fn theta_function_set() -> Arc<SealedExecutionFunctionSet> {
         let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-            .unwrap();
+        novarocks_functions::FunctionBundleContributor::contribute(
+            &crate::test_catalogue::LegacyBuiltinFunctions,
+            builder.catalog_builder_mut(),
+        )
+        .unwrap();
         IcebergFunctionBundle
             .contribute(builder.catalog_builder_mut())
             .unwrap();
@@ -1637,11 +1640,11 @@ mod statistics {
                     sink_io_max_blocking_threads: 1,
                 },
                 function_set,
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         );
-        RuntimeState::for_local_execution(None, None, None, None, None, None, Some(runtime))
+        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
     }
 
     /// The provider field types the coordinator resolves each sketch over.
@@ -2523,12 +2526,11 @@ mod statistics {
     fn install_statistics_construction(
         operator: &mut dyn Operator,
         state: &RuntimeState,
-    ) -> Arc<crate::runtime::mem_tracker::MemTracker> {
+    ) -> Arc<crate::runtime::layout_probe::LayoutProbe> {
         use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled-statistics-direct-operator",
-        );
-        operator.set_mem_tracker(Arc::clone(&tracker));
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("compiled-statistics-direct-operator");
+
         if operator.creates_typed_storage() {
             let factory = try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -2546,15 +2548,14 @@ mod statistics {
         state: &RuntimeState,
     ) -> (
         Box<dyn Operator>,
-        Arc<crate::runtime::mem_tracker::MemTracker>,
+        Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) {
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("compiled-final-construction");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled-final-construction");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), state.error_state(),
         ).unwrap();
         let mut operator = statistics.final_aggregate(state, factory.as_ref()).unwrap();
-        operator.set_mem_tracker(tracker.clone());
+
         operator.set_construction_factory(factory);
         (operator, tracker)
     }
@@ -3523,7 +3524,7 @@ mod statistics {
         let (mut operator, tracker) = prepared_final_operator(statistics.as_ref(), &state);
         let original = tracker.current();
         assert!(original > 0, "real installed factory backing is observed");
-        tracker.install_limit_once(original).unwrap();
+        tracker.reject_above(original);
         let failure = operator
             .prepare()
             .expect_err("next real creator allocation is refused");

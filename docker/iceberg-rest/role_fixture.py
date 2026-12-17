@@ -99,7 +99,7 @@ def fixture_role_endpoints(env_id, ports):
 
 
 def render_roles(role_paths: dict[str, Path], data_paths: dict[str, Path], env_id: str, ports: dict, *,
-                 state_store_path, rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
+                 rest, rest_mv, region, path_style, object_store=None, native_endpoint=None) -> None:
     storage = {"fs.s3.enabled": "true", "s3.endpoint": "${ENV:AWS_S3_ENDPOINT}",
                "s3.region": region, "s3.path-style-access": path_style}
     extension = {}
@@ -147,8 +147,6 @@ def render_roles(role_paths: dict[str, Path], data_paths: dict[str, Path], env_i
                 "novarocks.runtime.query-control-task-update-retry-error-duration-ms": 30000,
                 "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms": 100,
                 "novarocks.runtime.query-control-task-update-retry-max-backoff-ms": 1000,
-                "novarocks.state-store.path": state_store_path,
-                "novarocks.state-store.cluster-id": env_id,
             })
         else:
             sidecar.update({

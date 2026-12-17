@@ -456,7 +456,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         execution_runtime.function_set().clone(),
         runtime_state.error_state(),
         ordered.as_ref(),
-        runtime_state.mem_tracker(),
+
         execution_runtime.config().local_exchange_buffer_mem_limit_per_driver,
         execution_runtime.config().local_exchange_max_buffered_rows,
         super::driver_step::WorkPages::new(output_policy),
@@ -670,12 +670,10 @@ fn prepare_pipeline_execution_from_graph(
 pub fn run_compiled_component_for_test(
     program: Arc<novarocks_local_program::LocalProgram>,
     runtime: Arc<crate::runtime::execution_runtime::ExecutionRuntime>,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     run_compiled_component_with_writers(
         program,
         runtime,
-        tracker,
         crate::runtime::task::CompiledWriterBindings::default(),
     )
 }
@@ -686,6 +684,7 @@ pub fn run_compiled_component_for_test(
 #[doc(hidden)]
 pub fn run_compiled_write_layout_component_for_test(
     program: Arc<novarocks_local_program::LocalProgram>,
+    functions: Arc<crate::runtime::function_set::SealedExecutionFunctionSet>,
     evaluate: impl Fn(
         &arrow::record_batch::RecordBatch,
     )
@@ -696,8 +695,6 @@ pub fn run_compiled_write_layout_component_for_test(
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
     use crate::runtime::execution_runtime::component_worker_runtime;
-    use crate::runtime::function_set::ExecutionFunctionSetBuilder;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::CompiledWriterBindings;
     use crate::runtime::task::instance::TaskSinkAssignment;
     use novarocks_cluster_types::UniqueId;
@@ -742,22 +739,8 @@ pub fn run_compiled_write_layout_component_for_test(
         Arc::new(Evaluator(evaluate)),
         &assignment,
     )?;
-    let catalogue = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let definition = catalogue
-        .definition("rand", novarocks_functions::FunctionKind::Scalar)
-        .unwrap();
-    let mut functions = ExecutionFunctionSetBuilder::new();
-    functions
-        .catalog_builder_mut()
-        .register(definition.clone())
-        .unwrap();
-    let (runtime, _memory, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
-    let result = run_compiled_component_with_writers(
-        program,
-        Arc::clone(&runtime),
-        MemTracker::new_root("write layout component"),
-        writers,
-    );
+    let (runtime, _memory, _pump) = component_worker_runtime(functions);
+    let result = run_compiled_component_with_writers(program, Arc::clone(&runtime), writers);
     let drivers = runtime.shutdown_driver_execution();
     let sinks = runtime.shutdown_sink_io();
     let outputs = result?;
@@ -770,7 +753,7 @@ pub fn run_compiled_write_layout_component_for_test(
 fn run_compiled_component_with_writers(
     program: Arc<novarocks_local_program::LocalProgram>,
     runtime: Arc<crate::runtime::execution_runtime::ExecutionRuntime>,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+
     writers: crate::runtime::task::CompiledWriterBindings,
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     let state = Arc::new(RuntimeState::for_local_execution(
@@ -779,7 +762,6 @@ fn run_compiled_component_with_writers(
         None,
         None,
         None,
-        Some(tracker),
         Some(runtime),
     ));
     let output = crate::exec::operators::ResultSinkBuffer::new();
@@ -869,7 +851,7 @@ mod tests {
                         sink_io_max_blocking_threads: 1,
                     },
                     crate::runtime::execution_runtime::test_execution_function_set(),
-                    crate::runtime::execution_runtime::test_memory_authority(),
+                    crate::runtime::execution_runtime::test_memory_manager(),
                 )
                 .expect("test execution runtime"),
             )
@@ -883,19 +865,17 @@ mod tests {
             None,
             None,
             None,
-            None,
             Some(test_execution_runtime()),
         ))
     }
 
-    fn test_runtime_state_with_construction_owner(label: &'static str) -> Arc<RuntimeState> {
+    fn test_runtime_state_with_construction_owner(_label: &'static str) -> Arc<RuntimeState> {
         Arc::new(RuntimeState::for_local_execution(
             None,
             None,
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(label)),
             Some(test_execution_runtime()),
         ))
     }
@@ -1105,7 +1085,6 @@ mod tests {
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
         let runtime_state = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,
@@ -1771,7 +1750,7 @@ mod tests {
             ExecutionRuntime::new(
                 test_execution_runtime().config().clone(),
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         );
@@ -1792,9 +1771,6 @@ mod tests {
                 None,
                 None,
                 None,
-                Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                    "cancellation pipeline actual construction",
-                )),
                 Some(Arc::clone(&runtime)),
                 Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
             ));
@@ -2032,7 +2008,6 @@ mod tests {
             None,
             None,
             None,
-            None,
         ));
         let observable = Arc::new(Observable::try_bounded(1).unwrap());
         let ready = Arc::new(AtomicBool::new(false));
@@ -2119,7 +2094,6 @@ mod tests {
             None,
             None,
             Some(query_id),
-            None,
             None,
             None,
             Some(test_execution_runtime()),

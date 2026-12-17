@@ -30,6 +30,7 @@ fn retired_largeint_cannot_cast_to_varchar() {
     .unwrap();
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let result = cast_fixture_in_mode(
+            crate::test_catalogue::numeric(),
             source.clone(),
             FunctionValueType::new(DataType::Utf8, true),
             Source::Column,

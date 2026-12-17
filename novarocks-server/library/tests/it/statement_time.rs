@@ -115,12 +115,12 @@ fn frozen_statement_time_survives_independent_native_preparations() {
             .open_query(ExternalRef::new(414, 415), None)
             .unwrap();
         let owner = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )
             .unwrap();
-        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, owner).unwrap();
+        let binding = QueryMemoryBinding::for_worker_context(execution, &manager, owner).unwrap();
 
         let (runtime, _pump) = pooled_runtime::pooled_runtime_for_names(
             manager.clone(),

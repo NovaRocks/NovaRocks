@@ -36,7 +36,7 @@ use private_aggregate_refresh::{
 /// Borrowed facts from the same retained refresh generation.
 pub(crate) struct RefreshPlanningFacts<'a> {
     iceberg_target: &'a IcebergMvTarget,
-    mv_definition: &'a StoredKeyedMvProjection,
+    mv_definition: &'a MvKeyedDocumentProjection,
     base_refs: &'a [TableIdentity],
     target_binding: &'a MvTargetBinding,
     target_observation: &'a MvSchemaValidationObservation,
@@ -65,15 +65,15 @@ pub(crate) struct PlannedRequestedRefresh {
 
     pub(crate) can_incrementally_refresh: bool,
 
-    /// The projection installed from this request's named Current. Private
+    /// The documents derived from this request's named Current. Private
     /// aggregate work retains the same proof in its own result plan.
-    pub(crate) nonaggregate_definition: Option<StoredKeyedMvProjection>,
+    pub(crate) nonaggregate_definition: Option<MvKeyedDocumentProjection>,
     pub(crate) rebuild: Option<RefreshRebuildBinding>,
     pub(crate) aggregate_state: Option<PlannedPrivateAggregateRefresh>,
 }
 
 pub(crate) struct PlannedPrivateAggregateRefresh {
-    pub(crate) result: StoredKeyedMvProjection,
+    pub(crate) result: MvKeyedDocumentProjection,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     pub(crate) state_target: Option<MvTargetBinding>,
@@ -274,7 +274,7 @@ pub(crate) fn fresh_result(
 pub(crate) async fn prepare_refresh_binding_candidate(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    stored: &StoredKeyedMvProjection,
+    stored: &MvKeyedDocumentProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -292,7 +292,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         storage_mapping::{build_storage_mapping, storage_mapping_requests},
     };
 
-    let definition = stored.facts.definition();
+    let definition = stored.definition();
     let resolution = &definition.query.resolution;
     let query = read_stored_mv_query(&definition.query.effective_sql, &stored_mv_identity(stored))
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
@@ -308,7 +308,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
         &query,
-        Some(stored.facts.binding()),
+        Some(stored.binding()),
         context,
     )
     .await?;
@@ -317,7 +317,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
     let aggregate_partition_isolation = sql.aggregate_partition_isolation().cloned();
-    let aggregate_sql_layout = if stored.facts.binding().aggregate_state.is_some() {
+    let aggregate_sql_layout = if stored.binding().aggregate_state.is_some() {
         let overflow = novarocks_sql::sql_mode::SqlMode::default().decimal_overflow_policy();
         Some(
             analysis
@@ -329,9 +329,8 @@ pub(crate) async fn prepare_refresh_binding_candidate(
     } else {
         None
     };
-    let public = stored.facts.public_view();
+    let public = stored.public_view();
     let prior_view = stored
-        .facts
         .binding()
         .view
         .as_ref()
@@ -352,7 +351,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         },
     )?;
     let binding = observed.document.digests();
-    if binding.outputs != stored.facts.binding().digests().outputs {
+    if binding.outputs != stored.binding().digests().outputs {
         return Ok(RefreshBindingObservation::ChangedOutput(binding));
     }
     let exact = schema.exact_schema();
@@ -360,7 +359,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         binding,
         cause: Box::new(cause),
     };
-    observed.document.aggregate_state = stored.facts.binding().aggregate_state.clone();
+    observed.document.aggregate_state = stored.binding().aggregate_state.clone();
     let interpretation = if observed.document.aggregate_state.is_some() {
         build_mv_refresh_private_aggregate_interpretation(definition, &sql, exact)
     } else {
@@ -417,7 +416,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         &interpretation,
         observed.document.clone(),
         mapping,
-        stored.facts.versions().aggregate_layout.clone(),
+        stored.versions().aggregate_layout.clone(),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
     io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, context)?;
@@ -484,14 +483,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         && !(aggregate_state.is_some() && observed_current.is_before_first_view_publication());
     let current_version = target_binding.require_public_view()?.version.version_id;
     let version_changed = refresh_view_version_changed(&observed_current, current_version);
-    let mv_definition = io
-        .statement_projection(
-            source,
-            &observed_current,
-            &target_binding,
-            connector_context.clone(),
-        )
-        .await
+    let mv_definition = MvKeyedDocumentProjection::try_from_current(observed_current.clone())
+        .map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error)
         .map_err(RefreshError::from)?;
     crate::mv::domain::refresh::target::validate_target_snapshot_observed(
         &iceberg_target,
@@ -556,9 +549,9 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     if observed_current.view.metadata_version
         != target_schema_observation.exact_schema().metadata_version
         || observed_current.versions.binding.identity()
-            != mv_definition.facts.versions().binding.identity()
+            != mv_definition.versions().binding.identity()
         || observed_current.publication_revision
-            != mv_definition.facts.source_revision().publication_revision
+            != mv_definition.source_revision().publication_revision
     {
         return Err(RefreshError(MvApplicationError::new(
             MvApplicationErrorKind::BindingInvalidated,
@@ -712,9 +705,9 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         .map_err(RefreshError::from)?;
     validate_published_refresh_aggregate_contracts(&mv_definition, stmt.is_full())?;
     let caps = RefreshCapabilities::from_canonical_facts(
-        mv_definition.facts.interpretation(),
+        mv_definition.interpretation(),
         &runtime_bindings,
-        mv_definition.facts.binding().occurrences.len(),
+        mv_definition.binding().occurrences.len(),
         definition_has_join(&canonical_select_query),
     )
     .map_err(RefreshError::from)?;
@@ -924,7 +917,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
         return Ok(finish(RefreshPlan {
             contract: RefreshPlanContract {
-                mv_id: Some(mv_definition.mv_id),
+                identity: mv_definition.identity(),
                 target,
                 storage_engine: MvStorageEngine::Iceberg,
                 decision: decision.refresh,
@@ -1007,7 +1000,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
             return Ok(finish(RefreshPlan {
                 contract: RefreshPlanContract {
-                    mv_id: Some(mv_definition.mv_id),
+                    identity: mv_definition.identity(),
                     target,
                     storage_engine: MvStorageEngine::Iceberg,
                     decision: pre_pin_decision.refresh,
@@ -1059,7 +1052,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
     Ok(finish(RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision: decision.refresh,
@@ -1289,7 +1282,7 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     log_planned_iceberg_mv_affected_partitions(iceberg_target, &affected_partitions);
     Ok(RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision: decision.refresh,
@@ -1767,12 +1760,12 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
 /// context have been captured, including decisions that would reuse its data
 /// without executing a new query.
 fn validate_published_refresh_aggregate_contracts(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     full: bool,
 ) -> Result<(), RefreshError> {
-    if projection.facts.publication().is_some() && !full {
+    if projection.publication().is_some() && !full {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
-            projection.facts.interpretation(),
+            projection.interpretation(),
         )
         .map_err(RefreshError::user)?;
     }
@@ -1784,7 +1777,7 @@ fn validate_published_refresh_aggregate_contracts(
 pub(crate) async fn captured_refresh_decision_original(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     bindings: &novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings,
     baseline: &RefreshStateBaseline,
     query: &novarocks_sql_parser::ast::Query,
@@ -1806,9 +1799,9 @@ pub(crate) async fn captured_refresh_decision_original(
         );
     }
     let caps = RefreshCapabilities::from_canonical_facts(
-        projection.facts.interpretation(),
+        projection.interpretation(),
         bindings,
-        projection.facts.binding().occurrences.len(),
+        projection.binding().occurrences.len(),
         definition_has_join(query),
     )?;
     let statuses = base_snapshot_statuses_for_plan(&bases, &previous.snapshots, &current);
@@ -1853,7 +1846,7 @@ pub(crate) async fn plan_aggregate_mv_affected_partitions(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     state_baseline: &RefreshStateBaseline,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     mode: RefreshMode,
     previous_snapshot_id: Option<i64>,
@@ -1904,7 +1897,7 @@ async fn plan_prepared_base_partitions(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     baseline: &RefreshStateBaseline,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     previous: i64,
     current: i64,
@@ -1953,7 +1946,7 @@ async fn plan_multi_base_affected_partitions_original(
     source: &IcebergMvCorePorts,
     baseline: &RefreshStateBaseline,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     mode: RefreshMode,
     window: OccurrenceSnapshotWindow<'_>,
@@ -2015,7 +2008,7 @@ async fn plan_multi_base_affected_partitions_original(
 pub(crate) async fn validate_target_snapshot_original(
     io: &MvRefreshPreparationIo,
     target: &IcebergMvTarget,
-    definition: &StoredKeyedMvProjection,
+    definition: &MvKeyedDocumentProjection,
     binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), RefreshError> {
@@ -2023,7 +2016,7 @@ pub(crate) async fn validate_target_snapshot_original(
     let request = crate::mv::domain::staged_create::keyed_request(
         &documents,
         binding.identity().clone(),
-        definition.facts.source_revision().target_object_id.clone(),
+        definition.source_revision().target_object_id.clone(),
         context.clone(),
     );
     let public = binding
@@ -2054,10 +2047,6 @@ mod partition_planning_tests {
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-        StateStoreReadExecution,
-    };
     use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         future::{Future, poll_fn},
@@ -2066,21 +2055,6 @@ mod partition_planning_tests {
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request repository I/O")
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request a repository write")
-        }
-    }
     #[derive(Debug)]
     struct Wake;
     impl StatusIntakeWake for Wake {
@@ -2117,16 +2091,13 @@ mod partition_planning_tests {
         }
     }
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
-            .build()
-            .expect("fixture projection"),
-        }
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::new(
+            novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(11),
+        )
+        .build()
+        .expect("fixture projection")
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2203,11 +2174,10 @@ mod partition_planning_tests {
                 cancellation,
                 runtime: tokio::runtime::Handle::current(),
                 wake: Arc::new(Wake),
-                requests: Arc::new(NoRepositoryIo),
             },
             io.original_result_scope(&context).unwrap(),
         ));
-        let source_revision = projection.facts.source_revision();
+        let source_revision = projection.source_revision();
         let instance = source_revision.target.instance_id.clone();
         let binding =
             novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
@@ -2218,12 +2188,6 @@ mod partition_planning_tests {
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         host.register(binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ));
         let ports = {
             let trc_catalog =
                 Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -2240,7 +2204,7 @@ mod partition_planning_tests {
                 None,
                 trc_controls.clone(),
                 host.clone(),
-                readiness,
+                Default::default(),
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -2251,10 +2215,10 @@ mod partition_planning_tests {
         // Equal numeric IDs cannot replace the original exact source/window preparation.
         let baseline = RefreshStateBaseline::SnapshotBacked {
             previous_sources: Vec::new(),
-            target_snapshot_id: projection.facts.publication_snapshot(),
+            target_snapshot_id: projection.publication_snapshot(),
             target_table_uuid: "unchanged-partition-target".to_string(),
             definition_fingerprint: mv_definition_fingerprint(
-                &projection.facts.definition().query.effective_sql,
+                &projection.definition().query.effective_sql,
             ),
         };
         let planned = {

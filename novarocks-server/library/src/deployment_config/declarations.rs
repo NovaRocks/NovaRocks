@@ -592,10 +592,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Ordered password authenticator files";
     Server, "plugin.dir", Both, Policy::Unsupported(Impact::Security), Trino("plugin"),
         "Selects directories from which Trino loads plugin code" => "Use the providers registered by NovaRocks";
-    Sidecar, "novarocks.application.state-store-policy.max-attempts", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Attempts";
-    Sidecar, "novarocks.application.state-store-policy.operation-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.catalog.skip-catalogs", Both, Supported(Text), Fixed("[]"),
         "Literal catalog names skipped by NovaRocks";
     Sidecar, "novarocks.cluster.backend-announce-initial-backoff-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
@@ -926,22 +922,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.server.coordinator-drain-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.state-store.cluster-id", Fe, Supported(Text), Fixed("default"),
-        "SQLite cluster ID";
-    Sidecar, "novarocks.state-store.limits.max-key-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.state-store.limits.max-page-size", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Items";
-    Sidecar, "novarocks.state-store.limits.max-transaction-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.state-store.limits.max-transaction-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Operations";
-    Sidecar, "novarocks.state-store.limits.max-value-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.state-store.limits.transaction-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.state-store.path", Fe, Supported(Text), Unavailable,
-        "SQLite database file";
     },
 };
 

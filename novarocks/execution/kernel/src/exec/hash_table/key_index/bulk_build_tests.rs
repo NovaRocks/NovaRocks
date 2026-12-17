@@ -28,7 +28,7 @@ use crate::{
     exec::{
         hash_table::allocation::AggregateAllocator, pipeline::operator::InputConstructionOwner,
     },
-    runtime::{mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host},
+    runtime::{layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::{ArrayRef, Int64Array},
@@ -55,8 +55,8 @@ impl KernelEvaluationControl for Control {
         panic!("local data tasks never wait")
     }
 }
-fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("bulk task original owner");
+fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("bulk task original owner");
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
@@ -70,7 +70,7 @@ fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
 }
 fn work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &'a dyn KernelEvaluationControl,
 ) -> DirectWork<'a> {
     DirectWork {
@@ -83,12 +83,12 @@ fn work<'a>(
 
 #[test]
 fn refused_task_publication_preserves_assignment_directory_backing() {
-    use crate::runtime::query_memory::test_task_memory_scope;
+    use crate::runtime::query_memory::test_task_memory_context;
     use novarocks_failure_types::FailureClass;
     use novarocks_memory::attribution::AttributingAllocator;
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    let scope = test_task_memory_scope(512);
+    let scope = test_task_memory_context(512);
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(1024, 8).unwrap();
     // The sibling is live when the prepared directory reaches publication.

@@ -373,7 +373,6 @@ impl DeleteEngine for DmlExecutionKernel {
             &target.catalog,
         )?;
         let (query, overlay) = standard::describe_predicate_delete(
-            self,
             statement,
             &target,
             &reference,

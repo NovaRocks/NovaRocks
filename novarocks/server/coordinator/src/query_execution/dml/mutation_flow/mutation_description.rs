@@ -49,7 +49,6 @@ pub(super) async fn admit_described_mutation_target(
         &target.catalog,
     )?;
     let binding = super::async_preparation::load_authorized_mutation_target(
-        state,
         &input.statement,
         &target,
         pin,

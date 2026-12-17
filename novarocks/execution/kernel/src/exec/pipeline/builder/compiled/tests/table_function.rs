@@ -21,6 +21,8 @@
 //! oracle is the longest-zip expansion of each row's arrays, in row order,
 //! with one NULL-extended row per empty LEFT OUTER parent.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -240,8 +242,10 @@ fn add_table_function(
             constant: None,
         })
         .collect::<Vec<_>>();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     let bound = functions
         .metadata()
         .resolve_bound_user(
@@ -739,8 +743,10 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the table function plan validates: {error:?}"));
     let package = packages(&plan).remove(&SOLE).unwrap();
-    let executable =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let executable = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     try_compile(package, &executable, 1, true)
 }
 
@@ -757,9 +763,6 @@ fn try_run_single(
             None,
             None,
             None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled table function tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -1140,7 +1143,10 @@ fn exchanged_programs(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the exchanged table function plan validates: {error:?}"));
     let mut packages = packages(&plan);
-    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     let source = try_compile(packages.remove(&SOURCE).unwrap(), &catalog, 1, false)
         .unwrap_or_else(|error| panic!("source compiles: {error}"));
     let consumer = try_compile(packages.remove(&CONSUMER).unwrap(), &catalog, dop, true)
@@ -1226,7 +1232,6 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
     use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     use arrow::array::builder::{Int64Builder, ListBuilder};
@@ -1247,7 +1252,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
     drop(missing);
-    let tracker = MemTracker::new_root("table actual schema and output creator");
+    let tracker = LayoutProbe::new("table actual schema and output creator");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
@@ -1291,7 +1296,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         input::RawInput,
         step::{InputResult, NextStep},
     };
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
     let control = state.error_state();
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();
@@ -1353,7 +1358,6 @@ fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
     use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
@@ -1364,7 +1368,7 @@ fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
         std::num::NonZeroU32::MIN,
     )
     .unwrap();
-    let tracker = MemTracker::new_root("table actual prepare refusal");
+    let tracker = LayoutProbe::new("table actual prepare refusal");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
@@ -1374,7 +1378,7 @@ fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
     );
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let first = operator.prepare().unwrap_err();
     assert!(matches!(
         first.cause(),

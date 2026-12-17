@@ -479,7 +479,6 @@ fn verify_shifted_same_state_base(
     )?;
     if amount == 30 {
         context.handle().kill_fe()?;
-        context.handle().remove_stopped_fe_state_store()?;
         restart_coordinator(context, "start a cold FE after net-zero T continuation")?;
         *primary = connect(context)?;
         let offset = later_b.offset()?;

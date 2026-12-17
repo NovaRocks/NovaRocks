@@ -21,10 +21,10 @@
 use super::*;
 use crate::exec::chunk::typed_fixture;
 use crate::exec::pipeline::operator::{InputConstructionFactory, InputConstructionOwner};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
-use crate::runtime::{
-    mem_tracker::MemTracker, runtime_state::RuntimeErrorState, task::ExecutionFailureCause,
-};
+use crate::runtime::{runtime_state::RuntimeErrorState, task::ExecutionFailureCause};
 use arrow::{
     array::{Int64Array, StringArray},
     datatypes::{DataType, Field, Schema},
@@ -66,7 +66,7 @@ impl KernelEvaluationControl for Control {
 
 struct Fixture {
     input: Option<Chunk>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     host: Arc<dyn AggregateStateAllocator>,
     factory: Arc<dyn InputConstructionFactory>,
     construction: Box<dyn InputConstructionOwner>,
@@ -105,9 +105,9 @@ impl Fixture {
                 FunctionValueType::new(DataType::Int64, true),
             ],
         );
-        let tracker = MemTracker::new_root("ordered-slice-actual-creator");
+        let tracker = LayoutProbe::new("ordered-slice-actual-creator");
         if attach {
-            input.try_transfer_to(&tracker).unwrap();
+            input.attach_test_source(&tracker);
         }
         let source_stock = tracker.current();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -169,7 +169,7 @@ fn ordered_slice_zero_delta_and_original_input_survive_last_value_or_null_buffer
     for (offset, rows) in [(0, 5), (1, 3)] {
         for null_buffer in [false, true] {
             let mut fixture = Fixture::new(true);
-            fixture.tracker.install_limit_once(64 << 20).unwrap();
+            fixture.tracker.reject_above(64 << 20);
             let tracker = fixture.tracker.clone();
             let source_stock = fixture.source_stock;
             let original_input = fixture.input.as_ref().unwrap().clone();
@@ -192,7 +192,7 @@ fn ordered_slice_zero_delta_and_original_input_survive_last_value_or_null_buffer
                 .unwrap(),
                 0
             );
-            assert!(output.memory_lease().is_none());
+
             assert!(output.take_memory_lease().is_none());
             assert_eq!(output.source_authority().owner_identity(), authority);
             let data = output.columns()[0].to_data();
@@ -230,10 +230,10 @@ fn ordered_slice_zero_delta_and_original_input_survive_last_value_or_null_buffer
 fn ordered_slice_provider_keeps_the_original_token_without_recharging_its_stock() {
     use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
     let mut fixture = Fixture::new(false);
-    fixture.tracker.install_limit_once(64 << 20).unwrap();
+    fixture.tracker.reject_above(64 << 20);
     let tracker = fixture.tracker.clone();
-    let provider_tracker = MemTracker::new_root("ordered-slice-original-provider");
-    provider_tracker.install_limit_once(64 << 20).unwrap();
+    let provider_tracker = LayoutProbe::new("ordered-slice-original-provider");
+    provider_tracker.reject_above(64 << 20);
     let raw = fixture.input.take().unwrap();
     let (provider, stock) =
         provider_chunk_with_original_token(raw.record_batch().clone(), &provider_tracker);
@@ -281,7 +281,7 @@ fn ordered_slice_provider_keeps_the_original_token_without_recharging_its_stock(
 #[test]
 fn ordered_slice_empty_end_view_keeps_a_real_zero_extent_and_exact_schema() {
     let mut fixture = Fixture::new(true);
-    fixture.tracker.install_limit_once(64 << 20).unwrap();
+    fixture.tracker.reject_above(64 << 20);
     let tracker = fixture.tracker.clone();
     let original = fixture.input.as_ref().unwrap().clone();
     let schema = original.chunk_schema_ref();
@@ -312,7 +312,7 @@ fn ordered_slice_empty_end_view_keeps_a_real_zero_extent_and_exact_schema() {
 #[test]
 fn ordered_slice_of_an_additional_extent_preserves_the_original_buffer_owner() {
     let mut fixture = Fixture::new(true);
-    fixture.tracker.install_limit_once(64 << 20).unwrap();
+    fixture.tracker.reject_above(64 << 20);
     let tracker = fixture.tracker.clone();
     let original = Arc::downgrade(&fixture.input.as_ref().unwrap().columns()[0]);
     let authority = fixture
@@ -392,7 +392,7 @@ fn ordered_slice_rejects_missing_authority_and_out_of_range_before_control() {
 #[test]
 fn ordered_slice_control_refusal_keeps_first_cause_and_releases_unpublished_owners() {
     let mut fixture = Fixture::new(true);
-    fixture.tracker.install_limit_once(64 << 20).unwrap();
+    fixture.tracker.reject_above(64 << 20);
     let tracker = fixture.tracker.clone();
     let control = Control::running();
     drop(fixture.apply(1, 3, &control).unwrap());
@@ -403,7 +403,7 @@ fn ordered_slice_control_refusal_keeps_first_cause_and_releases_unpublished_owne
     for cause in [KernelFailure::Cancelled, KernelFailure::DeadlineExceeded] {
         for ordinal in [0, calls - 1] {
             let mut fixture = Fixture::new(true);
-            fixture.tracker.install_limit_once(64 << 20).unwrap();
+            fixture.tracker.reject_above(64 << 20);
             let tracker = fixture.tracker.clone();
             let control = Control {
                 refuse_at: Some(ordinal),
@@ -424,7 +424,7 @@ fn ordered_slice_positive_host_limit_refusal_keeps_no_raw_or_source_owner() {
     let mut fixture = Fixture::new(true);
     let tracker = fixture.tracker.clone();
     let limit = tracker.current().checked_add(1).unwrap();
-    tracker.install_limit_once(limit).unwrap();
+    tracker.reject_above(limit);
     let error = fixture.apply(1, 3, &Control::running()).unwrap_err();
     let fact = novarocks_failure_types::FailureProjection::failure_fact(&error);
     assert_eq!(

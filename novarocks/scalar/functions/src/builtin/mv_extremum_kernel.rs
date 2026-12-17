@@ -31,7 +31,7 @@ use std::{alloc::Layout, cmp::Ordering, sync::Arc};
 
 #[path = "mv_extremum_signed_kernel.rs"]
 mod signed;
-pub(crate) use signed::{SignedExtremumApplyKernel, SignedExtremumDeltaKernel};
+pub(crate) use signed::SignedExtremumDeltaKernel;
 
 #[derive(Debug)]
 pub(crate) struct MvExtremumBuildKernel {

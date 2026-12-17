@@ -176,12 +176,12 @@ impl ExchangeCte {
             )
             .unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(task.stage_id().get()),
             )
             .unwrap();
-        let memory = QueryMemoryBinding::for_worker_scope(execution, manager, scope).unwrap();
+        let memory = QueryMemoryBinding::for_worker_context(execution, manager, scope).unwrap();
         fixture
             .port
             .bind_unit_receiver_with_memory(
@@ -202,7 +202,6 @@ impl ExchangeCte {
                 None,
                 Some(receiver.task_key),
                 Some(1),
-                receiver_state.mem_tracker(),
                 Some(fixture.runtime.clone()),
                 receiver_state.error_state(),
             )

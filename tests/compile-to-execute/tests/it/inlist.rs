@@ -17,3 +17,5 @@
 mod flat_types;
 mod required;
 mod signed;
+
+mod signed_source;

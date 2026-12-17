@@ -126,9 +126,11 @@ async fn explain_original_inner(
         input.statement.is_full(),
     )?;
     let full = force_source || unattributed_full || version_changed;
-    let projection = io
-        .statement_projection(ports, &current, &binding, context.clone())
-        .await?;
+    let projection =
+        novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(
+            current.clone(),
+        )
+        .map_err(super::refresh_preparation::io_gate::contract_error)?;
     if let Some(state) = current
         .root_aggregate_state_binding()
         .map_err(super::refresh_preparation::io_gate::document_error)?
@@ -282,7 +284,7 @@ async fn explain_original_inner(
         return Ok(lines);
     }
     use crate::mv::domain::refresh::snapshot::ExecutableRefreshDecision;
-    let nonaggregate = !projection.facts.interpretation().is_aggregate();
+    let nonaggregate = !projection.interpretation().is_aggregate();
     if nonaggregate {
         match decision {
             ExecutableRefreshDecision::FirstRefresh => {

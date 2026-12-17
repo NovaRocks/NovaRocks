@@ -9,8 +9,8 @@ use novarocks_execution::runtime::task::io::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure, ResultWriteSpec,
     TaskIoError, TaskIoErrorKind, TaskIoOperation, TaskResultSession, TaskResultWriter,
 };
-use novarocks_memory::PooledFundingError;
-use novarocks_memory_failure::PooledFundingFailure;
+
+use novarocks_memory_failure::CoverageFailure;
 use novarocks_worker::result_buffer::{
     ResultBufferKey, ResultBufferWriteError, ResultBufferWriteObligation, ResultPublication,
     ResultRetainedBudget,
@@ -57,7 +57,7 @@ impl TaskResultWriter for RpcTaskResultWriter {
                 "result stream requires a complete task identity",
             )
         })?;
-        let memory = match spec.memory_scope() {
+        let memory = match spec.memory_context() {
             Some((execution, _)) if execution != identity.query_execution_id() => {
                 return Err(TaskIoError::new(
                     TaskIoOperation::ResultOpen,
@@ -69,7 +69,7 @@ impl TaskResultWriter for RpcTaskResultWriter {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultOpen,
                     TaskIoErrorKind::Unavailable,
-                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
+                    CoverageFailure(cause),
                 )
             })?),
             None => None,
@@ -79,7 +79,6 @@ impl TaskResultWriter for RpcTaskResultWriter {
             spec.is_typed(),
             self.root_retained_byte_cap,
             Arc::clone(&self.retained_budget),
-            None,
             memory,
         )
         .map_err(|error| {
@@ -148,12 +147,12 @@ impl TaskResultSession for RpcTaskResultSession {
             return Ok(());
         }
         let publish = || self.encode_and_publish(chunk, credit, factory, control);
-        if let Some(scope) = self.handle.memory_scope() {
+        if let Some(scope) = self.handle.memory_context() {
             scope.run(publish).map_err(|cause| {
                 TaskIoError::from_domain(
                     TaskIoOperation::ResultWrite,
                     TaskIoErrorKind::Unavailable,
-                    PooledFundingFailure(PooledFundingError::Coverage(cause)),
+                    CoverageFailure(cause),
                 )
             })?
         } else {
@@ -307,7 +306,7 @@ mod tests {
     -> Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory> {
         novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            novarocks_execution::runtime::mem_tracker::MemTracker::new_root("result fixture"),
+            novarocks_execution::runtime::layout_probe::LayoutProbe::new("result fixture"),
             Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap()
     }
@@ -564,21 +563,21 @@ mod tests {
         use novarocks_execution::exec::pipeline::operator::{
             ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
         };
-        use novarocks_execution::runtime::mem_tracker::MemTracker;
+        use novarocks_execution::runtime::layout_probe::LayoutProbe;
         use novarocks_execution::runtime::task::ExecutionFailureCause;
         use novarocks_scalar_types::ValueTypeStorageLifetime;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct FirstHeaderRefusalFactory {
             inner: Arc<dyn InputConstructionFactory>,
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             requests: Arc<AtomicUsize>,
             refused: Arc<AtomicBool>,
             tail: Arc<AtomicUsize>,
         }
         struct FirstHeaderRefusalOwner {
             inner: Box<dyn InputConstructionOwner>,
-            tracker: Arc<MemTracker>,
+            tracker: Arc<LayoutProbe>,
             requests: Arc<AtomicUsize>,
             refused: Arc<AtomicBool>,
             tail: Arc<AtomicUsize>,
@@ -597,9 +596,7 @@ mod tests {
             fn request(&self, layout: std::alloc::Layout) -> Result<(), ConstructionFailure> {
                 self.before();
                 if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
-                    self.tracker
-                        .install_limit_once(self.tracker.current() + 1)
-                        .unwrap();
+                    self.tracker.reject_above(self.tracker.current() + 1);
                 }
                 let result = self.inner.request(layout);
                 if result.is_err() {
@@ -680,7 +677,7 @@ mod tests {
             let cap = NonZeroUsize::new(1024 * 1024).unwrap();
             let budget = ResultRetainedBudget::new(cap);
             let (identity, session) = open(1801, budget.clone(), cap);
-            let tracker = MemTracker::new_root("bounded header refusal");
+            let tracker = LayoutProbe::new("bounded header refusal");
             let inner = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
                 tracker.clone(), Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),

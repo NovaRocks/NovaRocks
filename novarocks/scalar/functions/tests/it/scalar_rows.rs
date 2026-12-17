@@ -15,26 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{sync::Arc, time::Duration};
-
-use novarocks_functions::CallArgumentUses;
-use novarocks_functions::CallEffectInput;
-use novarocks_functions::EngineFunctionCatalog;
-
-use novarocks_functions::FunctionBindingRequest;
-use novarocks_functions::FunctionKind;
-use novarocks_functions::KernelEvaluationControl;
-use novarocks_functions::KernelFailure;
-use novarocks_functions::PreparedPureKernel;
-use novarocks_functions::PureCallPreparation;
-use novarocks_functions::ResolvedFunctionBinding;
-use novarocks_functions::ScalarEvaluationInstance;
-use novarocks_functions::ScopedExpressionEffects;
-use novarocks_scalar_types::{
-    CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
-    EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,
-    SemanticParameters,
-};
+use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use std::time::Duration;
 
 pub(super) struct Control;
 
@@ -52,46 +35,4 @@ impl KernelEvaluationControl for Control {
     fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
         panic!("selected row kernels must not wait");
     }
-}
-
-pub(super) fn prepare_bound(
-    catalog: &EngineFunctionCatalog,
-    bound: ResolvedFunctionBinding,
-    request: FunctionBindingRequest<'_>,
-) -> ScalarEvaluationInstance {
-    let selected = Arc::new(bound.selected);
-    let uses = (1..=request.arguments.len())
-        .map(|ordinal| Some(ExpressionUseId::new(ordinal as u32)))
-        .collect::<Vec<_>>();
-    let context = ExpressionEffectContext {
-        use_id: ExpressionUseId::new(100),
-        region: EvaluationRegionId::new(1),
-        demand: EvaluationDemand::Value,
-    };
-    let parameters = SemanticParameters::try_new([]).unwrap();
-    let specialized = catalog
-        .prepare_fresh_selected(
-            CallEffectInput {
-                context: context.into(),
-                argument_uses: CallArgumentUses::SelectedChannels(&uses),
-                function_id: &bound.function_id,
-                kind: FunctionKind::Scalar,
-                selected: &selected,
-                request,
-                environment: &[],
-                parameters: &parameters,
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                proof_scope: CallProofScope::Unconditional,
-            },
-            Arc::clone(&selected),
-            PureCallPreparation::Scalar {
-                arguments: ScopedExpressionEffects::pure_value(context),
-            },
-            &Control,
-        )
-        .unwrap();
-    let PreparedPureKernel::Scalar(prepared) = specialized.into_prepared() else {
-        panic!("expected a scalar preparation");
-    };
-    ScalarEvaluationInstance::instantiate(prepared).unwrap()
 }

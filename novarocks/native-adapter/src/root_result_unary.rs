@@ -190,7 +190,9 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
             {
                 RpcRootReadResponse::Owned(reply) => {
                     let ownership = reply.ownership();
-                    let message = encode_reply(reply.reply())
+                    let message = ownership
+                        .run_owned(|| encode_reply(reply.reply()))
+                        .map_err(|_| Status::internal("root reply memory binding failed"))?
                         .map_err(|_| Status::new(Code::Internal, "invalid owned root reply"))?;
                     (message, Some(ownership))
                 }
@@ -332,7 +334,16 @@ impl Body for RpcRootUnaryBody {
                     }
                     this.emitted_data = true;
                     let data = if let Some(owner) = &this.ownership {
-                        novarocks_worker::guarded_bytes::bytes_with_exit_guard(data, owner.clone())
+                        owner
+                            .run_owned(|| {
+                                novarocks_worker::guarded_bytes::bytes_with_exit_guard(
+                                    data,
+                                    owner.clone(),
+                                )
+                            })
+                            .map_err(|_| {
+                                Status::internal("root DATA wrapper memory binding failed")
+                            })?
                     } else {
                         data
                     };

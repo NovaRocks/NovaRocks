@@ -278,10 +278,11 @@ impl FunctionEffectOwner for Owner {
         Ok(self.frozen())
     }
 }
-impl PureScalarImplementation for Owner {
+impl ScalarRegistration for Owner {
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        _: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {

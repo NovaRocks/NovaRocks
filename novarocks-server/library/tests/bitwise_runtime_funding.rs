@@ -208,7 +208,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                     // SAFETY: fixture inputs are standard Vec producers under
                     // the same GLOBAL, created outside any query grant.
                     let tag = unsafe { original_primitive_tag(&source_values) };
-                    assert_ne!(tag, binding.memory_scope().unwrap().record_ref());
+                    assert_ne!(tag, binding.memory_context().record_ref());
                 }
                 let slice = output.slice(11, 3000);
                 let (slice_values, slice_bitmap) = backings(&slice);
@@ -238,7 +238,7 @@ fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_
                 }
                 eprintln!(
                     "Bitwise original source={name} nullable_wrapper={nullable_wrapper} reverse={reverse} scope={:?}",
-                    binding.memory_scope().unwrap().record_ref()
+                    binding.memory_context().record_ref()
                 );
                 last_free(binding, aliases, tags);
             }

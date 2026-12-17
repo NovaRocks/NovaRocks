@@ -28,12 +28,12 @@ use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
 use novarocks_mv::persistence::codec::BindingOccurrence;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_sql::compiler::SqlCompileError;
 
 /// Validate one D source occurrence and the exact target generation.
 pub(crate) fn validate_schema_contract(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     occurrence: &BindingOccurrence,
     current_base: &MvSourceSchemaObservation,
     current_target: &MvSchemaValidationObservation,
@@ -48,11 +48,11 @@ pub(crate) fn validate_schema_contract(
 /// Validate every ordered D occurrence used by a join or UNION definition.
 /// Repeated physical objects remain separate occurrences.
 pub(crate) fn validate_join_schema_contract(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     bases: &[(&BindingOccurrence, &MvSourceSchemaObservation)],
     current_target: &MvSchemaValidationObservation,
 ) -> Result<Vec<MvOccurrenceFieldRebind>, SqlCompileError> {
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &projection.binding().occurrences;
     if occurrences.len() != bases.len() {
         return Err(format!(
             "MV source observation count {} does not match D occurrence count {}",
@@ -87,26 +87,25 @@ pub(crate) fn validate_join_schema_contract(
 /// `validate_projection_target`, checks the opaque field identity, type and
 /// nullability of each branch field.
 pub(crate) fn validate_branch_id_field(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     current_target: &MvSchemaValidationObservation,
 ) -> Result<(), String> {
-    if projection.facts.interpretation().branches.is_empty() {
+    if projection.interpretation().branches.is_empty() {
         return Err("MV definition has no branch interpretation".to_string());
     }
     require_target_v3(current_target)?;
     let bindings = validate_projection_target(projection, current_target)?;
-    if bindings.branches.len() != projection.facts.interpretation().branches.len() {
+    if bindings.branches.len() != projection.interpretation().branches.len() {
         return Err("MV target schema does not retain every branch binding".to_string());
     }
     Ok(())
 }
 
 fn require_projection_occurrence(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     occurrence: &BindingOccurrence,
 ) -> Result<(), String> {
     if projection
-        .facts
         .binding()
         .occurrences
         .iter()
@@ -122,14 +121,14 @@ fn require_projection_occurrence(
 }
 
 fn require_source_contract(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     observation: &MvSourceSchemaObservation,
 ) -> Result<(), SqlCompileError> {
     let table = observation.table();
     crate::mv::domain::refresh::target_apply::ensure_base_source_contract(
         observation,
         &format!("{}.{}", table.namespace, table.table),
-        projection.facts.interpretation().is_aggregate(),
+        projection.interpretation().is_aggregate(),
     )
 }
 
@@ -167,16 +166,10 @@ mod tests {
         .unwrap()
     }
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11))
             .build()
-            .unwrap(),
-        }
+            .unwrap()
     }
 
     fn convert(observation: SpiObservation) -> MvSchemaValidationObservation {
@@ -244,11 +237,11 @@ mod tests {
     }
 
     fn target_observation_with_metadata(
-        projection: &StoredKeyedMvProjection,
+        projection: &MvKeyedDocumentProjection,
         metadata_version: ConnectorCommittedVersion,
     ) -> MvSchemaValidationObservation {
         let context = context();
-        let facts = &projection.facts;
+        let facts = &projection;
         let mut seen = BTreeSet::new();
         let fields = facts
             .interpretation()
@@ -299,14 +292,14 @@ mod tests {
         )
     }
 
-    fn target_observation(projection: &StoredKeyedMvProjection) -> MvSchemaValidationObservation {
-        target_observation_with_metadata(projection, projection.facts.metadata_version().clone())
+    fn target_observation(projection: &MvKeyedDocumentProjection) -> MvSchemaValidationObservation {
+        target_observation_with_metadata(projection, projection.metadata_version().clone())
     }
 
     #[test]
     fn occurrence_validation_preserves_opaque_identity_and_reports_rename() {
         let projection = projection();
-        let occurrence = &projection.facts.binding().occurrences[0];
+        let occurrence = &projection.binding().occurrences[0];
         let renames = validate_schema_contract(
             &projection,
             occurrence,
@@ -322,7 +315,7 @@ mod tests {
     #[test]
     fn exact_target_generation_drift_is_rejected() {
         let projection = projection();
-        let occurrence = &projection.facts.binding().occurrences[0];
+        let occurrence = &projection.binding().occurrences[0];
         let target = target_observation_with_metadata(
             &projection,
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"other-generation"), Some(12))
@@ -344,12 +337,9 @@ mod tests {
     fn non_aggregate_sources_require_v2_or_v3_without_row_lineage() {
         let fixture =
             ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
-        let projection = StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().unwrap(),
-        };
-        assert!(!projection.facts.interpretation().is_aggregate());
-        let occurrence = &projection.facts.binding().occurrences[0];
+        let projection = fixture.build().unwrap();
+        assert!(!projection.interpretation().is_aggregate());
+        let occurrence = &projection.binding().occurrences[0];
         let target = target_observation(&projection);
         for version in [MvSourceFormatVersion::V2, MvSourceFormatVersion::V3] {
             let source = source_observation_with_lineage(occurrence, false, version, false);
@@ -368,7 +358,7 @@ mod tests {
     #[test]
     fn aggregate_source_requires_v3_and_selected_snapshot_row_range() {
         let projection = projection();
-        let occurrence = &projection.facts.binding().occurrences[0];
+        let occurrence = &projection.binding().occurrences[0];
         for (format, lineage, expected) in [
             (MvSourceFormatVersion::V2, false, "Iceberg format-version=3"),
             (

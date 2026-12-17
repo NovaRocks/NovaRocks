@@ -16,30 +16,23 @@
 // under the License.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::query_memory::QueryMemoryBinding;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
 
 mod custody;
 mod invocation;
 mod wrappers;
 
 fn bound() -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(131072, 65536, 65536);
-    cfg.max_accounts = 32;
-    cfg.max_active_owners = 4;
-    cfg.metadata_budget_bytes = 16 * 1024;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    bind(authority)
-}
-fn bind(authority: Arc<MemoryAuthority>) -> QueryMemoryBinding {
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
     let execution =
         QueryExecutionId::new(QueryId::new(37, 301), AttemptId::new(1).unwrap()).unwrap();
-    QueryMemoryBinding::try_new(execution, authority, account).unwrap()
+    crate::runtime::query_memory::test_query_memory_binding(
+        execution,
+        crate::runtime::execution_runtime::test_memory_manager(),
+    )
 }
 fn control(
     binding: Option<&QueryMemoryBinding>,
@@ -53,13 +46,11 @@ fn control(
 
 #[test]
 fn runtime_scalar_scope_lends_only_the_original_frame_allocator() {
-    use crate::runtime::mem_tracker::MemTracker;
-
     let mut control = RuntimeKernelControl::new(Arc::default());
     let mut foreign = RuntimeKernelControl::new(Arc::default());
-    let tracker = MemTracker::new_root("comparison frame");
-    control.bind_mem_tracker(Arc::clone(&tracker));
-    foreign.bind_mem_tracker(Arc::clone(&tracker));
+    let tracker = LayoutProbe::new("comparison frame");
+    control.observe_allocations(Arc::clone(&tracker));
+    foreign.observe_allocations(Arc::clone(&tracker));
     let actual = control.allocator().unwrap();
     let different_host = foreign.allocator().unwrap();
     let scope = RuntimeScalarMemoryScope::new(&control);
@@ -106,22 +97,32 @@ fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
 
     let manager = LocalMemoryManager::for_worker(32 << 20, 0, 8 << 20).unwrap();
-    let query = manager.open_query(ExternalRef::new(37, 302), None).unwrap();
+    let query = manager
+        .open_query(novarocks_memory::ExternalRef::new(37, 302), None)
+        .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let execution =
         QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope)
+        .unwrap()
+        .for_operator(None);
+    let memory = binding.operator_memory_context().unwrap();
     let control = control(Some(&binding), Arc::default());
     let allocator = RuntimeScalarMemoryScope::new(&control)
         .open_retention()
         .unwrap()
         .unwrap();
     assert_eq!(query.accounted_bytes(), 0);
+    let second = RuntimeScalarMemoryScope::new(&control)
+        .open_retention()
+        .unwrap()
+        .unwrap();
+    assert_eq!(memory.peak_bytes(), Some(0));
     let bytes = 32;
     let layout = Layout::from_size_align(bytes, 8).unwrap();
     let allocation = ScalarRetentionAllocation::try_new(&allocator, layout)
@@ -134,10 +135,18 @@ fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow
         allocation.into_arrow_buffer()
     };
     assert_eq!(query.accounted_bytes(), bytes as i64);
+    let sibling = ScalarRetentionAllocation::try_new(&second, layout)
+        .unwrap()
+        .unwrap();
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 64);
+    assert_eq!(query.accounted_bytes(), 64);
+    drop((sibling, second));
     let last_alias = buffer.slice_with_length(8, 8);
     drop(allocator);
     drop(buffer);
     assert_eq!(query.accounted_bytes(), bytes as i64);
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 32);
+    drop((control, binding));
     std::thread::spawn(move || assert_eq!(last_alias.as_slice(), &[7; 8]))
         .join()
         .unwrap();

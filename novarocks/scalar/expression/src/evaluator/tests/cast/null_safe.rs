@@ -115,7 +115,11 @@ fn all_sixteen_frozen_nullsafe_profiles_keep_nonnullable_boolean_sparse_rows_and
     assert_eq!(arrays.len(), 16);
     for (left, right) in arrays {
         let ty = FunctionValueType::new(left.data_type().clone(), true);
-        let program = nullsafe_program(ty.clone(), NullSafeRight::Column);
+        let program = nullsafe_program(
+            crate::test_catalogue::numeric(),
+            ty.clone(),
+            NullSafeRight::Column,
+        );
         let unit = &program.unit;
         let root_use = unit.root(program.root).unwrap().use_id;
         let flow = unit.control_flow();
@@ -189,6 +193,7 @@ fn all_sixteen_frozen_nullsafe_profiles_keep_nonnullable_boolean_sparse_rows_and
 #[test]
 fn null_left_keeps_required_right_random_state_and_round_row_error() {
     let random = nullsafe_program(
+        crate::test_catalogue::numeric(),
         FunctionValueType::new(DataType::Float64, true),
         NullSafeRight::Random,
     );
@@ -246,6 +251,7 @@ fn null_left_keeps_required_right_random_state_and_round_row_error() {
     }
     assert_eq!(evaluator.instances.len(), 2);
     let decimal = nullsafe_program(
+        crate::test_catalogue::numeric(),
         FunctionValueType::new(DataType::Decimal128(38, 0), true),
         NullSafeRight::Round,
     );

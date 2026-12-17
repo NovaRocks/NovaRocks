@@ -25,7 +25,6 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::connector::unified_statistics::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvReadinessPort;
 use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
@@ -159,8 +158,7 @@ pub struct DmlExecutionKernel {
     typed_connector_control: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     connector_runtime: Option<tokio::runtime::Handle>,
     dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
     write_runtime: Option<(
@@ -211,7 +209,7 @@ impl DmlExecutionKernel {
         typed_connector_control: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     ) -> Self {
         let DmlPlanningServices {
             view_service,
@@ -235,39 +233,11 @@ impl DmlExecutionKernel {
             typed_connector_control,
             unified_statistics,
             mv_storage_observation,
-            mv_readiness,
+            mv_index,
             connector_runtime: None,
-            state_store: None,
             dispatch_executor: None,
             write_runtime: None,
         }
-    }
-
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
-    pub(crate) fn snapshot_io_profile(
-        &self,
-        profile: novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-        novarocks_connector_types::ConnectorError,
-    > {
-        let Some(binding) = &self.state_store else {
-            return Ok(profile);
-        };
-        let mut dependencies = profile.initial_dependencies().to_vec();
-        dependencies.extend_from_slice(binding.blocking_dependency_facts());
-        dependencies.sort_unstable();
-        dependencies.dedup();
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
-            *profile.geometry(),
-            dependencies,
-        )
     }
 
     /// Original role-owned handles, installed before any INSERT action.
@@ -314,7 +284,7 @@ impl DmlExecutionKernel {
                 self.catalog_application.clone(),
                 Arc::clone(&self.typed_connector_control),
                 Arc::clone(&self.unified_statistics),
-                self.mv_readiness.candidate_reader().clone(),
+                self.mv_index.clone(),
                 Arc::clone(&self.mv_storage_observation),
                 self.dispatch_executor()?.clone(),
                 blocking.clone(),
@@ -324,8 +294,7 @@ impl DmlExecutionKernel {
                     Arc::clone(&self.sealed_functions),
                     self.constant_policy,
                 )),
-            )
-            .with_state_store_original(self.state_store.clone()),
+            ),
         )
     }
 
@@ -391,10 +360,6 @@ impl DmlExecutionKernel {
 
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
-    }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
     }
 }
 
@@ -478,7 +443,6 @@ pub struct MaintenanceExecutionKernel {
     connector_control: Arc<dyn ConnectorControlRegistry>,
     typed_connector_control: Arc<ConnectorControlHost>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     service: Arc<dyn TableMaintenanceService>,
 }
 
@@ -496,10 +460,6 @@ pub(crate) struct MaintenanceRewriteRuntime {
 }
 
 impl MaintenanceExecutionKernel {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Maintenance assembles independently owned connector, catalogue, statistics, and compile capabilities."
-    )]
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
@@ -507,7 +467,6 @@ impl MaintenanceExecutionKernel {
         connector_control: Arc<dyn ConnectorControlRegistry>,
         typed_connector_control: Arc<ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         service: Arc<dyn TableMaintenanceService>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -524,7 +483,6 @@ impl MaintenanceExecutionKernel {
             connector_control,
             typed_connector_control,
             mv_storage_observation,
-            mv_readiness,
             service,
         }
     }
@@ -573,10 +531,6 @@ impl MaintenanceExecutionKernel {
 
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
-    }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
     }
 
     pub(crate) fn service(&self) -> &Arc<dyn TableMaintenanceService> {

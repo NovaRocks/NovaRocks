@@ -19,9 +19,7 @@
 //!
 //! Every remaining Coordinator-local state belongs to exactly one family and has
 //! one classification, one authority or rebuild source, and one
-//! retain/clone/wipe policy. Durable product state is deliberately absent:
-//! each product exposes its own descriptor and the composition root validates
-//! their complete set before opening a StateStore.
+//! retain/clone/wipe policy. No family has persistent state.
 //!
 //! The closed classification and private prefix carrier keep durable
 //! ownership out of this Coordinator-local manifest:

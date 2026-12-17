@@ -39,6 +39,8 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
     let source = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
     let delimiter = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("y"));
     let overload = |arguments, implementation| ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature: Signature::new(arguments, TypeSpec::List(Box::new(source.clone()))),
         effects: FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,
@@ -51,7 +53,6 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
             environment_dependencies: Box::new([]),
         },
         implementation_id: id.clone(),
-        support_version: "string-split-profile-v1",
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
         static_row_error: None,
         refine_effects: None,

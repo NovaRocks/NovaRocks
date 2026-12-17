@@ -128,7 +128,7 @@ impl CoordinatorQuerySession {
             io.clone(),
         ));
         Ok(DescriptionAction {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             catalog,
             cpu,
             future: Some(future),
@@ -551,13 +551,12 @@ async fn run_description(
     install_coordinator_fact_source(
         catalog,
         job.compiler.completion_fact_owners(),
-        StatementFactScope::governed_read_io_in(
+        StatementFactScope::governed_read_io(
             Arc::clone(&bindings),
             connector.clone(),
             sql_session.current_catalog.as_deref(),
             capacity.scope(),
             capacity.clone(),
-            None,
         )
         .map_err(statement_work_error)?
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())

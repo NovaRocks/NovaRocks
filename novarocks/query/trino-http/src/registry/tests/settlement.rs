@@ -114,7 +114,7 @@ fn observe_task(
     writer
 }
 
-pub(super) fn local_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
+pub(super) fn local_memory_limit_error(task: TaskIdentity, raised: bool) -> QueryServiceError {
     use novarocks_execution_types::{
         TaskFailurePhase,
         failure::{
@@ -133,22 +133,25 @@ pub(super) fn local_memory_limit_error(task: TaskIdentity) -> QueryServiceError 
         request_scope: Some(ResourceScope::Request),
         constraint_scope: Some(ResourceScope::Query),
         dimension: ResourceDimension::Bytes,
-        requested: Some(512),
-        required_growth: None,
+        requested: Some(if raised { 1152 } else { 512 }),
+        required_growth: raised.then_some(896),
         limit: Some(1_024),
         live: None,
-        committed: Some(1_536),
+        committed: (!raised).then_some(1_536),
     });
-    let consumers = LocalMemoryConsumers::encode(&[
-        LocalMemoryConsumerBytes {
-            consumer: LocalMemoryConsumer::Stage(task.stage_id()),
-            bytes: 1_280,
-        },
-        LocalMemoryConsumerBytes {
-            consumer: LocalMemoryConsumer::Named("RuntimeFilter"),
-            bytes: 256,
-        },
-    ])
+    let consumers = LocalMemoryConsumers::encode_with_allocated(
+        &[
+            LocalMemoryConsumerBytes {
+                consumer: LocalMemoryConsumer::Stage(task.stage_id()),
+                bytes: 1_280,
+            },
+            LocalMemoryConsumerBytes {
+                consumer: LocalMemoryConsumer::Named("RuntimeFilter"),
+                bytes: 256,
+            },
+        ],
+        if raised { -264 } else { 1536 },
+    )
     .unwrap();
     QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
         failure,
@@ -317,58 +320,66 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
 
 #[tokio::test(start_paused = true)]
 async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
-    let task = TaskIdentity::new(
-        QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
-        StageId::new(u32::MAX).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let fixture = Fixture::configured(
-        true,
-        false,
-        OutputMode::LocalMemoryLimit(task),
-        Duration::from_secs(60),
-        None,
-    );
-    let window = capture_observation_window(&fixture);
-    let (entry, _) = fixture.register();
-    let pending = get(&fixture.registry, &entry, 0).await;
-    let writer = observe_task(&fixture, window.await.unwrap(), TaskState::Running, task);
-    let terminal_token = next(&pending);
-    drop(pending);
-    fixture.release_execute();
+    for (raised, expected) in [
+        (false, "Allocated: 1.50kB, Delta: 512B"),
+        (true, "Allocated: -264B, Delta: 896B"),
+    ] {
+        let task = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(u32::MAX).unwrap(),
+            TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let fixture = Fixture::configured(
+            true,
+            false,
+            OutputMode::LocalMemoryLimit(task, raised),
+            Duration::from_secs(60),
+            None,
+        );
+        let window = capture_observation_window(&fixture);
+        let (entry, _) = fixture.register();
+        let pending = get(&fixture.registry, &entry, 0).await;
+        let writer = observe_task(&fixture, window.await.unwrap(), TaskState::Running, task);
+        let terminal_token = next(&pending);
+        drop(pending);
+        fixture.release_execute();
 
-    let terminal = get(&fixture.registry, &entry, terminal_token).await;
-    let wire = json(&terminal);
-    assert_eq!(wire["error"]["errorCode"], 131_079);
-    assert_eq!(wire["error"]["errorName"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
-    assert_eq!(wire["error"]["errorType"], "INSUFFICIENT_RESOURCES");
-    assert_eq!(
-        wire["error"]["message"],
-        "Query exceeded per-node memory limit of 1kB [Allocated: 1.50kB, Delta: 512B, Top Consumers: {Stage 0=1.25kB, RuntimeFilter=256B}]"
-    );
-    let detail =
-        crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
-    let detail = axum::body::to_bytes(detail.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let detail: serde_json::Value = serde_json::from_slice(&detail).unwrap();
-    assert_eq!(detail["stages"]["outputStageId"], format!("{}.0", entry.id));
-    assert_eq!(
-        detail["stages"]["stages"][0]["stageId"],
-        wire["id"].as_str().unwrap().to_owned() + ".0"
-    );
-    assert_eq!(detail["errorCode"]["code"], 131_079);
-    assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);
-    assert_eq!(detail["failureInfo"]["errorCode"], detail["errorCode"]);
-    assert_eq!(detail["failureInfo"]["type"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
-    assert_eq!(detail["failureInfo"]["stack"], serde_json::json!([]));
-    assert_eq!(detail["failureInfo"]["suppressed"], serde_json::json!([]));
-    let replay = get(&fixture.registry, &entry, terminal_token).await;
-    assert!(Arc::ptr_eq(&replay, &terminal));
-    drop((writer, terminal, replay));
-    fixture.assert_released().await;
-    fixture.registry.finalize().await;
+        let terminal = get(&fixture.registry, &entry, terminal_token).await;
+        let wire = json(&terminal);
+        assert_eq!(wire["error"]["errorCode"], 131_079);
+        assert_eq!(wire["error"]["errorName"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
+        assert_eq!(wire["error"]["errorType"], "INSUFFICIENT_RESOURCES");
+        assert_eq!(
+            wire["error"]["message"],
+            format!(
+                "Query exceeded per-node memory limit of 1kB [{expected}, Top Consumers: {{Stage 0=1.25kB, RuntimeFilter=256B}}]"
+            )
+        );
+        let detail =
+            crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
+        let detail = axum::body::to_bytes(detail.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_slice(&detail).unwrap();
+        assert_eq!(detail["stages"]["outputStageId"], format!("{}.0", entry.id));
+        assert_eq!(
+            detail["stages"]["stages"][0]["stageId"],
+            wire["id"].as_str().unwrap().to_owned() + ".0"
+        );
+        assert_eq!(detail["errorCode"]["code"], 131_079);
+        assert_eq!(detail["failureInfo"]["message"], wire["error"]["message"]);
+        assert_eq!(detail["failureInfo"]["errorCode"], detail["errorCode"]);
+        assert_eq!(detail["failureInfo"]["type"], "EXCEEDED_LOCAL_MEMORY_LIMIT");
+        assert_eq!(detail["failureInfo"]["stack"], serde_json::json!([]));
+        assert_eq!(detail["failureInfo"]["suppressed"], serde_json::json!([]));
+        let replay = get(&fixture.registry, &entry, terminal_token).await;
+        assert!(Arc::ptr_eq(&replay, &terminal));
+        assert_eq!(json(&replay)["error"], wire["error"]);
+        drop((writer, terminal, replay));
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

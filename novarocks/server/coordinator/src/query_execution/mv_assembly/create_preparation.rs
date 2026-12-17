@@ -410,10 +410,6 @@ mod tests {
     };
     use crate::wake::StatusIntakeWake;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-        StateStoreReadExecution,
-    };
     use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
     use std::{
         num::NonZeroUsize,
@@ -421,21 +417,6 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("cancelled CREATE must not request repository I/O")
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("pure CREATE preparation must not request a repository write")
-        }
-    }
     #[derive(Default)]
     struct Wake(futures::task::AtomicWaker);
     impl std::fmt::Debug for Wake {
@@ -511,15 +492,8 @@ mod tests {
                 cancellation: cancellation.clone(),
                 runtime: tokio::runtime::Handle::current(),
                 wake: wake.clone(),
-                requests: Arc::new(NoRepositoryIo),
             },
             original,
-        ));
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-            tokio::runtime::Handle::current(),
-            Default::default(),
         ));
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         let ports = {
@@ -538,7 +512,7 @@ mod tests {
                 None,
                 trc_controls.clone(),
                 host,
-                readiness,
+                Default::default(),
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -563,7 +537,6 @@ mod tests {
             replace: false,
             comment: None,
             policy: Default::default(),
-            refresh: Default::default(),
             select_sql: sql.into(),
             select_query: crate::mv::domain::refresh::definition::read_stored_mv_query(
                 sql,

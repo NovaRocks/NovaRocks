@@ -817,7 +817,7 @@ impl RpcRootResultSession {
         let metadata = channel
             .try_reserve_metadata(metadata_bytes)
             .map_err(io_error)?;
-        let origin = channel.precredited_observation().cloned();
+        let origin = channel.memory_context().cloned();
         let create = move || {
             let metadata = Arc::new(metadata);
             let reservation = pool
@@ -926,7 +926,9 @@ impl RpcRootResultSession {
             }))
         };
         match origin {
-            Some(origin) => origin.run_precredited(create),
+            Some(origin) => origin
+                .run(create)
+                .map_err(|cause| io_error(novarocks_memory_failure::CoverageFailure(cause)))?,
             None => create(),
         }
     }
@@ -1184,13 +1186,11 @@ impl RootSessionState {
         &self,
         produce: impl FnOnce() -> ExecutionResult<T>,
     ) -> ExecutionResult<T> {
-        let Some(scope) = self.channel.memory_scope() else {
+        let Some(scope) = self.channel.memory_context() else {
             return produce();
         };
         scope.run(produce).map_err(|cause| {
-            ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
-                novarocks_memory::PooledFundingError::Coverage(cause),
-            ))
+            ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
         })?
     }
 
@@ -1202,13 +1202,9 @@ impl RootSessionState {
             state.channel_sealed = true;
             return Ok(RootProducerTurn::Complete);
         }
-        if self
-            .channel
-            .memory_publication_pending()
-            .map_err(|cause| cause.into_execution())?
-        {
-            return Ok(RootProducerTurn::Yielded);
-        }
+        self.channel
+            .check_memory_limit()
+            .map_err(|cause| cause.into_execution())?;
         if let Some(input) = state.input.as_mut() {
             if self.spec().contract.kind() == RootOutputKind::CountOnly {
                 let requested = input.chunk().len();
@@ -1332,7 +1328,7 @@ impl RootSessionState {
         Ok(RootProducerTurn::Idle)
     }
     /// One cursor for one original input, chosen by the frozen root purpose.
-    /// Every cursor's storage is prepaid by `capacity` before it is created.
+    /// Validate each cursor layout against the retained scratch window.
     fn begin_encoder(
         &self,
         input: &Input,
@@ -1350,7 +1346,7 @@ impl RootSessionState {
                 if !fits(StatisticsArtifactEncoder::inline_capacity_bytes()) {
                     return Err(RootSessionFailure::StatisticsScratch.into());
                 }
-                self.channel.run_precredited(|| {
+                self.run_root_memory(|| {
                     StatisticsArtifactEncoder::try_new(
                         input.chunk().record_batch().clone(),
                         statistics_totals,
@@ -1363,7 +1359,7 @@ impl RootSessionState {
                 if !fits(WriteCommitEncoder::inline_capacity_bytes()) {
                     return Err(RootSessionFailure::WriteScratch.into());
                 }
-                self.channel.run_precredited(|| {
+                self.run_root_memory(|| {
                     WriteCommitEncoder::try_new(input.chunk().record_batch().clone(), write_totals)
                         .map(|encoder| InputEncoder::WriteCommit(Box::new(encoder)))
                         .map_err(ExecutionFailure::from_domain)
@@ -1408,7 +1404,7 @@ impl RootSessionState {
                         .map_err(|cause| cause.into_execution())?;
                     *client_types = Some(proof);
                 }
-                self.channel.run_precredited(|| {
+                self.run_root_memory(|| {
                     let encoder = ClientRowEncoder::try_new_typed_root(
                         client_types.as_ref().unwrap().clone(),
                         input.chunk().record_batch().clone(),
@@ -1450,8 +1446,8 @@ impl RootSessionState {
     }
 }
 impl RootResultSession for RpcRootResultSession {
-    fn precredited_observation(&self) -> Option<&LaneShards> {
-        self.shared.channel.precredited_observation()
+    fn root_memory(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
+        self.shared.channel.memory_context()
     }
 
     fn spec(&self) -> &RootResultWriteSpec {
@@ -1481,7 +1477,7 @@ impl RootResultSession for RpcRootResultSession {
         let mut credit = match self
             .shared
             .channel
-            .try_reserve_input(reservation.required_bytes())
+            .try_reserve(reservation.required_bytes())
         {
             Ok(ResultWriteAdmission::Granted(credit)) => Some(credit),
             Ok(ResultWriteAdmission::Blocked) => {
@@ -1644,7 +1640,7 @@ impl RootProducerJob for RpcRootWork {
                 return None;
             }
             let observer = self.shared.task_protocol_observer.get()?;
-            let query = self.shared.channel.memory_scope()?.query();
+            let query = self.shared.channel.memory_context()?.query();
             Some(RootAsyncCompletion {
                 observer: observer.as_ref(),
                 query,
@@ -2266,7 +2262,7 @@ pub(crate) mod terminal_observation_tests {
             limits,
             health,
             BackendPreparationChild::root_birth_metadata_bytes(),
-            crate::root_result_reader::precredited_root_send_metadata_bytes(),
+            crate::root_result_reader::root_send_metadata_layout_bytes(),
             binding,
         ) {
             Ok(channel) => channel,

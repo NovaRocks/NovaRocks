@@ -55,3 +55,6 @@ pub use evaluator::{
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
+
+#[cfg(test)]
+mod test_catalogue;

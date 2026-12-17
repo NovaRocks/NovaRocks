@@ -23,6 +23,8 @@
 use super::*;
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays_created;
 use crate::runtime::exchange::{ExchangeColumnBinding, ExchangePopResult, online_unit};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
 use novarocks_cluster_types::UniqueId;
@@ -35,7 +37,7 @@ pub(super) fn retain_received_buffer(
 ) -> (
     crate::exec::chunk::ChunkBatchProjection,
     arrow::buffer::Buffer,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     let parts = partition_chunk_by_hash_arrays_created(
         input,
@@ -57,8 +59,8 @@ pub(super) fn retain_received_buffer(
     assert_eq!(parts.iter().map(Chunk::len).sum::<usize>(), 4);
     let wire_schema = sender.create_compiled_chunk_schema(layout).unwrap();
     let recipe = online_unit::prepare_recipe(&wire_schema, &[], sender).unwrap();
-    let tracker = MemTracker::new_root("complete-ordered-exchange-receiver");
-    tracker.install_limit_once(64 << 20).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-exchange-receiver");
+    tracker.reject_above(64 << 20);
     let fixture = Fixture::new();
     let destination = UniqueId::new(0xc28, 2);
     let source = UniqueId::new(0xc28, 1);
@@ -69,7 +71,6 @@ pub(super) fn retain_received_buffer(
         None,
         Some(destination),
         None,
-        Some(tracker.clone()),
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     );
@@ -119,7 +120,7 @@ pub(super) fn retain_received_buffer(
         creation_factory: factory.clone(),
     })
     .unwrap();
-    port.ensure_mem_tracker(key, &tracker).unwrap();
+
     let receiver_pin = port.receiver_pin(key, 1).unwrap();
     fixture.bind(key, &[source]);
     let stream = fixture.stream(source, destination, key.node_id, 0);

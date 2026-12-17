@@ -54,10 +54,10 @@ pub(super) fn contribute(
         OperatorFunction::Modulo,
     ] {
         let operation = operator.arithmetic().expect("numeric binary operator");
-        let profile = Profile::new(operator.catalog_name(), "binary-operator-profile-v1")?;
+        let profile = Profile::new(operator.catalog_name())?;
         register_binary(builder, &profile, Hidden, operation)?;
     }
-    let modulus = Profile::new("mod", "binary-operator-profile-v1")?;
+    let modulus = Profile::new("mod")?;
     register_binary(builder, &modulus, Public, ArithmeticOperator::Modulo)?;
     register_negation(builder)
 }
@@ -194,10 +194,7 @@ impl RowFunction for Decimal {
 fn register_negation(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let profile = Profile::new(
-        OperatorFunction::Negation.catalog_name(),
-        "negation-profile-v1",
-    )?;
+    let profile = Profile::new(OperatorFunction::Negation.catalog_name())?;
     macro_rules! signed {
         ($ty:ident,$arrow:ty,$error:ident) => {
             profile.overload(

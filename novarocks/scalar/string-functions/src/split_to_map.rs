@@ -32,7 +32,7 @@ use super::{MayRaise, Profile, Public, invalid_argument};
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let profile = Profile::new("split_to_map", "scalar-rows-profile-v1")?;
+    let profile = Profile::new("split_to_map")?;
     let split = profile.row(
         vec![TypeSpec::Utf8; 3],
         TypeSpec::Map(Box::new(TypeSpec::Utf8), Box::new(TypeSpec::Utf8)),

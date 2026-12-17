@@ -739,7 +739,7 @@ fn assert_node_query_memory_terminal(
     let fact = terminal
         .failure_fact
         .context("selected terminal omitted the authoritative canonical failure fact")?;
-    assert_node_query_memory_fact(fact, limit)?;
+    assert_node_query_memory_fact(fact, terminal.failure_detail.as_deref(), limit)?;
     ensure!(
         terminal.worker_participations_converged,
         "selected attempt did not obtain actual Worker context convergence"
@@ -762,7 +762,16 @@ pub(super) fn assert_node_query_memory_error(error: &TrinoError) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn assert_node_query_memory_fact(fact: FailureFact, limit: u64) -> Result<()> {
+pub(super) fn assert_node_query_memory_fact(
+    fact: FailureFact,
+    detail: Option<&str>,
+    limit: u64,
+) -> Result<()> {
+    use novarocks_execution_types::local_memory::{LocalMemoryConsumers, LocalMemoryLimitFacts};
+    let detail = detail.context("node query memory refusal omitted original detail")?;
+    LocalMemoryConsumers::decode(detail).context("invalid node query memory consumers")?;
+    let facts = LocalMemoryLimitFacts::from_failure(fact, detail)
+        .context("invalid node query memory facts")?;
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
@@ -781,10 +790,12 @@ pub(super) fn assert_node_query_memory_fact(fact: FailureFact, limit: u64) -> Re
             && resource.limit == Some(limit)
             && resource.live.is_none()
             && resource.requested.is_some_and(|bytes| bytes > 0)
-            && resource.required_growth == resource.request_scope.and(resource.requested)
-            && matches!((resource.committed, resource.requested),
-                (Some(allocated), Some(delta))
-                    if u128::from(allocated) + u128::from(delta) > u128::from(limit)),
+            && facts.limit_bytes == limit
+            && facts.delta_bytes == resource.required_growth.or(resource.requested).unwrap()
+            && (i128::from(facts.allocated_bytes) + i128::from(facts.delta_bytes)
+                > i128::from(limit)
+                || resource.request_scope == Some(ResourceScope::Request)
+                    && resource.requested.is_some_and(|value| value > limit)),
         "node query refusal lost the original commitment and requested growth: {resource:?}"
     );
     Ok(())
@@ -863,3 +874,6 @@ fn write_artifact(context: &ScenarioContext, name: &str, value: &Value) -> Resul
     )
     .with_context(|| format!("write original resource-scenario evidence {name}"))
 }
+
+#[cfg(test)]
+mod tests;

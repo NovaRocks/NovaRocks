@@ -72,7 +72,6 @@ use crate::exec::pipeline::{
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
@@ -383,7 +382,6 @@ impl OperatorFactory for CompiledUnpivotProcessorFactory {
             max_output_bytes: self.max_output_bytes,
             construction: None,
             instance_storage: None,
-            mem_tracker: None,
         }))
     }
 }
@@ -492,7 +490,7 @@ impl UnpivotExpansion {
 
     pub(crate) fn step_typed(
         &mut self,
-        tracker: Option<&Arc<MemTracker>>,
+
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<StepResult> {
@@ -510,7 +508,6 @@ impl UnpivotExpansion {
             self.max_output_rows,
             self.max_output_bytes,
             &mut self.hint,
-            tracker,
             factory,
             control,
             |len| build_output_typed(producers, output, input, cursor, len, factory, control),
@@ -523,7 +520,7 @@ impl UnpivotExpansion {
     /// constraint through step_typed.
     pub(crate) fn step_writer_statistics(
         &mut self,
-        tracker: Option<&Arc<MemTracker>>,
+
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<StepResult> {
@@ -561,7 +558,7 @@ impl UnpivotExpansion {
             layout = candidate;
             rows += 1;
         }
-        let mut chunk = build_output_typed(
+        let chunk = build_output_typed(
             &self.producers,
             &self.output,
             input,
@@ -570,11 +567,7 @@ impl UnpivotExpansion {
             factory,
             control,
         )?;
-        if let Some(tracker) = tracker {
-            chunk
-                .try_transfer_to(tracker)
-                .map_err(ConstructionFailure::Memory)?;
-        }
+
         Ok(self.finish_prefix(chunk, rows, total))
     }
 
@@ -678,7 +671,6 @@ struct CompiledUnpivotProcessor {
     max_output_bytes: usize,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     instance_storage: Option<ValueTypeStorageLifetime>,
-    mem_tracker: Option<Arc<MemTracker>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1179,10 +1171,7 @@ impl OperatorLifecycle for CompiledUnpivotProcessor {
     fn name(&self) -> &str {
         &self.name
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.mem_tracker = Some(tracker);
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         if let Some(expansion) = &mut self.expansion {
             expansion.input = None;
@@ -1303,7 +1292,7 @@ impl TransformKernel for CompiledUnpivotProcessor {
         self.expansion
             .as_mut()
             .ok_or(ConstructionFailure::MissingOwner)?
-            .step_typed(self.mem_tracker.as_ref(), factory.as_ref(), &self.control)
+            .step_typed(factory.as_ref(), &self.control)
     }
 }
 

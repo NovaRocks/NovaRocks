@@ -66,10 +66,10 @@ struct Command {
     small: bool,
 }
 #[test]
-fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kinds_exit() {
-    let a = authority(1 << 20);
+fn full_observation_region_isolates_queries_and_recovers_after_all_retention_kinds_exit() {
+    let a = LocalMemoryManager::for_worker(1 << 24, 0, 1 << 23).unwrap();
     let store = global_store();
-    let initial_funding = store.region_snapshot(RecordRegion::Funding);
+    let initial_query = store.region_snapshot(RecordRegion::Query);
     let capacity = store.region_snapshot(RecordRegion::Observation).capacity as usize;
     assert_eq!(capacity % LANE_SHARDS, 0);
     let (responses, results) = mpsc::channel();
@@ -122,8 +122,7 @@ fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kin
     let mut small_count = 0;
     let mut handle_count = 0;
     for group in 0..capacity / LANE_SHARDS {
-        let account = work(&a);
-        let owner = account.create_lane_shards();
+        let owner = a.create_service_observation();
         assert_eq!(owner.coverage(), Ok(()));
         if group % 3 == 2 {
             handles.push(owner.clone());
@@ -154,12 +153,8 @@ fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kin
                 tagged_count += LANE_SHARDS;
             }
         }
-        assert_eq!(
-            account.retire(&exited()).unwrap().visited_members,
-            LANE_SHARDS
-        );
+        owner.stop_producing().unwrap();
         drop(owner);
-        drop(account);
     }
     drop(inputs);
     for worker in workers {
@@ -171,44 +166,41 @@ fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kin
     assert_eq!(occupied.residual_tagged_bytes, (tagged_count * 608) as i128);
     assert_eq!(occupied.residual_r1_small_bytes, small_count as i128);
     assert_eq!(tagged_count + small_count + handle_count, capacity);
-    assert_eq!(
-        store.region_snapshot(RecordRegion::Funding),
-        initial_funding
-    );
-    let account = work(&a);
+    assert_eq!(store.region_snapshot(RecordRegion::Query), initial_query);
+
+    let metadata = a.observation_metadata_bytes();
     let before_exhaustion = store.faults.snapshot().record_exhaustions;
     for _ in 0..3 {
         assert_eq!(
-            account.create_lane_shards().coverage(),
+            a.create_service_observation().coverage(),
             Err(CoverageGap::ObservationExhausted)
         );
     }
     assert!(store.faults.snapshot().record_exhaustions > before_exhaustion);
-    // Observation pressure neither consumes a funding record nor changes its
-    // availability.
-    let domain = account.create_domain(1).unwrap();
-    assert_eq!(
-        domain.lane().responsibility_class(),
-        lane::ResponsibilityClass::Query
-    );
-    let granted = account.create_domain(1).unwrap();
-    assert_eq!(
-        store.region_snapshot(RecordRegion::Funding).active,
-        initial_funding.active + 2
-    );
-    granted.stop_producing().unwrap();
-    domain.stop_producing().unwrap();
-    drop(granted);
-    drop(domain);
+    assert_eq!(a.observation_metadata_bytes(), metadata);
+    let query = a.open_query(ExternalRef::new(7, 1), None).unwrap();
+    let attempt = std::sync::Arc::new(AttemptMemoryLimit::new());
+    let task = query
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let operator = task.open_child("Operator").unwrap();
+    let active = store.region_snapshot(RecordRegion::Query);
+    assert_eq!(active.active, initial_query.active + 2);
+    assert_eq!(query.accounted_bytes(), 0);
+    eprintln!("Service exhaustion {occupied:?}, simultaneous query records {active:?}");
+    drop((operator, task));
     drop(handles);
     drop(blocks);
     binding::flush_current();
+    let released = store.region_snapshot(RecordRegion::Observation);
+    assert_eq!(released.pending_reclaim, capacity as u64);
+    assert_eq!(a.observation_metadata_bytes(), 0);
     // Each failed creation advances at least this fixed catch-up budget. One
     // complete registry pass, plus its retry, is an explicit progress bound.
     let bound = capacity.div_ceil(OBSERVATION_CATCH_UP_BUDGET) + 1;
     let mut recovered = None;
     for _ in 0..bound {
-        let owner = account.create_lane_shards();
+        let owner = a.create_service_observation();
         if owner.coverage().is_ok() {
             recovered = Some(owner);
             break;
@@ -221,4 +213,17 @@ fn full_observation_region_isolates_funding_and_recovers_after_all_retention_kin
     );
     assert_eq!(recovered.snapshot().outstanding, 0);
     recovered.stop_producing().unwrap();
+    drop(recovered);
+    store.reclaim(usize::MAX);
+    let final_state = store.region_snapshot(RecordRegion::Observation);
+    eprintln!("Released {released:?}, reclaimed {final_state:?}");
+    assert_eq!(
+        (
+            final_state.active,
+            final_state.residual_retained,
+            final_state.pending_reclaim
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(store.region_snapshot(RecordRegion::Query), initial_query);
 }

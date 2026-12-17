@@ -30,10 +30,9 @@ use crate::exec::pipeline::{
     step::{StepResult, WaitFact, WaitReason},
     task_context::TaskContext,
 };
-use crate::runtime::{
-    execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
-    mem_tracker::MemTracker,
-};
+use crate::runtime::execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{Int64Array, ListArray, MapArray, StructArray};
 use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
 use novarocks_execution_types::{
@@ -198,11 +197,6 @@ impl OperatorLifecycle for OneSource {
     fn name(&self) -> &str {
         "A04 real worker source"
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        if let Some(chunk) = &mut self.chunk {
-            chunk.transfer_to(&tracker);
-        }
-    }
 }
 impl SourceKernel for OneSource {
     fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -268,7 +262,7 @@ fn runtime() -> Arc<ExecutionRuntime> {
                 sink_io_max_blocking_threads: 1,
             },
             crate::runtime::execution_runtime::test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .unwrap(),
     )
@@ -583,10 +577,10 @@ fn run_worker_with_input(
     let runtime = runtime();
     let (fixture, task_owner) = Fixture::with_runtime(runtime.clone());
     let state = Arc::new(fixture.state());
-    let tracker = state.mem_tracker().expect("real runtime query tracker");
+    let runtime = state.execution_runtime().unwrap().clone();
     let (decoded_input_tracker, decoded_source) = if decoded_input {
         assert!(matches!(shape, Shape::Map) && compiled_hash && deep_column == 1);
-        let decoded_tracker = MemTracker::new_root("A02 actual permissive Driver input");
+        let decoded_tracker = LayoutProbe::new("A02 actual permissive Driver input");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             decoded_tracker.clone(), state.error_state(),
@@ -799,10 +793,13 @@ fn run_worker_with_input(
             );
         }
         assert!(
-            tracker.current() > 0,
-            "real retained payload custody remains charged"
+            frames
+                .iter()
+                .flat_map(|frame| &frame.receiver.units)
+                .all(|unit| !unit.payload.is_empty()),
+            "the transport holds each acknowledged payload after sender credit returns"
         );
-        let decode_tracker = MemTracker::new_root("A04 actual receiver creator");
+        let decode_tracker = LayoutProbe::new("A04 actual receiver creator");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             decode_tracker.clone(),state.error_state()).unwrap();
@@ -908,9 +905,9 @@ fn run_worker_with_input(
         );
     }
     assert_eq!(
-        tracker.current(),
+        runtime.exchange_send_buffer_retained_bytes(),
         0,
-        "sender source/schema/payload actual exits refund tracker"
+        "sender exit releases outstanding send obligations"
     );
     let trace = trace.lock().unwrap();
     assert!(trace.iter().any(|(kind, _)| *kind == "source.poll"));

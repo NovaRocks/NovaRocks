@@ -65,7 +65,7 @@ fn receive_and_run(
     use novarocks_execution::runtime::{
         execution_runtime::{ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig},
         function_set::ExecutionFunctionSetBuilder,
-        mem_tracker::MemTracker,
+        layout_probe::LayoutProbe,
         query_memory::QueryMemoryBinding,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -79,12 +79,12 @@ fn receive_and_run(
         .open_query(ExternalRef::new(53, 65536), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
     let task = novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),
@@ -113,8 +113,8 @@ fn receive_and_run(
         Arc::new(functions()),
         Arc::new(providers),
     );
-    let tracker = MemTracker::new_root("system snapshot component");
-    tracker.install_limit_once(256 << 20).unwrap();
+    let tracker = LayoutProbe::new("system snapshot component");
+    tracker.reject_above(256 << 20);
     let received = binding
         .run_attributed(|| {
             compile_rpc_package_with_metadata_hosts_for_test(
@@ -123,7 +123,6 @@ fn receive_and_run(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                tracker.clone(),
                 control,
                 &mut type_host,
                 &mut project_host,
@@ -160,7 +159,6 @@ fn receive_and_run(
     let chunks = novarocks_execution::exec::pipeline::executor::run_compiled_component_for_test(
         Arc::new(received.into_local_program_for_test()),
         runtime.clone(),
-        tracker,
     )
     .unwrap();
     runtime.shutdown_driver_execution().unwrap();

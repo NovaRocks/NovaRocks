@@ -50,7 +50,7 @@ impl StepOperator for ResumableReceiver {
             };
         }
         self.accepts.fetch_add(1, Ordering::AcqRel);
-        drop(input.accept(None));
+        drop(input.accept());
         InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 0)))
     }
 

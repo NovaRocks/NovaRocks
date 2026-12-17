@@ -27,9 +27,13 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
+use crate::runtime::runtime_state::RuntimeState;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::exec::chunk::Chunk;
 #[cfg(test)]
@@ -38,8 +42,7 @@ use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager
 use crate::exec::pipeline::driver_step::{DriverStep, publish_to_queue};
 use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::mem_tracker::MemTracker;
-use crate::runtime::runtime_state::RuntimeState;
+
 use crate::runtime::task::ExecutionResult;
 use novarocks_local_program::SlotId;
 use tracing::debug;
@@ -123,7 +126,7 @@ pub(crate) struct LocalExchanger {
     /// Partitions nobody reads any more; chunks routed to them are dropped.
     /// Set under `inner`, so the push path checks the exact state under that lock.
     closed_partitions: Vec<AtomicBool>,
-    queue_tracker: OnceLock<Arc<MemTracker>>,
+
     remaining_producers: AtomicUsize,
     /// Chunks currently queued over all partitions; changed only under `inner`.
     queued_chunks: AtomicUsize,
@@ -251,7 +254,7 @@ impl LocalExchanger {
             sink_observable: Arc::new(Observable::new()),
             closed_observable: Arc::new(Observable::new()),
             closed_partitions,
-            queue_tracker: OnceLock::new(),
+
             remaining_producers: AtomicUsize::new(producer_count.max(1)),
             queued_chunks: AtomicUsize::new(0),
             all_consumers_closed: AtomicBool::new(false),
@@ -418,14 +421,14 @@ impl LocalExchanger {
     #[cfg(test)]
     pub(crate) fn accept(
         self: &Arc<Self>,
-        queue_tracker: Option<&Arc<MemTracker>>,
+
         chunk: Chunk,
     ) -> crate::runtime::task::ExecutionResult<()> {
-        self.accept_with(queue_tracker, chunk, |chunk| self.partition_chunk(chunk))
+        self.accept_with(chunk, |chunk| self.partition_chunk(chunk))
     }
     pub(crate) fn accept_created(
         self: &Arc<Self>,
-        queue_tracker: Option<&Arc<MemTracker>>,
+
         chunk: Chunk,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -441,21 +444,15 @@ impl LocalExchanger {
                 LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
             )
         {
-            let mut chunk = chunk;
-            if let Some(tracker) = queue_tracker {
-                chunk.transfer_to(tracker);
-            }
+            let chunk = chunk;
+
             return self.publish_partition(0, chunk, Some(ctx));
         }
-        for (index, mut part) in
-            self.partition_chunk_created(&chunk, factory, ctx, bypass_cursor)?
-        {
+        for (index, part) in self.partition_chunk_created(&chunk, factory, ctx, bypass_cursor)? {
             if part.is_empty() {
                 continue;
             }
-            if let Some(tracker) = queue_tracker {
-                part.transfer_to(tracker);
-            }
+
             self.publish_partition(index, part, Some(ctx))?;
         }
         Ok(())
@@ -463,7 +460,7 @@ impl LocalExchanger {
     #[cfg(test)]
     fn accept_with(
         self: &Arc<Self>,
-        queue_tracker: Option<&Arc<MemTracker>>,
+
         chunk: Chunk,
         mut partition: impl FnMut(&Chunk) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>>,
     ) -> crate::runtime::task::ExecutionResult<()> {
@@ -476,21 +473,17 @@ impl LocalExchanger {
                 LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
             )
         {
-            let mut chunk = chunk;
-            if let Some(tracker) = queue_tracker {
-                chunk.transfer_to(tracker);
-            }
+            let chunk = chunk;
+
             self.push_chunk_to_partition(0, chunk);
             return Ok(());
         }
         let partitioned = partition(&chunk)?;
-        for (idx, mut part_chunk) in partitioned {
+        for (idx, part_chunk) in partitioned {
             if part_chunk.is_empty() {
                 continue;
             }
-            if let Some(tracker) = queue_tracker {
-                part_chunk.transfer_to(tracker);
-            }
+
             self.push_chunk_to_partition(idx, part_chunk);
         }
         Ok(())
@@ -607,15 +600,6 @@ impl LocalExchanger {
             remaining_producers: self.remaining_producers(),
             partitions,
         }
-    }
-
-    pub(crate) fn queue_mem_tracker(&self, state: &RuntimeState) -> Option<Arc<MemTracker>> {
-        let root = state.mem_tracker()?;
-        let tracker = self.queue_tracker.get_or_init(|| {
-            let label = format!("local_exchange_queue_{}", self.exchange_id);
-            MemTracker::new_child(label, &root)
-        });
-        Some(Arc::clone(tracker))
     }
 
     fn partition_chunk_created(
@@ -1146,13 +1130,13 @@ mod tests {
         let query = manager.open_query(ExternalRef::new(4, 3), None).unwrap();
         let attempt = Arc::new(AttemptMemoryLimit::new());
         let scope = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let control = crate::runtime::runtime_state::RuntimeErrorState::default();
         let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = ValueConversionContext::default();
-        let step =
-            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
+        let step = DriverStep::new(&control, &mut turn, &mut conversions)
+            .with_memory_context(Some(&scope));
         let exchanger = LocalExchanger::new_with_limits(
             2,
             1,
@@ -1286,7 +1270,7 @@ mod hierarchical_tests {
         let rt = RuntimeState::default();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("MAP driver partition fixture"),
+            LayoutProbe::new("MAP driver partition fixture"),
             rt.error_state(),
         ).unwrap();
         let exchanger = LocalExchanger::new_with_limits(
@@ -1333,7 +1317,7 @@ mod hierarchical_tests {
         let runtime = RuntimeState::default();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("Variant driver partition fixture"),
+            LayoutProbe::new("Variant driver partition fixture"),
             runtime.error_state(),
         ).unwrap();
         let exchanger = LocalExchanger::new_with_limits(
@@ -1370,7 +1354,7 @@ mod hierarchical_tests {
     fn instance_and_driver_levels_keep_one_author_and_use_multiple_drivers() {
         let rt = RuntimeState::default();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), MemTracker::new_root("two-level partition fixture"),rt.error_state()).unwrap();
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), LayoutProbe::new("two-level partition fixture"),rt.error_state()).unwrap();
         let source = input((0..1024).collect());
         let owner = factory.begin_input_construction(&source).unwrap();
         let hashes = exchange_v1_hashes_observed(
@@ -1459,7 +1443,7 @@ mod hierarchical_tests {
             2,
         );
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),MemTracker::new_root("local frozen L fixture"),rt.error_state()).unwrap();
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),LayoutProbe::new("local frozen L fixture"),rt.error_state()).unwrap();
         let exchanger = LocalExchanger::new_with_limits(
             4,
             1,

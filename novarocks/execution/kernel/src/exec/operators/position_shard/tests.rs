@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow::datatypes::{DataType, Field, Fields, Schema};
@@ -100,7 +102,7 @@ fn contribution(rows: &[(&str, i64, i32, Option<i32>)], first_slot: u32) -> Chun
 
 fn prepared(
     runtime: &RuntimeState,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     dop: i32,
     ordinal: i32,
 ) -> Box<dyn Operator> {
@@ -114,7 +116,7 @@ fn prepared(
     let factory = PositionShardFactory::new(output_layout(), error, dop);
     factory.bind_pipeline_dop(dop).unwrap();
     let mut op = factory.create(dop, ordinal);
-    op.set_mem_tracker(tracker.clone());
+
     op.set_construction_factory(construction);
     op.bind_runtime_state(runtime).unwrap();
     op.prepare().unwrap();
@@ -128,7 +130,7 @@ fn value<T: Array + 'static>(chunk: &Chunk, index: usize) -> &T {
 #[test]
 fn eos_seals_complete_files_and_drain_keeps_actual_low32_and_author() {
     let runtime = RuntimeState::default();
-    let tracker = MemTracker::new_root("position shard fixture");
+    let tracker = LayoutProbe::new("position shard fixture");
     let mut operator = prepared(&runtime, &tracker, 4, 3);
     let mut driver = TestDriver::new(operator.as_mut(), &runtime);
     let high = (1_i64 << 32) + (17 << 16);
@@ -215,7 +217,7 @@ fn eos_seals_complete_files_and_drain_keeps_actual_low32_and_author() {
 #[test]
 fn conflicting_file_metadata_fails_without_emitting_and_releases_state() {
     let runtime = RuntimeState::default();
-    let tracker = MemTracker::new_root("position shard metadata conflict");
+    let tracker = LayoutProbe::new("position shard metadata conflict");
     let mut operator = prepared(&runtime, &tracker, 1, 0);
     let mut driver = TestDriver::new(operator.as_mut(), &runtime);
     driver
@@ -234,7 +236,7 @@ fn conflicting_file_metadata_fails_without_emitting_and_releases_state() {
 #[test]
 fn cancellation_between_input_blocks_releases_actual_state_without_eos() {
     let runtime = RuntimeState::default();
-    let tracker = MemTracker::new_root("position shard cancelled input");
+    let tracker = LayoutProbe::new("position shard cancelled input");
     let mut operator = prepared(&runtime, &tracker, 1, 0);
     let mut driver = TestDriver::new(operator.as_mut(), &runtime);
     let input = (0..128)
@@ -263,8 +265,8 @@ fn cancellation_between_input_blocks_releases_actual_state_without_eos() {
 
 #[test]
 fn real_bitmap_allocator_refusal_exits_without_a_second_budget() {
-    let tracker = MemTracker::new_root("position shard real bitmap budget");
-    tracker.install_limit_once(WINDOW_BYTES as i64 - 1).unwrap();
+    let tracker = LayoutProbe::new("position shard real bitmap budget");
+    tracker.reject_above(WINDOW_BYTES as i64 - 1);
     let host = Arc::new(
         crate::runtime::tracked_state_allocator::TrackedStateAllocator::new(tracker.clone()),
     );
@@ -300,7 +302,7 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
     use std::num::NonZeroU64;
 
     let runtime = RuntimeState::default();
-    let tracker = MemTracker::new_root("position shard grouped shuffle");
+    let tracker = LayoutProbe::new("position shard grouped shuffle");
     let control = runtime.error_state();
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -357,7 +359,6 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
                 let mut turn = DriverTurn::new(NonZeroU64::MIN);
                 routes
                     .accept_created(
-                        None,
                         chunk,
                         factory.as_ref(),
                         &mut DriverStep::new(

@@ -53,7 +53,6 @@ use crate::exec::pipeline::operator::{
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::{Transform, TransformKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult};
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
@@ -490,11 +489,12 @@ impl OperatorLifecycle for PositionShard {
     }
 
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
-        self.factory = Some(factory);
-    }
+        #[cfg(test)]
+        if let Some(probe) = factory.layout_probe() {
+            self.control.observe_allocations(probe);
+        }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
+        self.factory = Some(factory);
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {

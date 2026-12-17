@@ -24,7 +24,7 @@ use super::super::project_materialization::{
 };
 use super::*;
 use crate::worker_task_execution::tests::node_fixture::{PreparationStop, RpcNodePreparation};
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_execution::{
     exec::chunk::ChunkSchema,
     runtime::{
@@ -66,12 +66,12 @@ fn binding(limit: u64) -> QueryMemoryBinding {
     let execution = QueryExecutionId::new(QueryId::new(37, 3), AttemptId::new(1).unwrap()).unwrap();
     let query = manager.open_query(ExternalRef::new(37, 3), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 fn compile(
     binding: &QueryMemoryBinding,
@@ -90,7 +90,6 @@ fn compile(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                MemTracker::new_root("native metadata compile fixture"),
                 &Control,
                 &mut type_host,
                 &mut project_host,
@@ -127,7 +126,7 @@ fn project_metadata_real_rpc_compile_and_schema_share_one_binding() {
         output,
         CompiledSchemaSite::Project(node),
         &binding,
-        MemTracker::new_root("actual prepared Project fixture"),
+        LayoutProbe::new("actual prepared Project fixture"),
         &loan,
         &Control,
         &mut journal,
@@ -254,7 +253,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
         }
         CompiledSchemaSite::FinalResult => unreachable!(),
     };
-    let tracker = MemTracker::new_root("schema body creator refusal");
+    let tracker = LayoutProbe::new("schema body creator refusal");
     let construction = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         Arc::clone(&tracker), error_state,
@@ -266,7 +265,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     );
     // Freeze the real positive limit after adapter creation. The next actual
     // schema-scope request must refuse inside Operator.prepare, not in setup.
-    tracker.install_limit_once(existing).unwrap();
+    tracker.reject_above(existing);
     operator.set_construction_factory(construction);
     let calls = Cell::new(0);
     let allocated_before = tracker.allocated();
@@ -302,7 +301,7 @@ fn assert_actual_schema_body_error_keeps_owned_bytes(
     assert_eq!(
         failure.detail(),
         format!(
-            "ResourceExhausted: memory limit exceeded for tracker {}: current {} bytes, limit {} bytes",
+            "layout refusal at {}: current {} bytes, limit {} bytes",
             tracker.label(),
             existing + (tracker.allocated() - allocated_before),
             existing,
@@ -403,7 +402,6 @@ fn compile_window(
                 CompiledTaskOptions {
                     pipeline_dop: NonZeroUsize::MIN,
                 },
-                MemTracker::new_root("native metadata compile fixture"),
                 &Control,
                 &mut type_host,
                 &mut project_host,
@@ -434,7 +432,7 @@ fn analytic_schema_real_rpc_compile_and_original_schema_share_one_binding() {
         compiled,
         node,
         &binding,
-        MemTracker::new_root("actual prepared Analytic fixture"),
+        LayoutProbe::new("actual prepared Analytic fixture"),
         &loan,
         &Control,
     )
@@ -715,7 +713,9 @@ fn type_tail_frozen_invoice_covers_actual_factory_callbacks() {
             result
         }
     }
-    let tracker = MemTracker::new_root("actual Tail invoice diagnostic");
+    let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
+        "actual Tail invoice diagnostic",
+    );
     let output = with_type_construction_for_test(Arc::clone(&tracker), &Control, |creation, scopes| {
         let counts = Counts::new((0, 0));
         let factory = Factory { inner: scopes, counts: &counts };
@@ -773,9 +773,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
             crate::worker_test_support::find_source::<ExecutionFailure>(&interruption).unwrap();
         assert!(std::ptr::eq(source.cause(), raw.cause()));
         assert_eq!(expected.evidence(), FailureEvidence::Originating);
-        let tracker = MemTracker::new_root("original Task source before type reservation");
         let refusal = match crate::type_construction::TypeConstruction::try_new(
-            tracker.clone(),
             stop.view(),
             owner.stop_view(),
         ) {
@@ -784,7 +782,6 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         };
         let source = crate::worker_test_support::find_source::<ExecutionFailure>(&refusal).unwrap();
         assert!(std::ptr::eq(source.cause(), raw.cause()));
-        assert_eq!(tracker.current(), 0);
         let loan = owner.loan();
         let mut journal = ProjectMetadataJournal::default();
         let mut host = ProjectMetadataHost::new(&loan, &mut journal);
@@ -815,7 +812,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         {
             let _host = host;
         }
-        assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
+        assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
         drop(raw);
     }
 }

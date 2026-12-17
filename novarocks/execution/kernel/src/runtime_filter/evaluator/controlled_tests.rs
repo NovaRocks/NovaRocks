@@ -20,8 +20,10 @@
 //! a Worker ordering oracle, a RPC lane or GLOBAL/physical-peak evidence.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::task::ExecutionFailureCause;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
-use crate::runtime::{mem_tracker::MemTracker, task::ExecutionFailureCause};
 use crate::runtime_filter::RuntimeFilterFailure;
 use arrow::array::StringArray;
 use std::{
@@ -150,15 +152,15 @@ fn input() -> ArrayRef {
     ]));
     original.slice(1, 6)
 }
-fn tracker() -> Arc<MemTracker> {
-    let tracker = MemTracker::new_root("controlled-row-evaluator");
-    tracker.install_limit_once(64 << 20).unwrap();
+fn tracker() -> Arc<LayoutProbe> {
+    let tracker = LayoutProbe::new("controlled-row-evaluator");
+    tracker.reject_above(64 << 20);
     tracker
 }
 fn evaluate(
     query: &Query,
     input: &ArrayRef,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &Control,
 ) -> ExecutionResult<ControlledRowOutcome> {
     evaluate_rows_controlled(
@@ -390,8 +392,8 @@ fn controlled_row_evaluator_effect_refusal_returns_no_fact_and_preserves_mask_st
 
 #[test]
 fn controlled_row_evaluator_refuses_a_real_positive_host_limit_as_fatal_resource() {
-    let tracker = MemTracker::new_root("controlled-row-evaluator-hard-limit");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("controlled-row-evaluator-hard-limit");
+    tracker.reject_above(1);
     let query = Query::literals();
     let control = Control::running();
     let error = evaluate(&query, &input(), &tracker, &control).unwrap_err();

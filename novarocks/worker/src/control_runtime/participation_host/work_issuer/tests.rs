@@ -519,7 +519,7 @@ mod evidence {
     #[tokio::test]
     async fn original_sender_delivery_failure_is_consumed_before_independent_exit() {
         use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
-        use novarocks_memory_failure::PooledFundingFailure;
+        use novarocks_memory_failure::GrowthFailure;
 
         let mut owner = ParticipationWorkTestOwner::new();
         let sender = owner.runtime_filter_sender();
@@ -529,13 +529,13 @@ mod evidence {
         let manager = LocalMemoryManager::for_worker(4096, 0, 512).unwrap();
         let query = manager.open_query(ExternalRef::new(731, 65), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )
             .unwrap();
-        let cause = scope.try_prepaid(513).unwrap_err();
-        let failure = SharedFailureCause::new(PooledFundingFailure(cause.into()));
+        let cause = scope.growth().set_bytes(513).unwrap_err();
+        let failure = SharedFailureCause::new(GrowthFailure(cause));
         report(failure.clone());
         assert_eq!(
             owner.registry.take_delivery_failure(),
@@ -784,8 +784,8 @@ mod evidence {
 #[tokio::test]
 async fn replacement_participation_accounts_for_output_ownership_and_bare_residual() {
     use novarocks_memory::{
-        AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer, PrepaidMemoryError,
-        QueryMemoryError, attribution::AttributingAllocator,
+        AttemptMemoryLimit, GrowthError, LocalMemoryManager, MemoryConsumer, QueryMemoryError,
+        attribution::AttributingAllocator,
     };
     use std::alloc::System;
 
@@ -814,7 +814,7 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
                 Err(QueryMemoryError::LimitMismatch { .. })
             ));
             let scope = original_query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(AttemptMemoryLimit::new()),
                     MemoryConsumer::Stage(1),
                 )
@@ -832,7 +832,7 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
             let replacement_query = manager.open_query(memory_id, Some(100 * MIB)).unwrap();
             assert!(replacement_query.same_query(&original_query));
             let replacement_scope = replacement_query
-                .open_memory_scope(
+                .open_memory_context(
                     &Arc::new(AttemptMemoryLimit::new()),
                     MemoryConsumer::Stage(1),
                 )
@@ -842,14 +842,15 @@ async fn replacement_participation_accounts_for_output_ownership_and_bare_residu
             if let Some(alias) = output_owner {
                 assert_eq!(pool.residual_bytes(), 0);
                 assert!(matches!(
-                    replacement_scope.try_prepaid(requested),
-                    Err(PrepaidMemoryError::QueryLimit { allocated, .. }) if allocated == retained as i64
+                    replacement_scope.growth().set_bytes(requested),
+                    Err(GrowthError::QueryLimit { allocated, .. }) if allocated == retained as i64
                 ));
                 drop(alias);
             }
             assert_eq!(pool.residual_bytes(), retained as i64);
             assert_eq!(replacement_query.accounted_bytes(), 0);
-            let credit = replacement_scope.try_prepaid(requested).unwrap();
+            let mut credit = replacement_scope.growth();
+            credit.set_bytes(requested).unwrap();
             assert_eq!(pool.accounted_bytes(), (retained + requested) as i64);
             drop(backing);
             assert_eq!(allocator.snapshot().live_bytes, 0);
@@ -874,7 +875,7 @@ struct AttributedBacking<'a> {
 #[cfg(test)]
 impl<'a> AttributedBacking<'a> {
     fn allocate(
-        scope: &novarocks_memory::MemoryScope,
+        scope: &novarocks_memory::MemoryTrackingContext,
         allocator: &'a novarocks_memory::attribution::AttributingAllocator<std::alloc::System>,
         charged_bytes: u64,
     ) -> Self {

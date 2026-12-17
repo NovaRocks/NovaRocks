@@ -31,7 +31,6 @@ use crate::{
     exec::chunk::Chunk,
     runtime::{
         exchange::ExchangeHandoffObligation,
-        mem_tracker::MemTracker,
         query_memory::QueryMemoryBinding,
         runtime_state::{RuntimeErrorState, RuntimeState},
         task::{
@@ -307,7 +306,7 @@ pub(crate) struct RetainedDriverOwners {
     pub _upstream_grant: Option<(usize, RootInputPermit)>,
     pub _runtime: Arc<RuntimeState>,
     pub _query_memory: Option<QueryMemoryBinding>,
-    pub _edge_trackers: Vec<Option<Arc<MemTracker>>>,
+
     pub _event_sink: Arc<dyn TaskEventSink>,
 }
 /// One original driver has exactly one slot. Only an unresolved Drop retains

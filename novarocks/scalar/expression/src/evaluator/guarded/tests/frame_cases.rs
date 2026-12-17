@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::evaluator::CompiledExpressionInstance;
+use crate::test_catalogue::{Collection, Legacy, Text, installed};
 use crate::{
     EvaluationInput,
     testkit::{
@@ -61,8 +62,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
             value_type: FunctionValueType::new(carrier, true),
         })
         .collect::<Vec<_>>();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Collection, &Legacy]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,
@@ -146,7 +146,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
 
 #[test]
 fn guarded_constant_rng_stays_uninstantiated_until_coalesce_really_needs_it() {
-    let program = program(Shape::Random);
+    let program = program(crate::test_catalogue::guarded(), Shape::Random);
     let mut evaluator = instance(&program);
     let true_only = batch(&program, vec![Some(true); 3], vec![Some(1); 3]);
     let output = evaluator
@@ -192,7 +192,7 @@ fn guarded_constant_rng_stays_uninstantiated_until_coalesce_really_needs_it() {
 
 #[test]
 fn empty_guarded_selection_creates_no_kernel_instance_and_does_not_advance_rng() {
-    let program = program(Shape::Random);
+    let program = program(crate::test_catalogue::guarded(), Shape::Random);
     let mut evaluator = instance(&program);
     let input = batch(&program, vec![Some(false); 3], vec![None; 3]);
     let rows = [];
@@ -241,7 +241,7 @@ fn empty_guarded_selection_creates_no_kernel_instance_and_does_not_advance_rng()
 
 #[test]
 fn only_false_or_null_if_rows_never_instantiate_guarded_round_even_with_valid_overflow_values() {
-    let program = program(Shape::Decimal);
+    let program = program(crate::test_catalogue::guarded(), Shape::Decimal);
     let mut evaluator = instance(&program);
     let input = decimal_batch(
         &program,

@@ -24,7 +24,6 @@ use crate::product::{
     MvProductErrorKind, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
 };
 use crate::publication::MvRefreshPublicationFinalizationFacts;
-use crate::readiness::MvDropReadiness;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvProviderFailureKind {
@@ -150,7 +149,7 @@ impl std::error::Error for MvProviderFailure {
 /// CREATE has exactly one atomic point: the staged target and its canonical
 /// documents become visible together. The port therefore exposes a staging
 /// phase with no catalog-visible effect, that single publish, its pre-publish
-/// compensation, and the post-commit projection install. It deliberately
+/// compensation. It deliberately
 /// exposes neither a registry nor a different MV command, so a CREATE adapter
 /// cannot become a general provider host.
 pub trait MvCreateProviderPort: Send + Sync {
@@ -186,15 +185,6 @@ pub trait MvCreateProviderPort: Send + Sync {
         operation: MvOperationContext,
         staged: &MvStagedTarget,
     ) -> Result<(), MvProviderFailure>;
-
-    /// Install the Current projection from a fresh observation of the
-    /// published target. Failure here is a finalization failure: the create
-    /// is committed and must not be undone.
-    fn install_created_projection(
-        &self,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
-    ) -> Result<(), MvProviderFailure>;
 }
 
 /// Borrowed progress of one original CREATE. Each poll may only advance its
@@ -219,12 +209,6 @@ pub trait MvCreateProgressPort: Send {
         cx: &mut std::task::Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_install_created_projection(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
     ) -> std::task::Poll<Result<(), MvProviderFailure>>;
     fn poll_register_target(
         &mut self,
@@ -255,45 +239,13 @@ pub trait MvCreateCatalogRegistrationPort: Send + Sync {
     ) -> Result<(), MvProviderFailure>;
 }
 
-/// DROP borrows the same original provider and exact projection-delete guard.
-/// The first projection-delete poll may move `guard` into its stable Source;
-/// a Pending result never permits dropping it or acquiring another guard.
-/// As with CREATE, the Source receives raw results before child Future Drop.
-pub trait MvDropProgressPort<G>: Send {
-    fn poll_prepare_drop(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-        if_exists: bool,
-    ) -> std::task::Poll<Result<MvDropReadiness<G>, MvProviderFailure>>;
-    fn poll_drop_target(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_delete_after_provider_drop(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        guard: &mut Option<G>,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_unregister_target(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-}
-
 /// One request-local refresh capability borrowed by the product transition.
 ///
 /// The outer original Source retains prepared/admitted inputs, the concrete
 /// known-committed continuation, raw outcomes and actual-exit custody. A Ready
 /// poll means its corresponding outcome is stable before foreign F Drop.
 /// Polling runs outside Source locks; an unwind retains the same Source and is
-/// never permission to send another execution or projection.
+/// never permission to send another execution.
 pub trait MvRefreshProgressPort: Send {
     fn poll_execute_refresh(
         &mut self,
@@ -305,35 +257,6 @@ pub trait MvRefreshProgressPort: Send {
     fn execution_outcome(
         &self,
     ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>>;
-
-    fn poll_project_known_committed(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        target: &MvTarget,
-    ) -> std::task::Poll<()>;
-
-    fn projection_outcome(&self) -> Option<&Result<(), MvProviderFailure>>;
-}
-
-/// One consumed refresh execution capability. The adapter may retain only the
-/// request-local query, connector, and prepared-work carriers required for
-/// this operation; it cannot retain MV product lifecycle state.
-pub trait MvRefreshExecutionPort: Send {
-    fn execute_refresh(
-        self: Box<Self>,
-        target: &MvTarget,
-        attempt: &MvRefreshAttemptIdentity,
-    ) -> Result<Box<dyn MvRefreshKnownCommittedPort>, MvProviderFailure>;
-}
-
-/// A consumed continuation available only after the external publication is
-/// known committed. It exposes product-owned proof and performs exactly one
-/// outer projection effect when the product accepts that proof.
-pub trait MvRefreshKnownCommittedPort: Send {
-    fn finalization_facts(&self) -> &MvRefreshPublicationFinalizationFacts;
-
-    fn project_known_committed(self: Box<Self>, target: &MvTarget)
-    -> Result<(), MvProviderFailure>;
 }
 
 #[cfg(test)]

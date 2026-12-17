@@ -24,8 +24,6 @@ use std::time::Duration;
 use crate::app_config::NovaRocksConfig;
 use crate::roles::coordinator::CoordinatorRoleConfig;
 use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
-use crate::state_store_config::SQLITE_STATE_STORE_PROVIDER_ID;
-use crate::state_store_limits::resolve_state_store_limits;
 use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
@@ -62,10 +60,6 @@ use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecution
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 
 use novarocks_cluster_types::NodeVersion;
-use novarocks_state_store_runtime::{
-    StateStoreHostInput, StateStoreProviderRegistration, StateStoreProviderRegistry,
-};
-use novarocks_state_store_sqlite::SqliteStateStoreContribution;
 use novarocks_worker::{LeaseBounds, OperationWaitCaps};
 use novarocks_workload_control::WorkloadConfig;
 
@@ -416,7 +410,7 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
 ///
 /// This is intentionally the only Server-to-Backend projection: Backend
 /// receives no root configuration and therefore cannot observe unrelated
-/// Coordinator, StateStore, or connector wire sections.
+/// Coordinator or connector wire sections.
 #[expect(
     clippy::too_many_arguments,
     reason = "This public BE composition boundary validates independently owned startup inputs; an aggregate request would add a second composition schema without a shared invariant."
@@ -758,8 +752,6 @@ pub(crate) fn compose_coordinator_role_config(
         client_timeout: trino_settings.client_timeout,
         query_max_length: trino_settings.query_max_length,
     };
-    let state_store_provider_registry = state_store_provider_registry(config)?;
-    let state_store_input = state_store_input(config)?;
     #[cfg(novarocks_dev_controls)]
     let test_slots = crate::provider_test_slots::ProviderTestSlots::default();
     #[cfg(novarocks_dev_controls)]
@@ -785,8 +777,6 @@ pub(crate) fn compose_coordinator_role_config(
                 #[cfg(novarocks_dev_controls)]
                 &test_slots,
             )?,
-            state_store_input,
-            state_store_provider_registry,
             native_trust: std::sync::Arc::clone(native_trust.trust()),
             rpc_transport: native_trust
                 .client_transport()
@@ -1086,40 +1076,6 @@ fn compose_connector_file_resources(
         novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
         std::sync::Arc::new(TokioFileIoSpawner::new(runtime)),
     ))
-}
-
-pub fn state_store_input(config: &NovaRocksConfig) -> anyhow::Result<Option<StateStoreHostInput>> {
-    let Some(state_store) = &config.state_store else {
-        return Ok(None);
-    };
-    let limits = resolve_state_store_limits(
-        &state_store.store.limits,
-        novarocks_state_store_sqlite::SQLITE_STATE_STORE_DESCRIPTOR.capacity,
-    )?;
-    // Two independently validated groups from two owners: what the provider
-    // enforces, and what this application does about failures.
-    let run_policy = config.application.state_store_policy.resolve()?;
-    Ok(Some(StateStoreHostInput {
-        cluster_id: state_store.store.cluster_id.clone(),
-        provider_id: SQLITE_STATE_STORE_PROVIDER_ID,
-        limits,
-        run_policy,
-    }))
-}
-
-pub fn state_store_provider_registry(
-    config: &NovaRocksConfig,
-) -> anyhow::Result<StateStoreProviderRegistry> {
-    let mut registry = StateStoreProviderRegistry::new();
-    let Some(state_store) = &config.state_store else {
-        return Ok(registry);
-    };
-    let contribution = SqliteStateStoreContribution::new(state_store.store.path.clone());
-    let descriptor = novarocks_state_store_sqlite::SQLITE_STATE_STORE_DESCRIPTOR;
-    registry.register(StateStoreProviderRegistration::new(descriptor, move |_| {
-        Ok(Box::new(contribution.clone().into_factory()))
-    }))?;
-    Ok(registry)
 }
 
 #[cfg(test)]

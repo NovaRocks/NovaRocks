@@ -38,8 +38,8 @@ pub(crate) struct CompiledExchangeReceivers {
 #[cfg(test)]
 pub(crate) fn test_receiver_creation_factory() -> Arc<dyn InputConstructionFactory> {
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("compiled receiver schema fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("compiled receiver schema fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker,

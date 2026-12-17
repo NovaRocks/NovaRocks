@@ -255,6 +255,7 @@ struct Fixture {
 }
 
 fn fixture(spec: Spec) -> Fixture {
+    let catalogue = functions();
     let binding = binding();
     let relation_payload = ConnectorReadRelationPayload::new(
         spec.kind,
@@ -299,6 +300,7 @@ fn fixture(spec: Spec) -> Fixture {
             .unwrap();
         residuals.push(
             novarocks_expression::testkit::add_catalogue_predicate(
+                &catalogue,
                 builder.unit(SCAN).unwrap(),
                 &mut constants,
                 novarocks_scalar_types::OperatorFunction::GreaterThan,
@@ -391,7 +393,7 @@ fn fixture(spec: Spec) -> Fixture {
         )
         .unwrap();
     if spec.residuals != 0 {
-        seal_fixture_node(&mut builder, SCAN, &constants, &FixtureControl);
+        seal_fixture_node(&catalogue, &mut builder, SCAN, &constants, &FixtureControl);
     }
     let mut root = SCAN;
     if spec.filter {
@@ -407,6 +409,7 @@ fn fixture(spec: Spec) -> Fixture {
             )
             .unwrap();
         let predicate = novarocks_expression::testkit::add_catalogue_predicate(
+            &catalogue,
             builder.unit(FILTER).unwrap(),
             &mut constants,
             novarocks_scalar_types::OperatorFunction::GreaterThan,
@@ -424,7 +427,13 @@ fn fixture(spec: Spec) -> Fixture {
         builder
             .add_filter(FILTER, SCAN, Box::from([predicate]))
             .unwrap();
-        seal_fixture_node(&mut builder, FILTER, &constants, &FixtureControl);
+        seal_fixture_node(
+            &catalogue,
+            &mut builder,
+            FILTER,
+            &constants,
+            &FixtureControl,
+        );
         root = FILTER;
     }
     let dop = PipelineDopDomain {
@@ -920,6 +929,7 @@ pub(super) fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 }
 
 pub(super) fn seal_fixture_node(
+    catalogue: &PureEngineFunctionCatalog,
     builder: &mut FragmentBuilder,
     node: NodeId,
     constants: &ConstantPools,
@@ -928,6 +938,7 @@ pub(super) fn seal_fixture_node(
     let ports = builder.node_ports(node).unwrap();
     let draft = builder.take_unit_builder(node).unwrap();
     let unit = novarocks_expression::testkit::seal_catalogue_fixture(
+        catalogue,
         draft,
         ports,
         constants,
@@ -940,9 +951,7 @@ pub(super) fn seal_fixture_node(
 }
 
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-        .as_ref()
-        .clone()
+    crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
 }
 
 pub(super) fn options(root_sink_dop: Option<usize>) -> LocalCompileOptions {

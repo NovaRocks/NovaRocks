@@ -32,9 +32,8 @@ use novarocks_expression_types::{
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, AggregateWindowPreparationOptions,
     CallEffectInput, ConstantPool, ConstantValidation, EngineFunctionCatalogBuilder,
-    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType,
-    InstalledPureKernel, PreparedPureKernel, PureCallPreparation, PureEngineFunctionCatalog,
-    ScopedRelationalEffects, WindowCallOptions,
+    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType, PreparedPureKernel,
+    PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects, WindowCallOptions,
 };
 use novarocks_local_program::{
     AnalyticOutputColumn, KernelAbiVersion, LocalProgram, ProgramCallSite, ProgramNodeId,
@@ -104,10 +103,7 @@ fn admission() -> FragmentPackageAdmission {
 /// A sealed subset of the real builtin catalogue holding exactly the named
 /// definitions, each installed record read from the definition's own owner.
 fn catalog() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
-    for (name, kind) in [
+    crate::test_catalogue::relational(&[
         ("row_number", FunctionKind::Window),
         ("first_value", FunctionKind::Window),
         ("last_value", FunctionKind::Window),
@@ -116,31 +112,7 @@ fn catalog() -> PureEngineFunctionCatalog {
         ("sum", FunctionKind::Aggregate),
         ("min", FunctionKind::Aggregate),
         ("max", FunctionKind::Aggregate),
-    ] {
-        let definition = actual.definition(name, kind).unwrap().clone();
-        let declaration = definition.binding_declaration().unwrap();
-        for overload in declaration.overloads() {
-            let record = actual
-                .pure_overload_declaration_observed(
-                    declaration.function_id(),
-                    declaration.kind(),
-                    &overload.identity,
-                    &Control,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: declaration.function_id().clone(),
-                kind: declaration.kind(),
-                implementation: record.implementation().clone(),
-                aggregate_state_format: overload
-                    .aggregate
-                    .as_ref()
-                    .map(|aggregate| aggregate.state_format.clone()),
-            });
-        }
-        builder.register(definition).unwrap();
-    }
-    builder.seal_pure(installed).unwrap()
+    ])
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +131,7 @@ struct Call {
     distinct: bool,
     /// One function ORDER BY channel over `x`, appended to the binding.
     function_order: bool,
-    /// Bound by the complete builtin metadata, which installs no pure owner
+    /// Bound by the relational metadata, which installs no pure owner
     /// for it; its frozen effects are the declared aggregate effects.
     uninstalled: bool,
 }
@@ -259,7 +231,6 @@ fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
 }
 
 fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPackage> {
-    let complete = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut pools = ConstantPools::empty();
     let mut builder = FragmentBuilder::new(FragmentId::new(47));
     let columns = (0..3)
@@ -420,7 +391,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
             }
         }
         let metadata = if call.uninstalled {
-            &complete
+            crate::test_catalogue::relational_metadata()
         } else {
             catalog.metadata()
         };

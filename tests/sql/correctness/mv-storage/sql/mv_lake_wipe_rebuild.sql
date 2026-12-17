@@ -18,7 +18,6 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Verify physical publication recovery and stale reads across a normal FE restart.
--- Whole-Store recovery is exercised by the preconfigured native System fixture.
 
 -- query 1
 -- @skip_result_check=true

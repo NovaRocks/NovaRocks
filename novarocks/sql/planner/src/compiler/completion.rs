@@ -356,7 +356,7 @@ impl StatisticsNeed {
 pub struct MaterializedViewNeed {
     id: CompileNeedId,
     referenced_relations: Box<[TableIdentity]>,
-    relation_needs: Box<[CatalogRelationNeed]>,
+    answer_bytes: u64,
 }
 
 impl MaterializedViewNeed {
@@ -383,25 +383,24 @@ impl MaterializedViewNeed {
         Ok(Self {
             id,
             referenced_relations,
-            relation_needs: Box::default(),
+            answer_bytes: 0,
         })
-    }
-
-    pub(super) fn with_relation_needs(mut self, needs: &[CatalogRelationNeed]) -> Self {
-        self.relation_needs = needs.into();
-        self
     }
 
     pub const fn id(&self) -> CompileNeedId {
         self.id
     }
 
-    pub fn referenced_relations(&self) -> &[TableIdentity] {
-        &self.referenced_relations
+    /// Space available after charging the need and the single answer envelope.
+    /// If even the envelope exceeds the exchange, normal protocol accounting
+    /// rejects the empty answer.
+    pub fn definition_budget(&self) -> u64 {
+        self.answer_bytes
+            .saturating_sub(std::mem::size_of::<MaterializedViewFact>() as u64)
     }
 
-    pub fn relation_needs(&self) -> &[CatalogRelationNeed] {
-        &self.relation_needs
+    pub fn referenced_relations(&self) -> &[TableIdentity] {
+        &self.referenced_relations
     }
 }
 
@@ -1314,11 +1313,6 @@ impl SqlNeedBatch {
                             std::mem::size_of::<TableIdentity>(),
                         ),
                         checked_sum(need.referenced_relations.iter().map(table_identity_bytes)),
-                        checked_mul(
-                            need.relation_needs.len(),
-                            std::mem::size_of::<CatalogRelationNeed>(),
-                        ),
-                        checked_sum(need.relation_needs.iter().map(catalog_relation_need_bytes)),
                     ])
                 })),
             ]),
@@ -2924,7 +2918,7 @@ pub enum CompletionProtocolError {
     },
     DuplicateMaterializedViewDefinition {
         id: CompileNeedId,
-        mv_id: i64,
+        identity: super::MvIdentity,
     },
     MaterializedViewBaseMismatch {
         id: CompileNeedId,
@@ -3132,9 +3126,9 @@ impl fmt::Display for CompletionProtocolError {
                 "provider read fact {} has an invalid partition scheme: {reason}",
                 id.get()
             ),
-            Self::DuplicateMaterializedViewDefinition { id, mv_id } => write!(
+            Self::DuplicateMaterializedViewDefinition { id, identity } => write!(
                 formatter,
-                "materialized-view fact {} repeats definition {mv_id}",
+                "materialized-view fact {} repeats definition {identity:?}",
                 id.get()
             ),
             Self::MaterializedViewBaseMismatch { id, base } => write!(
@@ -3221,7 +3215,7 @@ fn advance_step(
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     match step {
         CompilerStep::Need {
-            batch,
+            mut batch,
             continuation,
         } => {
             if batch.kind() != continuation.kind() {
@@ -3232,6 +3226,12 @@ fn advance_step(
                 .into());
             }
             reserve_need_batch(&mut tracking, &batch, continuation.is_catalog_discovery())?;
+            if let SqlNeedBatch::MaterializedViews(needs) = &mut batch
+                && let [need] = needs.as_mut()
+            {
+                need.answer_bytes =
+                    tracking.limits.max_exchange_bytes - tracking.usage.exchange_bytes;
+            }
             Ok(SqlCompileProgress::Incomplete(SqlCompilation {
                 needs: batch,
                 continuation,
@@ -3572,22 +3572,18 @@ fn validate_fact_semantics(
                 .collect::<BTreeMap<_, _>>();
             for fact in facts.iter() {
                 let need = expected[&fact.id];
-                let requested = need
-                    .referenced_relations
-                    .iter()
-                    .map(TableIdentity::fqn)
-                    .collect::<HashSet<_>>();
+                let requested = need.referenced_relations.iter().collect::<HashSet<_>>();
                 let MaterializedViewOutcome::Observed(definitions) = &fact.outcome else {
                     continue;
                 };
-                let mut mv_ids = HashSet::new();
+                let mut identities = HashSet::new();
                 for definition in definitions {
-                    let mv_id = definition.completion_mv_id();
-                    if !mv_ids.insert(mv_id) {
+                    let identity = definition.identity();
+                    if !identities.insert(identity) {
                         return Err(
                             CompletionProtocolError::DuplicateMaterializedViewDefinition {
                                 id: fact.id,
-                                mv_id,
+                                identity: identity.clone(),
                             },
                         );
                     }
@@ -3599,10 +3595,10 @@ fn validate_fact_semantics(
                         });
                     }
                     for base in bases {
-                        if base.is_empty() || !requested.contains(&base) {
+                        if !requested.contains(base) {
                             return Err(CompletionProtocolError::MaterializedViewBaseMismatch {
                                 id: fact.id,
-                                base: base.clone().into_boxed_str(),
+                                base: base.fqn().into_boxed_str(),
                             });
                         }
                     }
@@ -5012,10 +5008,13 @@ mod tests {
         query.clone()
     }
 
-    fn mv_definition(mv_id: i64, base: &str) -> SqlMvRewriteDefinitionFacts {
+    fn mv_definition(number: u8, base: &str) -> SqlMvRewriteDefinitionFacts {
         let parts = base.split('.').collect::<Vec<_>>();
         SqlMvRewriteDefinitionFacts::try_new(
-            mv_id,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                [number; 16],
+            ),
             [11; 32],
             test_query("select 1"),
             crate::compiler::SqlMvDefinitionResolutionContext::try_new(
@@ -5024,7 +5023,7 @@ mod tests {
             )
             .unwrap(),
             "iceberg".to_string(),
-            Some(TableIdentity::new("iceberg", "db", &format!("mv_{mv_id}"))),
+            Some(TableIdentity::new("iceberg", "db", &format!("mv_{number}"))),
             vec![
                 crate::compiler::SqlMvRewriteSourceOccurrenceFacts::try_new(
                     crate::compiler::SqlMvRelationOccurrenceId::new(7),
@@ -6019,7 +6018,7 @@ mod tests {
             )]));
         assert!(matches!(
             validate_fact_semantics(&needs, &duplicate),
-            Err(CompletionProtocolError::DuplicateMaterializedViewDefinition { mv_id: 9, .. })
+            Err(CompletionProtocolError::DuplicateMaterializedViewDefinition { identity, .. }) if identity.view_uuid == [9;16]
         ));
     }
 

@@ -24,8 +24,6 @@ use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
 };
-const FUNCTION: &str = "fixture/local-resolved/function-v1";
-const TYPE_FUNCTION: &str = "fixture/local-resolved/type-function-v1";
 const HIGHER_FUNCTION: &str = "fixture/local-resolved/higher-function-v1";
 const CONTROL_FUNCTION: &str = "fixture/local-resolved/control-v1";
 const SCALAR: &str = "fixture/local-resolved/compare-v1";
@@ -107,29 +105,15 @@ fn argument_types(overload: &FunctionOverloadId) -> Vec<FunctionArgument> {
         vec![value(), value()]
     }
 }
+/// Only higher-order and intrinsic control fixtures own their original protocol.
 struct Owner {
     declaration: FunctionBindingDeclaration,
     implementations: Vec<PureImplementationDeclaration>,
     instances: Arc<AtomicUsize>,
-    ordered_rows: Arc<Mutex<Vec<Vec<usize>>>>,
-    explicit_type_only: Option<[FunctionValueType; 2]>,
-    expected_constraint: Option<FunctionValueType>,
-    explicit_higher_parameters: Option<Box<[FunctionValueType]>>,
 }
 impl Owner {
     fn for_overload(overload: &str) -> Self {
         let (function, control, abi) = match overload {
-            SCALAR | STRICT => (FUNCTION, ArgumentControl::Eager, PureKernelAbi::ScalarV1),
-            ORDERED => (
-                FUNCTION,
-                ArgumentControl::OrderedNull,
-                PureKernelAbi::ScalarV1,
-            ),
-            TYPE_ONLY => (
-                TYPE_FUNCTION,
-                ArgumentControl::TypeOnly,
-                PureKernelAbi::ScalarV1,
-            ),
             HIGHER => (
                 HIGHER_FUNCTION,
                 ArgumentControl::HigherOrder {
@@ -151,10 +135,7 @@ impl Owner {
                 fid(function),
                 FunctionKind::Scalar,
                 controls.iter().map(|(overload, control, _)| {
-                    let mut declared = effects(*control);
-                    if *overload == STRICT {
-                        declared.null_behavior = FunctionNullBehavior::Strict;
-                    }
+                    let declared = effects(*control);
                     FunctionOverloadDeclaration::from_effects(
                         oid(overload),
                         "fixture exact channels",
@@ -174,42 +155,10 @@ impl Owner {
                 })
                 .collect(),
             instances: Arc::new(AtomicUsize::new(0)),
-            ordered_rows: Arc::new(Mutex::new(Vec::new())),
-            explicit_type_only: None,
-            expected_constraint: None,
-            explicit_higher_parameters: None,
         }
     }
     fn arguments(&self, overload: &FunctionOverloadId) -> Vec<FunctionArgument> {
-        if *overload == oid(TYPE_ONLY)
-            && let Some(types) = &self.explicit_type_only
-        {
-            types
-                .iter()
-                .map(|ty| FunctionArgument::Value {
-                    value_type: ty.clone(),
-                    constant: None,
-                })
-                .collect()
-        } else if *overload == oid(HIGHER)
-            && let Some(types) = &self.explicit_higher_parameters
-        {
-            vec![
-                FunctionArgument::Value {
-                    value_type: input_type(),
-                    constant: None,
-                },
-                FunctionArgument::Lambda {
-                    parameter_types:
-                        novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
-                            types.clone(),
-                        ),
-                    result_type: result_type(),
-                },
-            ]
-        } else {
-            argument_types(overload)
-        }
+        argument_types(overload)
     }
     fn frozen(
         &self,
@@ -306,7 +255,7 @@ impl FunctionBindingResolver for Owner {
             }
         }
         if !arguments_equal
-            || request.expected_result_type != self.expected_constraint.as_ref()
+            || request.expected_result_type.is_some()
             || request.logical_argument_count != expected.len()
             || selected.argument_types.as_slice()
                 != expected
@@ -360,20 +309,6 @@ impl FunctionEffectOwner for Owner {
         Ok(self.frozen(context, input.selected))
     }
 }
-impl PureScalarImplementation for Owner {
-    fn prepare_scalar(
-        &self,
-        _: CallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        _: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        Ok(Arc::new(Scalar {
-            contract,
-            instances: self.instances.clone(),
-            ordered_rows: self.ordered_rows.clone(),
-        }))
-    }
-}
 impl PureHigherOrderImplementation for Owner {
     fn prepare_higher_order(
         &self,
@@ -412,35 +347,24 @@ impl PreparedHigherOrderKernel for PreparedLambdaFixture {
         panic!("the compilation fixture must not create a runtime instance")
     }
 }
-#[derive(Debug)]
+/// The two counters observe the actual registered batch body, never a prepared
+/// instance created by the fixture itself.
 struct Scalar {
-    contract: Arc<ScalarCallContract>,
     instances: Arc<AtomicUsize>,
     ordered_rows: Arc<Mutex<Vec<Vec<usize>>>>,
 }
-impl PreparedScalarKernel for Scalar {
-    fn contract(&self) -> &Arc<ScalarCallContract> {
-        &self.contract
-    }
-    fn instance_retained_upper_bound(&self) -> usize {
-        0
-    }
-    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+
+impl authoring::BatchAlgorithm for Scalar {
+    type State = ();
+
+    fn initialize(&self, _: Option<Arc<dyn AggregateStateAllocator>>) -> Result<(), KernelFailure> {
         self.instances.fetch_add(1, Ordering::Relaxed);
-        Ok(Box::new(ScalarInstance {
-            ordered_rows: self.ordered_rows.clone(),
-        }))
+        Ok(())
     }
-}
-struct ScalarInstance {
-    ordered_rows: Arc<Mutex<Vec<Vec<usize>>>>,
-}
-impl ScalarKernelInstance for ScalarInstance {
-    fn retained_bytes(&self) -> usize {
-        0
-    }
+
     fn evaluate<'input>(
-        &mut self,
+        &self,
+        _: &mut (),
         input: ScalarCallInput<'_, 'input>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
@@ -503,27 +427,10 @@ impl ScalarKernelInstance for ScalarInstance {
     }
 }
 
+// These two deliberately unchecked, non-ScalarV1 protocols retain their
+// original installation records. The scalar fixture uses normal registration.
 fn catalog(owner: Arc<Owner>) -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    let definition = match owner.implementations[0].abi {
-        PureKernelAbi::HigherOrderV1 => FunctionDefinition::try_new_pure_higher_order(
-            "unit_fixture",
-            FunctionVisibility::Public,
-            owner.clone(),
-        ),
-        PureKernelAbi::ControlIntrinsicV1 => FunctionDefinition::try_new_pure_control(
-            "unit_fixture",
-            FunctionVisibility::Public,
-            owner.clone(),
-        ),
-        _ => FunctionDefinition::try_new_pure_scalar(
-            "unit_fixture",
-            FunctionVisibility::Public,
-            owner.clone(),
-        ),
-    }
-    .unwrap();
-    builder.register(definition).unwrap();
     let mut installed = owner
         .implementations
         .iter()
@@ -535,40 +442,193 @@ fn catalog(owner: Arc<Owner>) -> PureEngineFunctionCatalog {
             aggregate_state_format: None,
         })
         .collect::<Vec<_>>();
-    let additional_builtin = if owner.implementations[0].overload == oid(ORDERED) {
-        Some("try")
-    } else if owner.implementations[0].overload == oid(HIGHER) {
-        Some("rand")
-    } else if owner.implementations[0].overload == oid(TYPE_ONLY) {
-        Some(OperatorFunction::InList.catalog_name())
-    } else {
-        None
-    };
-    if let Some(name) = additional_builtin {
-        let builtin =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
-        let metadata = builtin.metadata();
-        let definition = metadata.definition(name, FunctionKind::Scalar).unwrap();
-        let declaration = definition.binding_declaration().unwrap();
-        for overload in declaration.overloads() {
-            let prepared = metadata
-                .pure_overload_declaration_observed(
-                    declaration.function_id(),
-                    declaration.kind(),
-                    &overload.identity,
-                    &Control::good(),
+    let definition = match owner.implementations[0].abi {
+        PureKernelAbi::HigherOrderV1 => {
+            let random = crate::catalogue::random();
+            builder
+                .register(
+                    random
+                        .metadata()
+                        .definition("rand", FunctionKind::Scalar)
+                        .unwrap()
+                        .clone(),
                 )
                 .unwrap();
-            installed.push(InstalledPureKernel {
-                function: declaration.function_id().clone(),
-                kind: declaration.kind(),
-                implementation: prepared.implementation().clone(),
-                aggregate_state_format: None,
+            installed.extend(
+                random
+                    .metadata()
+                    .checked_pure_installations()
+                    .map(|entry| entry.identity().clone()),
+            );
+            FunctionDefinition::try_new_pure_higher_order(
+                "unit_fixture",
+                FunctionVisibility::Public,
+                owner,
+            )
+        }
+        PureKernelAbi::ControlIntrinsicV1 => FunctionDefinition::try_new_pure_control(
+            "unit_fixture",
+            FunctionVisibility::Public,
+            owner,
+        ),
+        _ => unreachable!("only non-scalar protocols use an explicit fixture owner"),
+    }
+    .unwrap();
+    builder.register(definition).unwrap();
+    builder.seal_pure(installed).unwrap()
+}
+
+struct ScalarFixture {
+    catalog: PureEngineFunctionCatalog,
+    declaration: FunctionBindingDeclaration,
+    implementation: PureImplementationDeclaration,
+    instances: Arc<AtomicUsize>,
+    ordered_rows: Arc<Mutex<Vec<Vec<usize>>>>,
+    expected_constraint: Option<FunctionValueType>,
+}
+
+impl ScalarFixture {
+    fn new(profile: &'static str, constrained: bool) -> Self {
+        use novarocks_functions::authoring::{
+            ScalarFunctionFacts, ScalarOverload, ScalarPartialDefinition, ScalarResultType,
+            Signature, TypeSpec, batch,
+        };
+        let instances = Arc::new(AtomicUsize::new(0));
+        let ordered_rows = Arc::new(Mutex::new(Vec::new()));
+        let mut declared = effects(match profile {
+            SCALAR | STRICT => ArgumentControl::Eager,
+            ORDERED => ArgumentControl::OrderedNull,
+            TYPE_ONLY => ArgumentControl::TypeOnly,
+            _ => unreachable!("unknown scalar profile"),
+        });
+        if profile == STRICT {
+            declared.null_behavior = FunctionNullBehavior::Strict;
+        }
+        let inputs = if profile == TYPE_ONLY {
+            TypeSpec::AnyType
+        } else {
+            TypeSpec::Int64
+        };
+        let creations = instances.clone();
+        let rows = ordered_rows.clone();
+        let mut overload = ScalarOverload {
+            signature: Signature::new(vec![inputs; 2], TypeSpec::Boolean),
+            dependencies: Vec::new(),
+            effects: declared,
+            implementation_id: code(profile),
+            may_raise_invocation_data: false,
+            result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
+            static_row_error: None,
+            refine_effects: None,
+            implementation: batch(move |_, _, _, _| {
+                Ok(Scalar {
+                    instances: creations.clone(),
+                    ordered_rows: rows.clone(),
+                })
+            }),
+        };
+        if constrained {
+            overload.refine_effects = Some(|input, effects, _| {
+                if input.request.expected_result_type != Some(&result_type()) {
+                    return Err(FunctionBindingError::InvalidBinding(
+                        "fixture signature differs".into(),
+                    ));
+                }
+                Ok(effects)
             });
         }
-        builder.register(definition.clone()).unwrap();
+        let catalog = novarocks_functions::testkit::installed_functions(|builder| {
+            if matches!(profile, ORDERED | TYPE_ONLY) {
+                let name = if profile == ORDERED {
+                    "try"
+                } else {
+                    OperatorFunction::InList.catalog_name()
+                };
+                let source = crate::catalogue::bundle_metadata(&[&crate::catalogue::Legacy]);
+                builder.register(
+                    source
+                        .definition(name, FunctionKind::Scalar)
+                        .unwrap()
+                        .clone(),
+                )?;
+            }
+            builder.register_partial_scalar(
+                "resolved call",
+                ScalarPartialDefinition {
+                    facts: ScalarFunctionFacts {
+                        name: "unit_fixture",
+                        visibility: FunctionVisibility::Public,
+                        description: "",
+                    },
+                    overloads: vec![overload],
+                },
+            )
+        });
+        let metadata = catalog.metadata();
+        let declaration = metadata
+            .definition("unit_fixture", FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap()
+            .clone();
+        let implementation = metadata
+            .pure_overload_declaration_observed(
+                declaration.function_id(),
+                FunctionKind::Scalar,
+                &declaration.overloads()[0].identity,
+                &Control::good(),
+            )
+            .unwrap()
+            .implementation()
+            .clone();
+        Self {
+            catalog,
+            declaration,
+            implementation,
+            instances,
+            ordered_rows,
+            expected_constraint: constrained.then(result_type),
+        }
     }
-    builder.seal_pure(installed).unwrap()
+
+    fn select(&self, arguments: &[FunctionArgument]) -> FunctionBindingSelection {
+        self.catalog
+            .metadata()
+            .resolve_bound_user(
+                "unit_fixture",
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    arguments,
+                    logical_argument_count: arguments.len(),
+                    expected_result_type: self.expected_constraint.as_ref(),
+                },
+                &Control::good(),
+            )
+            .unwrap()
+            .selected
+    }
+
+    fn frozen(
+        &self,
+        context: ExpressionEffectContext,
+        selected: &FunctionBindingSelection,
+    ) -> CallEffects {
+        let base = self
+            .declaration
+            .effect_declaration(&selected.overload)
+            .unwrap();
+        CallEffects {
+            value_stability: base.value_stability,
+            own_row_error: base.own_row_error,
+            failure_behavior: base.failure_behavior,
+            null_behavior: base.null_behavior.clone(),
+            argument_control: base.argument_control,
+            instance_state: base.instance_state,
+            observable_effects: base.observable_effects,
+            environment: Box::default(),
+            proof_scope: CallProofScope::Region(context.region),
+        }
+    }
 }
 
 pub(super) fn lambda_compilation_fixture() -> (
@@ -618,7 +678,7 @@ pub(super) fn lambda_compilation_fixture() -> (
     };
     (binding, request, catalog(owner))
 }
-fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExprSet {
+fn unit(owner: &ScalarFixture, control: ArgumentControl, hidden_call: bool) -> BoundExprSet {
     let mut builder = builder();
     let a = builder
         .add(None, input_type(), ExprKind::input(ValueId::new(1)))
@@ -672,14 +732,13 @@ fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExpr
     } else {
         a
     };
+    let arguments = argument_types(&oid(SCALAR));
+    let selected = owner.select(&arguments);
     let function = BoundFunction::from_exact_signature(
         owner.declaration.function_id().clone(),
-        owner.implementations[0].overload.clone(),
+        selected.overload.clone(),
         FunctionKind::Scalar,
-        FunctionArgumentTypes::from_pure_boxed(Box::new([
-            FunctionArgumentType::Value(input_type()),
-            FunctionArgumentType::Value(input_type()),
-        ])),
+        selected.argument_types.clone(),
         result_type(),
     );
     let call = builder
@@ -697,8 +756,7 @@ fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExpr
             call,
             PhysicalCallRequest {
                 json_path: None,
-                arguments: owner
-                    .arguments(&owner.implementations[0].overload)
+                arguments: arguments
                     .into_iter()
                     .map(|argument| match argument {
                         FunctionArgument::Value {
@@ -747,15 +805,6 @@ fn unit(owner: &Owner, control: ArgumentControl, hidden_call: bool) -> BoundExpr
             &mut work,
         )
         .unwrap();
-    let selected = FunctionBindingSelection {
-        overload: owner.implementations[0].overload.clone(),
-        argument_types: FunctionArgumentTypes::from_pure_boxed(Box::new([
-            FunctionArgumentType::Value(input_type()),
-            FunctionArgumentType::Value(input_type()),
-        ])),
-        result_type: FunctionResultType::Scalar(result_type()),
-        aggregate: None,
-    };
     let claims = sealed
         .uses()
         .iter()
@@ -782,9 +831,9 @@ fn frozen_scalar_and_type_only_keep_original_owner_templates_context_and_no_inst
         (SCALAR, ArgumentControl::Eager),
         (TYPE_ONLY, ArgumentControl::TypeOnly),
     ] {
-        let owner = Arc::new(Owner::for_overload(overload));
+        let owner = ScalarFixture::new(overload, false);
         let unit = unit(&owner, control, false);
-        let catalog = self::catalog(owner.clone());
+        let catalog = owner.catalog.clone();
         let scopes = [layouts(&[
             (ValueId::new(1), input_type()),
             (ValueId::new(2), input_type()),
@@ -816,7 +865,7 @@ fn frozen_scalar_and_type_only_keep_original_owner_templates_context_and_no_inst
                 call.call_contract().context(),
                 CallEffectContext::Expression(unit.control_flow().uses()[&root.use_id].context)
             );
-            assert_eq!(call.implementation(), &owner.implementations[0]);
+            assert_eq!(call.implementation(), &owner.implementation);
             let evaluator_view::UnitStateTemplate::Scalar { scope, kernel } =
                 evaluator_view::state_template(&p, root.use_id).unwrap()
             else {
@@ -857,9 +906,9 @@ impl KernelEvaluationControl for Runtime {
 }
 #[test]
 fn prepared_scalar_view_runs_original_kernel_and_type_only_dead_calls_still_validate() {
-    let owner = Arc::new(Owner::for_overload(SCALAR));
+    let owner = ScalarFixture::new(SCALAR, false);
     let u = unit(&owner, ArgumentControl::Eager, false);
-    let catalog = self::catalog(owner.clone());
+    let catalog = owner.catalog.clone();
     let scopes = [layouts(&[
         (ValueId::new(1), input_type()),
         (ValueId::new(2), input_type()),
@@ -906,10 +955,10 @@ fn prepared_scalar_view_runs_original_kernel_and_type_only_dead_calls_still_vali
         &BooleanArray::from(vec![true, false])
     );
     assert_eq!(owner.instances.load(Ordering::Relaxed), 1);
-    let owner = Arc::new(Owner::for_overload(TYPE_ONLY));
+    let owner = ScalarFixture::new(TYPE_ONLY, false);
     let u = unit(&owner, ArgumentControl::TypeOnly, true);
     assert_eq!(u.control_flow().uses().len(), 2);
-    let catalog = self::catalog(owner.clone());
+    let catalog = owner.catalog.clone();
     let mut w = CompileCheckpoints::try_new(&c, CompilePhase::LowerProgram).unwrap();
     let e = compile_expr_set_pure(
         &u,
@@ -1176,11 +1225,9 @@ fn intrinsic_controller_keeps_hand_checked_branch_guards_without_scalar_instance
 
 #[test]
 fn original_expected_constraint_stays_some_and_is_not_inferred_from_selected_result() {
-    let mut owner = Owner::for_overload(SCALAR);
-    owner.expected_constraint = Some(result_type());
-    let owner = Arc::new(owner);
+    let owner = ScalarFixture::new(SCALAR, true);
     let unit = unit(&owner, ArgumentControl::Eager, false);
-    let catalog = self::catalog(owner.clone());
+    let catalog = owner.catalog.clone();
     let scopes = [layouts(&[
         (ValueId::new(1), input_type()),
         (ValueId::new(2), input_type()),
@@ -1227,8 +1274,10 @@ fn original_expected_constraint_stays_some_and_is_not_inferred_from_selected_res
     let missing = BoundExprSet::try_from_parts_in(parts, limits(), &mut w).unwrap();
     w.finish().unwrap();
     assert_eq!(missing.definitions(), unit.definitions());
+    let failure = run(&missing).unwrap_err();
     assert!(
-        matches!(run(&missing),Err(ExprCompileError::Binding(FunctionBindingError::InvalidBinding(message))) if message.as_ref()=="fixture signature differs")
+        matches!(&failure,ExprCompileError::Specialization(FunctionSpecializationFailure::Binding(FunctionBindingError::InvalidBinding(message))) if message.as_ref()=="fixture signature differs"),
+        "{failure:?}"
     );
     assert_eq!(owner.instances.load(Ordering::Relaxed), 0);
 }
@@ -1237,18 +1286,15 @@ fn seal_type_only_fixture(
     mut b: BoundExprSetBuilder,
     inputs: [(ExprId, ValueType); 2],
     ports: Vec<ExprPort>,
-) -> Result<(BoundExprSet, Arc<Owner>), UnitError> {
-    let mut owner = Owner::for_overload(TYPE_ONLY);
+) -> Result<(BoundExprSet, ScalarFixture), UnitError> {
+    let owner = ScalarFixture::new(TYPE_ONLY, false);
     let [(first, first_type), (second, second_type)] = inputs;
-    owner.explicit_type_only = Some([first_type.clone(), second_type.clone()]);
-    let owner = Arc::new(owner);
-    let arguments = owner.arguments(&owner.implementations[0].overload);
-    let request = FunctionBindingRequest {
-        arguments: &arguments,
-        logical_argument_count: 2,
-        expected_result_type: None,
-    };
-    let selected = owner.resolve(request, &Control::good()).unwrap();
+    let arguments =
+        [first_type.clone(), second_type.clone()].map(|value_type| FunctionArgument::Value {
+            value_type,
+            constant: None,
+        });
+    let selected = owner.select(&arguments);
     let call = b
         .add(
             None,
@@ -1320,7 +1366,7 @@ pub(super) fn type_only_fixture(
     ports: Vec<ExprPort>,
 ) -> (BoundExprSet, PureEngineFunctionCatalog) {
     let (unit, owner) = seal_type_only_fixture(builder, arguments, ports).unwrap();
-    (unit, catalog(owner))
+    (unit, owner.catalog)
 }
 
 #[test]
@@ -1346,6 +1392,7 @@ fn type_only_grouped_membership_types_its_actual_sources_without_demanding_them(
             .add(None, result_type(), ExprKind::input(ports[1].0))
             .unwrap();
         let membership = add_catalogue_predicate(
+            &crate::catalogue::predicates(),
             &mut draft,
             &mut pools,
             OperatorFunction::InList,
@@ -1370,7 +1417,7 @@ fn type_only_grouped_membership_types_its_actual_sources_without_demanding_them(
             }],
         )
         .unwrap();
-        let functions = catalog(owner.clone());
+        let functions = owner.catalog.clone();
         let control = Control::good();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
         let compiled = compile_expr_set_pure(
@@ -1441,7 +1488,13 @@ fn catalogue_rejects_json_text_matching_and_ordering() {
         (OperatorFunction::LessThanOrEqual, json),
     ] {
         assert!(matches!(
-            add_catalogue_predicate(&mut draft, &mut pools, operator, vec![json, right]),
+            add_catalogue_predicate(
+                &crate::catalogue::predicates(),
+                &mut draft,
+                &mut pools,
+                operator,
+                vec![json, right]
+            ),
             Err(FunctionBindingError::NoMatchingOverload)
         ));
     }
@@ -1455,14 +1508,14 @@ fn zero_port_strict_null_skips_kernel_creation() {
         finish_unit, register_call_requests,
     };
 
-    let owner = Arc::new(Owner::for_overload(STRICT));
-    let functions = catalog(owner.clone());
+    let owner = ScalarFixture::new(STRICT, false);
+    let functions = owner.catalog.clone();
     let nullable = input_type().with_nullable(true).unwrap();
     let parameters = SemanticParameters::default();
     assert_eq!(
         owner
             .declaration
-            .effect_declaration(&oid(STRICT))
+            .effect_declaration(&owner.implementation.overload)
             .unwrap()
             .null_behavior,
         FunctionNullBehavior::Strict,
@@ -1483,7 +1536,7 @@ fn zero_port_strict_null_skips_kernel_creation() {
         let claim = ClaimAuthor::with_exact_ordinary_binding(
             &functions,
             "unit_fixture",
-            owner.arguments(&oid(STRICT)),
+            argument_types(&oid(STRICT)),
             policy(),
             &HarnessControl,
         );
@@ -1543,8 +1596,8 @@ fn ordered_null_demands_only_surviving_rows_and_keeps_original_error_scope() {
         expression_text::{Consistency, TextColumn, TextContext, TextError, type_expression_text},
     };
 
-    let owner = Arc::new(Owner::for_overload(ORDERED));
-    let functions = catalog(owner.clone());
+    let owner = ScalarFixture::new(ORDERED, false);
+    let functions = owner.catalog.clone();
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

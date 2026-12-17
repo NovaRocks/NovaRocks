@@ -280,10 +280,10 @@ SELECT month(INTERVAL '25' MONTH) AS leading_month,
 
 -- @explain_contains=STAGE PLACEMENT: scan-work
 -- @explain_contains=t_fold_intervals
--- @explain_contains=month(value_domain_conversion(month_text)) AS leading_month
--- @explain_contains=month(value_domain_conversion(months_text)) AS month_component
--- @explain_contains=hour(value_domain_conversion(compact_text)) AS leading_hour
--- @explain_contains=second(value_domain_conversion(wide_text)) AS second_component
+-- @explain_contains=month(__value_domain_conversion(month_text)) AS leading_month
+-- @explain_contains=month(__value_domain_conversion(months_text)) AS month_component
+-- @explain_contains=hour(__value_domain_conversion(compact_text)) AS leading_hour
+-- @explain_contains=second(__value_domain_conversion(wide_text)) AS second_component
 SELECT id, month(CAST(month_text AS INTERVAL MONTH)) AS leading_month,
        month(CAST(months_text AS INTERVAL YEAR TO MONTH)) AS month_component,
        EXTRACT(HOUR FROM CAST(compact_text AS INTERVAL HOUR)) AS leading_hour,

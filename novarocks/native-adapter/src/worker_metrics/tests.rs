@@ -38,10 +38,6 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
         row["tags"]["metric"] == "novarocks_exchange_flow_snapshot_available"
             && row["value"].as_f64() == Some(0.0)
     }));
-    let mut functions =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
-        .unwrap();
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
@@ -57,7 +53,7 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            Arc::new(functions.seal().unwrap()),
+            crate::test_catalogue::execution_function_set(),
             crate::worker_test_support::test_local_memory(),
             ExchangeFlowLimits::try_new(
                 8 * 1024,
@@ -664,17 +660,23 @@ fn attribution_backend(
 #[test]
 fn worker_pool_gauges_follow_query_close_and_actual_refund() {
     let memory =
-        Arc::new(novarocks_memory::LocalMemoryManager::for_worker(1000, 300, 400).unwrap());
+        Arc::new(novarocks_memory::LocalMemoryManager::for_worker(1000, 300, 650).unwrap());
     let query = memory
         .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let charge = scope.try_prepaid(300).unwrap();
+    use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(600 - ATTRIBUTION_TOKEN_BYTES, 8).unwrap();
+    // SAFETY: the original nonzero block is returned below with the same layout.
+    let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!block.is_null());
     let mut observation = process_memory("system", Vec::new(), PhysicalMemoryReading::default);
     observation.memory_pool = Some(memory);
     let backend = WorkerMetricsRegistry::new()
@@ -685,21 +687,21 @@ fn worker_pool_gauges_follow_query_close_and_actual_refund() {
     let text = render_metrics(&backend).unwrap();
     for (name, value) in [
         ("pool_capacity_bytes", 700),
-        ("pool_accounted_bytes", 300),
+        ("pool_accounted_bytes", 600),
         ("pool_residual_bytes", 0),
         ("query_contexts", 1),
-        ("query_accounted_bytes", 300),
+        ("query_accounted_bytes", 600),
     ] {
         assert!(text.contains(&format!("novarocks_memory_{name} {value}\n")));
     }
     drop(query);
     drop(scope);
     let text = render_metrics(&backend).unwrap();
-    assert!(text.contains("novarocks_memory_pool_accounted_bytes 300\n"));
-    assert!(text.contains("novarocks_memory_pool_residual_bytes 300\n"));
+    assert!(text.contains("novarocks_memory_pool_accounted_bytes 600\n"));
+    assert!(text.contains("novarocks_memory_pool_residual_bytes 600\n"));
     assert!(text.contains("novarocks_memory_query_contexts 0\n"));
     assert!(text.contains("novarocks_memory_query_accounted_bytes 0\n"));
-    drop(charge);
+    unsafe { allocator.dealloc(block, layout) };
     let rows: serde_json::Value =
         serde_json::from_str(&render_metrics_json(&backend).unwrap()).unwrap();
     for name in ["pool_accounted_bytes", "pool_residual_bytes"] {

@@ -17,10 +17,12 @@
 
 //! Short owner-local hard-limit/last-alias tests, not performance acceptance.
 //! Oracles are independent bytes/NULL values, the original canonical decoder
-//! and actual isolated production MemTracker balances after real Drop. Public
+//! and actual isolated production LayoutProbe balances after real Drop. Public
 //! control verdicts exercise unpublished-prefix rollback without a product hook.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime_filter::contribution::{
     ContributionCodecError, ContributionCodecExpectation, OrderedBoundUpdate, OrderedScalar,
     OrderedTuple, RuntimeFilterContribution as CodecContribution, RuntimeOrderKey,
@@ -68,7 +70,7 @@ impl KernelEvaluationControl for Control {
 
 #[test]
 fn ordered_topn_owned_utf8_preserves_null_empty_and_last_shared_key() {
-    let tracker = MemTracker::new_root("ordered-key-last-alias");
+    let tracker = LayoutProbe::new("ordered-key-last-alias");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let control = Control::pass();
     let null = host.copy_utf8(None, &control).unwrap();
@@ -113,7 +115,7 @@ fn ordered_topn_owned_utf8_preserves_null_empty_and_last_shared_key() {
 
 #[test]
 fn ordered_topn_owned_canonical_bytes_use_original_codec_and_whole_aliases() {
-    let tracker = MemTracker::new_root("ordered-canonical-last-alias");
+    let tracker = LayoutProbe::new("ordered-canonical-last-alias");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let contract = RuntimeOrderContract::new([RuntimeOrderKey::new(DataType::Utf8)], [9; 32]);
     for value in [None, Some(""), Some("\0"), Some("\u{6d77}\u{6e2f}")] {
@@ -166,7 +168,7 @@ fn ordered_topn_owned_canonical_bytes_use_original_codec_and_whole_aliases() {
 
 #[test]
 fn ordered_topn_owned_contribution_clone_keeps_the_original_paid_payload() {
-    let tracker = MemTracker::new_root("ordered-contribution-shared-payload");
+    let tracker = LayoutProbe::new("ordered-contribution-shared-payload");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let contract = RuntimeOrderContract::new([RuntimeOrderKey::new(DataType::Utf8)], [3; 32]);
     let value = "x".repeat(4096);
@@ -211,8 +213,8 @@ fn ordered_topn_owned_real_limits_refuse_prefix_vector_and_late_holder_without_s
     let text = "x".repeat(4096);
     let prefix = source_custody_prefix_facts().requests().bytes();
     for limit in [1, prefix, prefix + text.len()] {
-        let tracker = MemTracker::new_root("ordered-storage-hard-refusal");
-        tracker.install_limit_once(limit as i64).unwrap();
+        let tracker = LayoutProbe::new("ordered-storage-hard-refusal");
+        tracker.reject_above(limit as i64);
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let control = Control::pass();
         let refusal = host.copy_utf8(Some(&text), &control).err().unwrap();
@@ -236,8 +238,8 @@ fn ordered_topn_owned_real_limits_refuse_prefix_vector_and_late_holder_without_s
 
 #[test]
 fn ordered_topn_owned_encoder_and_null_refuse_prefix_before_the_first_callback() {
-    let tracker = MemTracker::new_root("ordered-prefix-first-callback");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("ordered-prefix-first-callback");
+    tracker.reject_above(1);
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let contract = RuntimeOrderContract::new([RuntimeOrderKey::new(DataType::Utf8)], [5; 32]);
     let control = Control::pass();
@@ -263,10 +265,8 @@ fn ordered_topn_owned_encoder_and_null_refuse_prefix_before_the_first_callback()
 
     // A distinct real admission reaches the vector after its prefix. The
     // standard container preserves its Layout, but erases the quota cause.
-    let tracker = MemTracker::new_root("ordered-encoder-real-vector-refusal");
-    tracker
-        .install_limit_once(source_custody_prefix_facts().requests().bytes() as i64)
-        .unwrap();
+    let tracker = LayoutProbe::new("ordered-encoder-real-vector-refusal");
+    tracker.reject_above(source_custody_prefix_facts().requests().bytes() as i64);
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let control = Control::pass();
     let refusal = host
@@ -289,7 +289,7 @@ fn ordered_topn_owned_encoder_and_null_refuse_prefix_before_the_first_callback()
 #[test]
 fn ordered_topn_owned_control_refusal_frees_unpublished_key_and_canonical_prefix() {
     let text = "x".repeat(4096);
-    let tracker = MemTracker::new_root("ordered-storage-control-refusal");
+    let tracker = LayoutProbe::new("ordered-storage-control-refusal");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let contract = RuntimeOrderContract::new([RuntimeOrderKey::new(DataType::Utf8)], [7; 32]);
     let tuple = OrderedTupleRef::Single(Some(OrderedScalarRef::Utf8(&text)));
@@ -394,7 +394,7 @@ fn ordered_topn_owned_frozen_key_slots_share_last_owner_and_preserve_legacy_cont
             (FilterNullOrder::First, RuntimeOrderNullOrder::First),
             (FilterNullOrder::Last, RuntimeOrderNullOrder::Last),
         ] {
-            let tracker = MemTracker::new_root("ordered-frozen-keys-last-alias");
+            let tracker = LayoutProbe::new("ordered-frozen-keys-last-alias");
             let host = OrderedTopNAllocationHost::new(tracker.clone());
             let frozen = static_utf8_order(direction, nulls);
             let novarocks_local_program::StaticFilterContract::Ordered {
@@ -471,7 +471,7 @@ fn ordered_topn_owned_frozen_keys_preserve_complete_nullability() {
         let mut replacement = keys.as_slice().to_vec();
         replacement[0].value_type = value_type.clone();
         *keys = replacement.into();
-        let tracker = MemTracker::new_root("ordered-frozen-complete-binding");
+        let tracker = LayoutProbe::new("ordered-frozen-complete-binding");
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let order = host.order_contract(&frozen, &Control::pass()).unwrap();
         assert_eq!(order.keys()[0].value_type(), Some(&value_type));
@@ -492,8 +492,8 @@ fn ordered_topn_owned_frozen_key_slots_refuse_real_prefix_vector_and_holder_limi
     let contract = static_utf8_order(FilterSortDirection::Ascending, FilterNullOrder::First);
     let prefix = source_custody_prefix_facts().requests().bytes();
     for limit in [1, prefix, prefix + std::mem::size_of::<RuntimeOrderKey>()] {
-        let tracker = MemTracker::new_root("ordered-frozen-keys-hard-limit");
-        tracker.install_limit_once(limit as i64).unwrap();
+        let tracker = LayoutProbe::new("ordered-frozen-keys-hard-limit");
+        tracker.reject_above(limit as i64);
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let control = Control::pass();
         let refusal = host.order_contract(&contract, &control).unwrap_err();
@@ -520,7 +520,7 @@ fn ordered_topn_owned_frozen_key_slots_refuse_real_prefix_vector_and_holder_limi
 #[test]
 fn ordered_topn_owned_frozen_key_slots_preserve_control_causes_and_named_uninstalled_shapes() {
     use novarocks_local_program::{FilterNullOrder, FilterSortDirection, StaticFilterContract};
-    let tracker = MemTracker::new_root("ordered-frozen-keys-control");
+    let tracker = LayoutProbe::new("ordered-frozen-keys-control");
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let contract = static_utf8_order(FilterSortDirection::Descending, FilterNullOrder::Last);
     let control = Control::pass();
@@ -655,7 +655,7 @@ fn ordered_topn_owned_frozen_contract_rejects_changed_digests_with_original_type
                     *contract_digest,
                 )
                 .unwrap_err();
-                let tracker = MemTracker::new_root("ordered-frozen-digest-refusal");
+                let tracker = LayoutProbe::new("ordered-frozen-digest-refusal");
                 let host = OrderedTopNAllocationHost::new(tracker.clone());
                 let actual = host.order_contract(&changed, &Control::pass()).unwrap_err();
                 assert_eq!(
@@ -674,8 +674,8 @@ fn ordered_topn_owned_frozen_contract_rejects_changed_digests_with_original_type
 // their complete Layout later; a zero-byte pseudo grant would hide this fact.
 #[test]
 fn ordered_topn_owned_numeric_inline_copy_has_no_payload_grant_and_keeps_first_cause() {
-    let tracker = MemTracker::new_root("inline-order-key");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("inline-order-key");
+    tracker.reject_above(1);
     let host = OrderedTopNAllocationHost::new(tracker.clone());
     let key = host
         .copy_scalar(
@@ -775,7 +775,7 @@ fn ordered_topn_owned_numeric_contract_retains_complete_binding_and_last_alias()
             comparator_digest,
             contract_digest,
         };
-        let tracker = MemTracker::new_root("numeric-order-contract-custody");
+        let tracker = LayoutProbe::new("numeric-order-contract-custody");
         let host = OrderedTopNAllocationHost::new(tracker.clone());
         let actual = host
             .shared_order_contract(&frozen, &Control::pass())

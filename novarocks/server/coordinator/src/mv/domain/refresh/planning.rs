@@ -179,7 +179,7 @@ pub enum RefreshStateBaseline {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshPlanContract {
-    pub mv_id: Option<i64>,
+    pub identity: novarocks_sql::compiler::MvIdentity,
     pub target: MvTarget,
     pub(crate) storage_engine: MvStorageEngine,
     pub decision: ExecutableRefreshDecision,
@@ -413,7 +413,10 @@ mod tests {
         };
 
         let contract = RefreshPlanContract {
-            mv_id: Some(42),
+            identity: novarocks_sql::compiler::MvIdentity::new(
+                novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+                [42; 16],
+            ),
             target: target.clone(),
             storage_engine: MvStorageEngine::Iceberg,
             decision: ExecutableRefreshDecision::Incremental,
@@ -423,7 +426,7 @@ mod tests {
             affected_partitions: affected_partitions.clone(),
         };
 
-        assert_eq!(contract.mv_id, Some(42));
+        assert_eq!(contract.identity.view_uuid, [42; 16]);
         assert_eq!(contract.target, target);
         assert_eq!(contract.storage_engine, MvStorageEngine::Iceberg);
         assert_eq!(contract.mode(), RefreshMode::Incremental);

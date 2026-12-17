@@ -50,7 +50,6 @@ fn profile(name: &'static str) -> Result<Profile, FunctionCatalogError> {
         implementation_id: PureImplementationId::try_new(format!(
             "builtin.scalar/{name}/trino-bytes-v1"
         ))?,
-        support_version: "string-binary-trino-profile-v1",
     })
 }
 

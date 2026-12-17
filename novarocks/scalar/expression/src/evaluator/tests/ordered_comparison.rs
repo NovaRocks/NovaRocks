@@ -48,6 +48,7 @@ fn result(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<bool>>
 #[test]
 fn ordered_right_rand_skips_left_null_and_both_instances_keep_independent_batches() {
     let program = ordered_program(
+        crate::test_catalogue::comparisons(),
         OperatorFunction::LessThan,
         DataType::Float64,
         Source::Random,
@@ -146,8 +147,13 @@ fn ordered_json_equality_parses_and_compares_only_the_selected_non_null_left_row
         ValueLogicalType::Json,
     )
     .unwrap();
-    let program =
-        ordered_value_program(OperatorFunction::Equal, json, Source::JsonParseRight, false);
+    let program = ordered_value_program(
+        crate::test_catalogue::comparisons(),
+        OperatorFunction::Equal,
+        json,
+        Source::JsonParseRight,
+        false,
+    );
     let root = program.unit.root(program.root).unwrap().use_id;
     assert_eq!(
         program.unit.control_flow().uses()[&root].control,
