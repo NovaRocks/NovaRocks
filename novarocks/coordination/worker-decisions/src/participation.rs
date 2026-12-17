@@ -211,7 +211,7 @@ struct PendingParticipationUpdate {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskUpdateRefusal {
-    Domain(DomainRefusal),
+    Domain(Box<DomainRefusal>),
     /// The original Task reached terminal before a pending application could finish.
     Terminal,
 }
@@ -3098,7 +3098,7 @@ impl ParticipationCore {
             ),
             Err(TaskUpdateRefusal::Domain(failure)) => (
                 original.transaction.rollback(),
-                ParticipationReplyBody::Domain(failure),
+                ParticipationReplyBody::Domain(*failure),
             ),
         };
         self.task_domains.insert(task, domains);

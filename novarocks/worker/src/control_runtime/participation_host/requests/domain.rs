@@ -1164,7 +1164,7 @@ impl DomainHostJob {
                         Err(if retired {
                             TaskUpdateRefusal::Terminal
                         } else {
-                            TaskUpdateRefusal::Domain(refusal)
+                            TaskUpdateRefusal::Domain(Box::new(refusal))
                         })
                     }
                 };
