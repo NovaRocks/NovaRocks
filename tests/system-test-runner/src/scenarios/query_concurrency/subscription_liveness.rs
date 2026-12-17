@@ -312,7 +312,7 @@ impl SubscriptionLiveness {
         baseline: &QueryExecutionResourceSnapshot,
     ) -> Result<()> {
         let original = Held::open(context, self.intent.take(CANDIDATES)?)?;
-        let stream = &original.stream;
+        let stream = original.stream.clone();
         let index = stream.index;
         let proxy = context.handle().rpc_data_fault_proxy(index)?;
         let advertised = context.handle().rpc_be_endpoint(index)?;
@@ -382,7 +382,9 @@ impl SubscriptionLiveness {
             "Data resumed before local cleanup"
         );
         context.action(format!("original Control stayed live with no forwarding {frozen:?} through BE retirement after {:?}",last_live.elapsed()));
-        resume(&proxy);
+        // Keep the transport fault in place until the original reader sees
+        // it. Otherwise an in-flight read can reach the retired Root after
+        // forwarding resumes and race the transport failure with a refusal.
         match original.finish(context)? {
             Err(StatementFailure::Trino(e))
                 if matches!(
@@ -397,6 +399,11 @@ impl SubscriptionLiveness {
             }
             result => bail!("unexpected original outcome after BE abandonment: {result:?}"),
         }
+        ensure!(
+            proxy.connection(stream.peer) == Some(frozen),
+            "Data resumed before the original query failed"
+        );
+        resume(&proxy);
         execute_follow_up_query(context)?;
         while proxy.retained_bytes() != 0 {
             wait(context, "drain paused Data bytes")?
