@@ -32,8 +32,8 @@ use novarocks_cluster_harness::test_sessions::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_observation_markers::{
-    EXCHANGE_GRANT_ONLY_PROBE, ObservationAction, PARTICIPATION_HEADER_APPLIED,
-    PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_LEASE_RENEWED, PARTICIPATION_TERMINATION_COMPLETED,
+    EXCHANGE_GRANT_ONLY_PROBE, ObservationAction, PARTICIPATION_ABANDONED,
+    PARTICIPATION_HEADER_APPLIED, PARTICIPATION_SUBSCRIPTION, PARTICIPATION_TERMINATION_COMPLETED,
     TASK_CREATE_APPLIED, TASK_TERMINAL_RETAINED,
 };
 use serde_json::{Value, json};
@@ -203,6 +203,13 @@ impl CoordinatorCrash {
             context.recheck_live_process_launch_identities()?;
             ensure!(query.is_in_flight(), "selected query exited before FE kill");
             ensure_no_early_close(context, &token)?;
+            for (index, subscription) in ready.subscriptions.iter().enumerate() {
+                let log = context.handle().be_log_contents(index)?;
+                ensure!(
+                    !subscription_exited(&log, subscription)?,
+                    "BE[{index}] current stream exited before FE kill"
+                );
+            }
             wait_available(ready_deadline, "issue the prepared coordinator fault")?;
 
             let offline = (Instant::now() + OFFLINE_LIMIT).min(context.deadline());
@@ -335,6 +342,42 @@ impl Scenario for CoordinatorCrash {
                 .catalog(scenario_root, deadline, "i4_catalog", "i4-warehouse")?;
         let mut launch = ScenarioLaunchConfig::default();
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
+        // One original clock per role. E + R = 6s < A = 8s < H = 20s.
+        use novarocks_cluster_harness::{RoleFile, RoleTarget};
+        for (role, file, key, value) in [
+            (
+                RoleTarget::Fe,
+                RoleFile::Config,
+                "query.remote-task.max-error-duration",
+                "4s",
+            ),
+            (
+                RoleTarget::Fe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.task-operation-create-wait-cap-ms",
+                "2000",
+            ),
+            (
+                RoleTarget::Fe,
+                RoleFile::Sidecar,
+                "novarocks.runtime.task-operation-update-wait-cap-ms",
+                "1000",
+            ),
+            (
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "task.client.timeout",
+                "8s",
+            ),
+            (
+                RoleTarget::AllBe,
+                RoleFile::Config,
+                "task.info.max-age",
+                "20s",
+            ),
+        ] {
+            launch.config_overlay.set(role, file, key, value);
+        }
         Ok(launch)
     }
 
@@ -363,13 +406,12 @@ impl Scenario for CoordinatorCrash {
             .filter(|_| self.retained_build)
             .map(|index| (index, PROBE_HOLD))
             .collect();
-        let mut plan = self.intent.freeze(
+        let mut plan = self.intent.freeze_subscription_liveness(
             vec![StatementSpec {
                 sql: self.sql().into(),
                 faults,
                 observations,
             }],
-            &[],
             cluster_size,
             deadline,
         )?;
@@ -480,13 +522,13 @@ impl OriginalRoles {
 
 struct ReadyWitness {
     execution: String,
-    renewals: Vec<String>,
+    subscriptions: Vec<String>,
     join: Option<JoinWitness>,
 }
 
 impl ReadyWitness {
     fn evidence(&self) -> Value {
-        json!({"execution_id": self.execution, "renewals": self.renewals, "join": self.join})
+        json!({"execution_id": self.execution, "subscriptions": self.subscriptions, "join": self.join})
     }
 }
 
@@ -497,7 +539,7 @@ fn witness_readiness(
     join_streams: Option<[[u32; 3]; 2]>,
 ) -> Result<Option<ReadyWitness>> {
     let mut execution = None::<QueryExecutionId>;
-    let mut renewals = Vec::with_capacity(REQUIRED_BACKENDS);
+    let mut subscriptions = Vec::with_capacity(REQUIRED_BACKENDS);
     let mut logs = Vec::with_capacity(REQUIRED_BACKENDS);
     for (index, backend) in roles.backend.iter().enumerate() {
         let Some(binding) = context.handle().selected_execution_observation_binding(
@@ -535,17 +577,32 @@ fn witness_readiness(
                     && nonzero(&fields, "task")
             })
         });
-        let renewed = log.lines().find(|line| {
-            marker_fields(line, PARTICIPATION_LEASE_RENEWED)
-                .is_some_and(|fields| same_participation(&fields) && nonzero(&fields, "sequence"))
-        });
-        let Some(renewed) = renewed else {
-            return Ok(None);
-        };
         if !established || !task {
             return Ok(None);
         }
-        renewals.push(renewed.to_owned());
+        // The connection witness is emitted on the authenticated server's
+        // error stream. Existing Task and Exchange witnesses stay on stdout.
+        let transport = context.handle().be_log_contents(index)?;
+        let Some(subscription) = transport.lines().rev().find(|line| {
+            marker_fields(line, PARTICIPATION_SUBSCRIPTION).is_some_and(|fields| {
+                fields.get("backend") == Some(&backend.as_str())
+                    && fields.get("execution_id") == Some(&execution.as_str())
+                    && fields.get("event") == Some(&"caught_up")
+                    && nonzero(&fields, "generation")
+                    && fields
+                        .get("connection_id")
+                        .is_some_and(|v| v.parse::<u64>().is_ok())
+                    && fields
+                        .get("peer")
+                        .is_some_and(|v| v.parse::<std::net::SocketAddr>().is_ok())
+            })
+        }) else {
+            return Ok(None);
+        };
+        if subscription_exited(&transport, subscription)? {
+            return Ok(None);
+        }
+        subscriptions.push(subscription.to_owned());
         logs.push(log);
     }
     let execution = execution_text(execution.context("missing original execution identity")?);
@@ -560,7 +617,7 @@ fn witness_readiness(
     };
     Ok(Some(ReadyWitness {
         execution,
-        renewals,
+        subscriptions,
         join,
     }))
 }
@@ -572,6 +629,30 @@ fn execution_text(id: QueryExecutionId) -> String {
         id.query_id().low(),
         id.attempt_id().get()
     )
+}
+
+fn subscription_exited(log: &str, caught_up: &str) -> Result<bool> {
+    let expected = marker_fields(caught_up, PARTICIPATION_SUBSCRIPTION)
+        .context("invalid original subscription witness")?;
+    let exits = log
+        .lines()
+        .filter(|line| {
+            marker_fields(line, PARTICIPATION_SUBSCRIPTION).is_some_and(|actual| {
+                actual.get("event") == Some(&"exited")
+                    && [
+                        "backend",
+                        "execution_id",
+                        "generation",
+                        "connection_id",
+                        "peer",
+                    ]
+                    .iter()
+                    .all(|key| actual.contains_key(key) && actual.get(key) == expected.get(key))
+            })
+        })
+        .count();
+    ensure!(exits <= 1, "duplicate original subscription exit");
+    Ok(exits == 1)
 }
 
 fn ensure_no_early_close(context: &mut ScenarioContext, token: &str) -> Result<()> {
@@ -624,10 +705,10 @@ fn await_offline_convergence(
             let records = context
                 .handle()
                 .i4_participation_records(index, token, ATTEMPT)?;
-            if let Some(expiry) = records[0].as_deref()
+            if let Some(abandonment) = records[0].as_deref()
                 && !expired[index]
             {
-                retain(context, &format!("be-{index}-lease-expired.json"), expiry)?;
+                retain(context, &format!("be-{index}-abandoned.json"), abandonment)?;
                 expired[index] = true;
             }
             if let Some(termination) = records[1].as_deref() {
@@ -637,7 +718,28 @@ fn await_offline_convergence(
                     termination,
                 )?;
             }
-            completed[index] = verify_lease_pair(
+            let log = context.handle().be_log_contents(index)?;
+            if !subscription_exited(&log, &ready.subscriptions[index])? {
+                continue;
+            }
+            if let Some(join) = &ready.join {
+                let build = marker_fields(&join.build, EXCHANGE_GRANT_ONLY_PROBE)
+                    .context("missing retained build identity")?;
+                if build.get("source") == Some(&backend.to_string().as_str()) {
+                    let terminal = log
+                        .lines()
+                        .filter(|line| {
+                            marker_fields(line, TASK_TERMINAL_RETAINED)
+                                .is_some_and(|fields| same_source_task(&build, &fields))
+                        })
+                        .collect::<Vec<_>>();
+                    ensure!(
+                        terminal == [join.build_terminal.as_str()],
+                        "a retained build Task was terminated again: {terminal:?}"
+                    );
+                }
+            }
+            completed[index] = verify_abandonment_pair(
                 &records,
                 &ready.execution,
                 &roles.coordinator,
@@ -747,7 +849,7 @@ fn nonzero(fields: &Fields<'_>, name: &str) -> bool {
         .is_some_and(|value| value > 0)
 }
 
-fn parse_lease_record(
+fn parse_abandonment_record(
     record: &str,
     marker: &str,
     execution: &str,
@@ -769,13 +871,13 @@ fn parse_lease_record(
     );
     if marker == PARTICIPATION_TERMINATION_COMPLETED {
         ensure!(
-            fields.len() == 5 && fields.get("cause") == Some(&"LEASE_EXPIRED"),
-            "original participation completion did not report the exact LEASE_EXPIRED cause"
+            fields.len() == 5 && fields.get("cause") == Some(&"ABANDONED"),
+            "original participation completion did not report the exact ABANDONED cause"
         );
     } else {
         ensure!(
             fields.len() == 4,
-            "local expiry contains fields beyond its contract"
+            "local abandonment contains fields beyond its contract"
         );
     }
     let epoch = fields
@@ -789,32 +891,33 @@ fn parse_lease_record(
     Ok(epoch)
 }
 
-fn verify_lease_pair(
+fn verify_abandonment_pair(
     records: &[Option<String>; 2],
     execution: &str,
     coordinator: &str,
     backend: &str,
 ) -> Result<bool> {
     let [expired, terminated] = records;
-    let expiry = expired
+    let abandonment = expired
         .as_deref()
         .map(|record| {
-            parse_lease_record(
+            parse_abandonment_record(
                 record,
-                PARTICIPATION_LEASE_EXPIRED,
+                PARTICIPATION_ABANDONED,
                 execution,
                 coordinator,
                 backend,
             )
         })
         .transpose()?;
-    // The publisher commits the local expiry before the second immutable file.
+    // The publisher commits the local abandonment before the second immutable file.
     // Seeing termination without its predecessor is a failed observation.
     let Some(termination) = terminated else {
         return Ok(false);
     };
-    let expiry = expiry.context("observed termination without its original local lease expiry")?;
-    let termination = parse_lease_record(
+    let abandonment =
+        abandonment.context("observed termination without its original local abandonment")?;
+    let termination = parse_abandonment_record(
         termination,
         PARTICIPATION_TERMINATION_COMPLETED,
         execution,
@@ -822,8 +925,8 @@ fn verify_lease_pair(
         backend,
     )?;
     ensure!(
-        expiry == termination,
-        "expiry and termination name different close epochs"
+        abandonment == termination,
+        "abandonment and termination name different close epochs"
     );
     Ok(true)
 }
@@ -1021,81 +1124,4 @@ fn verify_probe_held_after_coordinator_exit(exit: &ProbeExit) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const EXECUTION: &str = "-14:9:1";
-    const COORDINATOR: &str = "original-fe";
-    const BACKEND: &str = "original-be";
-
-    fn expiry() -> String {
-        format!(
-            "{PARTICIPATION_LEASE_EXPIRED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3\n"
-        )
-    }
-
-    fn terminal() -> String {
-        format!(
-            "{PARTICIPATION_TERMINATION_COMPLETED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3 cause=LEASE_EXPIRED\n"
-        )
-    }
-
-    fn pair(expired: Option<String>, completed: Option<String>) -> Result<bool> {
-        verify_lease_pair(&[expired, completed], EXECUTION, COORDINATOR, BACKEND)
-    }
-
-    #[test]
-    fn accepts_exact_expiry_before_termination_only() {
-        assert!(!pair(None, None).unwrap());
-        assert!(!pair(Some(expiry()), None).unwrap());
-        assert!(pair(None, Some(terminal())).is_err());
-        assert!(pair(Some(expiry()), Some(terminal())).unwrap());
-    }
-
-    #[test]
-    fn rejects_foreign_lease_identity_close_epoch_or_cause() {
-        for terminal in [
-            terminal().replace("-14:9:1", "-14:9:2"),
-            terminal().replace(COORDINATOR, "successor-fe"),
-            terminal().replace(BACKEND, "replacement-be"),
-            terminal().replace("close_epoch=3", "close_epoch=4"),
-            terminal().replace("LEASE_EXPIRED", "SHUTDOWN"),
-        ] {
-            assert!(pair(Some(expiry()), Some(terminal)).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_partial_duplicate_and_conflicting_records() {
-        for corrupt in [
-            expiry().trim_end().to_owned(),
-            expiry().replace(" close_epoch=3", ""),
-            expiry().replace("close_epoch=3", "close_epoch=3 close_epoch=3"),
-            format!("{}{}", expiry(), expiry()),
-        ] {
-            assert!(pair(Some(corrupt), Some(terminal())).is_err());
-        }
-    }
-
-    fn probe(event: &str) -> String {
-        format!(
-            "{EXCHANGE_GRANT_ONLY_PROBE} event={event} execution_id={EXECUTION} source={BACKEND} source_stage=3 source_task=8 destination=join-be destination_stage=2 destination_task=5 node_id=0 sender_ordinal=1"
-        )
-    }
-
-    #[test]
-    fn probe_exit_requires_original_park_and_cancellation_then_exact_retirement() {
-        let parked = probe("dispatch_parked");
-        let stopped = probe("parked_dispatch_stopped");
-        let retired = format!(
-            "{TASK_TERMINAL_RETAINED} execution_id={EXECUTION} backend={BACKEND} stage=3 task=8 state=ABORTED"
-        );
-        let before = probe_exit(&parked, &parked).unwrap();
-        assert!(verify_probe_held_after_coordinator_exit(&before).is_ok());
-        assert!(probe_exit(&format!("{parked}\n{retired}"), &parked).is_err());
-        assert!(probe_exit(&format!("{stopped}\n{parked}"), &parked).is_err());
-        let ended = probe_exit(&format!("{parked}\n{stopped}\n{retired}"), &parked).unwrap();
-        assert!(verify_probe_held_after_coordinator_exit(&ended).is_err());
-        assert!(ended.stopped.is_some() && ended.task_retired.is_some());
-    }
-}
+mod tests;

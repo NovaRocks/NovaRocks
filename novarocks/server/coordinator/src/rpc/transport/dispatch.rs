@@ -88,7 +88,13 @@ impl<F: FnOnce()> Service<http::Request<BoxBody>> for RpcSubmission<F> {
                 }
                 Ok(())
             },
-            submitted,
+            || {
+                submitted();
+                #[cfg(novarocks_dev_controls)]
+                if self.acquired.slot().key.short_read {
+                    self.acquired.record_pool_event("short_read");
+                }
+            },
         )
     }
 }
@@ -236,6 +242,24 @@ impl Client {
         self.subscription_client(None).await
     }
 
+    fn subscription_expired(&self) -> ChannelAcquisitionError {
+        #[cfg(novarocks_dev_controls)]
+        if self
+            .data_runtime
+            .subscription_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_active())
+            && let Ok(key) = self.channel_key(RpcMethod::SubscribeTaskStatus)
+            && let crate::rpc::data_runtime::RpcChannelPeer::Process(backend) = key.peer
+        {
+            eprintln!(
+                "{} backend={backend} event=expired",
+                novarocks_observation_markers::SUBSCRIPTION_POOL_EVENT
+            );
+        }
+        expired()
+    }
+
     /// Use the caller's original opening deadline at selection and at
     /// Channel.call. The caller applies the same deadline to the response
     /// headers. No grpc-timeout is sent for this long-lived stream.
@@ -244,13 +268,13 @@ impl Client {
         deadline: Instant,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
         if Instant::now() >= deadline {
-            return Err(expired());
+            return Err(self.subscription_expired());
         }
         let client = timeout_at(deadline, self.subscription_client(Some(deadline)))
             .await
-            .map_err(|_| expired())??;
+            .map_err(|_| self.subscription_expired())??;
         if Instant::now() >= deadline {
-            return Err(expired());
+            return Err(self.subscription_expired());
         }
         Ok(client)
     }
@@ -266,7 +290,7 @@ impl Client {
         let opening = self.data_runtime.open_subscription(key.clone())?;
         loop {
             if deadline.is_some_and(|at| Instant::now() >= at) {
-                return Err(expired());
+                return Err(self.subscription_expired());
             }
             // Watch the physical holders before rechecking availability. A
             // returned stream can win even if the new TLS handshake stalls.
@@ -276,7 +300,7 @@ impl Client {
                     tokio::select! {
                         biased;
                         _=wait_for_return(siblings)=>continue,
-                        result=super::acquire_dial(&self.data_runtime,key.clone(),dial)=>result?,
+                        result=super::acquire_dial(&self.data_runtime,key.clone(),*dial)=>result?,
                     }
                 }
             };

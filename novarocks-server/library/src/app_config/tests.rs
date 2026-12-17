@@ -355,8 +355,10 @@ fn task_execution_config_rejects_inverted_bounds() {
                 .contains("task.info.max-age")
         );
     }
-    let mut runtime = RuntimeConfig::default();
-    runtime.task_operation_create_wait_cap_ms = MaxWait::MAX_REPRESENTABLE.as_millis() as u64 + 1;
+    let runtime = RuntimeConfig {
+        task_operation_create_wait_cap_ms: MaxWait::MAX_REPRESENTABLE.as_millis() as u64 + 1,
+        ..RuntimeConfig::default()
+    };
     assert!(validate_task_execution_config(&runtime).is_err());
 }
 

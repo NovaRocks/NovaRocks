@@ -388,6 +388,14 @@ impl AttemptProtocolFactsPublisher {
         );
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn has_selected_failure(&self) -> bool {
+        self.shared
+            .store
+            .lock()
+            .is_ok_and(|store| store.failure.is_some())
+    }
+
     pub(super) fn statement_execution(&self) -> Option<&StatementExecutionWriter> {
         self.statement_execution.as_ref()
     }

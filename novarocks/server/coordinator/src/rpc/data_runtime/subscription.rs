@@ -19,9 +19,29 @@
 use super::*;
 use novarocks_native_adapter::rpc_lane::ReservedRpcCall;
 
+#[cfg(novarocks_dev_controls)]
+impl CachedRpcChannel {
+    pub(in crate::rpc) fn record_pool_event(&self, event: &str) {
+        let slot = self.slot();
+        if let RpcChannelPeer::Process(backend) = &slot.key.peer
+            && self
+                .original
+                .probe
+                .as_ref()
+                .is_some_and(|scope| scope.is_active())
+        {
+            eprintln!(
+                "{} backend={backend} event={event} slot={}",
+                novarocks_observation_markers::SUBSCRIPTION_POOL_EVENT,
+                slot.index
+            );
+        }
+    }
+}
+
 pub(in crate::rpc) enum SubscriptionRoute {
     Ready(CachedRpcChannel),
-    Dial(RpcDialReservation, Vec<CachedRpcChannel>),
+    Dial(Box<RpcDialReservation>, Vec<CachedRpcChannel>),
 }
 
 /// Keep idle extensions while a caller is choosing a slot or qualifying a call.
@@ -102,7 +122,7 @@ impl SubscriptionOpening<'_> {
                 _ => None,
             })
             .collect();
-        Ok(SubscriptionRoute::Dial(dial, siblings))
+        Ok(SubscriptionRoute::Dial(Box::new(dial), siblings))
     }
 
     pub(in crate::rpc) fn bind(
@@ -180,6 +200,10 @@ impl Drop for ExtensionExit {
             pool.trim_idle_slots(coordinator_lane_connections(self.slot.key.lane));
         }
         drop(cache);
+        #[cfg(novarocks_dev_controls)]
+        if let Some(RpcChannelCacheRow::Ready(channel)) = &retired {
+            channel.record_pool_event("contracted");
+        }
         drop(retired);
     }
 }
@@ -206,6 +230,12 @@ impl Drop for SubscriptionOpening<'_> {
             .collect::<Vec<_>>();
         pool.trim_idle_slots(base);
         drop(cache);
+        #[cfg(novarocks_dev_controls)]
+        for row in &retired {
+            if let RpcChannelCacheRow::Ready(channel) = row {
+                channel.record_pool_event("contracted");
+            }
+        }
         drop(retired);
     }
 }

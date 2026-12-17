@@ -41,8 +41,8 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_observation_markers::{
-    CONNECTOR_READER_CLOSE_HELD, ObservationAction, PARTICIPATION_TERMINATION_COMPLETED,
-    TASK_CONVERGENCE_OBSERVED, TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED,
+    CONNECTOR_READER_CLOSE_HELD, FAILED_TASK_FINAL_COUNTERS_HELD, ObservationAction,
+    PARTICIPATION_TERMINATION_COMPLETED, TASK_CREATE_APPLIED, TASK_FINAL_COUNTERS_OBSERVED,
     TASK_PREPARED_CLIENT_ROOT,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
@@ -67,7 +67,7 @@ const READER_CLOSE_SQL: &str = "SELECT id FROM trc1_catalog.first.items ORDER BY
 const READER_CLOSE_HOLD: &str = "connector-read-reader-close-hold";
 const ADMIN_CANCEL_SQL: &str = "SELECT sleep(60) FROM TABLE(sequence(1, 1))";
 const EXECUTION_FAILURE_SQL: &str = "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 100))";
-const EXECUTION_FAILURE: &str = "task-execution-failure-hold-convergence";
+const EXECUTION_FAILURE: &str = "task-execution-failure-hold-final-counters";
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [
@@ -1487,14 +1487,14 @@ fn fail_running_statement(
             );
             let target = super::query_lifecycle::await_token_scoped_marker(
                 context,
-                TASK_CONVERGENCE_WITHHELD,
+                FAILED_TASK_FINAL_COUNTERS_HELD,
                 std::slice::from_ref(&selected.token),
             )?;
             let log = context.handle().be_log_contents(target)?;
             let held = log
                 .lines()
                 .find(|line| {
-                    line.contains(TASK_CONVERGENCE_WITHHELD)
+                    line.contains(FAILED_TASK_FINAL_COUNTERS_HELD)
                         && line.split_ascii_whitespace().any(|field| {
                             field.strip_prefix("token=") == Some(selected.token.as_str())
                         })
@@ -1505,12 +1505,12 @@ fn fail_running_statement(
                 .map(|key| {
                     held.split_ascii_whitespace()
                         .find(|field| field.starts_with(key))
-                        .with_context(|| format!("held convergence marker omitted {key}"))
+                        .with_context(|| format!("held final counters marker omitted {key}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let observed_here = |log: &str| {
                 log.lines().any(|line| {
-                    line.contains(TASK_CONVERGENCE_OBSERVED)
+                    line.contains(TASK_FINAL_COUNTERS_OBSERVED)
                         && stamp.iter().all(|expected| {
                             line.split_ascii_whitespace()
                                 .any(|field| field == *expected)
@@ -1988,7 +1988,7 @@ fn original_reader_close_details(
             )?;
             ensure!(
                 expired.is_none(),
-                "held reader lost its original abort to lease expiry"
+                "held reader lost its original abort to abandonment"
             );
             if let Some(line) = completed {
                 ensure!(

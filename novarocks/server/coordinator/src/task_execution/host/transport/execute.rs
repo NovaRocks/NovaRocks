@@ -57,12 +57,33 @@ pub(crate) async fn send_operations_in(
         call: reserved,
         acquired,
     } = source;
+    #[cfg(novarocks_dev_controls)]
+    let cleanup_probe = client
+        .control_rpc()
+        .and_then(|control| control.subscription_scope())
+        .and_then(|scope| match &request {
+            EncodedMethodRequest::Control(batch) => Some((
+                scope,
+                batch
+                    .operations
+                    .iter()
+                    .map(|operation| operation.envelope.as_ref().map(|e| e.max_wait_millis))
+                    .collect::<Vec<_>>(),
+            )),
+            EncodedMethodRequest::Ordinary(_) => None,
+        });
     let call = async {
         let mut grpc = client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);
             }
             receipts.report_submission(clock);
+            #[cfg(novarocks_dev_controls)]
+            if let Some((scope, waits)) = &cleanup_probe
+                && scope.is_active()
+            {
+                receipts.record_cleanup_submissions(waits);
+            }
         });
         match request {
             EncodedMethodRequest::Ordinary(request) => {

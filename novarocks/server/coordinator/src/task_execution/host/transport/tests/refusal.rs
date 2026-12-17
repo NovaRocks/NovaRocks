@@ -281,6 +281,7 @@ impl Cut {
         let rejection = raw.worker_header().unwrap();
         let expected = AttemptFailure::TaskProtocol(Box::new(match op {
             OperationIntent::CreationHeader { .. } => TaskExecutionError::PreReadyHeaderRejected {
+                prior_unknown: false,
                 participation,
                 operation_id,
                 rejection,

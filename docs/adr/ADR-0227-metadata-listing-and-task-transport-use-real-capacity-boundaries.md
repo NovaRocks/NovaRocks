@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0347
     scope: "Retire fixed assignment byte refusal. Keep operation batching targets, response layout and effective method limits."
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+  - id: ADR-0349
+    scope: "Rules 3 and 5 on batch targets and queue pricing. Preserve effective method limits and bounded response decoding."
+    link: "ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md"
   - id: ADR-0335
     scope: "Retire snapshot budgets and joint reply pricing. Preserve complete listing and true method limits."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, pipeline-execution, backend-architecture]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0349
+    scope: "Rules 4 and 10 on ticket history and request retention. Keep original-source settlement, scheduling and actual Work retirement."
+    link: "ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md"
 partially-supersedes:
   - id: ADR-0193
     scope: "The synchronous Worker implementation and inline settlement/notification choices, and settlement registration without an admitted single-use role capability; proposal handoff, causal order, adjudication, latest-at-retirement reads and original-source rules remain active"

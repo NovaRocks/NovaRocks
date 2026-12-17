@@ -129,6 +129,7 @@ pub struct Core {
     normal_release_permitted: bool,
     expected_sent: bool,
     counters_closed: bool,
+    failure_counters: bool,
     diagnostic_publication: Option<Action>,
     lifecycle_snapshot: Option<Arc<crate::publication::RuntimeFilterDiagnostic>>,
     convergence: crate::convergence::RemoteConvergence,
@@ -283,16 +284,6 @@ impl Core {
             if pending.is_empty() {
                 return Err(schedule("creation header has no original tasks"));
             }
-            let mut standalone = Geometry::ordinary(transport);
-            standalone.add(material.size)?;
-            for task in &pending {
-                Geometry::ordinary(transport).add(
-                    execution
-                        .task(task.task_id())
-                        .and_then(|t| t.creation_size())
-                        .ok_or(Error::UnknownOperation)?,
-                )?;
-            }
             if !material.has_runtime_filter {
                 execution.diagnostic_sources.observe_info(p, true, None)?;
             }
@@ -338,6 +329,7 @@ impl Core {
             normal_release_permitted: false,
             expected_sent: false,
             counters_closed: false,
+            failure_counters: false,
             diagnostic_publication: None,
             lifecycle_snapshot: None,
             convergence,

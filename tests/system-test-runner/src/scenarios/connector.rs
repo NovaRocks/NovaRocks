@@ -88,13 +88,6 @@ const CATALOG_RUNTIME_MATERIALIZED: &str =
 /// smallest thing a Backend admits, and it cannot exist before the establish
 /// that installed its context's catalogs returned.
 const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-/// One Backend renewed a query context's task lease.
-///
-/// Emitted on a timer by a Backend that still holds the context, which makes it
-/// the evidence that an attempt is alive when the data path is deliberately
-/// slow.
-const PARTICIPATION_LEASE_RENEWED: &str =
-    novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED;
 /// The task protocol's establish acknowledgement drop, and the marker its
 /// claim prints. It replaces the retired `InitAck` drop: `ParticipationCreationHeader`
 /// is where a query's catalog bindings cross the boundary, so it is the
@@ -2918,11 +2911,12 @@ impl Scenario for VendedRestRefreshPem {
                 &read_baseline_logs,
                 AwaitedRead::new(target, "the three-BE vended read"),
             )?;
-            let lease_baseline_logs = backend_log_snapshots(context)?;
-            wait_for_lease_renewal_on_every_backend(
+            let reader_opened = backend_log_snapshots(context)?;
+            wait_for_subscription_progress_on_every_backend(
                 context,
                 "verify every Backend continues the same vended read",
-                &lease_baseline_logs,
+                &read_baseline_logs,
+                &reader_opened,
                 AwaitedRead::new(target, "the three-BE vended read"),
             )?;
             if let Ok(result) = target.done.try_recv() {
@@ -5762,35 +5756,84 @@ fn wait_for_new_reader_on_every_backend(
     })
 }
 
-/// Waits until every Backend has renewed this attempt's task lease again.
-///
-/// The barrier this replaced waited for a *new reader* after the rotation.
-/// That is not a property a live attempt is obliged to produce: one unit reader
-/// belongs to one scheduled split, a long read can sit inside a single split
-/// for longer than the exchange's idle budget, and the barrier then outlives
-/// the very query it is asking about. It has been observed to fail that way on
-/// this scenario with and without CAD-1.
-///
-/// Lease renewal is the signal the question actually wants. A Backend renews
-/// only for a context it still holds, it renews on a timer rather than on data,
-/// and the renewals are monotonic, so "renewed since the rotation" is true
-/// forever once it happens and cannot be missed by a poll.
-fn wait_for_lease_renewal_on_every_backend(
+/// Match the exact three-BE read and its live connections. A new split is
+/// unnecessary for progress while a slow reader is still inside the old one.
+fn wait_for_subscription_progress_on_every_backend(
     context: &mut ScenarioContext,
     operation: &str,
-    baselines: &[String],
+    before_read: &[String],
+    opened: &[String],
     awaited: AwaitedRead<'_>,
 ) -> Result<Vec<String>> {
-    let baselines = baselines.to_vec();
+    use novarocks_observation_markers::{PARTICIPATION_HEADER_APPLIED, PARTICIPATION_SUBSCRIPTION};
+    fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+        line.split_ascii_whitespace()
+            .find_map(|item| item.strip_prefix(key))
+    }
+    let headers = appended_since(opened, before_read, "for the selected vended read")?;
+    let mut identities = std::collections::BTreeSet::new();
+    for log in headers {
+        let mut applied = log
+            .lines()
+            .filter(|line| line.contains(PARTICIPATION_HEADER_APPLIED));
+        identities.insert(
+            field(
+                applied
+                    .next()
+                    .context("missing selected vended read creation header")?,
+                "execution_id=",
+            )
+            .context("missing vended read identity")?
+            .to_owned(),
+        );
+        ensure!(
+            applied.next().is_none(),
+            "multiple applied creation headers for one vended read"
+        );
+    }
+    ensure!(
+        identities.len() == 1,
+        "vended reader observations belong to different executions: {identities:?}"
+    );
+    let execution = identities
+        .pop_first()
+        .context("missing vended read identity")?;
+    let opened = opened.to_vec();
+    let before_read = before_read.to_vec();
     wait_for_backend_logs_while(context, operation, Some(awaited), move |logs| {
-        let appended = appended_since(
-            logs,
-            &baselines,
-            "for a task lease renewed since this phase began",
-        )?;
-        Ok(appended
-            .iter()
-            .all(|log| log.contains(PARTICIPATION_LEASE_RENEWED)))
+        let current = appended_since(logs, &before_read, "for the original subscription")?;
+        let after = appended_since(logs, &opened, "for a bookmark after opening the readers")?;
+        Ok(current.iter().zip(after).all(|(log, recent)| {
+            let belongs = |line: &str| {
+                line.contains(PARTICIPATION_SUBSCRIPTION)
+                    && field(line, "execution_id=") == Some(execution.as_str())
+            };
+            recent.lines().any(|line| {
+                if !belongs(line) || field(line, "event=") != Some("bookmark") {
+                    return false;
+                }
+                let (Some(generation), Some(connection)) =
+                    (field(line, "generation="), field(line, "connection_id="))
+                else {
+                    return false;
+                };
+                let mut caught_up = false;
+                let mut progressed = false;
+                for frame in log.lines().filter(|frame| {
+                    belongs(frame)
+                        && field(frame, "generation=") == Some(generation)
+                        && field(frame, "connection_id=") == Some(connection)
+                }) {
+                    match field(frame, "event=") {
+                        Some("caught_up") => caught_up = true,
+                        Some("bookmark") if caught_up => progressed = true,
+                        Some("exited") => return false,
+                        _ => {}
+                    }
+                }
+                progressed
+            })
+        }))
     })
 }
 

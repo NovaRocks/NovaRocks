@@ -47,10 +47,12 @@ impl TaskAnswerRef<'_> {
             Self::Decided(_) => true,
         }
     }
-    fn status(self) -> Result<TaskStatus, CoreError> {
+    // Staged output and metrics can change before the next publication.
+    // A replay of this version must agree with the subscription snapshot.
+    fn status(self) -> TaskStatus {
         match self {
-            Self::Live(task) => ParticipationCore::compose(task),
-            Self::Decided(task) => task.compose_status(),
+            Self::Live(task) => task.published.clone(),
+            Self::Decided(task) => task.status().clone(),
         }
     }
     fn initial_domains(self) -> Arc<Vec<novarocks_execution_types::TaskDomainReceipt>> {
@@ -84,7 +86,7 @@ impl TaskAnswerRef<'_> {
             }
             Self::Decided(_) => {}
         }
-        let status = self.status()?;
+        let status = self.status();
         Ok(ParticipationReplyBody::Create {
             outcome: OperationOutcome::Idempotent,
             receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
@@ -310,7 +312,7 @@ impl<'a> AnswerView<'a> {
                         if cancel {
                             Answer::body(ParticipationReplyBody::Task {
                                 outcome: OperationOutcome::Accepted,
-                                status: Arc::new(record.status()?),
+                                status: Arc::new(record.status()),
                             })
                         } else {
                             verdict(OperationOutcome::Idempotent)
@@ -410,7 +412,7 @@ impl<'a> AnswerView<'a> {
             }
             ParticipationCommand::Cancel { .. } => Answer::body(ParticipationReplyBody::Task {
                 outcome: OperationOutcome::Accepted,
-                status: Arc::new(task.compose_status()?),
+                status: Arc::new(task.status().clone()),
             }),
             ParticipationCommand::GetFinalInfo { stop_version, .. } => {
                 Answer::body(crate::retention::FrozenFinalTaskInfo::answer(

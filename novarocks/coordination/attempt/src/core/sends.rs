@@ -22,6 +22,25 @@ use crate::operation::OperationDispatchResult as D;
 use crate::port_projection::abort_worker_closure;
 
 impl Core {
+    // Run on the installed attempt before issuing any sends. A request or
+    // reply that cannot fit alone is a normal query failure, so it needs
+    // the same terminal publication and cleanup as a transport refusal.
+    pub(super) fn check_creation_sizes(&self) -> Result<(), Error> {
+        for header in self.headers.values() {
+            Geometry::ordinary(self.limits).add(header.material.size)?;
+            for identity in &header.pending {
+                let task = self
+                    .execution
+                    .task(identity.task_id())
+                    .ok_or(Error::UnknownOperation)?;
+                if let Some(size) = task.creation_size() {
+                    Geometry::ordinary(self.limits).add(size)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn send(
         &mut self,
         operations: Vec<OperationIntent>,
@@ -85,6 +104,7 @@ impl Core {
         });
         Ok(send)
     }
+    // Design: ADR-0349 (docs/adr/ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md)
     pub(super) fn create(&mut self, p: Part) -> Result<(), Error> {
         if self.closed_business || self.closure_started.contains_key(&p) {
             return Ok(());
@@ -338,7 +358,13 @@ impl Core {
         self.execution.stop_split_deliveries(success);
         if !success {
             self.execution.begin_terminal_cleanup();
-            self.close_counter_observation()?;
+            // The failed page is final immediately. A retained statement
+            // may still receive the original stop facts during cleanup.
+            if self.execution.diagnostics().observes_statement_details() && !self.counters_closed {
+                self.failure_counters = true;
+            } else {
+                self.close_counter_observation()?;
+            }
         }
         for effect in self.dispatch.withdrawable().collect::<Vec<_>>() {
             self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
@@ -497,7 +523,9 @@ impl Core {
             OperationIntent::CreationHeader {
                 participation: p, ..
             } => {
-                let already = self.execution.owner(*p).unwrap().acknowledged();
+                let owner = self.execution.owner(*p).unwrap();
+                let already = owner.acknowledged();
+                let prior_unknown = owner.has_unknown_dispatch();
                 let settlement = self
                     .execution
                     .owner_mut(*p)
@@ -524,6 +552,7 @@ impl Core {
                         self.activate_participation(*p)?;
                     } else if let Some(rejection) = r.worker_header() {
                         return Err(Error::PreReadyHeaderRejected {
+                            prior_unknown,
                             participation: *p,
                             operation_id: id,
                             rejection,

@@ -87,8 +87,12 @@ pub enum QueryLifecycleFaultKind {
     FinalParticipationReadHold,
     /// Hold the original RF seal job before it publishes its result.
     RuntimeFilterSealHold,
+    /// Hold physical cleanup after publication of final RF evidence.
+    ParticipationCleanupHold,
     /// Delay delivery of actual final counters until the action ends.
     TaskFinalCountersHold,
+    /// Delay an acknowledged Release until the original action ends.
+    ParticipationReleaseAckHold,
     /// Drop all replies after Release has closed this participation.
     ParticipationReleaseAckDrop,
     /// Fails one task's local execution after the task started.
@@ -100,8 +104,8 @@ pub enum QueryLifecycleFaultKind {
     /// never skips the create it follows.
     TaskExecutionFailure,
     /// Fails an admitted Task, then withholds only that exact Task's original
-    /// convergence frame until its finite runner action ends.
-    TaskExecutionFailureHoldConvergence,
+    /// final counters until its finite runner action ends.
+    TaskExecutionFailureHoldFinalCounters,
     /// Holds the exact original typed reader's asynchronous close.
     ConnectorReadReaderCloseHold,
     /// Park the first cleanup phase of the selected original Root.
@@ -115,14 +119,14 @@ pub enum QueryLifecycleFaultKind {
     /// Holds one applied `ParticipationCreationHeader` open so the harness can
     /// replace that exact backend process.
     ///
-    /// The successor of the retired `RestartAfterInitAck`: the establish is the task
+    /// The successor of the retired `RestartAfterInitAck`: the creation header is the task
     /// protocol's first per-backend admission point, so it is where a process
     /// replacement can still be observed against a context the backend really
     /// installed. It fabricates nothing -- it publishes a token-scoped marker
     /// and waits to be killed.
     ///
     /// Its arming is matched rather than consumed. The coordinator's own operation
-    /// wait is shorter than the hold, so it replays the establish while the
+    /// wait is shorter than the hold, so it replays the creation header while the
     /// rendezvous is still waiting, and answering that replay would tell the
     /// coordinator this backend is ready moments before the harness replaces it.
     RestartAfterParticipationCreationHeader,
@@ -206,7 +210,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -222,10 +226,12 @@ impl QueryLifecycleFaultKind {
         Self::ParticipationHeaderBeforeWorkerHold,
         Self::FinalParticipationReadHold,
         Self::RuntimeFilterSealHold,
+        Self::ParticipationCleanupHold,
         Self::TaskFinalCountersHold,
+        Self::ParticipationReleaseAckHold,
         Self::ParticipationReleaseAckDrop,
         Self::TaskExecutionFailure,
-        Self::TaskExecutionFailureHoldConvergence,
+        Self::TaskExecutionFailureHoldFinalCounters,
         Self::ConnectorReadReaderCloseHold,
         Self::RootStagePending,
         Self::RootTaskExecutionFailureBeforeData,
@@ -267,14 +273,18 @@ impl QueryLifecycleFaultKind {
             Self::ParticipationCreationHeaderAckDrop => "participation-creation-header-ack-drop",
             Self::CreateTaskAckDrop => "create-task-ack-drop",
             Self::CreateTaskBeforeWorkerHold => "create-task-before-worker-hold",
+            Self::ParticipationReleaseAckHold => "participation-release-ack-hold",
             Self::ParticipationReleaseAckDrop => "participation-release-ack-drop",
             Self::TaskFinalCountersHold => "task-final-counters-hold",
+            Self::ParticipationCleanupHold => "participation-cleanup-hold",
             Self::RuntimeFilterSealHold => "runtime-filter-seal-hold",
             Self::FinalParticipationReadHold => "final-participation-read-hold",
             Self::ParticipationHeaderBeforeWorkerHold => "participation-header-before-worker-hold",
             Self::TaskStatusSubscriptionDrop => "task-status-subscription-drop",
             Self::TaskExecutionFailure => "task-execution-failure",
-            Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
+            Self::TaskExecutionFailureHoldFinalCounters => {
+                "task-execution-failure-hold-final-counters"
+            }
             Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
             Self::RootStagePending => "root-stage-pending",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
@@ -326,7 +336,7 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 37] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 39] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -340,15 +350,17 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 37] = [
     QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
     QueryLifecycleFaultKind::FinalParticipationReadHold,
     QueryLifecycleFaultKind::RuntimeFilterSealHold,
+    QueryLifecycleFaultKind::ParticipationCleanupHold,
     QueryLifecycleFaultKind::TaskFinalCountersHold,
+    QueryLifecycleFaultKind::ParticipationReleaseAckHold,
     QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
     // The task protocol's two non-acknowledgement faults. One fails a task
-    // that really started; the other holds an applied establish open so the
+    // that really started; the other holds an applied creation header open so the
     // harness can replace that exact backend process. Neither can be written
     // as an acknowledgement drop, because in both cases the answer arriving
     // is not what the case is about.
     QueryLifecycleFaultKind::TaskExecutionFailure,
-    QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
     QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
@@ -410,24 +422,26 @@ pub fn trigger_path(root: &Path, backend_index: usize, kind: QueryLifecycleFault
 
 /// Token-scoped socket for the runner's exact pre-Worker Create hold.
 pub fn create_before_worker_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
-    let path = restart_after_establish_rendezvous_socket_path(token)?;
+    let path = restart_after_creation_header_rendezvous_socket_path(token)?;
     Ok(path.with_file_name(format!("nr-cbw-{token}.sock")))
 }
 
 /// Returns the short, token-scoped Unix socket name used by the debug-only
-/// establish-before-restart rendezvous.
+/// header-before-restart rendezvous.
 ///
 /// The lifecycle-fault root is intentionally not used as the socket parent:
 /// worktree paths can exceed the platform Unix-socket pathname limit. The
 /// runner owns binding and unlinking this path, while the BE merely connects
 /// with the already validated lifecycle-fault token.
-pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
+pub fn restart_after_creation_header_rendezvous_socket_path(
+    token: &str,
+) -> Result<PathBuf, String> {
     if token.is_empty()
         || !token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
-        return Err("restart-after-establish rendezvous token is invalid".to_string());
+        return Err("restart-after-header rendezvous token is invalid".to_string());
     }
     // `temp_dir()` may itself be a long per-user macOS sandbox path. A Unix
     // socket is addressed by its literal pathname, so use the conventional
@@ -436,7 +450,7 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
     let path = PathBuf::from("/tmp").join(format!("nr-rfo-{token}.sock"));
     if path.to_string_lossy().len() > 100 {
         return Err(format!(
-            "restart-after-establish rendezvous socket path is too long: {}",
+            "restart-after-header rendezvous socket path is too long: {}",
             path.display()
         ));
     }

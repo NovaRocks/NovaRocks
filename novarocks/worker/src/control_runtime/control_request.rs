@@ -21,6 +21,8 @@
 mod source_io;
 pub(crate) use source_io::{RequestIoError, RequestIoProgress};
 
+use crate::control_runtime::request_endpoint::RequestBinding;
+
 use super::request_endpoint::{RequestDelivery, RequestEndpoint, RequestExternalWait};
 pub(crate) use super::request_ready::ControlRequestReady;
 use super::request_ready::RequestExternalLeg;
@@ -38,6 +40,7 @@ use super::{
     process_control::ProcessControlOwner,
     service::ParticipationHostAddress,
 };
+use crate::control_runtime::request_endpoint::runtime_generation;
 use crate::control_runtime_policy::{PolicyError, StorageNeed};
 use novarocks_control_runtime::{
     actor_turn::{
@@ -288,6 +291,10 @@ impl std::fmt::Debug for ControlRequestPublishRefusal {
 pub(crate) use novarocks_worker_decisions::control::ControlReplyBody;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "RequestDelivery already shares the decision in an Arc. Boxing Reply would allocate twice on the common path."
+)]
 pub(crate) enum DirectoryDecision {
     Reply(ControlReplyBody),
     ForwardAbort,
@@ -1483,15 +1490,15 @@ impl ControlRequestCustody {
                     }
                     _ => {}
                 }
-                let event = if matches!(self.kind, Some(RequestKind::Establish)) {
+
+                if matches!(self.kind, Some(RequestKind::Establish)) {
                     super::request_observation::establish_event(
                         self.request().operation,
                         decided_body,
                     )
                 } else {
                     None
-                };
-                event
+                }
             } else {
                 None
             };
@@ -2614,7 +2621,3 @@ mod tests {
     }
     mod establish_ingress;
 }
-
-use crate::control_runtime::request_endpoint::RequestBinding;
-
-use crate::control_runtime::request_endpoint::runtime_generation;

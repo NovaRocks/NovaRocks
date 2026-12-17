@@ -34,7 +34,7 @@
 //! [`task_execution_failure_injected`] fails a task that was admitted and
 //! started, which is the only way to observe the attempt-wide stand-down one
 //! participant's failure must cause; and
-//! [`restart_after_establish_participation`] holds an applied establish open so the
+//! [`restart_after_creation_header`] holds an applied creation header open so the
 //! harness can replace that exact backend process, which is a process loss
 //! rather than a lost message. Neither fabricates a success and neither skips
 //! the operation it follows.
@@ -62,7 +62,7 @@
 //! claim, so the replay that follows reaches an untouched boundary and settles
 //! on the owner's idempotent verdict.
 //!
-//! [`restart_after_establish_participation`] retains the same binding
+//! [`restart_after_creation_header`] retains the same binding
 //! across header replays on this exact attempt and backend process,
 //! so a separately submitted statement is untouched.
 #![expect(
@@ -109,6 +109,9 @@ impl SubscriptionWitness {
         })
     }
 
+    pub(crate) fn opened(&self) {
+        self.record("opened");
+    }
     fn record(&self, event: &str) {
         if !self.connection.scope.is_active() {
             return;
@@ -131,7 +134,15 @@ impl SubscriptionWitness {
         if let Ok(frame) = result {
             match frame.event.as_ref() {
                 Some(Event::CatchUpComplete(_)) => self.record("caught_up"),
-                Some(Event::FinalCounters(_)) => self.record("final_counters"),
+                Some(Event::FinalCounters(counters)) => {
+                    if let Some(id) = &counters.identity {
+                        self.record(&format!(
+                            "final_counters stage={} task={} version={}",
+                            id.stage_id, id.task_id, counters.version
+                        ));
+                    }
+                }
+                Some(Event::Bookmark(_)) => self.record("bookmark"),
                 _ => {}
             }
         }
@@ -185,18 +196,15 @@ pub(crate) async fn hold_participation(
     Ok(())
 }
 
-/// Runs on the original blocking seal job without a registry or transport lock.
-pub(crate) fn hold_seal(
+/// Called only on the blocking host without a registry or transport lock.
+pub(crate) fn hold_on_host(
     controls: &RpcTestControls,
     participation: ParticipationRef,
+    kind: QueryLifecycleFaultKind,
+    marker: &str,
 ) -> Result<(), String> {
-    let Some(scope) = participation_fault(
-        controls,
-        participation,
-        QueryLifecycleFaultKind::RuntimeFilterSealHold,
-        novarocks_observation_markers::PARTICIPATION_RUNTIME_FILTER_SEAL_HELD,
-    )
-    .map_err(|e| e.to_string())?
+    let Some(scope) =
+        participation_fault(controls, participation, kind, marker).map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -210,6 +218,7 @@ pub(crate) fn hold_seal(
 /// Drop a reply only once the entire first batch has reached its per-item decisions.
 pub(crate) fn completed_first_batch(
     controls: &RpcTestControls,
+    backend: novarocks_cluster_types::WorkerProcessId,
     participation: ParticipationRef,
     response: &proto::ApplyTaskOperationsResponse,
 ) -> Result<(), tonic::Status> {
@@ -226,7 +235,7 @@ pub(crate) fn completed_first_batch(
     let accepted=response.receipts.iter().filter(|r|matches!(r.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v)) if v.outcome==proto::TaskOperationOutcome::Accepted as i32)).count();
     let execution = participation.query_execution_id();
     eprintln!(
-        "{} backend={} execution_id={}:{}:{} tasks={} accepted={accepted} outcome={outcome:?}",
+        "{} backend={backend} requested_backend={} execution_id={}:{}:{} tasks={} accepted={accepted} outcome={outcome:?}",
         novarocks_observation_markers::PARTICIPATION_FIRST_BATCH,
         participation.worker_process_id(),
         execution.query_id().high(),
@@ -234,7 +243,7 @@ pub(crate) fn completed_first_batch(
         execution.attempt_id().get(),
         response.receipts.len()
     );
-    establish_participation_ack_dropped(controls, participation, outcome)
+    creation_header_ack_dropped(controls, participation, outcome)
 }
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
@@ -433,7 +442,7 @@ fn read_release_with_end(
 }
 
 /// Drops the acknowledgement of one applied `ParticipationCreationHeader`.
-pub fn establish_participation_ack_dropped(
+pub fn creation_header_ack_dropped(
     controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
@@ -484,13 +493,13 @@ pub fn task_execution_failure_injected(
     if ordinary.is_some() {
         return Ok(ordinary);
     }
-    let held_convergence = controls.claim_task(
-        QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    let held_counters = controls.claim_task(
+        QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
         identity,
         false,
     )?;
-    if held_convergence.is_some() || !root_result {
-        return Ok(held_convergence);
+    if held_counters.is_some() || !root_result {
+        return Ok(held_counters);
     }
     // The caller derives this capability from its actual installed Root channel.
     // An ordinary Task must leave the Root-only action unclaimed.
@@ -574,47 +583,11 @@ pub fn record_task_execution_failure(
     Ok(())
 }
 
-/// Holds one applied `ParticipationCreationHeader` open until this process is gone.
-///
-/// The participation is installed before the wait begins, so the process the harness
-/// replaces is one that really did admit this attempt. Without the wait a
-/// short query can finish between the marker and the harness's kill, which
-/// proves nothing about loss after admission -- the same reason the retired
-/// protocol's restart rendezvous waited at its own applied Init.
-///
-/// It returns normally if the wait runs out. The harness is the only thing
-/// that ends this wait deliberately, so a timeout means the harness never
-/// acted, and reporting that as a backend error would blame this process for
-/// the harness's own missed deadline.
-///
-/// # Why the arming is matched rather than consumed
-///
-/// The hold has to cover every establish of this attempt, not just the one it
-/// started on, and the protocol guarantees there will be more. The coordinator
-/// requests `MaxWait::DEFAULT_CREATE` (15 s) for an `UpdateParticipation` while
-/// this rendezvous waits up to 30 s, so a hold that outlasts the coordinator's own
-/// wait is the normal case: the operation times out client-side and
-/// `ParticipationOwner` replays the exact same request.
-///
-/// That replay reaches a process whose participation is already installed, so the
-/// registry answers `Idempotent` -- and `is_applied()` counts `Idempotent`, so
-/// the coordinator would mark the establish acknowledged and leave the
-/// pre-ready window before process replacement. The case must exercise loss
-/// before that acknowledgement. Neither loss permits restarting the attempt.
-///
-/// So a one-shot claim is the wrong shape here. The arming is matched without
-/// being consumed, and every establish delivery is withheld until the process
-/// is replaced. Returning an immediate deadline for an idempotent replay would
-/// let the coordinator mint another establish authorization before the runner can
-/// complete the replacement, turning this process-loss rendezvous into an
-/// artificial authorization-budget failure.
-///
-/// The hold itself is armed immediately before the registry applies the
-/// establish. A create can already be waiting on the registry's creation gate;
-/// recording the hold only after the establish returns would let that waiter
-/// reserve a task in the narrow gate-open interval before this handler publishes
-/// its marker.
-pub fn arm_restart_after_establish_participation(
+/// Mark the exact attempt before applying its creation header. The runner
+/// replaces a process only after the Worker has actually accepted that header.
+/// Keep the claim across RPC deadlines so neither an identical replay nor
+/// a concurrent Create can release the original attempt before replacement.
+pub fn arm_restart_after_creation_header(
     controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> Result<(), tonic::Status> {
@@ -635,7 +608,7 @@ pub fn arm_restart_after_establish_participation(
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(1);
 
-pub fn restart_after_establish_participation(
+pub fn restart_after_creation_header(
     controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
@@ -663,7 +636,7 @@ pub fn restart_after_establish_participation(
             scope.token,
         );
     }
-    notify_runner_of_restart_after_establish(&scope)?;
+    notify_runner_of_restart_after_header(&scope)?;
     wait_for_runner_owned_restart(&scope);
     if outcome == OperationOutcome::Accepted {
         controls.disarm_restart(participation);
@@ -672,9 +645,9 @@ pub fn restart_after_establish_participation(
 }
 
 /// The original RPC retains the actual Worker delivery while its
-/// already-applied establish waits for the runner. Idempotent replays enter
+/// already-applied creation header waits for the runner. Idempotent replays enter
 /// the same hold; they cannot make an unacknowledged participation ControlReady.
-pub async fn restart_after_establish_participation_async(
+pub async fn restart_after_creation_header_async(
     controls: &RpcTestControls,
     participation: ParticipationRef,
     outcome: OperationOutcome,
@@ -712,13 +685,9 @@ pub async fn restart_after_establish_participation_async(
             scope.token,
         );
     }
-    notify_runner_of_restart_after_establish_async(&scope, original_deadline).await?;
-    wait_for_restart_after_establish_participation_async(
-        controls,
-        participation,
-        original_deadline,
-    )
-    .await?;
+    notify_runner_of_restart_after_header_async(&scope, original_deadline).await?;
+    wait_for_restart_after_creation_header_async(controls, participation, original_deadline)
+        .await?;
     if outcome == OperationOutcome::Accepted {
         controls.disarm_restart(participation);
     }
@@ -727,7 +696,7 @@ pub async fn restart_after_establish_participation_async(
 
 /// Wait before Task R handoff, using the same finite claim, release author and
 /// original request deadline. No spawned work outlives the original RPC.
-pub async fn wait_for_restart_after_establish_participation_async(
+pub async fn wait_for_restart_after_creation_header_async(
     controls: &RpcTestControls,
     participation: ParticipationRef,
     original_deadline: std::time::Instant,
@@ -746,7 +715,7 @@ pub async fn wait_for_restart_after_establish_participation_async(
     )
     .with_extension("release");
     while cancellation.is_active() && std::time::Instant::now() < deadline {
-        if !restart_after_establish_participation_holds_task_creation(controls, participation) {
+        if !restart_after_creation_header_holds_task_creation(controls, participation) {
             return Ok(());
         }
         // The original selected action may end while its role remains alive.
@@ -781,13 +750,14 @@ pub async fn wait_for_restart_after_establish_participation_async(
     Ok(())
 }
 
-async fn notify_runner_of_restart_after_establish_async(
+async fn notify_runner_of_restart_after_header_async(
     scope: &RpcFaultClaim,
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&scope.token)
-        .map_err(tonic::Status::failed_precondition)?;
+    let path =
+        novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(&scope.token)
+            .map_err(tonic::Status::failed_precondition)?;
     let cancellation = scope.cancellation();
     let deadline = original_deadline
         .min(cancellation.deadline())
@@ -799,14 +769,14 @@ async fn notify_runner_of_restart_after_establish_async(
         let mut stream = tokio::net::UnixStream::connect(path)
             .await
             .map_err(|error| {
-                format!("restart-after-establish runner rendezvous is unavailable: {error}")
+                format!("restart-after-header runner rendezvous is unavailable: {error}")
             })?;
         stream
             .write_all(scope.token.as_bytes())
             .await
-            .map_err(|error| format!("write restart-after-establish rendezvous token: {error}"))?;
+            .map_err(|error| format!("write restart-after-header rendezvous token: {error}"))?;
         stream.shutdown().await.map_err(|error| {
-            format!("close restart-after-establish rendezvous write side: {error}")
+            format!("close restart-after-header rendezvous write side: {error}")
         })?;
         scope.record_hit()?;
         let mut byte = [0_u8; 1];
@@ -828,18 +798,9 @@ async fn notify_runner_of_restart_after_establish_async(
     }
 }
 
-/// Holds task creation for an establish rendezvous that has already published
-/// its marker.
-///
-/// The establish RPC and task-create RPCs have distinct gRPC handlers. Parking
-/// only the former leaves a scheduler race in which a parallel create can be
-/// admitted after the marker but before the runner kills the process. That is
-/// a different failure boundary from the one this fault claims to construct:
-/// the participation would become ControlReady before the process loss. The hold is
-/// scoped to the exact participation and exists only while the accepted establish is
-/// parked, so it neither changes normal admission nor broadens the fault to
-/// other attempts.
-pub fn restart_after_establish_participation_holds_task_creation(
+/// A retry can carry the same header or only the pending task. Fence both
+/// forms until this participation's restart rendezvous completes.
+pub fn restart_after_creation_header_holds_task_creation(
     controls: &RpcTestControls,
     participation: ParticipationRef,
 ) -> bool {
@@ -847,10 +808,10 @@ pub fn restart_after_establish_participation_holds_task_creation(
 }
 
 /// Waits for the exact runner-owned restart that holds this participation's task
-/// creation. The scope was validated when the accepted establish armed the
+/// creation. The scope was validated when the accepted creation header armed the
 /// hold, so the registry can call this at its linearization point without
 /// re-reading fault configuration while it owns its lock.
-pub fn wait_for_restart_after_establish_participation(
+pub fn wait_for_restart_after_creation_header(
     controls: &RpcTestControls,
     participation: ParticipationRef,
 ) {
@@ -860,15 +821,15 @@ pub fn wait_for_restart_after_establish_participation(
 }
 
 /// RPC fault adapter for the Worker task-creation gate.
-pub struct RestartAfterEstablishTaskCreationGate(pub std::sync::Arc<RpcTestControls>);
+pub struct RestartAfterHeaderTaskCreationGate(pub std::sync::Arc<RpcTestControls>);
 
-impl novarocks_worker::TaskCreationGate for RestartAfterEstablishTaskCreationGate {
+impl novarocks_worker::TaskCreationGate for RestartAfterHeaderTaskCreationGate {
     fn holds_task_creation(&self, participation: ParticipationRef) -> bool {
-        restart_after_establish_participation_holds_task_creation(&self.0, participation)
+        restart_after_creation_header_holds_task_creation(&self.0, participation)
     }
 
     fn wait_for_task_creation_release(&self, participation: ParticipationRef) {
-        wait_for_restart_after_establish_participation(&self.0, participation);
+        wait_for_restart_after_creation_header(&self.0, participation);
     }
 }
 
@@ -878,7 +839,7 @@ impl novarocks_worker::TaskCreationGate for RestartAfterEstablishTaskCreationGat
 /// Being killed is the normal end: the harness replaces the process while
 /// this thread is parked, so the wait usually ends with the process rather
 /// than with a release. The release path exists so a harness that only wants
-/// the rendezvous, without a replacement, can let the establish answer.
+/// the rendezvous, without a replacement, can let the creation header answer.
 fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     let root = scope.root();
     let release = novarocks_dev_controls::trigger_path(
@@ -902,7 +863,7 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     }
 }
 
-/// Hands the accepted establish directly to the runner-owned process-loss
+/// Hands the accepted creation header directly to the runner-owned process-loss
 /// action before leaving the RPC handler.
 ///
 /// A log marker is proof, not synchronization: a polling harness can observe
@@ -911,10 +872,11 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
 /// token and waits for EOF; the runner deliberately keeps the connection open
 /// until it has completed the restart action, whose first operation kills this
 /// process. EOF is therefore the runner's acknowledgement, without admitting
-/// another establish while the action is still pending.
-fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(), tonic::Status> {
-    let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&scope.token)
-        .map_err(|error| tonic::Status::failed_precondition(error.to_string()))?;
+/// another creation header while the action is still pending.
+fn notify_runner_of_restart_after_header(scope: &RpcFaultClaim) -> Result<(), tonic::Status> {
+    let path =
+        novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(&scope.token)
+            .map_err(|error| tonic::Status::failed_precondition(error.to_string()))?;
     let deadline = (std::time::Instant::now() + RESTART_WAIT).min(scope.cancellation().deadline());
     let mut stream = match novarocks_dev_controls::liveness::connect_until(&path, deadline, || {
         !scope.cancellation().is_active()
@@ -923,7 +885,7 @@ fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(),
         Err(_) if !scope.cancellation().is_active() => return Ok(()),
         Err(error) => {
             return Err(tonic::Status::failed_precondition(format!(
-                "restart-after-establish runner rendezvous is unavailable: {error}"
+                "restart-after-header runner rendezvous is unavailable: {error}"
             )));
         }
     };
@@ -941,12 +903,12 @@ fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(),
         })?;
     stream.write_all(scope.token.as_bytes()).map_err(|error| {
         tonic::Status::internal(format!(
-            "write restart-after-establish rendezvous token: {error}"
+            "write restart-after-header rendezvous token: {error}"
         ))
     })?;
     stream.shutdown(Shutdown::Write).map_err(|error| {
         tonic::Status::internal(format!(
-            "close restart-after-establish rendezvous write side: {error}"
+            "close restart-after-header rendezvous write side: {error}"
         ))
     })?;
     scope
@@ -1118,7 +1080,7 @@ pub async fn create_task_before_worker_hold_async(
 }
 
 /// Holds only a runner-armed exact Create before the Worker accepts it.
-/// Establishment and status subscription remain ordinary independent paths.
+/// Header application and status subscription remain ordinary independent paths.
 pub fn create_task_before_worker_hold(
     controls: &RpcTestControls,
     identity: TaskIdentity,
@@ -1608,6 +1570,7 @@ fn claim_feedback_perturbation(
 pub fn task_status_subscription_dropped(
     controls: &RpcTestControls,
     participation: ParticipationRef,
+    generation: u64,
 ) -> Result<bool, tonic::Status> {
     let execution = participation.query_execution_id();
     let Some(scope) = claim(
@@ -1622,6 +1585,7 @@ pub fn task_status_subscription_dropped(
     scope
         .record_hit()
         .map_err(tonic::Status::failed_precondition)?;
+    scope.record_stream_drop(participation, generation);
     eprintln!(
         "{} execution_id={}:{}:{} backend_index={} token={}",
         novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_DROPPED,
@@ -2319,17 +2283,17 @@ mod tests {
             fixture.coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
-        assert!(restart_after_establish_participation_holds_task_creation(
+        arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
+        assert!(restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             exact
         ));
-        assert!(!restart_after_establish_participation_holds_task_creation(
+        assert!(!restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             other
         ));
         fixture.controls.disarm_restart(exact);
-        assert!(!restart_after_establish_participation_holds_task_creation(
+        assert!(!restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             exact
         ));
@@ -2342,24 +2306,25 @@ mod tests {
         let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let binding = bind_fixture(&fixture, kind);
         let exact = participation(&fixture);
-        arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
+        arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
             .restart_claim(exact)
             .unwrap()
             .cancellation()
             .deadline();
-        let path =
-            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
-                .unwrap();
+        let path = novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(
+            &fixture.token,
+        )
+        .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let accepted = restart_after_establish_participation_async(
+        let accepted = restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::Accepted,
             deadline,
         );
-        let replay = restart_after_establish_participation_async(
+        let replay = restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::Idempotent,
@@ -2379,14 +2344,11 @@ mod tests {
         };
         let peers = tokio::select! {
             peers = peers => peers,
-            result = &mut accepted => panic!("applied establish answered before runner release: {result:?}"),
+            result = &mut accepted => panic!("applied creation header answered before runner release: {result:?}"),
             result = &mut replay => panic!("idempotent replay answered before runner release: {result:?}"),
         };
-        let creation = wait_for_restart_after_establish_participation_async(
-            &fixture.controls,
-            exact,
-            deadline,
-        );
+        let creation =
+            wait_for_restart_after_creation_header_async(&fixture.controls, exact, deadline);
         tokio::pin!(creation);
         std::future::poll_fn(
             |cx| match std::future::Future::poll(creation.as_mut(), cx) {
@@ -2402,7 +2364,7 @@ mod tests {
             fixture.coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        wait_for_restart_after_establish_participation_async(&fixture.controls, foreign, deadline)
+        wait_for_restart_after_creation_header_async(&fixture.controls, foreign, deadline)
             .await
             .unwrap();
         end_fixture(&fixture, kind, &binding);
@@ -2412,7 +2374,7 @@ mod tests {
         replay.unwrap();
         creation.unwrap();
         assert!(fixture.role.scope().is_active());
-        assert!(!restart_after_establish_participation_holds_task_creation(
+        assert!(!restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             exact
         ));
@@ -2438,14 +2400,14 @@ mod tests {
             QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
         );
         let exact = participation(&fixture);
-        arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
+        arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
             .restart_claim(exact)
             .unwrap()
             .cancellation()
             .deadline();
-        restart_after_establish_participation_async(
+        restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::NotReady,
@@ -2453,7 +2415,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!restart_after_establish_participation_holds_task_creation(
+        assert!(!restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             exact
         ));
@@ -2476,18 +2438,19 @@ mod tests {
             QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
         );
         let exact = participation(&fixture);
-        arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
+        arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
             .restart_claim(exact)
             .unwrap()
             .cancellation()
             .deadline();
-        let path =
-            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
-                .unwrap();
+        let path = novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(
+            &fixture.token,
+        )
+        .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let held = restart_after_establish_participation_async(
+        let held = restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::Accepted,
@@ -2496,18 +2459,18 @@ mod tests {
         tokio::pin!(held);
         let mut peer = tokio::select! {
             peer = listener.accept() => peer.unwrap().0,
-            result = &mut held => panic!("establish answered before its runner accepted: {result:?}"),
+            result = &mut held => panic!("creation header answered before its runner accepted: {result:?}"),
         };
         let mut token = Vec::new();
         tokio::select! {
             result = peer.read_to_end(&mut token) => { result.unwrap(); },
-            result = &mut held => panic!("establish answered before its token handoff: {result:?}"),
+            result = &mut held => panic!("creation header answered before its token handoff: {result:?}"),
         }
         assert_eq!(token, fixture.token.as_bytes());
         fixture.runner.end_and_join().unwrap();
         let error = held.await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(!restart_after_establish_participation_holds_task_creation(
+        assert!(!restart_after_creation_header_holds_task_creation(
             &fixture.controls,
             exact
         ));
@@ -2522,18 +2485,19 @@ mod tests {
         let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let binding = bind_fixture(&fixture, kind);
         let exact = participation(&fixture);
-        arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
+        arm_restart_after_creation_header(&fixture.controls, exact).unwrap();
         let deadline = fixture
             .controls
             .restart_claim(exact)
             .unwrap()
             .cancellation()
             .deadline();
-        let path =
-            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
-                .unwrap();
+        let path = novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(
+            &fixture.token,
+        )
+        .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let mut original = Box::pin(restart_after_establish_participation_async(
+        let mut original = Box::pin(restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::Accepted,
@@ -2541,17 +2505,17 @@ mod tests {
         ));
         let mut peer = tokio::select! {
             peer = listener.accept() => peer.unwrap().0,
-            result = &mut original => panic!("original establish answered before runner accepted: {result:?}"),
+            result = &mut original => panic!("original creation header answered before runner accepted: {result:?}"),
         };
         let mut token = Vec::new();
         tokio::select! {
             result = peer.read_to_end(&mut token) => { result.unwrap(); },
-            result = &mut original => panic!("original establish answered before its token handoff: {result:?}"),
+            result = &mut original => panic!("original creation header answered before its token handoff: {result:?}"),
         }
         assert_eq!(token, fixture.token.as_bytes());
         drop(original);
         assert!(
-            restart_after_establish_participation_holds_task_creation(&fixture.controls, exact),
+            restart_after_creation_header_holds_task_creation(&fixture.controls, exact),
             "caller cancellation cannot retire the original finite action"
         );
         end_fixture(&fixture, kind, &binding);
@@ -2559,15 +2523,14 @@ mod tests {
         drop(peer);
         drop(listener);
         std::fs::remove_file(path).unwrap();
-        let replay = restart_after_establish_participation_async(
+        let replay = restart_after_creation_header_async(
             &fixture.controls,
             exact,
             OperationOutcome::Idempotent,
             deadline,
         )
         .await;
-        let disarmed =
-            !restart_after_establish_participation_holds_task_creation(&fixture.controls, exact);
+        let disarmed = !restart_after_creation_header_holds_task_creation(&fixture.controls, exact);
         fixture.runner.end_and_join().unwrap();
         drop(fixture);
         assert!(

@@ -72,6 +72,7 @@ fn projection_keeps_the_original_establish_or_create_refusal() {
         (
             OperationKind::CreationHeader,
             TaskExecutionError::PreReadyHeaderRejected {
+                prior_unknown: false,
                 participation: original,
                 operation_id,
                 rejection: rejection.clone(),

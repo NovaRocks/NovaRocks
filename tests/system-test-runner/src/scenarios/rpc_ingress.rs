@@ -316,9 +316,9 @@ impl Scenario for OuterPreflightRejection {
             context.deadline(),
         )?;
         ensure!(
-            response.grpc_status == tonic::Code::InvalidArgument as u16
+            response.grpc_status == tonic::Code::ResourceExhausted as u16
                 && response.message.is_none(),
-            "33 operations must fail at codec resource preflight before typed dispatch: status={} detail={:?}",
+            "Apply cannot hold the 33 missing operation identities at preflight: status={} detail={:?}",
             response.grpc_status,
             response.grpc_message
         );
@@ -342,8 +342,195 @@ impl Scenario for OuterPreflightRejection {
             "preflight rejection escaped into Worker: before={before_worker:?} after={after_worker:?} created={tasks_created}"
         );
         context.action("Tower body_limit counters advanced; Worker reservations and created tasks remained zero");
-        Ok(())
+        verify_real_batches(context)
     }
+}
+
+fn verify_real_batches(context: &mut ScenarioContext) -> Result<()> {
+    use proto::task_operation_verdict::Ack;
+    // One above the old operation count limit. Real exchange receivers stay
+    // open until their own Cancel arrives, independent of preparation order.
+    let session = RawBackendSession::connect(context, 0, None, None)?;
+    let header = session
+        .creation_header
+        .clone()
+        .context("missing first header")?;
+    let creates: Vec<_> = (1..=33)
+        .map(|id| {
+            let mut create = RawCreate::values(&session, id);
+            create.exchange_input = true;
+            create.pipeline_dop = 1;
+            create
+        })
+        .collect();
+    let result = (|| {
+        let operations = creates.iter().map(RawCreate::operation).collect::<Vec<_>>();
+        let response = super::rpc::raw_apply_until(
+            &session.connector,
+            &session.authorization,
+            Some(header.clone()),
+            operations.clone(),
+            session.original_deadline,
+        )?;
+        ensure!(
+            response.grpc_status == tonic::Code::Ok as u16,
+            "ordinary batch refused: {:?}",
+            response.grpc_message
+        );
+        let batch = response.message.context("missing ordinary reply")?;
+        let ack = batch
+            .header_receipt
+            .context("missing first header receipt")?;
+        ensure!(
+            ack.operation_id.is_some()
+                && ack.operation_id
+                    == header
+                        .envelope
+                        .context("missing header envelope")?
+                        .operation_id
+                && outcome(&ack)? == proto::TaskOperationOutcome::Accepted
+                && matches!(receipt_verdict(&ack)?.ack.as_ref(), Some(Ack::Participation(value)) if value.participation==header.participation),
+            "incorrect creation header acknowledgement: {ack:?}"
+        );
+        ensure!(
+            batch.receipts.len() == creates.len(),
+            "lost ordinary receipts"
+        );
+        for ((item, operation), receipt) in creates.iter().zip(&operations).zip(&batch.receipts) {
+            let identity = raw_create_identity(item);
+            ensure!(
+                receipt.operation_id.is_some()
+                    && receipt.operation_id
+                        == operation
+                            .envelope
+                            .as_ref()
+                            .context("missing create envelope")?
+                            .operation_id
+                    && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::CreateTask(value)) if value.identity.as_ref()==Some(&identity)),
+                "wrong Create for {:?}: {receipt:?}",
+                identity
+            );
+        }
+        let controls = creates
+            .iter()
+            .map(|create| proto::TaskControlOperation {
+                envelope: Some(raw_operation_envelope(15_000)),
+                control: Some(proto::task_control_operation::Control::CancelTask(
+                    proto::CancelTaskRequest {
+                        identity: Some(raw_create_identity(create)),
+                        reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+                    },
+                )),
+            })
+            .collect::<Vec<_>>();
+        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
+            raw_unary_response_until(
+                &session.control_connector,
+                CONTROL_PATH,
+                &session.authorization,
+                proto::ApplyTaskControlOperationsRequest {
+                    response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
+                    operations: controls.clone(),
+                },
+                session.original_deadline,
+            )?;
+        ensure!(
+            response.grpc_status == tonic::Code::Ok as u16,
+            "control batch refused: {:?}",
+            response.grpc_message
+        );
+        let batch = response.message.context("missing control reply")?;
+        ensure!(
+            batch.header_receipt.is_none() && batch.receipts.len() == creates.len(),
+            "control receipt count or header changed"
+        );
+        for ((item, operation), receipt) in creates.iter().zip(&controls).zip(&batch.receipts) {
+            let identity = raw_create_identity(item);
+            ensure!(
+                receipt.operation_id.is_some()
+                    && receipt.operation_id
+                        == operation
+                            .envelope
+                            .as_ref()
+                            .context("missing cancel envelope")?
+                            .operation_id
+                    && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::CancelTask(value)) if value.identity.as_ref()==Some(&identity)),
+                "wrong Cancel for {:?}: {receipt:?}",
+                identity
+            );
+        }
+        // Reserve one exact Create reply and only the required minimum
+        // refusal for its sibling. A full retry must recognize the first
+        // identity and admit the second for the first time.
+        use novarocks_rpc_codec::operation::wire_size;
+        use proto::TaskOperationOutcome as O;
+        let pair = [
+            RawCreate::values(&session, 34),
+            RawCreate::values(&session, 35),
+        ];
+        let operations = pair.iter().map(RawCreate::operation).collect::<Vec<_>>();
+        let limited = wire_size::create_reply_bound()
+            .map_err(|_| anyhow::anyhow!("Create bound overflow"))?
+            + wire_size::minimum_reply_capacity_refusal()
+                .map_err(|_| anyhow::anyhow!("minimum refusal overflow"))?;
+        for (limit, expected) in [
+            (
+                u64::try_from(limited)?,
+                [O::Accepted, O::ReplyCapacityExceeded],
+            ),
+            (
+                super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                [O::Idempotent, O::Accepted],
+            ),
+        ] {
+            let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
+                raw_unary_response_until(
+                    &session.connector,
+                    ORDINARY_PATH,
+                    &session.authorization,
+                    proto::ApplyTaskOperationsRequest {
+                        creation_header: None,
+                        response_max_bytes: limit,
+                        operations: operations.clone(),
+                    },
+                    session.original_deadline,
+                )?;
+            ensure!(
+                response.grpc_status == 0,
+                "partial batch failed: {:?}",
+                response.grpc_message
+            );
+            let body = response.message.context("partial batch omitted receipts")?;
+            ensure!(
+                body.encoded_len() as u64 <= limit
+                    && body.receipts.len() == 2
+                    && body.header_receipt.is_none(),
+                "wrong partial reply size"
+            );
+            for (index, receipt) in body.receipts.iter().enumerate() {
+                ensure!(
+                    receipt.operation_id
+                        == operations[index].envelope.as_ref().unwrap().operation_id
+                        && outcome(receipt)? == expected[index],
+                    "incorrect refusal/retry at item {index}: {receipt:?}"
+                );
+                let ack = receipt_verdict(receipt)?.ack.as_ref();
+                if expected[index] == O::ReplyCapacityExceeded {
+                    ensure!(ack.is_none(), "refused Create acquired an acknowledgement");
+                } else {
+                    ensure!(
+                        matches!(ack,Some(Ack::CreateTask(ack)) if ack.identity==Some(raw_create_identity(&pair[index]))),
+                        "foreign retried identity"
+                    );
+                }
+            }
+        }
+        context.action("matched a creation header and 33 Create receipts followed by all 33 exact Cancel replies");
+        Ok(())
+    })();
+    super::rpc::combine_raw_cleanup(result, session.release(context).map(|_| ()))
 }
 
 impl Scenario for QueryMessageBounds {

@@ -87,6 +87,15 @@ impl Scenario for Progress {
             base
         }
     }
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        if !self.observation {
+            // The refusal must follow actual header acceptance. Refusing a
+            // combined first batch locally would leave nothing to abort.
+            super::task_creation::constant_capacity::isolate_creation_header(&mut launch)?;
+        }
+        Ok(launch)
+    }
     fn test_session_plan(
         &self,
         _launch: &ScenarioLaunchConfig,
@@ -254,29 +263,45 @@ impl Progress {
             let execution = field(&hits[0], "execution_id")?;
             let backend = field(&hits[0], "backend")?;
             let operation = field(&hits[0], "operation")?;
+            let stage = field(&hits[0], "stage")?;
+            let task = field(&hits[0], "task")?;
             loop {
                 for index in 0..WORKERS {
                     let log = context.handle().be_log_contents(index)?;
-                    let matching = |marker: &str| {
-                        log.lines().position(|line| {
-                            line.contains(marker)
-                                && field(line, "execution_id").ok() == Some(execution)
-                                && field(line, "backend").ok() == Some(backend)
-                        })
+                    let belongs = |line: &str| {
+                        field(line, "execution_id").ok() == Some(execution)
+                            && field(line, "backend").ok() == Some(backend)
                     };
-                    if let (Some(establish), Some(abort)) = (
+                    let matching = |marker: &str| {
+                        log.lines()
+                            .position(|line| line.contains(marker) && belongs(line))
+                    };
+                    if let (Some(header), Some(abort)) = (
                         matching(markers::PARTICIPATION_HEADER_APPLIED),
                         matching(markers::PARTICIPATION_ABORT_APPLIED),
                     ) {
+                        ensure!(header < abort, "Abort did not follow the matching header");
+                        // Sibling Tasks on this BE may already be in flight.
+                        for line in log.lines().filter(|line| {
+                            line.contains(markers::TASK_CREATE_APPLIED) && belongs(line)
+                        }) {
+                            ensure!(
+                                field(line, "stage")? != stage || field(line, "task")? != task,
+                                "BE accepted locally refused Create {operation}"
+                            );
+                        }
+                        let batch = matching(markers::PARTICIPATION_FIRST_BATCH)
+                            .and_then(|offset| log.lines().nth(offset))
+                            .context("missing first batch for the refused Create")?;
                         ensure!(
-                            establish < abort,
-                            "Abort did not follow the matching Establish"
+                            field(batch, "tasks")? == "0",
+                            "expected a header-only first batch"
                         );
-                        context.action(format!("BE[{index}] established and aborted execution {execution} after Create {operation} was refused locally"));
+                        context.action(format!("BE[{index}] accepted the header and aborted execution {execution} after Create {operation} was refused locally"));
                         return Ok(());
                     }
                 }
-                wait(context, "matching worker Establish and Abort")?;
+                wait(context, "matching worker header and Abort")?;
             }
         })();
         let sibling = q2

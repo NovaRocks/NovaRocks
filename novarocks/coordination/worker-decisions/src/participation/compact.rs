@@ -117,7 +117,7 @@ impl ParticipationCore {
             return Err(CoreError::IllegalFact);
         }
 
-        let status = Self::compose(record)?;
+        let status = record.published.clone();
         self.clear_task_indexes(task);
         let task_record = self.tasks.remove(&task).expect("same exiting Task");
         let watermarks = self

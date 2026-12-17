@@ -198,6 +198,7 @@ enum StatementRefinement<'a> {
     TerminalSplitReplay(usize),
     WorkerDrain(usize, &'a super::work_termination::Gate),
     ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
+    SubscriptionLiveness,
     ControlRpc(Option<&'a std::path::Path>),
     StatementWork(&'a [(usize, &'static str)]),
 }
@@ -219,7 +220,7 @@ impl SqlIntentOwner {
     }
 
     /// Grants the target backend's first coordinated drain while the selected
-    /// SQL uses its original finite post-Establish rendezvous.
+    /// SQL uses its original finite creation header rendezvous.
     pub fn freeze_worker_drain(
         &self,
         join: &super::work_termination::Gate,
@@ -385,6 +386,21 @@ impl SqlIntentOwner {
         )
     }
 
+    pub(super) fn freeze_subscription_liveness(
+        &self,
+        specs: Vec<StatementSpec>,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_internal(
+            specs,
+            &[],
+            cluster_size,
+            deadline,
+            Some(StatementRefinement::SubscriptionLiveness),
+        )
+    }
+
     pub(super) fn freeze_control_rpc(
         &self,
         specs: Vec<StatementSpec>,
@@ -530,6 +546,22 @@ impl SqlIntentOwner {
                     novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN,
                     json!({"point": novarocks_dev_controls::ROLE_AFTER_WORKER_DRAIN, "token": token}),
                 );
+            }
+            if matches!(refinement, Some(StatementRefinement::SubscriptionLiveness))
+                && statement_index == 0
+            {
+                add(
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
+                    "control-rpc",
+                    json!({"token":token,"action":"subscription-liveness"}),
+                );
+                for index in 0..cluster_size {
+                    add(
+                        launches.get_mut(&RoleSlot::Backend(index)).unwrap(),
+                        "subscription-probe",
+                        json!({"action":"subscription-liveness"}),
+                    );
+                }
             }
             if let Some(StatementRefinement::ControlRpc(barrier)) = refinement
                 && (statement_index == 0 || barrier.is_some())
@@ -745,276 +777,4 @@ impl SqlIntentOwner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn spec(sql: &str) -> StatementSpec {
-        StatementSpec {
-            sql: sql.into(),
-            faults: vec![],
-            observations: vec![],
-        }
-    }
-    fn deadline() -> Instant {
-        Instant::now() + std::time::Duration::from_secs(10)
-    }
-    #[test]
-    fn large_read_scan_hold_is_granted_only_to_the_selected_statement_and_worker() {
-        let mut first = spec("SELECT * FROM a");
-        first.observations = (0..3)
-            .map(|i| {
-                (
-                    i,
-                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
-                    None,
-                )
-            })
-            .collect();
-        let mut second = spec("SELECT * FROM b");
-        second.observations = first.observations.clone();
-        let hold = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
-        assert!(novarocks_dev_controls::parse_runner_rfo_kind(hold).is_none());
-        second.faults = vec![(0, hold)];
-        let owner = SqlIntentOwner::for_large_reads();
-        let plan = owner
-            .freeze(vec![first, second], &[], 3, deadline())
-            .unwrap();
-        let all = plan.planned_launch_summaries();
-        let launches = all.as_array().unwrap();
-        assert_eq!(launches.len(), 4);
-        for launch in launches {
-            let grants = launch["grants"].as_array().unwrap();
-            assert_eq!(
-                grants.iter().filter(|g| g["action"] == hold).count(),
-                usize::from(launch["role"] == "be-0")
-            );
-            if launch["role"].as_str().unwrap().starts_with("be-") {
-                assert_eq!(
-                    grants
-                        .iter()
-                        .filter(|g| g["action"] == "reader-statement-marker")
-                        .count(),
-                    2
-                );
-            } else {
-                assert_eq!(
-                    grants
-                        .iter()
-                        .filter(|g| g["domain"] == "control-rpc")
-                        .count(),
-                    2
-                );
-            }
-        }
-        let single = owner.take(0).unwrap();
-        let pressure = owner.take(1).unwrap();
-        assert_ne!(single.token, pressure.token);
-        assert!(single.faults.is_empty());
-        assert_eq!(pressure.faults, [(0, hold)]);
-    }
-
-    #[test]
-    fn statement_holds_are_frozen_for_individual_submissions_before_launch() {
-        use novarocks_dev_controls::{HOLD_FE_COMMAND, HOLD_REST_HANDOFF};
-        let owner = SqlIntentOwner::default();
-        assert!(
-            owner
-                .freeze_statement_work(
-                    vec![spec("SELECT 1")],
-                    &[(0, HOLD_FE_COMMAND), (0, HOLD_REST_HANDOFF)],
-                    3,
-                    deadline()
-                )
-                .is_err()
-        );
-        let plan = owner
-            .freeze_statement_work(
-                vec![spec("SELECT 1"), spec("SELECT 1"), spec("SELECT 1")],
-                &[(0, HOLD_FE_COMMAND), (2, HOLD_REST_HANDOFF)],
-                3,
-                deadline(),
-            )
-            .unwrap();
-        let first = owner.take(0).unwrap();
-        let other = owner.take(1).unwrap();
-        let last = owner.take(2).unwrap();
-        assert!(owner.hold_directory(&other).is_err());
-        assert_ne!(
-            owner.hold_directory(&first).unwrap(),
-            owner.hold_directory(&last).unwrap()
-        );
-        drop(plan);
-    }
-
-    #[test]
-    fn remote_writer_selection_declares_both_candidates_before_launch_without_touching_other_statements()
-     {
-        let owner = SqlIntentOwner::default();
-        let mut incomplete = spec("INSERT INTO t SELECT * FROM s");
-        incomplete.faults = vec![(0, "task-execution-failure")];
-        assert!(
-            owner
-                .freeze_remote_writer_sender(vec![incomplete], 0, 3, deadline())
-                .is_err()
-        );
-        let mut selected = spec("INSERT INTO t SELECT * FROM s");
-        selected.faults = (0..3)
-            .flat_map(|index| {
-                [
-                    (index, "task-execution-failure"),
-                    (index, "create-task-before-worker-hold"),
-                ]
-            })
-            .collect();
-        let plan = owner
-            .freeze_remote_writer_sender(
-                vec![selected, spec("INSERT INTO t VALUES (1)")],
-                0,
-                3,
-                deadline(),
-            )
-            .unwrap();
-        let chosen = owner.take(0).unwrap();
-        assert_eq!(chosen.faults.len(), 6);
-        assert!(owner.take(1).unwrap().faults.is_empty());
-        let summary = plan.planned_launch_summaries();
-        let launches = summary.as_array().unwrap();
-        for index in 0..3 {
-            let backend = launches
-                .iter()
-                .find(|launch| launch["role"] == format!("be-{index}"))
-                .unwrap();
-            let actions = backend["grants"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|grant| grant["action"].as_str().unwrap())
-                .collect::<BTreeSet<_>>();
-            assert_eq!(
-                actions,
-                BTreeSet::from(["task-execution-failure", "create-task-before-worker-hold"])
-            );
-        }
-        assert_eq!(chosen.deadline, plan.deadline());
-    }
-
-    #[test]
-    fn same_sql_has_separate_once_submissions_and_fault_does_not_spill_to_baseline() {
-        let owner = SqlIntentOwner::default();
-        let mut fault = spec("SELECT sleep(10)");
-        fault.faults.push((0, "create-task-rejected-after-apply"));
-        let plan = owner
-            .freeze(vec![fault, spec("SELECT sleep(10)")], &[], 3, deadline())
-            .unwrap();
-        let selected = owner.take(0).unwrap();
-        let baseline = owner.take(1).unwrap();
-        assert_ne!(selected.token, baseline.token);
-        assert_eq!(selected.faults.len(), 1);
-        assert!(baseline.faults.is_empty());
-        assert!(owner.take(0).is_err());
-        assert!(owner.take(2).is_err());
-        assert_eq!(selected.deadline, plan.deadline());
-        assert!(
-            selected
-                .verify_submission("SELECT sleep(10)", plan.deadline())
-                .is_ok()
-        );
-        assert!(
-            selected
-                .verify_submission("SELECT sleep(11)", plan.deadline())
-                .is_err()
-        );
-        assert!(
-            selected
-                .verify_submission(
-                    "SELECT sleep(10)",
-                    plan.deadline() + std::time::Duration::from_millis(1)
-                )
-                .is_err()
-        );
-    }
-    #[test]
-    fn attempt_refinement_is_finite_and_never_mixes_first_actual_with_explicit() {
-        let owner = SqlIntentOwner::default();
-        let mut statement = spec("SELECT 1");
-        statement.observations = vec![
-            (
-                0,
-                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                Some(1),
-            ),
-            (
-                0,
-                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                Some(2),
-            ),
-        ];
-        let plan = owner
-            .freeze(vec![statement], &[0, 1, 2], 3, deadline())
-            .unwrap();
-        let summaries = plan.planned_launch_summaries();
-        let launches = summaries.as_array().unwrap();
-        for index in 0..3 {
-            let worker_launches = launches
-                .iter()
-                .filter(|launch| launch["role"] == format!("be-{index}"))
-                .collect::<Vec<_>>();
-            assert_eq!(worker_launches.len(), 2);
-            assert_ne!(
-                worker_launches[0]["session_id"],
-                worker_launches[1]["session_id"]
-            );
-            assert_eq!(worker_launches[1]["ordinary"], true);
-            assert!(worker_launches[1]["grants"].as_array().unwrap().is_empty());
-        }
-        let frozen = owner.frozen.lock().unwrap();
-        assert_eq!(frozen.as_ref().unwrap()._replacement_references.len(), 3);
-        assert_eq!(
-            frozen.as_ref().unwrap().statements[0].deadline,
-            plan.deadline()
-        );
-        drop(frozen);
-        let owner = SqlIntentOwner::default();
-        let mut mixed = spec("SELECT 1");
-        mixed.observations = vec![
-            (
-                0,
-                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                None,
-            ),
-            (
-                0,
-                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                Some(2),
-            ),
-        ];
-        assert!(owner.freeze(vec![mixed], &[], 3, deadline()).is_err());
-        assert!(owner.take(0).is_err());
-    }
-    #[test]
-    fn oversized_role_declaration_is_rejected_before_owner_publication() {
-        let owner = SqlIntentOwner::default();
-        use novarocks_observation_markers::ObservationAction::{TaskProtocol, WriterMarker};
-
-        let statements = (0..64)
-            .map(|_| {
-                let mut statement = spec("SELECT 1");
-                // Explicit attempts grow the role declaration without adding statements.
-                statement.observations = (0..3)
-                    .flat_map(|backend| {
-                        (1..=16).flat_map(move |attempt| {
-                            [TaskProtocol, WriterMarker]
-                                .map(|action| (backend, action.as_str(), Some(attempt)))
-                        })
-                    })
-                    .collect();
-                statement
-            })
-            .collect();
-        let error = owner.freeze(statements, &[], 3, deadline()).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "selected role declaration exceeds its bounded input size"
-        );
-        assert!(owner.take(0).is_err());
-    }
-}
+mod tests;

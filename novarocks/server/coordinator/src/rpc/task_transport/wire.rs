@@ -138,14 +138,17 @@ pub(super) const fn is_applied(outcome: OperationOutcome) -> bool {
 
 /// Whether this exact operation result must carry its typed acknowledgement.
 ///
-/// Abort differs from the other mutations: losing to an already-closing
-/// participation is a successful stand-down observation even when the operation was
-/// not newly applied. Its participation state is therefore part of the mandatory
-/// receipt for every legal closing outcome.
+/// A repeated Release or Abort can confirm closure without applying
+/// anything new. Both need the original participation's closing state.
 pub(super) const fn consumes_ack_body_for_outcome(
     kind: OperationKind,
     outcome: OperationOutcome,
 ) -> bool {
+    if matches!(kind, OperationKind::ReleaseParticipation)
+        && matches!(outcome, OperationOutcome::ParticipationTerminalReceipt)
+    {
+        return true;
+    }
     if matches!(kind, OperationKind::AbortParticipation) {
         return matches!(
             outcome,
@@ -203,13 +206,7 @@ impl AckAddress {
     }
 }
 
-/// Reads one applied receipt's acknowledgement body.
-///
-/// Called only for an applied outcome of a kind whose owner consumes a
-/// receipt. A body that does not match its kind, or that is addressed
-/// elsewhere, is an error and never a silently empty payload: an applied
-/// create with no receipt is a protocol violation, not a create that carried
-/// nothing.
+/// Decode the required acknowledgement for the exact operation and address.
 pub fn project_ack_payload(
     kind: OperationKind,
     address: AckAddress,
@@ -425,6 +422,10 @@ pub(crate) fn apply_method(control: bool) -> RpcMethod {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A single transient request moves directly into tonic. Boxing the ordinary variant would allocate on every ordinary batch."
+)]
 pub enum EncodedMethodRequest {
     Ordinary(proto::ApplyTaskOperationsRequest),
     Control(proto::ApplyTaskControlOperationsRequest),

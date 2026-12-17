@@ -26,6 +26,7 @@ use super::{
     failure::ScopePublicationsDrained,
     lifecycle_read::TaskLifetime,
 };
+use crate::control_runtime::request_endpoint::local_key;
 use crate::task_proposal_ingress::{IngressError, TaskProposalIngress};
 use novarocks_control_runtime::{
     actor_turn::{
@@ -1275,5 +1276,3 @@ mod tests {
         let _retained = ManuallyDrop::new((f, resources, open));
     }
 }
-
-use crate::control_runtime::request_endpoint::local_key;

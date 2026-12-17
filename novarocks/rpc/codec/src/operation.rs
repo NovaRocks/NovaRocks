@@ -748,14 +748,13 @@ pub fn decode_operation_batch(
     for (index, operation) in src.operations.iter().enumerate() {
         let item_path = path.clone().field("operations").index(index);
         let decoded = decode_operation(operation, item_path.clone())?;
-        if let Some(header) = &creation_header {
-            if !matches!(&decoded,DecodedOperation::CreateTask(task) if task.request().participation()==header.participation())
-            {
-                return Err(invalid(
-                    item_path,
-                    "a creation header requires only creates for the same participation",
-                ));
-            }
+        if let Some(header) = &creation_header
+            && !matches!(&decoded,DecodedOperation::CreateTask(task) if task.request().participation()==header.participation())
+        {
+            return Err(invalid(
+                item_path,
+                "a creation header requires only creates for the same participation",
+            ));
         }
         operations.push(decoded);
     }

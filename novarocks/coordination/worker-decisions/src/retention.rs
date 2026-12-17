@@ -87,7 +87,6 @@ pub struct DecidedTask {
     pub(crate) custody_payload: crate::creation::PayloadId,
     pub(crate) custody_epoch: NonZeroU64,
     pub(crate) status: novarocks_execution_types::TaskStatus,
-    pub(crate) output: novarocks_execution_types::TaskOutputFacts,
     pub(crate) initial_domains: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
@@ -95,26 +94,6 @@ pub struct DecidedTask {
     pub(crate) source: Option<crate::proposal_summary::SourceId>,
 }
 impl DecidedTask {
-    pub(crate) fn compose_status(
-        &self,
-    ) -> Result<novarocks_execution_types::TaskStatus, crate::participation::CoreError> {
-        let status = crate::task::compose_status(
-            self.status.identity(),
-            self.status.version().get(),
-            self.status.state(),
-            self.status.termination().cloned(),
-            self.output,
-            self.status.installed(),
-            self.status.resources(),
-            self.status.writer(),
-            self.status.dynamic_filters(),
-        )?;
-        let status = status.with_split_progress(self.status.split_progress().clone());
-        Ok(match self.status.execution_counters() {
-            Some(counters) => status.with_execution_counters(counters),
-            None => status,
-        })
-    }
     pub fn status(&self) -> &novarocks_execution_types::TaskStatus {
         &self.status
     }

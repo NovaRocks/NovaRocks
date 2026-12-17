@@ -224,7 +224,7 @@ DML 的 `family`、`disposition`、`finalization` 不变。明确拒绝和调用
 
 `GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。集群资源保留 schema 6。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
 
-整组同版更新或使用隔离的蓝绿环境。四个 `novarocks.runtime.task-dispatch-*-permits` 配置键保持原值。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
+整组同版更新或使用隔离的蓝绿环境。仅保留 `novarocks.runtime.task-dispatch-control-permits`。删除普通发送许可、队列及参与票据监控，按[参与创建、断流和关闭](distributed.md#参与创建断流和关闭)核对新时限。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
 
 ## 内存记录分区
 

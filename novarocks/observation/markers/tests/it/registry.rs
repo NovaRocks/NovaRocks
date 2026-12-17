@@ -19,8 +19,8 @@ use novarocks_observation_markers::{
     CONNECTOR_SCAN_FIRST_CHUNK,
     MarkerActivation::Observation,
     ObservationAction::{ParticipationLifecycle, ReaderMarker, TaskProtocol},
-    PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_RELEASE_APPLIED,
-    PARTICIPATION_TERMINATION_COMPLETED, TASK_TERMINAL_RETAINED, lookup, markers,
+    PARTICIPATION_ABANDONED, PARTICIPATION_RELEASE_APPLIED, PARTICIPATION_TERMINATION_COMPLETED,
+    TASK_TERMINAL_RETAINED, lookup, markers,
 };
 use std::collections::HashSet;
 
@@ -66,10 +66,7 @@ fn first_scan_chunk_keeps_the_split_observation_fields() {
 
 #[test]
 fn participation_lifecycle_records_use_their_own_action_and_epoch() {
-    for name in [
-        PARTICIPATION_LEASE_EXPIRED,
-        PARTICIPATION_TERMINATION_COMPLETED,
-    ] {
+    for name in [PARTICIPATION_ABANDONED, PARTICIPATION_TERMINATION_COMPLETED] {
         let marker = lookup(name).unwrap();
         assert_eq!(marker.activation, Observation(ParticipationLifecycle));
         assert!(marker.keys.contains(&"close_epoch"));

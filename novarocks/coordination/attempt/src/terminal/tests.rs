@@ -69,6 +69,9 @@ fn unknown(n: u64) -> AttemptFailure {
     ))
 }
 fn refusal(create: bool) -> AttemptFailure {
+    header_or_create_refusal(create, false)
+}
+fn header_or_create_refusal(create: bool, prior_unknown: bool) -> AttemptFailure {
     let rejection = OperationResult::Verdict {
         outcome: OperationOutcome::IdentityMismatch,
         detail: None,
@@ -85,6 +88,7 @@ fn refusal(create: bool) -> AttemptFailure {
         }
     } else {
         TaskExecutionError::PreReadyHeaderRejected {
+            prior_unknown,
             participation: part(),
             operation_id: operation(10),
             rejection,
@@ -398,6 +402,52 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
                 None
             )),
             unknown(1)
+        );
+    }
+}
+#[test]
+fn replay_identity_refusal_requires_separate_replacement_evidence() {
+    let original = header_or_create_refusal(false, true);
+    let process = part().worker_process_id();
+    for (sample, expected) in [
+        (MembershipObservation::Unobserved, original.clone()),
+        (
+            MembershipObservation::ExactReplacement(backend(2)),
+            AttemptFailure::BackendReplaced {
+                original: process,
+                replacement: backend(2),
+            },
+        ),
+    ] {
+        let mut controller = TerminalController::new();
+        controller
+            .record_original_failure(original.clone())
+            .unwrap();
+        assert!(
+            matches!(poll(&mut controller, 10, false, None, None, TerminalWake::Round, Some(1)),
+            TerminalDirective::ObserveProcess { original, .. } if original == process)
+        );
+        controller
+            .process_reply(
+                now(11),
+                token(1),
+                process,
+                now(10),
+                sample,
+                window(process, None),
+            )
+            .unwrap();
+        assert_eq!(
+            selected_failure(poll(
+                &mut controller,
+                11,
+                false,
+                None,
+                None,
+                TerminalWake::Continuation,
+                None
+            )),
+            expected
         );
     }
 }

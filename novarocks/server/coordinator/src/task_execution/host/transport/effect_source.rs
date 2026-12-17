@@ -186,8 +186,7 @@ impl AttemptTransportSource {
     pub(crate) fn new(
         runtime: ActorRuntime<CoordinatorActor>,
         registration: ActorRegistration,
-        backend_source: ActorId,
-        transport_source: ActorId,
+        (backend_source, transport_source): (ActorId, ActorId),
         scope: ScopeHandle,
         payloads: SendPayloads,
         calls: [Option<AttemptCallSource>; CALL_SOURCES],

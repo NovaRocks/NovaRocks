@@ -519,6 +519,7 @@ impl NovaRocksGrpc for WorkerRpcService {
         let stream: crate::task_protocol::TaskStatusEventStream = match probe {
             Some(probe) => {
                 use futures::StreamExt;
+                probe.opened();
                 Box::pin(stream.inspect(move |event| probe.observe(event)))
             }
             None => stream,

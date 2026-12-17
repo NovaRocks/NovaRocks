@@ -124,6 +124,7 @@ fn project_task_failure(
             participation,
             operation_id,
             rejection,
+            ..
         } => operation_failure_input(
             *participation,
             *operation_id,

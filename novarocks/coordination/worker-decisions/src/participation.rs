@@ -861,6 +861,7 @@ pub enum FilterSeal {
 }
 
 #[derive(Debug)]
+// Design: ADR-0349 (docs/adr/ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md)
 pub struct ParticipationCore {
     identity: ParticipationRef,
     generation: NonZeroU64,
@@ -2093,7 +2094,7 @@ impl ParticipationCore {
                         request,
                         ParticipationReplyBody::Task {
                             outcome: OperationOutcome::Accepted,
-                            status: Arc::new(Self::compose(&self.tasks[&task])?),
+                            status: Arc::new(self.tasks[&task].published.clone()),
                         },
                     );
                 }
@@ -2319,7 +2320,7 @@ impl ParticipationCore {
                             novarocks_execution_types::CreateTaskReceipt::from_shared(
                                 t.identity,
                                 t.initial_domain_receipts.clone(),
-                                Self::compose(t)?,
+                                t.published.clone(),
                             ),
                         ),
                     }
@@ -2495,7 +2496,7 @@ impl ParticipationCore {
                 receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
                     t.identity,
                     t.initial_domain_receipts.clone(),
-                    Self::compose(t)?,
+                    t.published.clone(),
                 )),
             },
             _ => ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome)),
@@ -3240,8 +3241,8 @@ impl ParticipationCore {
                 OperationOutcome::IdentityMismatch,
             )));
         }
-        if let Some(record) = self.decided_tasks.get_mut(&task) {
-            record.output = TaskOutputFacts::new(true);
+        // The original terminal publication remains immutable on a late Root ACK.
+        if let Some(record) = self.decided_tasks.get(&task) {
             return Ok(ParticipationReplyBody::RootDrain(
                 RootDrainVerdict::AlreadyTerminal(record.status.state()),
             ));

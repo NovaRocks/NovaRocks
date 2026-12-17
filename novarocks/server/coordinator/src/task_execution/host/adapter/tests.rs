@@ -1006,6 +1006,44 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
         .max(original.size.reply);
     transport.ordinary_request_max_bytes = request;
     transport.ordinary_response_max_bytes = reply;
+    let first_dispatch = |start: AttemptStart| {
+        let sources = start.sources;
+        let mut core = <Core as AttemptCore>::new(start).unwrap();
+        let mut step = |source, sequence, input| {
+            core.handle(
+                MonotonicInstant::from_origin(Duration::ZERO),
+                AttemptInputClaim {
+                    source,
+                    input: AttemptInputId(positive(sequence)),
+                    backend_cut: None,
+                    selected_cut: None,
+                },
+                input,
+            )
+            .unwrap()
+        };
+        let initial = step(sources.actor, 1, AttemptInput::StartProtocol);
+        assert!(
+            !initial
+                .effects
+                .iter()
+                .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+        );
+        let effect = initial
+            .effects
+            .iter()
+            .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
+            .unwrap()
+            .id;
+        step(
+            sources.publication,
+            2,
+            AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                effect,
+                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+            }),
+        )
+    };
     for (actual, is_reply) in [(request, false), (reply, true)] {
         let mut invalid = crate::task_execution::host::adapter::tests::start();
         invalid.activation.identity = start.activation.identity;
@@ -1015,7 +1053,15 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
         } else {
             invalid.plan.transport.ordinary_request_max_bytes -= 1;
         }
-        let Err(AttemptFailure::TaskProtocol(failure)) = <Core as AttemptCore>::new(invalid) else {
+        let refused = first_dispatch(invalid);
+        assert!(refused.stop_producing);
+        assert!(
+            !refused
+                .effects
+                .iter()
+                .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+        );
+        let Some(Err(AttemptFailure::TaskProtocol(failure))) = refused.round_result else {
             panic!("the indivisible original method must fail before dispatch")
         };
         assert_eq!(
@@ -1026,8 +1072,13 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
             })
         );
     }
-    <Core as AttemptCore>::new(start)
-        .expect("the same original tasks fit their exact per-operation bounds");
+    let accepted = first_dispatch(start);
+    assert!(
+        accepted
+            .effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+    );
     assert_eq!(before, metadata_freezes_on_this_thread());
     drop(creations);
 }

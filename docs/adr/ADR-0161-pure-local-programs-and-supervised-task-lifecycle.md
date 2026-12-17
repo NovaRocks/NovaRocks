@@ -10,6 +10,9 @@ supersedes-files:
   - ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0349
+    scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."
+    link: "ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md"
   - id: ADR-0335
     scope: "Retire peer geometry, preparation quotas and preparation busy. Preserve Task identity, installation, lifecycle and edge closure."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

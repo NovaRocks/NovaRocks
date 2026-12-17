@@ -316,12 +316,11 @@ impl SameProducerNormalClose {
                 self.observation.take_identity(context.deadline(), timing)?;
             for index in 0..3 {
                 let backend = self.observation.declared_backend(index)?;
-                sessions.push(RawBackendSession::establish_on_installed_backend(
+                sessions.push(RawBackendSession::connect(
                     context,
                     index,
-                    query_id,
-                    coordinator,
-                    backend,
+                    Some((query_id, coordinator)),
+                    Some(backend),
                 )?);
             }
             let a = &sessions[0];
@@ -366,12 +365,12 @@ impl SameProducerNormalClose {
             // Submit the actual multicast package first so an unsupported sink
             // is reported by the compiler, rather than a fabricated verdict.
             if self.multicast {
-                producer.accept_and_await_installed(context, p)?;
+                producer.accept_and_await_installed(context, p, true)?;
             }
-            receiver_a.accept_and_await_installed(context, a)?;
-            receiver_b.accept_and_await_installed(context, b)?;
+            receiver_a.accept_and_await_installed(context, a, true)?;
+            receiver_b.accept_and_await_installed(context, b, true)?;
             if !self.multicast {
-                producer.accept_and_await_installed(context, p)?;
+                producer.accept_and_await_installed(context, p, true)?;
             }
             context.action(format!(
                 "{}: froze attempt={:?} P={:?} task_key={producer_finst:?} A={:?} B={:?}; P Installed with edges Closed; multicast={}",
@@ -465,7 +464,7 @@ impl SameProducerNormalClose {
             fault.release_exchange();
         }
         // A failed fixture may still own a Closed producer or waiting B.
-        // Abort first drives those live Tasks down; Quiesce alone only fences
+        // Abort first drives those live Tasks down. Release only closes
         // admission. Successful evidence keeps the normal Release path.
         let mut cleanup_error = None;
         if result.is_err() {
@@ -693,8 +692,13 @@ impl FrozenTask {
         &self,
         context: &mut ScenarioContext,
         session: &RawBackendSession,
+        first: bool,
     ) -> Result<()> {
-        let accepted = session.apply(self.operation.clone(), "create exact exchange fixture")?;
+        let accepted = if first {
+            session.first_create(self.operation.clone())?
+        } else {
+            session.apply(self.operation.clone(), "create exact exchange fixture")?
+        };
         ensure!(
             outcome(&accepted)? == proto::TaskOperationOutcome::Accepted,
             "fixture Create was not Accepted: {accepted:?}"
@@ -770,8 +774,9 @@ pub(super) fn install_prepared_exchange_task(
     session: &RawBackendSession,
     frozen: proto::FrozenFragment,
     metadata: proto::CreationMetadata,
+    first: bool,
 ) -> Result<()> {
-    freeze(frozen, metadata).accept_and_await_installed(context, session)
+    freeze(frozen, metadata).accept_and_await_installed(context, session, first)
 }
 
 fn receiver(

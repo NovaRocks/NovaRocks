@@ -171,6 +171,31 @@ impl Model {
 }
 
 #[test]
+fn replay_does_not_rewrite_a_published_version_with_pending_output() {
+    let mut m = Model::new();
+    let id = task(1);
+    m.accepted(id);
+    let published = m.core.status(id).unwrap().clone();
+    m.fact(ParticipationInput::OutputFacts {
+        task: id,
+        facts: TaskOutputFacts::new(true),
+    });
+    assert_ne!(m.core.tasks[&id].compose_status().unwrap(), published);
+    let (_, replay) = m.command(ParticipationCommand::Create {
+        task: id,
+        payload: PayloadId(3),
+    });
+    let ParticipationReplyBody::Create {
+        receipt,
+        outcome: OperationOutcome::Idempotent,
+    } = replay.requests[0].body.as_ref()
+    else {
+        panic!("expected original creation receipt")
+    };
+    assert_eq!(receipt.current_status(), &published);
+}
+
+#[test]
 fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_result() {
     let mut m = Model::new();
     m.accepted(task(1));

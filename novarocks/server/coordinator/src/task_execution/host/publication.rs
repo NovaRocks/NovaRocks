@@ -864,6 +864,25 @@ impl PublicationRecord {
                                 error.to_string(),
                             )))
                         })?;
+                    #[cfg(novarocks_dev_controls)]
+                    if let novarocks_coordination_types::CounterObservation::Stopped(counters) =
+                        observation
+                        && self.protocol.has_selected_failure()
+                    {
+                        let identity = counters.identity();
+                        let execution = identity.query_execution_id();
+                        eprintln!(
+                            "{} execution_id={}:{}:{} stage={} task={} backend={} version={}",
+                            novarocks_observation_markers::TASK_FINAL_COUNTERS_OBSERVED,
+                            execution.query_id().high(),
+                            execution.query_id().low(),
+                            execution.attempt_id().get(),
+                            identity.stage_id().get(),
+                            identity.task_id().get(),
+                            identity.worker_process_id(),
+                            counters.version().get(),
+                        );
+                    }
                 }
                 Ok(PublicationApplied::Counter)
             }

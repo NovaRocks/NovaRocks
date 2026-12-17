@@ -677,7 +677,7 @@ impl ParticipationHostRecord {
                 .drained()
                 .map_err(super::ParticipationIoHandoffError::Failure)?;
             self.advance_failed_parked_host_actions(&stage, ports)?;
-            self.advance_host_io_for_owner(handles, Some(&stage), budget)
+            self.advance_host_io_for_owner(handles, ports, Some(&stage), budget)
                 .map_err(super::ParticipationIoHandoffError::HostProgress)
         })();
         self.resources.failure = Some(original);

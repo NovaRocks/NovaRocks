@@ -1121,7 +1121,9 @@ impl ProjectedManifestAttempt {
             retain_diagnostics: host.retain_diagnostics,
             observe_task_summaries: observed,
             observe_dev_root,
-            observe_lifecycle: host.runtime.lifecycle_diagnostics.is_enabled(),
+            // Installing a role session does not select every query on the FE.
+            // The same exact attempt binding receives the lifecycle snapshot.
+            observe_lifecycle: observe_dev_root,
             #[cfg(novarocks_dev_controls)]
             root_observer,
         }

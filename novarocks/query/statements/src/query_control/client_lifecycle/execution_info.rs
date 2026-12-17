@@ -469,8 +469,12 @@ impl StatementExecutionWriter {
             changed.as_mut().enable();
             {
                 let state = self.0.state.lock().unwrap();
-                if state.protocol_released
-                    || matches!(state.finalization, Finalization::Frozen(_))
+                // Failure freezes the page without waiting. The attempt's
+                // original cleanup deadline still bounds late stop facts.
+                let retained_failure = state.failed && state.accepts_optional_details();
+                if (!retained_failure
+                    && (state.protocol_released
+                        || matches!(state.finalization, Finalization::Frozen(_))))
                     || state.attempts.get(&attempt).is_none_or(|graph| {
                         graph.local_observation_closed
                             || graph.installation_refused
@@ -773,6 +777,7 @@ struct ExecutionState {
     retained_history: bool,
     details_released: bool,
     protocol_released: bool,
+    failed: bool,
     finalization: Finalization,
 }
 
@@ -858,6 +863,7 @@ impl StatementExecutionInfo {
         {
             cutoff = cutoff.min(end);
         }
+        state.failed = !finished;
         state.finalization = if finished
             && now < cutoff
             && state.attempts.values().any(|graph| graph.pending(now))
@@ -967,7 +973,10 @@ impl StatementExecutionInfo {
     pub(super) fn release_history_details(&self) -> ReleasedStatementDetails {
         let mut state = self.state.lock().unwrap();
         state.details_released = true;
-        state.release_unneeded_attempts()
+        let released = state.release_unneeded_attempts();
+        drop(state);
+        self.changed.notify_waiters();
+        released
     }
 
     pub(super) fn release_protocol_delivery(&self) {

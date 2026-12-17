@@ -337,6 +337,17 @@ impl InstallAttemptHost<'_> {
                 retire_unpublished_author(&scope, failure_work);
                 retire_unpublished_author(&scope, report_author);
                 link.retire_unpublished_child(funding, ledger);
+                // The core checks indivisible request and reply sizes before the
+                // actor is registered. Preserve those facts just as a live
+                // attempt does. There are no Host failure references yet.
+                if let super::adapter::AttemptRegistrationError::Core(original) = &error {
+                    return Err(novarocks_attempt::port_projection::project_failure(
+                        original,
+                        &mut |_| None,
+                    )
+                    .map(novarocks_query::api::AttemptActivationFailure::new)
+                    .unwrap_or_else(preparation_failure));
+                }
                 return Err(preparation_failure(error));
             }
         };

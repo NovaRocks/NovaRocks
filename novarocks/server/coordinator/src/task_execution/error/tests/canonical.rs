@@ -205,6 +205,7 @@ fn header_rejection_keeps_request_participation_and_operation_without_fake_task_
     let participation = participation();
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let input = projected(ProtocolError::PreReadyHeaderRejected {
+        prior_unknown: false,
         participation,
         operation_id,
         rejection: OperationResult::Verdict {

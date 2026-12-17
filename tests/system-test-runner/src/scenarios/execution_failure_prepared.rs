@@ -1377,7 +1377,7 @@ mod participation_owner_panic {
         let original_participation = establish
             .participation
             .as_ref()
-            .context("original Establish lost its exact Participation")?;
+            .context("original creation header lost its exact Participation")?;
         ensure!(
             original_participation == &completed.participation,
             "completed Task disagrees with the original established Participation"
@@ -1385,7 +1385,7 @@ mod participation_owner_panic {
         let mut credential = establish
             .initial_credential
             .clone()
-            .context("original Establish lost its credential domain")?;
+            .context("original creation header lost its credential domain")?;
         let previous_epoch = credential.epoch;
         credential.epoch = previous_epoch
             .checked_add(1)
@@ -1395,7 +1395,7 @@ mod participation_owner_panic {
             "previous_epoch":previous_epoch,
             "requested_epoch":credential.epoch,
             "descriptor_count":credential.descriptors.len(),
-            "descriptor_source":"unchanged original Establish descriptors; material omitted"
+            "descriptor_source":"unchanged original creation header descriptors; material omitted"
         });
         let requests = [
             ("create", RawCreate::values(retained, 3).operation()),

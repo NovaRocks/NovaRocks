@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0349
+    scope: "Fixed long subscription group size and ticket-only cleanup. Preserve separate connections, control progress and original send history."
+    link: "ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md"
   - id: ADR-0335
     scope: "Remove ordinary joint prepayment and BE control slot gates. Preserve control progress and separate observation connections."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

@@ -200,7 +200,7 @@ SQL client
   `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
-  Worker owns BE-local Task/Participation admission, lifecycle, leases, convergence
+  Worker owns BE-local Task/Participation admission, lifecycle, abandonment, retention
   and connector execution policy. The RPC adapter owns generated stubs/codec,
   listener composition, data-plane handlers and role-local wire projection.
   Keep generated DTO decode at the adapter boundary; do not move it into
@@ -302,9 +302,10 @@ SQL client
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
-  `novarocks/server/coordinator/src/rpc/transport_capacity.rs` 沿进程和准确 BackendProcessId 管理
-  实际发送队列。`attempt/effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
-  普通本地拒绝按原参与历史中止。长订阅和短观察分用物理连接，保留原期限和代次，见 ADR-0328。
+  `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
+  `effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
+  普通发送在原期限内等连接就绪，按原参与发送历史中止。`rpc/data_runtime/subscription.rs`
+  为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0349。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
@@ -880,22 +881,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    preparation and host owners; it replaces the former TaskExecutionRegistry.
    A Task conclusion is first-wins with one refinement: an originating failure
    may replace the derived `Aborted(PeerTaskFailed)` placeholder exactly once.
-   Accepted jobs enter a bounded fair FIFO; count, byte and per-participation
-   preparation-position charges remain until the original preparation job
-   actually exits, including after Installed or terminal publication.
-   Converged Participations retain compact protocol facts through their request
-   horizon, without an execution WorkObligation. Participations, tickets and inbound
-   normal-close retention have no count/byte admission caps or early eviction.
-   Process drain retires retained metadata without waiting for that horizon;
-   it still joins every actual request, host action and physical holder.
-   Task status observation uses one covered stream per Participation. Each
-   subscription carries a nonzero generation and a source resume revision.
-   See [ADR-0315](docs/adr/ADR-0315-resume-task-observation-by-source-revision.md).
-5. Runtime-filter contributions and an operator's own counters ride
-   `ReleaseParticipationAck`: release is the backend's own statement that every
-   local task is a terminal record, and the Frontend Application drives it for every
-   intent. The task protocol mints no participant proof or attestation -- a
-   task's terminal *is* its own status.
+   Worker 按实际可用准备线程推进已接管的任务，接管、安装和实际退出分别取证。
+   `ParticipationCore` 区分有效订阅、断流后访问和本地放弃。终态保留不因读取和重放续期。
+   每个参与一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
+5. Release 和 Abort 在参与封闭时确认。最终计数由原 Task 实际停止后发布。
+   关闭已确认且计数齐备时，有需求的运行时过滤器信息按参与共用一次
+   `GetFinalParticipationInfo` 短读。详见 [ADR-0349](docs/adr/ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md)。
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，由 Query Application 原语句 owner
    续接 RPC `AbortParticipation`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
    PROCESSLIST 在准入时 typed 拒绝。取消不代替原本地编排、远端 Unknown publication

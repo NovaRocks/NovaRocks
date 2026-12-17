@@ -100,7 +100,9 @@ pub(crate) fn subscribe_task_status(
     Ok(Box::pin(NodeObservationStream {
         connection_id,
         #[cfg(novarocks_dev_controls)]
-        held_convergence: None,
+        held_counters: None,
+        #[cfg(novarocks_dev_controls)]
+        counter_deliveries: std::collections::HashMap::new(),
         stream,
         generation,
         resume_revision,
@@ -121,7 +123,9 @@ struct NodeObservationStream {
     // Drop a still-selected frame before retiring its stream. Neither drop
     // acknowledges coverage.
     #[cfg(novarocks_dev_controls)]
-    held_convergence: Option<HeldConvergence>,
+    held_counters: Option<HeldFinalCounters>,
+    #[cfg(novarocks_dev_controls)]
+    counter_deliveries: std::collections::HashMap<novarocks_execution_types::TaskIdentity, bool>,
     // The same original R is bounded by the outer Observation stream lane.
     stream: WorkerObservationStream,
     generation: u64,
@@ -137,7 +141,7 @@ struct NodeObservationStream {
     initial_fault_checked: bool,
 }
 #[cfg(novarocks_dev_controls)]
-struct HeldConvergence {
+struct HeldFinalCounters {
     delivery: WorkerObservationFrameDelivery,
     end: Pin<Box<dyn Future<Output = Result<(), String>> + Send>>,
 }
@@ -266,15 +270,15 @@ impl NodeObservationStream {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn poll_held_convergence(
+    fn poll_held_counters(
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
-        let original = self.held_convergence.as_mut().expect("held convergence");
+        let original = self.held_counters.as_mut().expect("held final counters");
         let Poll::Ready(end) = original.end.as_mut().poll(cx) else {
             return Poll::Pending;
         };
-        let held = self.held_convergence.take().expect("selected convergence");
+        let held = self.held_counters.take().expect("selected final counters");
         match end {
             Ok(()) => self.deliver(held.delivery),
             Err(error) => {
@@ -285,39 +289,55 @@ impl NodeObservationStream {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn convergence_hold(
-        &self,
+    fn final_counters_hold(
+        &mut self,
         frame: &NodeCoveredObservationFrame,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, Status> {
-        use novarocks_worker::NodeCoveredObservationFact::FinalCounters;
-        let receipt = match frame {
-            NodeCoveredObservationFrame::CatchUp(FinalCounters(receipt))
-            | NodeCoveredObservationFrame::Live {
-                fact: FinalCounters(receipt),
-                ..
-            } => receipt,
-            _ => return Ok(None),
-        };
+        use novarocks_worker::NodeCoveredObservationFact as Fact;
         let Some(controls) = &self.test_controls else {
             return Ok(None);
         };
-        if let Some(claim) = crate::task_protocol_fault::participation_fault(
-            controls,
-            self.participation,
-            novarocks_dev_controls::QueryLifecycleFaultKind::TaskFinalCountersHold,
-            novarocks_observation_markers::TASK_FINAL_COUNTERS_HELD,
-        )? {
-            return Ok(Some(claim));
+        let fact = match frame {
+            NodeCoveredObservationFrame::CatchUp(fact)
+            | NodeCoveredObservationFrame::Live { fact, .. } => fact,
+            _ => return Ok(None),
+        };
+        // A stream is ordered. Holding the first stop can hide another
+        // Task's terminal status and prevent Release itself. Gate only
+        // the last outstanding counter, keeping the original delivery.
+        let receipt = match fact {
+            Fact::Status(status) => {
+                if controls.has_counter_gate() {
+                    self.counter_deliveries
+                        .entry(status.identity())
+                        .or_insert(false);
+                }
+                return Ok(None);
+            }
+            Fact::FinalCounters(receipt) => receipt,
+        };
+        if controls.has_counter_gate() {
+            self.counter_deliveries.insert(receipt.identity(), true);
+            if self.counter_deliveries.values().all(|done| *done)
+                && let Some(claim) = crate::task_protocol_fault::participation_fault(
+                    controls,
+                    self.participation,
+                    novarocks_dev_controls::QueryLifecycleFaultKind::TaskFinalCountersHold,
+                    novarocks_observation_markers::TASK_FINAL_COUNTERS_HELD,
+                )?
+            {
+                return Ok(Some(claim));
+            }
         }
         let claim = controls
-            .claimed_convergence_hold(receipt.identity())
+            .claimed_final_counters_hold(receipt.identity())
             .map_err(Status::failed_precondition)?;
         if let Some(claim) = &claim {
             let identity = receipt.identity();
             let execution = identity.query_execution_id();
             eprintln!(
                 "{} execution_id={}:{}:{} stage={} task={} backend={} version={} token={}",
-                novarocks_observation_markers::TASK_CONVERGENCE_WITHHELD,
+                novarocks_observation_markers::FAILED_TASK_FINAL_COUNTERS_HELD,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -338,10 +358,6 @@ impl Stream for NodeObservationStream {
         if this.ended {
             return Poll::Ready(None);
         }
-        #[cfg(novarocks_dev_controls)]
-        if this.held_convergence.is_some() {
-            return this.poll_held_convergence(cx);
-        }
         if this.bookmark_timer.as_mut().poll(cx).is_ready() {
             this.bookmark_timer
                 .as_mut()
@@ -355,6 +371,12 @@ impl Stream for NodeObservationStream {
                     Err(error) => this.end(error),
                 };
             }
+        }
+        // Real bookmarks remain valid during a held delivery. Its revision
+        // is still uncovered and cannot be skipped by a resumed subscriber.
+        #[cfg(novarocks_dev_controls)]
+        if this.held_counters.is_some() {
+            return this.poll_held_counters(cx);
         }
         let delivery = match this.stream.poll_next(cx) {
             Poll::Pending => {
@@ -373,7 +395,7 @@ impl Stream for NodeObservationStream {
         if !this.initial_fault_checked {
             this.initial_fault_checked = true;
             if let Some(controls) = &this.test_controls {
-                match crate::task_protocol_fault::task_status_subscription_dropped(controls, this.participation) {
+                match crate::task_protocol_fault::task_status_subscription_dropped(controls, this.participation, this.generation) {
                     Ok(true) => return this.end(Status::unavailable("runner-owned task status stream dropped after the subscription was established")),
                     Err(error) => return this.end(error),
                     Ok(false) => {}
@@ -381,13 +403,13 @@ impl Stream for NodeObservationStream {
             }
         }
         #[cfg(novarocks_dev_controls)]
-        match this.convergence_hold(&delivery.selected().frame) {
+        match this.final_counters_hold(&delivery.selected().frame) {
             Ok(Some(claim)) => {
-                this.held_convergence = Some(HeldConvergence {
+                this.held_counters = Some(HeldFinalCounters {
                     delivery,
                     end: Box::pin(claim.wait_for_action_end()),
                 });
-                return this.poll_held_convergence(cx);
+                return this.poll_held_counters(cx);
             }
             Err(error) => return this.end(error),
             Ok(None) => {}
@@ -435,6 +457,13 @@ impl NodeObservationStream {
         match delivery.delivered() {
             Ok(bookmark) => {
                 this.trace_delivery(delivery_id, diagnostic, bookmark);
+                #[cfg(novarocks_dev_controls)]
+                if catch_up_complete
+                    && !this.catch_up_complete
+                    && let Some(controls) = &this.test_controls
+                {
+                    controls.observe_stream_recovery(this.participation, this.generation);
+                }
                 this.catch_up_complete |= catch_up_complete;
                 Poll::Ready(Some(Ok(wire)))
             }

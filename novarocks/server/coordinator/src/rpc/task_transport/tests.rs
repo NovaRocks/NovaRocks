@@ -3583,10 +3583,11 @@ fn the_transport_status_classification_is_exact() {
         ChannelAcquisitionError::fatal("bad material").apply_rejection(),
         Some(OperationDispatchResult::NonWorkerRejected)
     ));
-    assert!(matches!(
-        ChannelAcquisitionError::retryable_network("dial failed").apply_rejection(),
-        None
-    ));
+    assert!(
+        ChannelAcquisitionError::retryable_network("dial failed")
+            .apply_rejection()
+            .is_none()
+    );
 }
 
 #[test]
@@ -3941,6 +3942,45 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
         Some(OperationOutcome::OwnerFailed)
     );
     assert_eq!(*acks[0].payload(), AckPayload::None);
+    message_limits::close(fixture).await;
+}
+
+#[tokio::test]
+async fn repeated_release_requires_the_original_terminal_receipt() {
+    use novarocks_execution_types::{ReleaseOutcome, ReleaseParticipation};
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let participation = participation(backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
+    let state = ParticipationState::TerminalRetained;
+    let outcome = OperationOutcome::ParticipationTerminalReceipt;
+    let ack = proto::task_operation_verdict::Ack::ReleaseParticipation(
+        codec::encode_release_ack(participation, ReleaseOutcome::AlreadyTerminal, state).unwrap(),
+    );
+    for body in [Some(ack), None] {
+        let missing = body.is_none();
+        fixture
+            .loopback
+            .peer
+            .expect_apply(ApplyAnswer::WithAck(vec![(outcome, body)]));
+        let intent = OperationIntent::ReleaseParticipation(ReleaseParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+        ));
+        let acks = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
+        if missing {
+            assert_eq!(
+                acks[0].dispatch_result(),
+                OperationDispatchResult::ApplyReplyContractViolation
+            );
+        } else {
+            assert_eq!(acks[0].worker_outcome(), Some(outcome));
+            assert!(matches!(
+                acks[0].payload(),
+                AckPayload::Release { receipt, outcome: ReleaseOutcome::AlreadyTerminal }
+                    if receipt.participation() == participation && receipt.state() == state
+            ));
+        }
+    }
     message_limits::close(fixture).await;
 }
 

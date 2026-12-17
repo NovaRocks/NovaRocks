@@ -905,8 +905,7 @@ impl AttemptActorRegistration {
         let source = super::transport::AttemptTransportSource::new(
             runtime.clone(),
             self.original.clone(),
-            self.backend_source,
-            self.transport_source,
+            (self.backend_source, self.transport_source),
             self.scope.clone(),
             payloads,
             [

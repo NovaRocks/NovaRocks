@@ -55,6 +55,7 @@ INSERT INTO ${case_db}.ack_loss VALUES ROW(3, 30);
 -- @result_contains=3	30
 -- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
 -- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
+-- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_ACK_DROPPED,1
 -- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_IDEMPOTENT,1
 SELECT id, payload
 FROM ${case_db}.ack_loss
@@ -65,6 +66,7 @@ ORDER BY id;
 -- @result_contains=60
 -- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
 -- @be_log_be_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,3
+-- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_ACK_DROPPED,1
 -- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_IDEMPOTENT,1
 SELECT SUM(left_side.payload) AS total
 FROM ${case_db}.ack_loss left_side

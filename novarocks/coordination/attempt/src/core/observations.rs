@@ -25,6 +25,7 @@ impl Core {
             return Ok(());
         }
         self.counters_closed = true;
+        self.failure_counters = false;
         if self.closed_business {
             self.info_candidates.extend(self.headers.keys().copied());
         }
@@ -172,6 +173,9 @@ impl Core {
         for p in self.execution.take_status_reconciliations() {
             self.subscriptions.reconcile(self.now, p)?;
         }
+        if self.failure_counters && self.convergence.end.is_some_and(|end| self.now >= end) {
+            self.close_counter_observation()?;
+        }
         // The statement counter window and the diagnostic windows have
         // independent owners. Revisit pending streams when either diagnostic
         // consumer leaves, even on a timer turn with no new Task facts.
@@ -189,6 +193,13 @@ impl Core {
             self.observation_windows = demand;
             self.info_candidates.extend(self.headers.keys().copied());
         }
+        // Completion may precede BeginConvergence. A profile needs the
+        // original Task stops even without RF or a client counter writer.
+        // Preserve the stream until the owner supplies its cut or cancels.
+        let awaiting_profile_cut = self.convergence.end.is_none()
+            && self.execution.diagnostics().profile_requested()
+            && matches!(self.terminal.terminal(), Some(AttemptTerminal::Completed))
+            && self.terminal.stop_reason().is_none();
         for p in std::mem::take(&mut self.info_candidates) {
             let row = self.execution.owner(p).ok_or(Error::UnknownOperation)?;
             let diagnostics =
@@ -201,8 +212,10 @@ impl Core {
                 && self.convergence.end.is_none();
             if self.closed_business
                 && self.counters_closed
-                && !awaiting_lifecycle_window
-                && diagnostics.is_none()
+                && !awaiting_profile_cut
+                && profile.is_none()
+                && (self.execution.diagnostics().observes_statement_details()
+                    || (!awaiting_lifecycle_window && diagnostics.is_none()))
                 && !row.counts.is_empty()
             {
                 self.unavailable(p)?;

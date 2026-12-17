@@ -347,10 +347,6 @@ impl ControlInternal {
         Ok(receipt)
     }
 
-    /// Acceptance moves only a known scheduling hint into its paid bool cell.
-    /// The caller then completes that actual scheduling effect. Holding it
-    /// until a later fill would pin the very input role needed by that fill.
-
     /// Called from the root's actual progress wake, never by a request scan.
     /// Busy retirement keeps the old input and the pending bool unchanged.
     pub(crate) fn advance(&mut self) -> Result<InternalAdvance, ControlInternalError> {

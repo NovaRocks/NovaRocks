@@ -172,6 +172,18 @@ impl TerminalController {
         let (observation, allows_task) = match &failure {
             AttemptFailure::TaskProtocol(error) => {
                 let observation = match error.as_ref() {
+                    // A replay refusal cannot settle an earlier unknown send.
+                    // Only a separate process observation can prove replacement.
+                    TaskExecutionError::PreReadyHeaderRejected {
+                        participation,
+                        prior_unknown: true,
+                        rejection,
+                        ..
+                    } if rejection.outcome()
+                        == novarocks_execution_types::OperationOutcome::IdentityMismatch =>
+                    {
+                        Some(participation.worker_process_id())
+                    }
                     TaskExecutionError::PreReadyHeaderTransportUnknown { backend } => {
                         Some(*backend)
                     }

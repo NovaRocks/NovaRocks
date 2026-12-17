@@ -174,6 +174,19 @@ pub(super) fn held_reads(
             .map(|s| (s.query_id.hi, s.query_id.lo))
             .collect::<Vec<_>>();
         send(root, "probe-input", (token, peer, ids))?;
+        let (original, extended, active): (BTreeMap<usize, usize>, usize, usize) =
+            receive(context, root, "probe-expanded")?;
+        ensure!(
+            original.keys().copied().eq(0..slots)
+                && original.values().all(|&n| n == streams)
+                && extended >= slots
+                && active == streams,
+            "subscription expansion replaced an original slot: {original:?}, extra={extended}, used={active}"
+        );
+        // Before invalidation all original generations and the extension
+        // must be live. The previous SQL also owns one short-read socket.
+        await_observation_usage(context, index, slots + 2, total - 1, deadline)?;
+        send(root, "probe-replace", token)?;
         let (distribution, replaced, old, new, extra): (
             BTreeMap<usize, usize>,
             usize,
@@ -182,7 +195,9 @@ pub(super) fn held_reads(
             usize,
         ) = receive(context, root, "probe-held")?;
         ensure!(
-            distribution.len() == slots
+            distribution == original
+                && extra == extended
+                && distribution.len() == slots
                 && distribution.values().all(|&n| n == streams)
                 && replaced < slots
                 && old < slots * streams
@@ -190,6 +205,7 @@ pub(super) fn held_reads(
                 && new == total - 1,
             "invalid subscription generations"
         );
+        await_observation_usage(context, index, slots + 2, total, deadline)?;
         context.action(format!("BE[{index}] returned catch-up on {distribution:?} and replacement of slot {replaced} while original bodies stayed open"));
         let mut reads = Vec::new();
         let mut dials = Vec::new();

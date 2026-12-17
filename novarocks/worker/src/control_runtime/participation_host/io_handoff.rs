@@ -1018,7 +1018,7 @@ impl ParticipationHostRecord {
             }
         } else if !detached {
             progress.host = Some(
-                self.advance_host_io(handles)
+                self.advance_host_io(handles, tasks)
                     .map_err(ParticipationIoHandoffError::HostProgress)?,
             );
         }

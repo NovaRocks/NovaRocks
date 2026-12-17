@@ -187,9 +187,9 @@ impl AttemptCore for Core {
             self.dispatch.next_deadline(),
             self.subscriptions.next_deadline(),
             self.execution.diagnostics().deadline(),
-            self.convergence
-                .end
-                .filter(|_| !self.convergence.reported || self.lifecycle_diagnostics),
+            self.convergence.end.filter(|_| {
+                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
+            }),
             self.terminal.next_deadline(),
             self.execution
                 .result_terminal_control_recovery_deadline()
@@ -655,6 +655,7 @@ impl Core {
         }
         let running = !self.closed_business && !self.terminal.has_pending_decision();
         if running && !self.running {
+            self.check_creation_sizes()?;
             self.running = true;
             for p in self.headers.keys().copied().collect::<Vec<_>>() {
                 self.create(p)?;

@@ -600,33 +600,30 @@ fn scan_task_domain(raw: &[u8]) -> ScanResult {
 
 fn scan_update_participation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
-        match (field, value) {
-            (2, Value::Bytes(advance)) => {
-                let mut descriptors = 0;
-                for_fields(advance, |field, value| {
-                    if let (2, Value::Bytes(domain)) = (field, value) {
-                        for_fields(domain, |field, value| {
-                            match (field, value) {
-                                (1, Value::Bytes(catalog_domain)) => {
-                                    for_fields(catalog_domain, |field, value| {
-                                        if let (3, Value::Bytes(assignment)) = (field, value) {
-                                            scan_catalog_assignment(assignment, catalogs)?;
-                                        }
-                                        Ok(())
-                                    })?
-                                }
-                                (3, Value::Bytes(credential)) => {
-                                    scan_credential_domain(credential, &mut descriptors)?
-                                }
-                                _ => {}
+        if let (2, Value::Bytes(advance)) = (field, value) {
+            let mut descriptors = 0;
+            for_fields(advance, |field, value| {
+                if let (2, Value::Bytes(domain)) = (field, value) {
+                    for_fields(domain, |field, value| {
+                        match (field, value) {
+                            (1, Value::Bytes(catalog_domain)) => {
+                                for_fields(catalog_domain, |field, value| {
+                                    if let (3, Value::Bytes(assignment)) = (field, value) {
+                                        scan_catalog_assignment(assignment, catalogs)?;
+                                    }
+                                    Ok(())
+                                })?
                             }
-                            Ok(())
-                        })?;
-                    }
-                    Ok(())
-                })?;
-            }
-            _ => {}
+                            (3, Value::Bytes(credential)) => {
+                                scan_credential_domain(credential, &mut descriptors)?
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    })?;
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     })

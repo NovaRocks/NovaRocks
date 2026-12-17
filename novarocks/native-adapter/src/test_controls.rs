@@ -60,6 +60,7 @@ struct Claimed {
     root: PathBuf,
     permission: Mutex<ActionClaim>,
     hit: Mutex<Option<Result<(), String>>>,
+    dropped_stream: std::sync::OnceLock<(ParticipationRef, u64)>,
 }
 #[derive(Clone, Debug)]
 pub struct RpcFaultClaim {
@@ -72,6 +73,11 @@ impl std::ops::Deref for RpcFaultClaim {
     }
 }
 impl RpcFaultClaim {
+    pub(crate) fn record_stream_drop(&self, participation: ParticipationRef, generation: u64) {
+        // The one-shot claim belongs to this exact stream, including its generation.
+        let _ = self.inner.dropped_stream.set((participation, generation));
+    }
+
     pub(crate) fn requires_replay_barrier(&self) -> bool {
         self.inner.replay_barrier
     }
@@ -1211,9 +1217,49 @@ impl RpcTestControls {
         )
     }
 
+    /// Record catch-up only for a successor of the stream this role dropped.
+    /// Reading an existing claim can never arm or consume a fault.
+    pub(crate) fn observe_stream_recovery(&self, participation: ParticipationRef, generation: u64) {
+        let execution = participation.query_execution_id();
+        let Some(scope) = self.claimed.lock().ok().and_then(|claims| {
+            claims
+                .get(&(
+                    QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
+                    execution,
+                ))
+                .cloned()
+        }) else {
+            return;
+        };
+        let Some(&(original, dropped)) = scope.inner.dropped_stream.get() else {
+            return;
+        };
+        if original == participation
+            && generation > dropped
+            && scope.cancellation().is_active()
+            && matches!(scope.action_ended(), Ok(false))
+        {
+            eprintln!(
+                "{} execution_id={}:{}:{} backend_index={} token={} dropped_generation={dropped} generation={generation}",
+                novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_RECOVERED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                scope.backend_index,
+                scope.token,
+            );
+        }
+    }
+
+    pub(crate) fn has_counter_gate(&self) -> bool {
+        self.faults
+            .iter()
+            .any(|g| g.kind == QueryLifecycleFaultKind::TaskFinalCountersHold)
+    }
+
     /// Read the exact already-injected Task claim. An observation stream
     /// cannot claim an execution failure and cannot hold another Task.
-    pub(crate) fn claimed_convergence_hold(
+    pub(crate) fn claimed_final_counters_hold(
         &self,
         identity: TaskIdentity,
     ) -> Result<Option<RpcFaultClaim>, String> {
@@ -1222,7 +1268,7 @@ impl RpcTestControls {
             .lock()
             .map_err(|_| "Fault claim lock failed")?
             .get(&(
-                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
                 identity.query_execution_id(),
             ))
             .filter(|claim| {
@@ -1231,6 +1277,28 @@ impl RpcTestControls {
                         == Some((identity.stage_id().get(), identity.task_id().get()))
             })
             .cloned();
+        Self::active_hit(claim)
+    }
+
+    /// Directory Abort may observe a held header, never activate its grant.
+    pub(crate) fn held_header(
+        &self,
+        participation: ParticipationRef,
+    ) -> Result<Option<RpcFaultClaim>, String> {
+        let claim = self
+            .claimed
+            .lock()
+            .map_err(|_| "Fault claim lock failed")?
+            .get(&(
+                QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
+                participation.query_execution_id(),
+            ))
+            .filter(|claim| claim.process_id == participation.worker_process_id())
+            .cloned();
+        Self::active_hit(claim)
+    }
+
+    fn active_hit(claim: Option<RpcFaultClaim>) -> Result<Option<RpcFaultClaim>, String> {
         let Some(claim) = claim else {
             return Ok(None);
         };
@@ -1358,7 +1426,7 @@ impl RpcTestControls {
                 Some((selected.stage_id, selected.task_id))
             } else if matches!(
                 kind,
-                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters
                     | QueryLifecycleFaultKind::SplitConsumptionHold
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
                     | QueryLifecycleFaultKind::RootStagePending
@@ -1394,6 +1462,7 @@ impl RpcTestControls {
                     root: grant.root.clone(),
                     permission: Mutex::new(permission),
                     hit: Mutex::new(None),
+                    dropped_stream: std::sync::OnceLock::new(),
                 }),
             };
             claimed.insert((kind, execution), scope.clone());

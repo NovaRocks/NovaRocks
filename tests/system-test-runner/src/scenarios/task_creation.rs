@@ -214,6 +214,7 @@ impl<'a> CumulativeExchange<'a> {
             self.receiver,
             self.receiver_fragment.clone(),
             metadata,
+            id == 1,
         )
         .with_context(|| {
             format!(
@@ -321,7 +322,11 @@ fn create_cumulative_tasks(
                 "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
                 &session.authorization,
                 proto::ApplyTaskOperationsRequest {
-                    creation_header: None,
+                    creation_header: if batch_first == 1 {
+                        session.creation_header.clone()
+                    } else {
+                        None
+                    },
                     operations,
                     response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
                 },
@@ -335,10 +340,18 @@ fn create_cumulative_tasks(
             response.grpc_status,
             response.grpc_message,
         );
-        let replies = response
+        let body = response
             .message
-            .context("cumulative Apply omitted its reply payload")?
-            .receipts;
+            .context("cumulative Apply omitted its reply payload")?;
+        if batch_first == 1 {
+            session.verify_first_header(&body)?;
+        } else {
+            ensure!(
+                body.header_receipt.is_none(),
+                "unexpected cumulative header"
+            );
+        }
+        let replies = body.receipts;
         ensure!(
             replies.len() == operation_ids.len(),
             "cumulative Apply omitted a Task reply"
@@ -419,9 +432,7 @@ fn create_paced_cumulative_tasks(
             Ok(())
         };
         let creation = (|| {
-            if first > 1 {
-                wait_for_stopped(first - 1)?;
-            }
+            wait_for_stopped(first - 1)?;
             for start in (first..=count).step_by(CUMULATIVE_CREATION_WINDOW as usize) {
                 let through = count.min(start + CUMULATIVE_CREATION_WINDOW - 1);
                 create_cumulative_tasks(context, session, client, start..=through, exchange)?;
@@ -731,8 +742,8 @@ impl Scenario for CumulativeTaskCreation {
 
         require_three_backends(context)?;
         let started = Instant::now();
-        context.action("establish the original cumulative Task Participation on BE[0]");
-        let session = RawBackendSession::establish(context, 0)?;
+        context.action("freeze the original cumulative Task header for BE[0]");
+        let session = RawBackendSession::connect(context, 0, None, None)?;
         let count = if self.explicit { 32_769 } else { 4_096 };
         let mut receiver_session = None;
         let result = (|| {
@@ -741,11 +752,11 @@ impl Scenario for CumulativeTaskCreation {
                 .then(|| super::result_delivery_support::observe_process_memory(context, 0))
                 .transpose()?;
             receiver_session = Some(
-                RawBackendSession::establish_declared(
+                RawBackendSession::connect(
                     context,
                     1,
-                    session.query_id,
-                    session.coordinator,
+                    Some((session.query_id, session.coordinator)),
+                    None,
                 )
                 .context("establish the matching cumulative exchange Participation on BE[1]")?,
             );
@@ -760,8 +771,15 @@ impl Scenario for CumulativeTaskCreation {
                 let mut observed = BTreeMap::new();
                 let mut resume = 0;
                 let mut request_bytes = None;
+                // The first Apply installs the participation. A subscription
+                // before its header receipt would race a missing address.
+                let initial = if self.explicit {
+                    CUMULATIVE_CREATION_WINDOW
+                } else {
+                    10
+                };
+                create_cumulative_tasks(context, &session, &client, 1..=initial, &mut exchange)?;
                 if !self.explicit {
-                    create_cumulative_tasks(context, &session, &client, 1..=10, &mut exchange)?;
                     let request = cumulative_subscription(&session, 1, 0);
                     context
                         .action("observe the first ten cumulative Tasks with generation 1 and R=0");
@@ -782,12 +800,11 @@ impl Scenario for CumulativeTaskCreation {
                     request_bytes =
                         Some(cumulative_subscription(&session, 3, resume).encoded_len());
                 }
-                let first = if request_bytes.is_some() { 11 } else { 1 };
                 create_paced_cumulative_tasks(
                     context,
                     &session,
                     &client,
-                    first,
+                    initial + 1,
                     count,
                     &mut exchange,
                 )?;
@@ -1272,22 +1289,24 @@ impl RawBackendSession {
         Self::establish_with_identity(context, index, Some((query_id, coordinator)), None, None)
     }
 
-    /// Establish on the authenticated process's installed listeners. This
-    /// leaves an advertised Data fault proxy exclusive to product traffic.
-    pub(super) fn establish_on_installed_backend(
+    fn establish_with_identity(
         context: &mut ScenarioContext,
         index: usize,
-        query_id: common::UniqueId,
-        coordinator: CoordinatorProcessId,
-        backend: WorkerProcessId,
+        shared: Option<(common::UniqueId, CoordinatorProcessId)>,
+        expected_backend: Option<WorkerProcessId>,
+        catalog: Option<&novarocks_connector_types::CatalogHandle>,
     ) -> Result<Self> {
-        Self::establish_with_identity(
-            context,
-            index,
-            Some((query_id, coordinator)),
-            Some(backend),
-            None,
-        )
+        let session = Self::connect_with_catalog(context, index, shared, expected_backend, catalog)?;
+        let header = session
+            .creation_header
+            .clone()
+            .context("missing original creation header")?;
+        let receipt = session.apply_header(header, "create participation")?;
+        ensure!(
+            outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+            "the raw creation header must be accepted, got {receipt:?}"
+        );
+        Ok(session)
     }
 
     pub(super) fn establish_catalog(
@@ -1299,7 +1318,16 @@ impl RawBackendSession {
         Self::establish_with_identity(context, index, None, Some(backend), Some(catalog))
     }
 
-    fn establish_with_identity(
+    /// Authenticate the target and freeze an unsent header for a real first batch.
+    pub(super) fn connect(
+        context: &mut ScenarioContext,
+        index: usize,
+        shared: Option<(common::UniqueId, CoordinatorProcessId)>,
+        expected_backend: Option<WorkerProcessId>,
+    ) -> Result<Self> {
+        Self::connect_with_catalog(context,index,shared,expected_backend,None)
+    }
+    fn connect_with_catalog(
         context: &mut ScenarioContext,
         index: usize,
         shared: Option<(common::UniqueId, CoordinatorProcessId)>,
@@ -1380,17 +1408,12 @@ impl RawBackendSession {
             *handles =
                 novarocks_rpc_codec::catalog::encode_catalog_handles(std::slice::from_ref(handle));
         }
-        let establish = session.apply_header(header.clone(), "create participation")?;
         session.creation_header = Some(header);
-        ensure!(
-            outcome(&establish)? == proto::TaskOperationOutcome::Accepted,
-            "the raw Establish must be accepted, got {establish:?}"
-        );
         Ok(session)
     }
 
     /// Advance exactly the original empty-storage credential domain through
-    /// the real task RPC. Keep the frozen Establish replay source
+    /// the real task RPC. Keep the frozen creation header
     /// immutable; existing RawCreate carries no context credential epoch.
     fn advance_original_credential_epoch(&self) -> Result<proto::ParticipationCredentialDomain> {
         let establish = self
@@ -1508,6 +1531,59 @@ impl RawBackendSession {
             )?,
             subject,
         )
+    }
+
+    fn verify_first_header(&self, body: &proto::ApplyTaskOperationsResponse) -> Result<()> {
+        let header = self
+            .creation_header
+            .as_ref()
+            .context("missing frozen header")?;
+        let id = header
+            .envelope
+            .as_ref()
+            .and_then(|e| e.operation_id.as_ref())
+            .context("missing original header ID")?;
+        let receipt = body
+            .header_receipt
+            .as_ref()
+            .context("missing first header receipt")?;
+        ensure!(
+            receipt.operation_id.as_ref() == Some(id)
+                && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
+                && matches!(receipt_verdict(receipt)?.ack.as_ref(), Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participation==header.participation),
+            "first batch returned an incorrect header: {receipt:?}"
+        );
+        Ok(())
+    }
+
+    pub(super) fn first_create(
+        &self,
+        operation: proto::TaskOperation,
+    ) -> Result<proto::TaskOperationReceipt> {
+        let id = operation
+            .envelope
+            .as_ref()
+            .and_then(|e| e.operation_id.clone())
+            .context("missing first Create ID")?;
+        let response = super::rpc::raw_apply_until(
+            &self.connector,
+            &self.authorization,
+            self.creation_header.clone(),
+            vec![operation],
+            self.original_deadline,
+        )?;
+        ensure!(
+            response.grpc_status == 0,
+            "first batch failed: {:?}",
+            response.grpc_message
+        );
+        let mut body = response.message.context("missing first batch reply")?;
+        self.verify_first_header(&body)?;
+        ensure!(
+            body.receipts.len() == 1 && body.receipts[0].operation_id.as_ref() == Some(&id),
+            "first batch must answer the original Create: {body:?}"
+        );
+        Ok(body.receipts.remove(0))
     }
 
     pub(super) fn apply_header(
@@ -2077,6 +2153,90 @@ struct CreationPayloadLifetime {
     intent: SqlIntentOwner,
 }
 
+const HOLD_HEADER: &str = "participation-header-before-worker-hold";
+
+/// Let the real SQL cancellation reach the directory while its entire first
+/// data batch is held outside Worker. A separate direct probe below proves a
+/// late retry's exact wire verdict even if HTTP/2 resets the parked request.
+fn cancel_held_header(context: &mut ScenarioContext, selected: SelectedStatement) -> Result<()> {
+    use novarocks_observation_markers as markers;
+    let token = selected.token.clone();
+    let deadline = selected.deadline;
+    let pending = PendingRead::start(context, selected)?;
+    let observation = pending.observation.clone();
+    let phase = (|| {
+        let index = await_token_scoped_marker(
+            context,
+            markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD,
+            std::slice::from_ref(&token),
+        )?;
+        ensure!(
+            context
+                .handle()
+                .selected_query_lifecycle_fault_hit(index, HOLD_HEADER, &token)?,
+            "missing original header hold"
+        );
+        pending.cancel()?;
+        let aborted = await_token_scoped_marker(
+            context,
+            markers::PARTICIPATION_EARLY_ABORT_ACCEPTED,
+            std::slice::from_ref(&token),
+        )?;
+        let log = context.handle().be_log_contents(aborted)?;
+        let find = |marker: &str| {
+            log.lines().find(|line| {
+                line.contains(marker)
+                    && super::trino_protocol::marker_value(line, "token=").ok()
+                        == Some(token.as_str())
+            })
+        };
+        let header = find(markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD)
+            .context("early Abort missing held header")?;
+        let abort =
+            find(markers::PARTICIPATION_EARLY_ABORT_ACCEPTED).context("missing original Abort")?;
+        let execution = super::trino_protocol::marker_value(header, "execution_id=")?;
+        ensure!(
+            super::trino_protocol::marker_value(abort, "execution_id=")? == execution,
+            "Abort confirmed for another execution"
+        );
+        Ok((aborted, execution.to_owned()))
+    })();
+    let cancel = if phase.is_err() {
+        pending.cancel_active()
+    } else {
+        Ok(())
+    };
+    let end = context.handle().clear_query_lifecycle_faults();
+    let result = pending.finish(context);
+    let drain = context
+        .handle()
+        .drain_query_lifecycle_statement_binding(&observation, deadline);
+    let (index, execution) =
+        creation_merge(phase, creation_merge(cancel, creation_merge(end, drain)))?;
+    let error = result?.expect_err("cancelled statement returned rows");
+    ensure!(
+        matches!(creation_sql_error(&error),Some(wire) if wire.error_code==3 && wire.error_name=="USER_CANCELED" && wire.error_type=="USER_ERROR"),
+        "wrong header race failure: {error:#}"
+    );
+    let log = context.handle().be_log_contents(index)?;
+    for marker in [
+        markers::PARTICIPATION_HEADER_APPLIED,
+        CREATE_APPLIED,
+        markers::TASK_PREPARED_DOP,
+    ] {
+        ensure!(
+            !log.lines().any(|line| line.contains(marker)
+                && super::trino_protocol::marker_value(line, "execution_id=").ok()
+                    == Some(execution.as_str())),
+            "BE[{index}] {execution} produced {marker} after early Abort"
+        );
+    }
+    context.action(format!(
+        "BE[{index}] accepted Abort for held first batch {execution} without Task preparation"
+    ));
+    Ok(())
+}
+
 fn creation_statement(sql: &str, fault: Option<&'static str>) -> StatementSpec {
     StatementSpec {
         sql: sql.into(),
@@ -2124,6 +2284,7 @@ impl Scenario for CreationPayloadLifetime {
                 creation_statement(NID2_FENCE_QUERY, None),
                 creation_statement(BASELINE_QUERY, Some("create-task-ack-drop")),
                 creation_statement(NID2_FENCE_QUERY, None),
+                creation_statement(NID2_FENCE_QUERY, Some(HOLD_HEADER)),
             ],
             &[],
             cluster_size,
@@ -2266,7 +2427,9 @@ impl Scenario for CreationPayloadLifetime {
         await_idle_gauges(context, &idle, "a cancelled statement")?;
         await_resource_convergence(context, &baseline)?;
         context.action("the cancelled statement released every payload it froze");
-        Ok(())
+        cancel_held_header(context, self.intent.take(3)?)?;
+        await_idle_gauges(context, &idle, "cancelled held first batch")?;
+        await_resource_convergence(context, &baseline)
     }
 }
 
@@ -2742,6 +2905,11 @@ impl Scenario for NormalCloseRetainedAdmission {
         ensure_accepted(&live, &active)?;
         await_installed(context, &live, &active)?;
         retained.release(context)?;
+        observe_all_canceled_and_stopped(
+            context,
+            &retained,
+            &originals.each_ref().map(raw_create_identity),
+        )?;
         let mut wire_bytes = 0usize;
         for original in &originals {
             wire_bytes += assert_normal_close(&retained, original, &exchange_authorization)?;
@@ -2768,6 +2936,21 @@ impl Scenario for NormalCloseRetainedAdmission {
         }
         context.action("the existing live Context admitted and installed another Task, its first exact receiver accepted EOS, and every original retained normal-close fact remained readable");
         live.release(context)?;
+        // The first receiver saw EOS and may have finished before Release.
+        // Wait for actual stops before probing the retained Exchange routes.
+        observe_terminal_and_stops_matching(
+            context,
+            &live,
+            true,
+            &[
+                raw_create_identity(&active),
+                raw_create_identity(&next_task),
+            ],
+            |index, state, _| {
+                state == proto::TaskState::Canceled
+                    || (index == 0 && state == proto::TaskState::Finished)
+            },
+        )?;
         assert_normal_close(&live, &active, &exchange_authorization)?;
         assert_normal_close(&live, &next_task, &exchange_authorization)?;
 
@@ -2781,6 +2964,7 @@ impl Scenario for NormalCloseRetainedAdmission {
         assert_normal_close(&live, &active, &exchange_authorization)?;
         assert_normal_close(&live, &next_task, &exchange_authorization)?;
         fresh.release(context)?;
+        observe_all_canceled_and_stopped(context, &fresh, &[raw_create_identity(&fresh_create)])?;
         context.action("with both earlier Contexts retaining exact normal-close facts, a fresh Context established and its new receiver was Accepted and Installed; retained facts did not occupy an execution-admission position");
         Ok(())
     }
@@ -2971,6 +3155,68 @@ fn assert_normal_close(
 /// any particular instruction ran while the backend was Preparing.
 struct AcceptedPreparationControlRaces;
 
+fn delayed_first_batch(context: &mut ScenarioContext) -> Result<()> {
+    use proto::TaskOperationOutcome as O;
+    use proto::task_operation_verdict::Ack;
+    let session = RawBackendSession::connect(context, 0, None, None)?;
+    let header = session
+        .creation_header
+        .clone()
+        .context("missing delayed header")?;
+    let task = RawCreate::values(&session, 1).operation();
+    let cause = proto::ParticipationAbortCause::QueryFailed as i32;
+    let abort = session_control(
+        &session,
+        proto::task_control_operation::Control::AbortParticipation(
+            proto::AbortParticipationRequest {
+                participation: header.participation.clone(),
+                cause,
+            },
+        ),
+    )?;
+    let exact = |receipt: &proto::TaskOperationReceipt| -> Result<bool> {
+        Ok(
+            matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::Participation(ack)) if ack.participation==header.participation && ack.state==proto::ParticipationState::TerminalRetained as i32 && ack.termination_cause==Some(cause)),
+        )
+    };
+    ensure!(
+        outcome(&abort)? == O::Accepted && exact(&abort)?,
+        "early Abort lost original cause or identity: {abort:?}"
+    );
+    for _ in 0..2 {
+        let response = super::rpc::raw_apply_until(
+            &session.connector,
+            &session.authorization,
+            Some(header.clone()),
+            vec![task.clone()],
+            session.original_deadline,
+        )?;
+        ensure!(
+            response.grpc_status == 0,
+            "late batch transport failure: {:?}",
+            response.grpc_message
+        );
+        let body = response.message.context("missing late batch")?;
+        let h = body.header_receipt.context("missing late header")?;
+        ensure!(
+            h.operation_id == header.envelope.as_ref().unwrap().operation_id
+                && outcome(&h)? == O::ParticipationTerminalReceipt
+                && exact(&h)?,
+            "late first header revived a canceled participation: {h:?}"
+        );
+        let [item] = body.receipts.as_slice() else {
+            bail!("wrong late receipt count")
+        };
+        ensure!(
+            item.operation_id == task.envelope.as_ref().unwrap().operation_id
+                && outcome(item)? == O::ParticipationNotEstablished
+                && receipt_verdict(item)?.ack.is_none(),
+            "late Create reached Worker: {item:?}"
+        );
+    }
+    Ok(())
+}
+
 impl Scenario for AcceptedPreparationControlRaces {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("task.lifecycle")
@@ -2986,6 +3232,7 @@ impl Scenario for AcceptedPreparationControlRaces {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        delayed_first_batch(context)?;
         let session = RawBackendSession::establish(context, 0)?;
         let mut failed = RawCreate::values(&session, 1);
         failed.initial_domains = vec![proto::TaskDomainUpdate {
@@ -3135,7 +3382,7 @@ impl Scenario for AcceptedPreparationControlRaces {
         )?;
         ensure!(
             outcome(&late_establish)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
-            "late Establish revived a released Context: {late_establish:?}"
+            "late header revived a released Context: {late_establish:?}"
         );
         let late_create = session.apply(late.operation(), "late Create after normal Release")?;
         ensure!(
@@ -3341,7 +3588,19 @@ pub(super) fn observe_terminal_and_stops(
     session: &RawBackendSession,
     identities: &[proto::TaskIdentity],
 ) -> Result<()> {
-    observe_terminal_and_stops_with_failure(context, session, true, identities, true, None)
+    observe_terminal_and_stops_matching(
+        context,
+        session,
+        true,
+        identities,
+        |index, state, installed| {
+            if index == 0 {
+                state == proto::TaskState::Failed && installed == Some(false)
+            } else {
+                state == proto::TaskState::Canceled
+            }
+        },
+    )
 }
 
 pub(super) fn observe_all_canceled_and_stopped(
@@ -3349,7 +3608,9 @@ pub(super) fn observe_all_canceled_and_stopped(
     session: &RawBackendSession,
     identities: &[proto::TaskIdentity],
 ) -> Result<()> {
-    observe_terminal_and_stops_with_failure(context, session, true, identities, false, None)
+    observe_terminal_and_stops_matching(context, session, true, identities, |_, state, _| {
+        state == proto::TaskState::Canceled
+    })
 }
 
 /// Require real covered terminal and stop facts without fencing a sibling Task.
@@ -3359,23 +3620,21 @@ pub(super) fn observe_task_terminal_and_stopped(
     identity: &proto::TaskIdentity,
     state: proto::TaskState,
 ) -> Result<()> {
-    observe_terminal_and_stops_with_failure(
+    observe_terminal_and_stops_matching(
         context,
         session,
         false,
         std::slice::from_ref(identity),
-        false,
-        Some(vec![state as i32]),
+        |_, actual, _| actual == state,
     )
 }
 
-fn observe_terminal_and_stops_with_failure(
+fn observe_terminal_and_stops_matching(
     context: &mut ScenarioContext,
     session: &RawBackendSession,
     all_members: bool,
     identities: &[proto::TaskIdentity],
-    first_is_failed: bool,
-    expected_states: Option<Vec<i32>>,
+    accepts: impl Fn(usize, proto::TaskState, Option<bool>) -> bool,
 ) -> Result<()> {
     use prost::Message;
     let connector = session.connector.clone();
@@ -3428,14 +3687,9 @@ fn observe_terminal_and_stops_with_failure(
                                     ensure!(!all_members, "covered status named an unexpected accepted Task: {status:?}");
                                     continue;
                                 };
-                                if matches!(proto::TaskState::try_from(status.state)?, proto::TaskState::Finished | proto::TaskState::Canceled | proto::TaskState::Aborted | proto::TaskState::Failed) {
-                                    if let Some(states) = &expected_states {
-                                        ensure!(status.state == states[index], "exact Task terminal changed: {status:?}");
-                                    } else if first_is_failed && index == 0 {
-                                        ensure!(status.state == proto::TaskState::Failed as i32 && status.installed == Some(false), "preparation failure history changed: {status:?}");
-                                    } else {
-                                        ensure!(status.state == proto::TaskState::Canceled as i32, "normal Cancel/Release became failure or abort: {status:?}");
-                                    }
+                                let state = proto::TaskState::try_from(status.state)?;
+                                if matches!(state, proto::TaskState::Finished | proto::TaskState::Canceled | proto::TaskState::Aborted | proto::TaskState::Failed) {
+                                    ensure!(accepts(index, state, status.installed), "unexpected terminal state for original Task: {status:?}");
                                     terminal[index] = true;
                                 }
                             }
@@ -3444,7 +3698,7 @@ fn observe_terminal_and_stops_with_failure(
                                     ensure!(!all_members, "covered actual stop named an unexpected accepted Task: {receipt:?}");
                                     continue;
                                 };
-ensure!(receipt.version!=0 && receipt.final_counters.is_some(),"missing final stop counters");
+                                ensure!(receipt.version != 0 && receipt.final_counters.is_some(), "missing final stop counters");
                                 stopped[index] = true;
                             }
                             proto::task_status_stream_event::Event::CatchUpComplete(receipt) => {
@@ -3453,7 +3707,7 @@ ensure!(receipt.version!=0 && receipt.final_counters.is_some(),"missing final st
                             }
                             proto::task_status_stream_event::Event::Bookmark(receipt) => {
                                 ensure!(receipt.generation == 1 && receipt.sequence != 0 && receipt.covered_prefix <= receipt.source_cut, "covered bookmark is invalid: {receipt:?}");
-if complete && terminal.iter().all(|fact|*fact) && stopped.iter().all(|fact|*fact) && receipt.covered_prefix==receipt.source_cut {
+                                if complete && terminal.iter().all(|fact| *fact) && stopped.iter().all(|fact| *fact) && receipt.covered_prefix == receipt.source_cut {
                                     return Ok(());
                                 }
                             }
@@ -3475,7 +3729,7 @@ mod finite_sql_authorization_tests {
     use std::time::Instant;
 
     #[test]
-    fn creation_payload_submissions_are_distinct_and_only_the_second_has_the_fault() {
+    fn creation_payload_submissions_have_distinct_ack_and_first_header_faults() {
         let scenario = CreationPayloadLifetime::default();
         let deadline = Instant::now() + Duration::from_secs(10);
         let plan = scenario
@@ -3504,7 +3758,14 @@ mod finite_sql_authorization_tests {
         assert!(first.faults.is_empty() && canceled.faults.is_empty());
         assert_eq!(first.deadline, deadline);
         assert!(scenario.intent.take(1).is_err());
-        assert!(scenario.intent.take(3).is_err());
+        let held = scenario.intent.take(3).unwrap();
+        assert_eq!(held.sql, first.sql);
+        assert_ne!(held.token, canceled.token);
+        assert_eq!(
+            held.faults,
+            (0..3).map(|index| (index, HOLD_HEADER)).collect::<Vec<_>>()
+        );
+        assert!(scenario.intent.take(4).is_err());
     }
 }
 

@@ -1225,8 +1225,13 @@ impl ParticipationHostInstance for RpcParticipationInstance {
     fn seal_runtime_filter_evidence(&self) -> FinalParticipationEvidence {
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.host.test_controls {
-            crate::task_protocol_fault::hold_seal(controls, self.participation)
-                .expect("authorized RF sealing gate");
+            crate::task_protocol_fault::hold_on_host(
+                controls,
+                self.participation,
+                novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterSealHold,
+                novarocks_observation_markers::PARTICIPATION_RUNTIME_FILTER_SEAL_HELD,
+            )
+            .expect("authorized RF sealing gate");
         }
         self.installed.seal(self.participation)
     }
@@ -1238,6 +1243,16 @@ impl ParticipationHostInstance for RpcParticipationInstance {
                 std::process::abort();
             }
             return FinalParticipationEvidence::none();
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = &self.host.test_controls {
+            crate::task_protocol_fault::hold_on_host(
+                controls,
+                self.participation,
+                novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationCleanupHold,
+                novarocks_observation_markers::PARTICIPATION_CLEANUP_HELD,
+            )
+            .expect("authorized participation cleanup gate");
         }
         let evidence = self.host.tear_down(self.participation, &self.installed);
         self.release_completed.store(true, Ordering::Release);

@@ -20,6 +20,7 @@
 //! Predecessor, event consumption, author exit and report retirement stay separate.
 
 use super::causal::{CausalAuthorBinding, CausalError, TaskCausalInbox, TaskCausalSender};
+use crate::control_runtime::request_endpoint::local_key;
 use crate::{task_completion_set::AdmittedCompletionTransfer, task_port::TaskPendingNotice};
 use novarocks_control_runtime::{
     completion::ReportSlot,
@@ -1364,5 +1365,3 @@ mod tests {
         assert!(f.health.failure().is_some());
     }
 }
-
-use crate::control_runtime::request_endpoint::local_key;

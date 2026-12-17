@@ -110,14 +110,23 @@ pub(super) fn plan(
             !query.sql.is_empty() && tokens.insert(query.run_token),
             "Storage query targets must be finite and unique"
         );
+        if query.run_token == REFRESH_HELD_TOKEN {
+            for grants in &mut be_grants {
+                grants.push(DomainGrant {
+                    domain: "subscription-probe".into(),
+                    grant_id: "held-reader-subscription".into(),
+                    parameters: json!({"action":"subscription-liveness"}),
+                });
+            }
+        }
         const READER_ACTIONS: &[&str] =
             &[novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()];
-        const LEASE_ACTIONS: &[&str] = &[
+        const PROTOCOL_ACTIONS: &[&str] = &[
             novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
             novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
         ];
         for action in if query.task_protocol_markers {
-            LEASE_ACTIONS
+            PROTOCOL_ACTIONS
         } else {
             READER_ACTIONS
         } {

@@ -70,7 +70,20 @@ fn first_batch_may_be_header_only_but_every_individual_operation_must_fit() {
         } else {
             input.plan.transport.ordinary_request_max_bytes -= 1;
         }
-        assert!(Core::new(input).is_err());
+        let (_, refused) = boot(input);
+        assert!(refused.stop_producing);
+        assert_eq!(batches(&refused).count(), 0);
+        let Some(Err(AttemptFailure::TaskProtocol(error))) = refused.round_result else {
+            panic!("expected the indivisible operation to be refused before sending");
+        };
+        let actual = if reply { 256 } else { 261 };
+        assert_eq!(
+            *error,
+            Error::Capacity(crate::error::CapacityBound::OperationBytes {
+                actual,
+                limit: actual - 1,
+            })
+        );
     }
 }
 
@@ -369,4 +382,40 @@ fn unused_cancel_retries_the_original_request_without_overtaking() {
     core.now = core.next_deadline().unwrap();
     core.tick_sends().unwrap();
     assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::SendBatch{batch} if e.id!=send && batch.items()[0].operation_id()==op)));
+}
+
+#[test]
+fn header_skips_an_oversized_pair_and_carries_a_later_eligible_task() {
+    for reply in [false, true] {
+        let mut input = start();
+        let (mut graph, activation) = crate::test_support::frozen_graph_with_strict_input(true);
+        let large = graph.tasks.values_mut().nth(1).unwrap();
+        if reply {
+            large.creation.size.reply = 257;
+            input.plan.transport.ordinary_response_max_bytes = 512;
+        } else {
+            large.creation.size.request = 257;
+            input.plan.transport.ordinary_request_max_bytes = 517;
+        }
+        let large = large.identity;
+        let small = graph.tasks.values().last().unwrap().identity;
+        assert_eq!(large.worker_process_id(), small.worker_process_id());
+        input.plan.graph = graph;
+        input.activation.identity = activation;
+        let (mut core, step) = boot(input);
+        let (send, batch) = batches(&step)
+            .find(|(_, b)| b.backend == large.worker_process_id())
+            .unwrap();
+        assert!(
+            matches!(batch.items(), [OperationIntent::CreateTask { identity, .. }] if *identity == small)
+        );
+        let next = submit(&mut core, send, confirmed(batch.header().unwrap()));
+        let (_, tail) = batches(&next)
+            .find(|(_, b)| b.backend == large.worker_process_id())
+            .unwrap();
+        assert!(tail.header().is_none());
+        assert!(
+            matches!(tail.items(), [OperationIntent::CreateTask { identity, .. }] if *identity == large)
+        );
+    }
 }

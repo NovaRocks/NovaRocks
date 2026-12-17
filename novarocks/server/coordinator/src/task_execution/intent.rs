@@ -162,10 +162,6 @@ pub struct OperationAcknowledgement {
     result: std::sync::Arc<OperationAcknowledgementResult>,
 }
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Canonical replies use the original boxed cell array and intake messages box the whole acknowledgement; keeping the complete result inline preserves by-value construction and clone paths without an additional result allocation."
-)]
 enum OperationAcknowledgementResult {
     Worker(novarocks_execution_types::operation::OperationResult<AckPayload>),
     NonWorker {

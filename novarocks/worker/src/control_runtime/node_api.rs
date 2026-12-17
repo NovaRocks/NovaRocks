@@ -377,6 +377,11 @@ impl WorkerTaskControl {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn worker_process_id(&self) -> novarocks_cluster_types::WorkerProcessId {
+        self.backend
+    }
+
     pub fn now(&self) -> WorkerMonotonicInstant {
         self.clock.now()
     }

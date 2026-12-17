@@ -291,13 +291,15 @@ impl ParticipationHostRecord {
     pub(crate) fn advance_host_io(
         &mut self,
         handles: &ParticipationExecutorHandles,
+        ports: &super::task_io::TaskIoPorts,
     ) -> Result<ParticipationHostProgress, ParticipationHostProgressError> {
-        self.advance_host_io_for_owner(handles, None, 3)
+        self.advance_host_io_for_owner(handles, ports, None, 3)
     }
 
     pub(super) fn advance_host_io_for_owner(
         &mut self,
         handles: &ParticipationExecutorHandles,
+        ports: &super::task_io::TaskIoPorts,
         failed: Option<&super::failure::ScopePublicationsDrained<'_>>,
         budget: usize,
     ) -> Result<ParticipationHostProgress, ParticipationHostProgressError> {
@@ -448,7 +450,7 @@ impl ParticipationHostRecord {
             let submitted = if index == 0 && stopped {
                 handles.try_submit_stopped(original)
             } else {
-                handles.try_submit(original)
+                handles.try_submit(original, ports.lifecycle.as_ref())
             };
             if let Err((error, original)) = submitted {
                 *slot = Some(original);

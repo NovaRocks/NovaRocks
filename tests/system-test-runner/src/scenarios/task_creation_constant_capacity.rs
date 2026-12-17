@@ -28,9 +28,7 @@ use novarocks_cluster_harness::{
     test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_observation_markers::ObservationAction;
-use novarocks_proto::novarocks::ApplyTaskOperationsRequest;
 use novarocks_test_trino_client::{StatementFailure, StatementResult, TrinoValue};
-use prost::Message;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,6 +51,9 @@ mod task_markers;
 pub(in crate::scenarios) const DEFAULT_STATIC: &str = "task-creation/default-static-values";
 pub(in crate::scenarios) const DEFAULT_FOLD: &str = "task-creation/default-optional-fold";
 pub(in crate::scenarios) const LARGE_STATIC: &str = "task-creation/large-static-values";
+const HEADER_ONLY: &str = "task-creation/header-only-response-boundary";
+const CONTROL_RESPONSE_LIMIT_PROPERTY: &str =
+    "novarocks.runtime.internal-communication-ingress.control-response-max-bytes";
 pub(in crate::scenarios) const OVERSIZE: &str = "task-creation/oversize-fragment-refusal";
 
 // The independent comparison uses the exact original P00 artifact source.
@@ -82,6 +83,7 @@ pub(super) fn scenarios() -> impl Iterator<Item = Box<dyn Scenario>> {
         Group::DefaultFold,
         Group::LargeStatic,
         Group::Oversize,
+        Group::HeaderOnly,
     ]
     .into_iter()
     .map(|group| {
@@ -98,6 +100,7 @@ enum Group {
     DefaultFold,
     LargeStatic,
     Oversize,
+    HeaderOnly,
 }
 
 impl Group {
@@ -105,7 +108,7 @@ impl Group {
         match self {
             Self::DefaultStatic => &[Case::Smoke, Case::Grouped],
             Self::DefaultFold => &[Case::Fold, Case::Translate],
-            Self::Oversize => &[Case::Fold],
+            Self::Oversize | Self::HeaderOnly => &[Case::Fold],
             Self::LargeStatic => &[Case::Single, Case::Grid],
         }
     }
@@ -130,6 +133,30 @@ struct Witness {
     intent: SqlIntentOwner,
 }
 
+pub(in crate::scenarios) fn isolate_creation_header(
+    launch: &mut ScenarioLaunchConfig,
+) -> Result<()> {
+    use novarocks_rpc_codec::operation::wire_size;
+    // Either original reply fits in isolation. No Task can fit
+    // beside its header under the real response upper bounds.
+    let header = wire_size::creation_header_reply_bound()
+        .map_err(|_| anyhow::anyhow!("header reply bound overflow"))?;
+    let create = wire_size::create_reply_bound()
+        .map_err(|_| anyhow::anyhow!("create reply bound overflow"))?;
+    let limit = header.max(create);
+    for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+        for key in [
+            ORDINARY_RESPONSE_LIMIT_PROPERTY,
+            CONTROL_RESPONSE_LIMIT_PROPERTY,
+        ] {
+            launch
+                .config_overlay
+                .set(target, RoleFile::Sidecar, key, limit.to_string());
+        }
+    }
+    Ok(())
+}
+
 impl Scenario for Witness {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("plan.capacity")
@@ -141,6 +168,7 @@ impl Scenario for Witness {
             Group::DefaultFold => DEFAULT_FOLD,
             Group::LargeStatic => LARGE_STATIC,
             Group::Oversize => OVERSIZE,
+            Group::HeaderOnly => HEADER_ONLY,
         }
     }
 
@@ -203,6 +231,7 @@ impl Scenario for Witness {
                     );
                 }
             }
+            Group::HeaderOnly => isolate_creation_header(&mut launch)?,
             Group::DefaultStatic | Group::DefaultFold => {}
         }
         Ok(launch)
@@ -276,7 +305,7 @@ impl Scenario for Witness {
                     &selected,
                     case,
                     baseline_build,
-                    matches!(self.group, Group::Oversize),
+                    self.group,
                 )?;
                 if baseline_build {
                     capture_baseline_contract(context, &mut session, &selected.sql, case)?;
@@ -485,9 +514,9 @@ fn run_statement(
     selected: &SelectedStatement,
     case: Case,
     baseline_build: bool,
-    expect_oversize: bool,
+    group: Group,
 ) -> Result<()> {
-    let before_freeze = expect_oversize
+    let before_freeze = matches!(group, Group::Oversize)
         .then(|| super::completed_statement_freeze_bytes(context))
         .transpose()?;
     let root = context.scenario_root().to_owned();
@@ -587,6 +616,45 @@ fn run_statement(
             case,
             !baseline_build,
         )?;
+        if !baseline_build {
+            use crate::scenarios::trino_protocol::marker_value;
+            use novarocks_observation_markers as markers;
+            for index in 0..REQUIRED_BACKENDS {
+                let log = context.handle().be_log_contents(index)?;
+                let lines = |name: &str| {
+                    log.lines()
+                        .filter(|line| {
+                            line.contains(name)
+                                && marker_value(line, "execution_id=").ok() == Some(execution)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let batches = lines(markers::PARTICIPATION_FIRST_BATCH);
+                let headers = lines(markers::PARTICIPATION_HEADER_APPLIED);
+                let creates = lines(markers::TASK_CREATE_APPLIED);
+                if !backends.contains(&index) {
+                    ensure!(
+                        batches.is_empty() && headers.is_empty() && creates.is_empty(),
+                        "unplaced BE[{index}] received work for {execution}"
+                    );
+                    continue;
+                }
+                ensure!(
+                    batches.len() == 1
+                        && headers.len() == 1
+                        && marker_value(batches[0], "outcome=")? == "Accepted",
+                    "BE[{index}] expected one successful first batch: {batches:?}"
+                );
+                let sent = marker_value(batches[0], "tasks=")?.parse::<usize>()?;
+                ensure!(
+                    (sent == 0) == matches!(group, Group::HeaderOnly)
+                        && !creates.is_empty()
+                        && sent <= creates.len()
+                        && marker_value(batches[0], "accepted=")?.parse::<usize>()? == sent,
+                    "BE[{index}] first batch violated the response boundary: {batches:?}"
+                );
+            }
+        }
         write_record(
             &root.join(format!("{}.task.json", case.label())),
             &json!({
@@ -624,14 +692,7 @@ fn check_oversize_refusal(
 ) -> Result<()> {
     use novarocks_execution_types::failure::{FailureClass, ResourceDimension, ResourceScope};
 
-    // The FE preflight reports the operation budget inside the Apply protobuf.
-    let response_limit_field_bytes = ApplyTaskOperationsRequest {
-        creation_header: None,
-        operations: Vec::new(),
-        response_max_bytes: OVERSIZE_RESPONSE_LIMIT,
-    }
-    .encoded_len();
-    let operation_limit = OVERSIZE_REQUEST_LIMIT - response_limit_field_bytes;
+    // Geometry includes the response-limit field in the measured request.
     let after_freeze = super::completed_statement_freeze_bytes(context)?;
     let frozen_bytes = after_freeze.1 - before_freeze.1;
     write_record(
@@ -640,7 +701,6 @@ fn check_oversize_refusal(
             "query_id": query_id, "before": before_freeze, "after": after_freeze,
             "frozen_bytes": frozen_bytes, "request_limit": OVERSIZE_REQUEST_LIMIT,
             "response_limit": OVERSIZE_RESPONSE_LIMIT,
-            "response_limit_field_bytes": response_limit_field_bytes, "operation_limit": operation_limit
         }),
     )?;
     let Err(StatementFailure::Trino(error)) = result else {
@@ -679,7 +739,7 @@ fn check_oversize_refusal(
             && failure.resource().is_some_and(|resource| {
                 resource.dimension == ResourceDimension::Bytes
                     && resource.constraint_scope == Some(ResourceScope::Request)
-                    && resource.limit == Some(operation_limit as u64)
+                    && resource.limit == Some(OVERSIZE_REQUEST_LIMIT as u64)
                     && resource
                         .requested
                         .is_some_and(|bytes| bytes > OVERSIZE_REQUEST_LIMIT as u64)
@@ -1011,6 +1071,28 @@ mod tests {
                     assert_eq!(
                         values[ORDINARY_RESPONSE_LIMIT_PROPERTY],
                         Some(OVERSIZE_RESPONSE_LIMIT.to_string().as_str())
+                    );
+                }
+            } else if scenario.name() == HEADER_ONLY {
+                use novarocks_rpc_codec::operation::wire_size;
+                let header = wire_size::creation_header_reply_bound().unwrap();
+                let create = wire_size::create_reply_bound().unwrap();
+                assert_eq!(changes.len(), 4);
+                for target in [RoleTarget::Fe, RoleTarget::AllBe] {
+                    let values = crate::scenario::override_values(
+                        &launch.config_overlay,
+                        target,
+                        RoleFile::Sidecar,
+                    );
+                    assert_eq!(values.len(), 2);
+                    let limit = values[ORDINARY_RESPONSE_LIMIT_PROPERTY]
+                        .unwrap()
+                        .parse::<usize>()
+                        .unwrap();
+                    assert!(header <= limit && create <= limit && limit < header + create);
+                    assert_eq!(
+                        values[CONTROL_RESPONSE_LIMIT_PROPERTY],
+                        values[ORDINARY_RESPONSE_LIMIT_PROPERTY]
                     );
                 }
             } else {

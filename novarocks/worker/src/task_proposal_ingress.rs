@@ -19,6 +19,7 @@
 //! Foreign projection, binding, destruction and ledger operations run outside it.
 
 mod retirement_notice;
+use crate::control_runtime::request_endpoint::local_key;
 use crate::control_runtime::request_ready::RequestReadySlot;
 use retirement_notice::RetirementWakes;
 
@@ -2663,5 +2664,3 @@ mod tests {
         f.finish();
     }
 }
-
-use crate::control_runtime::request_endpoint::local_key;

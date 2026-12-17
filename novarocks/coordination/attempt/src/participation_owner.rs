@@ -56,6 +56,9 @@ impl ParticipationOwner {
     pub fn closed(&self) -> bool {
         self.closed
     }
+    pub(crate) fn has_unknown_dispatch(&self) -> bool {
+        self.uncertain
+    }
     pub fn may_have_started(&self) -> bool {
         self.confirmed || self.uncertain || self.in_flight.is_some()
     }

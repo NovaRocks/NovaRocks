@@ -1732,15 +1732,15 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
                 self.next = (self.next + 1) % (self.rows.len() + 1);
                 units += 1;
                 if index < self.rows.len() {
-                    if let Some(row) = &mut self.rows[index] {
-                        if let Some(job) = row.job.take() {
-                            match self.executor.handoff(job) {
-                                Ok(()) => {
-                                    self.rows[index] = None;
-                                    progressed = true;
-                                }
-                                Err(job) => row.job = Some(job),
+                    if let Some(row) = &mut self.rows[index]
+                        && let Some(job) = row.job.take()
+                    {
+                        match self.executor.handoff(job) {
+                            Ok(()) => {
+                                self.rows[index] = None;
+                                progressed = true;
                             }
+                            Err(job) => row.job = Some(job),
                         }
                     }
                     progressed |= self.calls[index].lock().unwrap().retire_result().unwrap();
@@ -1808,6 +1808,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     let second = dispatch(2, AttemptIssueSettlement::DefinitelyUnsent);
     let refusal = novarocks_attempt::failure::AttemptFailure::TaskProtocol(Box::new(
         novarocks_attempt::error::TaskExecutionError::PreReadyHeaderRejected {
+            prior_unknown: false,
             participation,
             operation_id,
             rejection: novarocks_execution_types::operation::OperationResult::Verdict {

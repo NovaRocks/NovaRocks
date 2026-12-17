@@ -818,13 +818,26 @@ async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() 
     assert!(registration.finished_execution_snapshot().await.is_none());
     registration.release_execution_delivery();
 
+    let graph = writing.query_execution_id();
+    writer
+        .observe_counter(
+            graph,
+            &CounterObservation::Expected(vec![writing, unresolved].into()),
+        )
+        .unwrap();
     writer.reject_create(unresolved).unwrap();
+    {
+        let closed = writer.counter_observation_closed(graph);
+        tokio::pin!(closed);
+        assert!(futures::poll!(closed.as_mut()).is_pending());
+    }
     let late = stopped(writing, counters(6, 15));
     publish_stop(&writer, late).unwrap();
     assert_eq!(
         registration.observed_task_final_counters(writing),
         Some(late)
     );
+    assert!(futures::poll!(Box::pin(writer.counter_observation_closed(graph))).is_ready());
     let unchanged = registration.execution_snapshot();
     assert_eq!(unchanged.nodes, page.nodes);
     assert_eq!(unchanged.counters, page.counters);

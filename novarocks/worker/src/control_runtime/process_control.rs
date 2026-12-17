@@ -26,6 +26,7 @@ pub(in crate::control_runtime) mod rejected_ingress;
 mod request_partial;
 mod source_io;
 mod teardown;
+use crate::control_runtime::request_endpoint::input_id;
 pub(crate) use host_cell::ControlHostCell;
 use ready_routes::ReadyRoutes;
 pub(crate) use source_io::ControlRequestAdvanceError;
@@ -1839,5 +1840,3 @@ mod tests {
         );
     }
 }
-
-use crate::control_runtime::request_endpoint::input_id;

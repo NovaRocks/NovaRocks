@@ -282,6 +282,15 @@ async fn run(
             .all(|b| !b.channel.is_retired() && b.channel.channel().available_streams() == 0),
         "an original stream retired during expansion"
     );
+    publish(
+        root,
+        "probe-expanded",
+        json!([counts, extra[0].channel.probe_slot(), extra.len()]),
+    )?;
+    let replace: String = serde_json::from_slice(&published(&root.join("probe-replace")).await?)?;
+    ensure!(replace == token, "foreign subscription replacement");
+    // The role scope and probe-cancel race the entire run, including this
+    // handoff. Cancellation drops every held body before probe-stopped.
     let old = bodies[0].channel.clone();
     ensure!(
         client.invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &old),

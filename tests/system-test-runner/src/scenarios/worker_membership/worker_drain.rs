@@ -3,7 +3,7 @@
 //! Worker admission and the original response during one BE SIGTERM.
 
 use super::{
-    MembershipActor, REQUIRED_BACKENDS, RestartAfterEstablishRendezvous, membership_cleanup,
+    MembershipActor, REQUIRED_BACKENDS, RestartAfterHeaderRendezvous, membership_cleanup,
     membership_http_actor, membership_statement, query_membership, require_nodes, wait_membership,
 };
 use crate::actors::sql::{SqlSession, StatementFailure};
@@ -262,7 +262,7 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
         )?;
 
         let selected = self.intent.take(0)?;
-        let establish = RestartAfterEstablishRendezvous::bind(&selected.token)?;
+        let establish = RestartAfterHeaderRendezvous::bind(&selected.token)?;
         let drain = RoleRendezvous::bind(&selected.token)?;
         let original_sql = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let pending = original_sql.submit(SELECT)?;
@@ -287,11 +287,11 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
                     &selected.token,
                     Some(1),
                 )?
-                .context("original selected Establish has no bound execution")?;
+                .context("original selected creation header has no bound execution")?;
             selected_attempt.validate()?;
             ensure!(
                 selected_attempt.worker_process_id == backend.to_string(),
-                "selected Establish hit another BE"
+                "selected creation header hit another BE"
             );
             let execution = format!(
                 "{}:{}:{}",
@@ -415,7 +415,7 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
             )?;
             ensure!(
                 delivery.ends_with("outcome=Accepted"),
-                "original Establish lost its accepted receipt: {delivery}"
+                "original creation header lost its accepted receipt: {delivery}"
             );
             drop(worker_closed);
             context.handle().wait_be_exit_until(BACKEND, deadline)?;
@@ -471,9 +471,9 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
             match terminal {
                 // New Task creation after the original receipt is governed by
                 // the closing admission boundary. Its result does not prove
-                // delivery of the original Establish.
+                // delivery of the original creation header.
                 Err(StatementFailure::Trino(error)) => context.action(format!(
-                    "held statement reached a Trino terminal after releasing Establish: {error:?}"
+                    "held statement reached a Trino terminal after releasing creation header: {error:?}"
                 )),
                 Err(error) => return Err(error.into()),
                 Ok(result) => ensure!(

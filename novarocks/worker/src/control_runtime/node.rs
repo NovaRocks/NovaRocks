@@ -1462,7 +1462,6 @@ impl WorkerNodeHost {
             .map_err(|original| NodeHostRefusal::new("Root physical ingress closure", original))
     }
     /// An already admitted neutral request moves directly to the same Root.
-
     pub(crate) fn submit_control(
         &self,
         source: ActorId,
@@ -2828,8 +2827,7 @@ impl WorkerNodeHost {
 
 impl WorkerNodeHost {
     /// Read only original neutral metadata. Busy, poison or missing samples
-    /// are unavailable, never a default zero or an inferred ticket closure.
-
+    /// are unavailable, never a default zero or evidence of retirement.
     pub(crate) fn try_execution_quiescence_snapshot(
         &self,
     ) -> Option<super::node_metrics::WorkerExecutionQuiescenceSnapshot> {

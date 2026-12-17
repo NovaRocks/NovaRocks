@@ -235,7 +235,7 @@ impl Scenario for PreparationInterleaving {
     }
 }
 
-fn establish_declared(
+fn connect_declared(
     context: &mut ScenarioContext,
     intent: &DirectIntent,
     query_index: usize,
@@ -245,16 +245,25 @@ fn establish_declared(
         .queries
         .get(query_index)
         .context("query outside frozen Preparation set")?;
-    let session = RawBackendSession::establish_declared(
+    let session = RawBackendSession::connect(
         context,
         backend_index,
-        query.query_id,
-        query.coordinator,
+        Some((query.query_id, query.coordinator)),
+        None,
     )?;
     intent.verify_worker(backend_index, session.backend)?;
     Ok(session)
 }
 
+fn first_receiver(session: &RawBackendSession, create: &RawCreate) -> Result<()> {
+    let receipt = session.first_create(create.operation())?;
+    ensure!(
+        outcome(&receipt)? == proto::TaskOperationOutcome::Accepted
+            && matches!(&receipt_verdict(&receipt)?.ack,Some(proto::task_operation_verdict::Ack::CreateTask(ack)) if ack.identity==Some(raw_create_identity(create))),
+        "wrong first receiver: {receipt:?}"
+    );
+    Ok(())
+}
 fn assert_still_preparing(session: &RawBackendSession, create: &RawCreate) -> Result<()> {
     let receipt = session.apply(create.operation(), "replay held preparation identity")?;
     ensure!(
@@ -283,8 +292,8 @@ fn cross_backend(
     // Exercise both target orders. The later target finishes before the first
     // target releases its preparation worker, without bypassing either FIFO.
     for (query_index, order) in [[0, 1], [1, 0]].into_iter().enumerate() {
-        let slow = establish_declared(context, intent, query_index, order[0])?;
-        let fast = establish_declared(context, intent, query_index, order[1])?;
+        let slow = connect_declared(context, intent, query_index, order[0])?;
+        let fast = connect_declared(context, intent, query_index, order[1])?;
         let slow_create = receiver(&slow, 1);
         let fast_create = receiver(&fast, 2);
         let (slow_gate, fast_gate) = if order[0] == 0 {
@@ -292,9 +301,9 @@ fn cross_backend(
         } else {
             (&mut *gate1, &mut *gate0)
         };
-        ensure_accepted(&slow, &slow_create)?;
+        first_receiver(&slow, &slow_create)?;
         slow_gate.await_entered(context, &slow, &slow_create)?;
-        ensure_accepted(&fast, &fast_create)?;
+        first_receiver(&fast, &fast_create)?;
         fast_gate.await_entered(context, &fast, &fast_create)?;
         fast_gate.release()?;
         await_installed(context, &fast, &fast_create)?;
@@ -322,10 +331,23 @@ fn same_batch(
 ) -> Result<()> {
     // Worker intentionally serializes preparation within one Participation. Two
     // Contexts on the same BE allow its two workers to progress independently.
-    let slow = establish_declared(context, intent, 0, 0)?;
-    let fast = establish_declared(context, intent, 1, 0)?;
+    let slow = connect_declared(context, intent, 0, 0)?;
+    let fast = connect_declared(context, intent, 1, 0)?;
     let slow_create = receiver(&slow, 1);
     let fast_create = receiver(&fast, 2);
+    // One data batch spans two different participations. Each needs its
+    // own accepted header before that mixed batch can legally be sent.
+    for session in [&slow, &fast] {
+        let header = session
+            .creation_header
+            .clone()
+            .context("missing preparation header")?;
+        let receipt = session.apply_header(header, "admit mixed-batch participant")?;
+        ensure!(
+            outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+            "unexpected mixed batch header receipt: {receipt:?}"
+        );
+    }
     let operations = vec![slow_create.operation(), fast_create.operation()];
     let operation_ids = operations
         .iter()
@@ -452,15 +474,15 @@ fn fifo_capacity(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    let a = establish_declared(context, intent, 0, 0)?;
-    let b = establish_declared(context, intent, 1, 0)?;
+    let a = connect_declared(context, intent, 0, 0)?;
+    let b = connect_declared(context, intent, 1, 0)?;
     let a1 = receiver(&a, 1);
     let a2 = receiver(&a, 2);
     let b1 = receiver(&b, 1);
-    ensure_accepted(&a, &a1)?;
+    first_receiver(&a, &a1)?;
     gate.await_entered(context, &a, &a1)?;
     ensure_accepted(&a, &a2)?;
-    ensure_accepted(&b, &b1)?;
+    first_receiver(&b, &b1)?;
     let a3 = receiver(&a, 3);
     let b2 = receiver(&b, 2);
     ensure_accepted(&a, &a3)?;
@@ -495,10 +517,10 @@ fn fifo_capacity(
     finish(context, &b, &[b1, b2])?;
     context.action("One physical worker accepted five jobs across two Participations and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
 
-    let canceled = establish_declared(context, intent, 2, 0)?;
+    let canceled = connect_declared(context, intent, 2, 0)?;
     let first = receiver(&canceled, 1);
     let queued = receiver(&canceled, 2);
-    ensure_accepted(&canceled, &first)?;
+    first_receiver(&canceled, &first)?;
     gate.await_entered(context, &canceled, &first)?;
     ensure_accepted(&canceled, &queued)?;
     let held = await_snapshot(context, 2, 1, 1)?;
@@ -533,9 +555,9 @@ fn byte_capacity(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    let session = establish_declared(context, intent, 0, 0)?;
+    let session = connect_declared(context, intent, 0, 0)?;
     let first = receiver(&session, 1);
-    ensure_accepted(&session, &first)?;
+    first_receiver(&session, &first)?;
     gate.await_entered(context, &session, &first)?;
     let mut accepted = vec![first];
     for number in 2..=32 {

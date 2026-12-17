@@ -485,10 +485,10 @@ impl super::ParticipationHostRecord {
         if !self.resources.control_admission_closed || !self.resources.requests.is_empty() {
             return ObservationTeardownProgress::Blocked;
         }
-        if let Some(source) = self.resources.observation.as_mut() {
-            if source.publication_pending() || source.subscriptions() != 0 {
-                return ObservationTeardownProgress::Blocked;
-            }
+        if let Some(source) = self.resources.observation.as_mut()
+            && (source.publication_pending() || source.subscriptions() != 0)
+        {
+            return ObservationTeardownProgress::Blocked;
         }
         // These are original sealed neutral read observations, not rich Task
         // owners. Retire one indexed snapshot per charged metadata unit.

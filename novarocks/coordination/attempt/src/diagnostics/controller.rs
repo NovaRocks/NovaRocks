@@ -252,6 +252,13 @@ impl DiagnosticCollector {
             self.unread -= 1;
         }
     }
+    pub(crate) fn profile_requested(&self) -> bool {
+        self.enabled
+    }
+    pub(crate) fn observes_statement_details(&self) -> bool {
+        self.details
+    }
+
     pub(crate) fn read_ready(&self) -> bool {
         (self.details || self.ready.is_some())
             && !self.reads_closed

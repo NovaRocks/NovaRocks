@@ -221,7 +221,6 @@ impl TaskRecord {
             custody_payload: self.payload,
             custody_epoch: self.applied_close_generation,
             status,
-            output: self.output,
             initial_domains: self.initial_domain_receipts,
             final_info,
             diagnostics: self.diagnostics,
@@ -244,8 +243,8 @@ impl TaskRecord {
     }
 }
 
-/// One status composer for both executing and already-decided neutral facts.
-pub(crate) fn compose_status(
+/// Assemble the next published version from the current execution facts.
+fn compose_status(
     identity: TaskIdentity,
     version: u64,
     state: TaskState,

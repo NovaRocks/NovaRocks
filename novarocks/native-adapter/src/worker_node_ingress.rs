@@ -145,7 +145,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 if let Some(controls) = self.test_controls.get() {
                     // This same RPC retains its admitted ingress and decoded
                     // input until the exact creation hold actually releases.
-                    crate::task_protocol_fault::wait_for_restart_after_establish_participation_async(
+                    crate::task_protocol_fault::wait_for_restart_after_creation_header_async(
                         controls,
                         decoded.request().participation(),
                         original_deadline,
@@ -328,6 +328,26 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         encode_participation(identity, original, ReplyKind::Participation)
                     }
                     Ok(WorkerAbortDelivery::Directory(original)) => {
+                        #[cfg(novarocks_dev_controls)]
+                        if let WorkerControlReplyBody::Participation(ack) = original.body()
+                            && ack.outcome == OperationOutcome::Accepted
+                            && let Some(controls) = self.test_controls.get()
+                            && let Some(scope) = controls
+                                .held_header(ack.receipt.participation())
+                                .map_err(Status::failed_precondition)?
+                        {
+                            check_operation(identity, original.operation())?;
+                            let execution = ack.receipt.participation().query_execution_id();
+                            eprintln!(
+                                "{} execution_id={}:{}:{} backend_index={} token={}",
+                                novarocks_observation_markers::PARTICIPATION_EARLY_ABORT_ACCEPTED,
+                                execution.query_id().high(),
+                                execution.query_id().low(),
+                                execution.attempt_id().get(),
+                                scope.backend_index,
+                                scope.token
+                            );
+                        }
                         encode_control(identity, original)
                     }
                     Err(error) => request_error(identity, error),
@@ -369,14 +389,33 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     Ok(original) => {
                         let receipt = encode_participation(identity, original, ReplyKind::Release)?;
                         #[cfg(novarocks_dev_controls)]
-                        if let Some(controls)=self.test_controls.get()
+                        if let Some(controls) = self.test_controls.get()
                             && matches!(receipt.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v))
                                 if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseParticipation(_))))
-                            && crate::task_protocol_fault::participation_fault(controls,participation,
-                                novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
-                                novarocks_observation_markers::PARTICIPATION_RELEASE_ACK_DROPPED)?.is_some()
                         {
-                            return Err(Status::deadline_exceeded("runner dropped the acknowledged Release reply"));
+                            use novarocks_dev_controls::QueryLifecycleFaultKind;
+                            use novarocks_observation_markers::{
+                                PARTICIPATION_RELEASE_ACK_DROPPED, PARTICIPATION_RELEASE_ACK_HELD,
+                            };
+                            crate::task_protocol_fault::hold_participation(
+                                controls,
+                                participation,
+                                QueryLifecycleFaultKind::ParticipationReleaseAckHold,
+                                PARTICIPATION_RELEASE_ACK_HELD,
+                            )
+                            .await?;
+                            if crate::task_protocol_fault::participation_fault(
+                                controls,
+                                participation,
+                                QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
+                                PARTICIPATION_RELEASE_ACK_DROPPED,
+                            )?
+                            .is_some()
+                            {
+                                return Err(Status::deadline_exceeded(
+                                    "runner dropped the acknowledged Release reply",
+                                ));
+                            }
                         }
                         Ok(receipt)
                     }
@@ -475,7 +514,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             crate::task_protocol_fault::hold_participation(controls, participation,
                 novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
                 novarocks_observation_markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD).await?;
-            crate::task_protocol_fault::arm_restart_after_establish_participation(
+            crate::task_protocol_fault::arm_restart_after_creation_header(
                 controls,
                 request.participation(),
             )?;
@@ -500,7 +539,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         if ack.receipt.participation() != participation {
                             controls.disarm_restart(participation);
                             return Err(Status::internal(
-                                "original Establish receipt has a foreign Participation",
+                                "original creation header receipt has a foreign Participation",
                             ));
                         }
                         // Keep this exact Worker's delivery through
@@ -510,7 +549,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                                 && controls.restart_claim(participation).is_some()
                         });
                         let outcome = ack.outcome;
-                        crate::task_protocol_fault::restart_after_establish_participation_async(
+                        crate::task_protocol_fault::restart_after_creation_header_async(
                             controls,
                             participation,
                             outcome,
@@ -889,7 +928,12 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         .await?;
         #[cfg(novarocks_dev_controls)]
         if let (Some(controls), Some(participation)) = (self.test_controls.get(), header) {
-            crate::task_protocol_fault::completed_first_batch(controls, participation, &response)?;
+            crate::task_protocol_fault::completed_first_batch(
+                controls,
+                self.control.worker_process_id(),
+                participation,
+                &response,
+            )?;
         }
         Ok(response)
     }

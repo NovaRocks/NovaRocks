@@ -104,6 +104,8 @@ pub(crate) struct CachedRpcChannel {
 /// One immutable publication template, shared by the cache and escaped identities.
 /// Actual calls clone the channel to obtain their own poll/readiness state.
 struct CachedRpcChannelBody {
+    #[cfg(novarocks_dev_controls)]
+    probe: Option<novarocks_dev_controls::scope::ControlCancellation>,
     channel: RpcLaneChannel,
     slot: RpcChannelSlot,
     generation: Arc<DialGeneration>,
@@ -347,6 +349,8 @@ impl RpcDialReservation {
         }
         let acquired = CachedRpcChannel {
             original: Arc::new(CachedRpcChannelBody {
+                #[cfg(novarocks_dev_controls)]
+                probe: self.runtime.subscription_scope.clone(),
                 // Preserve the cache's original fresh-clone state. The shared
                 // template is never polled through a mutable reference.
                 channel: channel.clone(),
@@ -362,6 +366,13 @@ impl RpcDialReservation {
         // Escaped/cache aliases retain the one immutable publication template.
         drop(channels);
         drop(channel);
+        #[cfg(novarocks_dev_controls)]
+        if self.slot.key.lane == CoordinatorRpcLane::Observation
+            && !self.slot.key.short_read
+            && self.slot.index >= coordinator_lane_connections(self.slot.key.lane)
+        {
+            acquired.record_pool_event("expanded");
+        }
         self.runtime.rpc_ready.notify_waiters();
         Ok(acquired)
     }

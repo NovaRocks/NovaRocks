@@ -1085,8 +1085,7 @@ async fn run_actor_send(
             source: Box::new(transport::AttemptTransportSource::new(
                 actor_runtime.clone(),
                 inbox.registration().clone(),
-                inbox.source(),
-                inbox.source(),
+                (inbox.source(), inbox.source()),
                 roles.scope.clone(),
                 payloads,
                 [None, None, None, None, release_source, None, None],

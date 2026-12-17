@@ -360,6 +360,57 @@ fn lifecycle_snapshot_does_not_report_local_exit_until_original_info_read_exits(
 }
 
 #[test]
+fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
+    for requested in [false, true] {
+        let mut input = start();
+        input.activation.policy.retain_diagnostics = requested;
+        for header in input.plan.headers.values_mut() {
+            header.has_runtime_filter = false;
+        }
+        let (mut core, step) = boot(input);
+        let (send, batch) = batches(&step).next().unwrap();
+        let p = core
+            .execution
+            .graph()
+            .participation_on_backend(batch.backend)
+            .unwrap();
+        submit(&mut core, send, confirmed(batch.header().unwrap()));
+        core.close_counter_observation().unwrap();
+        core.terminal
+            .poll(
+                core.now,
+                TerminalFacts {
+                    success_ready: true,
+                    wake: TerminalWake::Round,
+                    selected_task: None,
+                    horizon: None,
+                },
+                None,
+            )
+            .unwrap();
+        core.stop_business(true).unwrap();
+        core.drive_observation().unwrap();
+        let row = core.execution.owner(p).unwrap();
+        assert_eq!(row.observation_lost, !requested);
+        assert_eq!(row.counts.is_empty(), !requested);
+        assert!(core.info_requests.is_empty());
+        if requested {
+            let task = core.execution.participants_tasks(p)[0];
+            let counters = TaskFinalCounters::actual_stopped(
+                task,
+                TaskStopVersion::FIRST,
+                TaskExecutionCounters::no_work(),
+            );
+            observe(&mut core, p, ObservationFact::FinalCounters(counters)).unwrap();
+            core.drive_observation().unwrap();
+            assert!(!core.execution.owner(p).unwrap().observation_lost);
+            assert!(core.execution.owner(p).unwrap().counts.is_empty());
+            assert!(!core.execution.diagnostics().read_ready());
+        }
+    }
+}
+
+#[test]
 fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
     for (requested, has_rf) in [(true, true), (false, true), (true, false)] {
         let mut input = start();
@@ -390,5 +441,39 @@ fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
         core.drive_observation().unwrap();
         assert!(core.execution.owner(p).unwrap().observation_lost);
         assert!(core.info_requests.is_empty());
+    }
+}
+
+#[test]
+fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_release() {
+    for release_history in [true, false] {
+        let mut input = start();
+        input.activation.policy.observe_task_summaries = true;
+        input.observe_lifecycle_diagnostics = true;
+        for header in input.plan.headers.values_mut() {
+            header.has_runtime_filter = true;
+        }
+        let (mut core, step) = boot(input);
+        let (send, batch) = batches(&step).next().unwrap();
+        let p = core
+            .execution
+            .graph()
+            .participation_on_backend(batch.backend)
+            .unwrap();
+        submit(&mut core, send, confirmed(batch.header().unwrap()));
+        core.stop_business(false).unwrap();
+        let deadline = core.now.saturating_add(Duration::from_secs(1));
+        core.begin_convergence(deadline).unwrap();
+        core.drive_observation().unwrap();
+        assert!(!core.execution.owner(p).unwrap().counts.is_empty());
+        if release_history {
+            core.close_counter_observation().unwrap();
+        } else {
+            core.now = deadline;
+        }
+        core.drive_observation().unwrap();
+        assert!(core.execution.owner(p).unwrap().observation_lost);
+        assert!(core.info_requests.is_empty());
+        assert!(!core.failure_counters);
     }
 }

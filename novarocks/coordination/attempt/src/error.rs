@@ -86,6 +86,8 @@ pub enum TaskExecutionError {
     /// The Worker definitively rejected the original creation header. Preserve
     /// the exact operation and rejection through terminal projection.
     PreReadyHeaderRejected {
+        /// A previous send of the same header had an unknown transport result.
+        prior_unknown: bool,
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
@@ -193,6 +195,7 @@ impl fmt::Display for TaskExecutionError {
                 participation,
                 operation_id,
                 rejection,
+                ..
             } => write!(
                 formatter,
                 "CreationHeader {operation_id} for participation {participation:?} was rejected before ControlReady with {:?}",

@@ -1890,6 +1890,9 @@ impl crate::task_port::TaskPendingNotice for TaskIoPending {
 /// One original queued preparation or its ordered activation capture. The
 /// physical executor owns this value until its complete body/tail returns.
 pub(crate) enum TaskIoHostJob {
+    DisposeParticipation(
+        Box<crate::control_runtime::participation_host_jobs::ParticipationHostJob>,
+    ),
     SealRuntimeFilters {
         key: (
             novarocks_control_runtime_core::identity::ScopeId,
@@ -2041,6 +2044,7 @@ impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
             Self::DisposeCreate(job) => job.queue_key(),
             Self::DisposeRejectedPartial(job) => job.queue_key(),
             Self::DisposeRejectedDomain(job) => job.queue_key(),
+            Self::DisposeParticipation(job) => job.queue_key(),
             Self::RequestObservation(job) => job.queue_key(),
             Self::DynamicFilter(job) => job.queue_key(),
             Self::RetireExecution { job, .. } => {
@@ -2073,6 +2077,7 @@ impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
     ) -> crate::control_runtime::preparation::HostFairnessGroup {
         use crate::control_runtime::preparation::HostFairnessGroup;
         match self {
+            Self::DisposeParticipation(job) => job.fairness_group(scope),
             Self::SealRuntimeFilters { fairness, .. }
             | Self::DisposeLoadedInput { fairness, .. }
             | Self::DisposeSource { fairness, .. }
@@ -2162,6 +2167,7 @@ impl TaskIoHostJob {
             Self::DisposeCreate(job) => job.run(),
             Self::DisposeRejectedPartial(job) => job.run(),
             Self::DisposeRejectedDomain(job) => job.run(),
+            Self::DisposeParticipation(job) => job.run_on_host(),
             Self::RequestObservation(job) => job.run(),
             Self::DynamicFilter(job) => job.run(),
             Self::DisposeSource {

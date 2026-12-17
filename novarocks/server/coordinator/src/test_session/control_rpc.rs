@@ -166,11 +166,13 @@ impl ControlRpc {
             return false;
         }
         eprintln!(
-            "{} token={} execution_id={} backend={} operation={operation}",
+            "{} token={} execution_id={} backend={} operation={operation} stage={} task={}",
             markers::CONTROL_RPC_CREATE_REFUSAL,
             grant.target.token.escape_default(),
             execution_id(execution),
-            identity.worker_process_id()
+            identity.worker_process_id(),
+            identity.stage_id().get(),
+            identity.task_id().get(),
         );
         true
     }

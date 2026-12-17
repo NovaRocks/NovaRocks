@@ -796,22 +796,15 @@ fn assert_credential_domain_task_ingress(
     context: &mut ScenarioContext,
     mode: RpcTrustFixtureMode,
 ) -> Result<()> {
+    let session = super::task_creation::RawBackendSession::connect(context, 0, None, None)?;
+    let mut header = session
+        .creation_header
+        .context("missing credential-domain header")?;
+    header.envelope = None;
     let request = proto::ApplyTaskOperationsRequest {
         response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
         operations: vec![],
-        creation_header: Some(proto::ParticipationCreationHeader {
-            envelope: None,
-            identity: Some(proto::participation_creation_header::Identity::Background(
-                proto::ParticipationBackgroundIdentity {},
-            )),
-            catalog_assignment: None,
-            initial_credential: Some(proto::ParticipationCredentialDomain {
-                credential_domain_id: 1,
-                epoch: 1,
-                descriptors: Vec::new(),
-            }),
-            ..Default::default()
-        }),
+        creation_header: Some(header),
     };
     let mut payload = Vec::new();
     request
