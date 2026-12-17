@@ -364,9 +364,12 @@ impl Scenario for Reconciliation {
             .lakes
             .lock()
             .map_err(|_| anyhow::anyhow!("MV fixture lock poisoned"))?;
-        lakes.drain(..).fold(Ok(()), |status, mut lake| {
-            control_plan::with_cleanup(status, lake.shutdown())
-        })
+        // Always close both catalogs even when the first shutdown fails.
+        let mut result = Ok(());
+        for mut lake in lakes.drain(..) {
+            result = control_plan::with_cleanup(result, lake.shutdown());
+        }
+        result
     }
 }
 
