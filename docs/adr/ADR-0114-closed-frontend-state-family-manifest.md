@@ -2,9 +2,9 @@
 id: ADR-0114
 title: "Closed frontend state family manifest with manifest-owned persistent prefixes"
 domain: [frontend-state-families]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0343
 partially-superseded-by:
   - id: ADR-0243
     scope: "GC first-observation as a registered Accelerator family. The closed manifest and prefix ownership for remaining frontend state families remain active."

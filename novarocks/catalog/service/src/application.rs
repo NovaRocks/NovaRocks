@@ -240,6 +240,7 @@ pub fn validate_catalog_drop_name(
     Ok(())
 }
 
+// Design: ADR-0343 (docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)
 /// Shared by the statement and its service call. Once a memory change is
 /// published, subsequent materialization failures cannot undo that effect.
 pub struct CatalogMutationReceipt {
