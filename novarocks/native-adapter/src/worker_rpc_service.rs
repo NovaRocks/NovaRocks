@@ -47,6 +47,7 @@ pub struct WorkerRpcService {
     catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
     heartbeat: WorkerHeartbeatResponder,
     catalog_manifest: Option<WorkerCatalogManifestAuthority>,
+    local_memory: Option<Arc<novarocks_memory::LocalMemoryManager>>,
     exchange_data_plane: RpcExchangeDataPlane,
     exchange_demand_runtime: Option<tokio::runtime::Handle>,
     observation: Option<novarocks_memory::LaneShards>,
@@ -90,6 +91,7 @@ impl WorkerRpcService {
             catalog_reachability,
             heartbeat,
             catalog_manifest: None,
+            local_memory: None,
             exchange_demand_runtime: None,
             exchange_data_plane: RpcExchangeDataPlane::new_with_observation(
                 exchange_receiver_port,
@@ -103,6 +105,14 @@ impl WorkerRpcService {
             test_controls: None,
         }
     }
+    pub(crate) fn with_local_memory(
+        mut self,
+        manager: Arc<novarocks_memory::LocalMemoryManager>,
+    ) -> Self {
+        self.local_memory = Some(manager);
+        self
+    }
+
     /// Data receives demand registrations over the same authenticated Exchange
     /// connection as units. Only their blocking work runs on Control.
     pub(crate) fn with_exchange_demand_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
@@ -368,6 +378,18 @@ impl NovaRocksGrpc for WorkerRpcService {
             tonic::Status::internal(format!("heartbeat handler panicked: {error}"))
         })??;
         Ok(tonic::Response::new(response))
+    }
+
+    async fn get_memory_info(
+        &self,
+        request: tonic::Request<proto::GetMemoryInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetMemoryInfoResponse>, tonic::Status> {
+        crate::worker_memory_info::respond(
+            request,
+            self.heartbeat.process_id(),
+            self.local_memory.as_deref(),
+        )
+        .map(tonic::Response::new)
     }
 
     async fn fetch_catalog_manifest_page(

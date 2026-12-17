@@ -1873,3 +1873,64 @@ fn statement_environment_system_property_uses_checked_constants_and_preserves_li
         );
     }
 }
+
+#[test]
+fn cluster_memory_uses_frozen_request_values_and_independent_statement_overrides() {
+    use novarocks_query::sql::session::{
+        ClusterMemoryLimits,
+        registry::{
+            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
+        },
+    };
+    struct NoCatalog;
+    impl SessionCatalogPropertyPort for NoCatalog {
+        fn session_property_catalog(
+            &self,
+            _: &str,
+        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+            panic!("system property has no catalog dependency")
+        }
+    }
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let mut original = registry.new_session_sql_state();
+    let user = "query_max_memory";
+    let total = "query_max_total_memory";
+    for name in [user, total] {
+        assert!(
+            registry
+                .system_declarations()
+                .any(|entry| entry.name() == name && entry.hidden())
+        );
+        assert!(registry.prepare_system_header(name, "-1B").is_err());
+    }
+    original
+        .apply_session_property_text(&registry, user, "10GB")
+        .unwrap();
+    let source = "WITH SESSION query_max_total_memory = '1GB' SELECT 1";
+    let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+    let statement = registry
+        .prepare_query_session(
+            source,
+            &query.session_properties,
+            &original,
+            &NoCatalog,
+            &Control::default(),
+            |_, _, _| Ok(text(Some("1GB"))),
+        )
+        .unwrap();
+    original
+        .apply_session_property_text(&registry, user, "90GB")
+        .unwrap();
+    assert_eq!(
+        original.execution_settings().cluster_memory_limits(),
+        ClusterMemoryLimits::default()
+    );
+    assert_eq!(
+        statement.execution_settings().cluster_memory_limits(),
+        ClusterMemoryLimits {
+            user_bytes: 10 << 30,
+            total_bytes: 1 << 30
+        }
+    );
+}

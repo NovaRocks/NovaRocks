@@ -164,6 +164,7 @@ pub(crate) fn admit_statistics_originals(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum StatisticsRecipeCase {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Success,
     TypedRootSuccess,
     PublicationWhileCleanupPending,
@@ -400,6 +401,23 @@ impl ActualStatisticsRun {
             novarocks_query::execution_error::ExecutionFailureInput::from_selected_task(&selected)
                 .unwrap()
         });
+        // Hold the last Task proof until the original installed computation
+        // has accepted the cancellation. Its result and physical exit still
+        // traverse the ordinary logical and attempt hosts.
+        let memory = if let StatisticsRecipeCase::ClusterMemory(reason) = case {
+            let registry = self.supervisor.as_ref().unwrap().memory_registry();
+            let candidates = registry.memory_candidates(Default::default());
+            assert_eq!(candidates.len(), 1);
+            let novarocks_query::coordination::MemoryRequest::Requested(end) =
+                registry.request_memory_failure(candidates[0], reason, || true)
+            else {
+                panic!("original statistics cancellation was not accepted")
+            };
+            assert!(registry.memory_candidates(Default::default()).is_empty());
+            Some((reason, end))
+        } else {
+            None
+        };
         if case == StatisticsRecipeCase::OriginalFailureStreamAfterEnd {
             let error = novarocks_query::api::QueryExecutionError::from_execution(
                 expected_failure.as_ref().unwrap().clone(),
@@ -528,6 +546,15 @@ impl ActualStatisticsRun {
                     panic!("the original statistics refusal cannot publish Ready");
                 }
             };
+            if let Some((failure, end)) = &memory {
+                assert_eq!(
+                    error.execution_failure().unwrap().cluster_memory_failure(),
+                    Some(*failure)
+                );
+                assert!(
+                    matches!(end.get(),Some(novarocks_query::coordination::MemoryEnd::Business { failure: Some(observed), .. }) if observed == *failure)
+                );
+            }
             if let Some(expected) = &expected_failure {
                 assert_eq!(
                     error.execution_failure(),

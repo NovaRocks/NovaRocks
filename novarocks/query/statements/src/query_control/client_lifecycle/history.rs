@@ -34,7 +34,28 @@ type HistoryId = [u8; 27];
 type Finished = (Instant, HistoryId);
 const PENDING_PRUNE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The protocol chooses the final public rendering after the original
+/// conclusion wins. Pruning can detach this slot before that happens.
+pub(super) struct FailureMessage {
+    tracker: super::ClientQueryTextTracker,
+    text: std::sync::OnceLock<Option<ClientQueryText>>,
+}
+
+impl FailureMessage {
+    pub(super) fn retain(&self, message: &str) {
+        self.text.get_or_init(|| {
+            let mut copy = String::new();
+            copy.try_reserve_exact(message.len()).ok()?;
+            copy.push_str(message);
+            let text = ClientQueryText::new(copy);
+            text.observe_original_backing(&self.tracker);
+            Some(text)
+        });
+    }
+}
+
 pub(super) struct HistoricalQuery {
+    message: Option<Arc<FailureMessage>>,
     pub(super) id: ClientQueryText,
     pub(super) user: ClientQueryText,
     source: Option<ClientQueryText>,
@@ -75,7 +96,9 @@ impl HistoricalQuery {
             Some(execution) => execution.detail_observation(pruned),
             None => (self.core.clone(), Box::default(), false),
         };
+        let message = self.message.as_ref().and_then(|slot| slot.text.get());
         ClientQueryDetail {
+            failure_message: message.filter(|_| !pruned).cloned().flatten(),
             observation: self.observe(columns),
             execution_started: self.execution_started,
             elapsed: self.ended_at.saturating_duration_since(self.created_at),
@@ -87,7 +110,9 @@ impl HistoricalQuery {
                 .then(|| self.compact_stage.clone())
                 .flatten(),
             pruned: self.pruned || pruned,
-            storage_unavailable: self.storage_unavailable || storage_unavailable,
+            storage_unavailable: self.storage_unavailable
+                || storage_unavailable
+                || matches!(message, Some(None)),
         }
     }
 
@@ -126,6 +151,7 @@ pub(super) enum HistoryRelease {
 }
 
 pub(super) struct RecentClientQueries {
+    messages: super::ClientQueryTextTracker,
     config: Option<ClientQueryHistoryConfig>,
     rows: BTreeMap<HistoryId, HistoricalQuery>,
     finished: BTreeSet<Finished>,
@@ -136,6 +162,7 @@ pub(super) struct RecentClientQueries {
 impl RecentClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
+            messages: Default::default(),
             config,
             rows: BTreeMap::new(),
             finished: BTreeSet::new(),
@@ -194,6 +221,7 @@ impl RecentClientQueries {
 
     pub(super) fn status(&self) -> ClientQueryHistoryStatus {
         ClientQueryHistoryStatus {
+            failure_messages: self.messages.status(),
             rows: self.rows.len(),
             oldest_finished: self.finished.first().map(|(ended_at, _)| *ended_at),
             next_expiry: self.next_expiry(),
@@ -240,6 +268,7 @@ impl RecentClientQueries {
                 };
                 if execution.history_detail_finalized_with_stage(now) {
                     let execution = row.compact_execution();
+                    row.message = None;
                     row.pruned = true;
                     release.push(HistoryRelease::Details {
                         _execution: execution,
@@ -292,7 +321,20 @@ impl RecentClientQueries {
         let id =
             HistoryId::try_from(live.id.as_str().as_bytes()).expect("validated original query ID");
         let times = ObservationTimes::snapshot(&live, time);
+        let message = error.map(|_| {
+            let slot = Arc::new(FailureMessage {
+                tracker: self.messages.clone(),
+                text: Default::default(),
+            });
+            live.registration
+                .0
+                .history_message
+                .set(Arc::downgrade(&slot))
+                .expect("single history handoff");
+            slot
+        });
         let row = HistoricalQuery {
+            message,
             id: live.id,
             user: live.user,
             source: live.source,

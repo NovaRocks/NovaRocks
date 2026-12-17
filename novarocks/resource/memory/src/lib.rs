@@ -43,5 +43,5 @@ pub use query_pool::{
     AttemptMemoryLimit, ExceededMemoryLimit, GrowthError, LocalMemoryManager, MemoryConsumer,
     MemoryConsumerBytes, MemoryContextGuard, MemoryGrowth, MemoryLimitStatus, MemoryPool,
     MemoryTrackingContext, MemoryTrackingObservation, PoolDecreaseWait, PoolMemorySnapshot,
-    QueryContext, QueryMemoryError,
+    QueryContext, QueryMemoryError, WorkerMemorySnapshot,
 };

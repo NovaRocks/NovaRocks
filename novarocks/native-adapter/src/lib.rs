@@ -75,6 +75,7 @@ pub mod worker_announce;
 pub mod worker_application;
 mod worker_catalog_manifest;
 pub mod worker_heartbeat;
+mod worker_memory_info;
 pub mod worker_metrics;
 pub mod worker_readiness;
 pub mod worker_rpc_service;

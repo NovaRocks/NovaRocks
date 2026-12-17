@@ -1107,3 +1107,5 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         "the carrier refusal must not charge a creating or active Task"
     );
 }
+
+mod memory_info;

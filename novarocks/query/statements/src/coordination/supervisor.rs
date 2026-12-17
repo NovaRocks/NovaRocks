@@ -385,6 +385,10 @@ impl Drop for LogicalExecutionSupervisor {
 }
 
 impl LogicalExecutionSupervisor {
+    pub fn memory_registry(&self) -> LogicalExecutionRuntimeRegistryHandle {
+        self.registry.handle()
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn inject_shared_panic(&self) {
         self.statements.inject_shared_panic();
@@ -1070,7 +1074,8 @@ fn start_cancellation_error(reason: CancellationReason) -> QueryExecutionError {
 /// Project only the actual workload cancellation verdict, without inventing a Task phase.
 fn cancellation_error(reason: CancellationReason, detail: &'static str) -> QueryExecutionError {
     let reason = match reason {
-        CancellationReason::CoordinatorDrainDeadlineExceeded => {
+        CancellationReason::ClusterMemory(_)
+        | CancellationReason::CoordinatorDrainDeadlineExceeded => {
             return QueryExecutionError::from_execution(
                 crate::session_outcome::governed_cancellation_failure_input(reason),
             );
@@ -1498,6 +1503,7 @@ async fn run_logical_role(
     // into_parts only checks the atomically frozen seed/plan identity. Its
     // private constructor already validated that relation; there is no foreign
     // callback between this take and all original stable destination fields.
+    let memory_control = request.memory_control.clone();
     let (description, seed, consumer, capacity) = body.start.take().unwrap().into_parts();
     body.description = Some(Arc::new(description));
     body.seed = Some(seed);
@@ -1797,7 +1803,9 @@ async fn run_logical_role(
         clock,
         cancellation.clone(),
     ));
+    let memory = reservation.bind_memory(memory_control);
     let executors = LogicalExecutors {
+        memory,
         relay: Arc::new(RelayExecutor::new(scope, backend.clone(), consumer.clone())),
         backend,
         consumer: consumer.clone(),
@@ -1967,6 +1975,9 @@ fn registry_error(error: LogicalExecutionRuntimeRegistryError) -> QueryExecution
 }
 
 fn work_error(error: WorkError) -> QueryExecutionError {
+    if let WorkError::Cancelled(CancellationReason::ClusterMemory(reason)) = error {
+        return QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(reason));
+    }
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         error.failure_fact(),
         SafeDetail::truncating("query workload control refused the operation"),

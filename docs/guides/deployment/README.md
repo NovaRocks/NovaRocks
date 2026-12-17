@@ -94,7 +94,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 将手写目录或 Helm chart 1.45.0 渲染的 coordinator 和 worker ConfigMap 按角色保存，把需要保留的公共 catalog 文件复制到各自的 `catalog/`。保留原目录或渲染件，以便核对改动。运行 `bin/launcher run --etc-dir DIR --print-config --format json`，依照 `required_changes` 的路径和键调整文件。
 
-对缺省 chart，移除 `node.properties` 中的 `plugin.dir` 和 `config.properties` 中的 `query.max-memory`，coordinator 还须移除显式的 `query.max-memory-per-node`。补充共享秘密和实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
+对缺省 chart，两种角色都移除 `node.properties` 中的 `plugin.dir`。coordinator 保留 `config.properties` 中的 `query.max-memory`，移除显式的 `query.max-memory-per-node`。worker 移除 `query.max-memory`。集群上限、压力策略和采样缺口见[分布式部署](distributed.md#集群查询内存)。补充共享秘密和实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
 
 将环境覆盖与必改键分开记录。环境覆盖包括安装标识、数据目录、角色监听和发现入口。在同机运行多个 worker 时，按实际地址冲突给各实例配置不同的 Data、Control 和 HTTP 监听。预检再次通过后观察各角色的 READY、`/v1/info` 和 `system.runtime.nodes`，并执行一次实际数据读取。
 

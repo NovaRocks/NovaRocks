@@ -1,0 +1,197 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use crate::cluster_memory::{ClusterMemoryLimits, MemoryInfo};
+use novarocks_cluster_types::testkit::worker_process_id;
+
+#[derive(Default)]
+struct Queries {
+    candidates: Vec<MemoryCandidate>,
+    submitted: Vec<(QueryId, Reason)>,
+    refuse: bool,
+}
+
+impl Originals for Queries {
+    type Observation = ();
+    fn open(&self) -> Vec<MemoryCandidate> {
+        self.candidates.clone()
+    }
+    fn submit(&mut self, candidate: MemoryCandidate, reason: Reason, _: Balance) -> Option<()> {
+        self.submitted.push((candidate.query, reason));
+        if self.refuse {
+            return None;
+        }
+        self.candidates.retain(|c| c.query != candidate.query);
+        Some(())
+    }
+}
+
+fn id(q: i64) -> QueryId {
+    QueryId::new(10, q)
+}
+fn candidate(q: i64, user_bytes: u64, total_bytes: u64) -> MemoryCandidate {
+    MemoryCandidate {
+        query: id(q),
+        generation: 1,
+        limits: ClusterMemoryLimits {
+            user_bytes,
+            total_bytes,
+        },
+    }
+}
+fn live() -> Queries {
+    Queries {
+        candidates: vec![candidate(2, 100, 100), candidate(1, 100, 100)],
+        ..Default::default()
+    }
+}
+fn include(
+    scores: &mut Scores,
+    fresh: bool,
+    capacity: u64,
+    accounted: i64,
+    entries: &[(i64, i64)],
+) {
+    scores.include(
+        &MemoryInfo {
+            process_id: worker_process_id(),
+            capacity_bytes: capacity,
+            accounted_bytes: accounted,
+            residual_bytes: accounted - entries.iter().map(|&(_, v)| v).sum::<i64>(),
+            balances: entries.iter().map(|&(k, v)| (id(k), v)).collect(),
+        },
+        fresh,
+    );
+}
+const BLOCKED: Policy = Policy::TotalReservationOnBlockedNodes;
+const ALL: Policy = Policy::TotalReservation;
+fn winner(scores: &Scores, policy: Policy) -> Option<QueryId> {
+    match arbitrate(scores, policy, false, &mut live()) {
+        Decision::Pressure(q, ()) => Some(q),
+        Decision::NoTrigger => None,
+        _ => panic!("unexpected decision"),
+    }
+}
+
+#[test]
+fn cluster_memory_trigger_and_ranking_use_different_sets() {
+    for b in [8, 6] {
+        let mut scores = Scores::default();
+        let a = if b == 8 { 3 } else { 0 };
+        include(&mut scores, true, 10, 10, &[(1, 7), (2, a)]);
+        include(&mut scores, true, 10, 1 + b, &[(1, 1), (2, b)]);
+        include(&mut scores, true, 10, 11 - b - a, &[(2, 11 - b - a)]);
+        assert_eq!(winner(&scores, BLOCKED), Some(id(1)));
+        assert_eq!(winner(&scores, ALL), Some(id(2)));
+    }
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut scores = Scores::default();
+        include(&mut scores, first, 10, 10, &[(1, 6), (2, 3)]);
+        assert_eq!(winner(&scores, BLOCKED), first.then_some(id(1)));
+        include(&mut scores, second, 10, 10, &[(1, 1), (2, 5)]);
+        assert_eq!(winner(&scores, BLOCKED), (first || second).then_some(id(2)));
+    }
+}
+
+#[test]
+fn cluster_memory_no_new_intervenable_balance_never_authorizes_a_kill() {
+    for (capacity, accounted, amount) in [(0, 0, 0), (10, 10, 0), (10, 10, 10)] {
+        for policy in [BLOCKED, ALL] {
+            let mut scores = Scores::default();
+            include(&mut scores, true, capacity, accounted, &[(3, amount)]);
+            include(&mut scores, false, 10, 10, &[(1, 5)]);
+            include(&mut scores, true, 10, 4, &[(2, 4)]);
+            assert_eq!(winner(&scores, policy), None);
+            let mut q = live();
+            q.candidates[0].limits.total_bytes = 3;
+            assert!(matches!(
+                arbitrate(&scores, policy, false, &mut q),
+                Decision::Limit
+            ));
+            assert_eq!(q.submitted, [(id(2), Reason::TotalLimit(3))]);
+        }
+    }
+}
+
+#[test]
+fn cluster_memory_all_limits_before_pressure_and_during_wait() {
+    let mut scores = Scores::default();
+    include(&mut scores, true, 10, 15, &[(1, 5), (2, 5), (3, 5)]);
+    include(&mut scores, true, 40, 30, &[(4, 10), (5, 20), (1, -4)]);
+    let mut q = live();
+    q.candidates.push(candidate(3, 5, 5));
+    q.candidates.push(candidate(4, 9, 8));
+    q.candidates.push(candidate(5, 20, 19));
+    assert!(matches!(
+        arbitrate(&scores, BLOCKED, false, &mut q),
+        Decision::Limit
+    ));
+    assert_eq!(
+        q.submitted,
+        [
+            (id(4), Reason::UserLimit(9)),
+            (id(5), Reason::TotalLimit(19))
+        ]
+    );
+    assert!(matches!(arbitrate(&scores,BLOCKED,false,&mut q),Decision::Pressure(k,()) if k==id(1)));
+    q.candidates.push(candidate(4, 10, 9));
+    assert!(matches!(
+        arbitrate(&scores, BLOCKED, true, &mut q),
+        Decision::Limit
+    ));
+    assert!(matches!(
+        arbitrate(&scores, BLOCKED, true, &mut q),
+        Decision::Waiting
+    ));
+    let mut q = live();
+    q.refuse = true;
+    assert!(matches!(
+        arbitrate(&scores, BLOCKED, false, &mut q),
+        Decision::Refused
+    ));
+    assert_eq!(q.submitted, [(id(1), Reason::Pressure)]);
+}
+
+#[test]
+fn cluster_memory_d2_begins_at_business_failure_and_requires_strictly_more_than_sixty_seconds() {
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let end = Some(MemoryEnd::Business {
+        at: at(100),
+        failure: Some(Reason::Pressure),
+    });
+    assert_eq!(previous(None, true, at(999)), Wait::Pending);
+    assert_eq!(previous(end, true, at(160)), Wait::Positive);
+    assert_eq!(previous(end, true, at(161)), Wait::SuspectedLeak);
+    assert_eq!(previous(end, false, at(101)), Wait::Cleared);
+    assert_eq!(
+        previous(Some(MemoryEnd::Supervised), true, at(161)),
+        Wait::Supervised
+    );
+    assert_eq!(
+        previous(
+            Some(MemoryEnd::Business {
+                at: at(100),
+                failure: None
+            }),
+            true,
+            at(161)
+        ),
+        Wait::Other
+    );
+}

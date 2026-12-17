@@ -54,7 +54,14 @@ fn worker_projects_headroom_and_the_administrator_query_limit() {
     assert_eq!(worker[1].metered, MeteredMemory::QueryTotalMemory);
     let coordinator = unavailable_protections(ExecutionHost::Coordination);
     assert_eq!(coordinator[0].scope, ProtectionScope::QueryOnProcess);
-    assert_eq!(&coordinator[1..], worker);
+    assert_eq!(coordinator.len(), 1);
+    let protections = novarocks_memory::protection::cluster_protections(100, 200);
+    for (offer, gap) in protections.iter().zip(worker) {
+        assert_eq!(offer.scope, gap.scope);
+        assert_eq!(offer.metered, gap.metered);
+        assert_eq!(offer.enforcement, ProtectionEnforcement::QueryGrowthCap);
+    }
+    assert_eq!(protections.map(|offer| offer.bytes), [100, 200]);
 }
 
 #[test]

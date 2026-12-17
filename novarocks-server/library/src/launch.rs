@@ -310,6 +310,18 @@ pub struct RoleConfig {
     process: ProcessCompatibilityProjection,
 }
 
+impl RoleConfig {
+    /// Role-local protection facts, with sensitive limits already removed.
+    pub fn memory_protections(
+        &self,
+    ) -> impl Iterator<Item = (&str, &crate::deployment_config::ProtectionReport)> {
+        self.report
+            .properties
+            .iter()
+            .filter_map(|row| Some((row.property.as_str(), row.protection.as_ref()?)))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkerRpcListeners {
     pub bind_ip: IpAddr,

@@ -36,7 +36,7 @@ type TestError = Box<dyn std::error::Error + Send + Sync>;
 
 // Same unstarted/empty-owner pattern as eager_tls_reconnect_tests. No Apply
 // job/subscription is submitted and neither original reaper is started.
-fn original_runtime() -> CoordinatorDataRuntime {
+pub(super) fn original_runtime() -> CoordinatorDataRuntime {
     let trust = RpcTrust::new(
         DeploymentId::parse("cold-dial-fa-test").unwrap(),
         ValidatedSharedSecret::new(SecretValue::new("0123456789abcdef0123456789abcdef")).unwrap(),

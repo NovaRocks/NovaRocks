@@ -33,8 +33,8 @@ use novarocks_query::{
     api::{QueryExecutionError, QueryExecutionErrorKind, StatementExternalEffectDisposition},
     cancellation::QueryCancellationReason,
     execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
-        is_local_memory_limit_failure, local_memory_limit_message,
+        ClusterMemoryFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+        cluster_memory_message, is_local_memory_limit_failure, local_memory_limit_message,
     },
     query_control::{
         ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryFailure, ClientQueryRegistration,
@@ -204,6 +204,8 @@ enum Code {
     InsufficientResources,
     QueryQueueFull,
     ExceededTimeLimit,
+    ExceededGlobalMemoryLimit,
+    ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
 }
 impl Code {
@@ -318,6 +320,12 @@ impl Code {
             ),
             QueryQueueFull => (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
             ExceededTimeLimit => (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
+            ExceededGlobalMemoryLimit => (
+                131073,
+                "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+                "INSUFFICIENT_RESOURCES",
+            ),
+            ClusterOutOfMemory => (131076, "CLUSTER_OUT_OF_MEMORY", "INSUFFICIENT_RESOURCES"),
             ExceededLocalMemoryLimit => (
                 131079,
                 "EXCEEDED_LOCAL_MEMORY_LIMIT",
@@ -451,6 +459,31 @@ fn project_source(
         ),
         _ => (None, None),
     };
+    let memory = match &source {
+        TrinoErrorSource::Cancellation {
+            reason: QueryCancellationReason::ClusterMemory(reason),
+            ..
+        }
+        | TrinoErrorSource::OriginalCancellation(QueryCancellationReason::ClusterMemory(reason)) => {
+            Some(*reason)
+        }
+        _ => input.and_then(ExecutionFailureInput::cluster_memory_failure),
+    };
+    if let Some(reason) = memory {
+        let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
+        let code = cluster_memory_code(reason);
+        let message = cluster_memory_message(
+            reason,
+            effect.is_some_and(StatementExternalEffectDisposition::do_not_retry),
+        );
+        return project_message(
+            query_id,
+            code,
+            PublicMessage::Borrowed(&message),
+            None,
+            effect,
+        );
+    }
     if let Some(input) = input.filter(|input| is_local_memory_limit_failure(input)) {
         let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
         let message = local_memory_limit_message(input, |execution, stage| {
@@ -785,8 +818,18 @@ fn service_error(
     project_public_diagnostic(query_id, code, &public, service_location(error, sql))
 }
 
+fn cluster_memory_code(reason: ClusterMemoryFailure) -> Code {
+    match reason {
+        ClusterMemoryFailure::Pressure => Code::ClusterOutOfMemory,
+        ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => {
+            Code::ExceededGlobalMemoryLimit
+        }
+    }
+}
+
 fn cancellation_code(reason: &QueryCancellationReason) -> Code {
     match reason {
+        QueryCancellationReason::ClusterMemory(reason) => cluster_memory_code(*reason),
         QueryCancellationReason::ExecutionCancellationRequested
         | QueryCancellationReason::ClientCancelRequested => Code::UserCanceled,
         QueryCancellationReason::ExecutionOwnerDropped => Code::GenericInternal,
@@ -1148,6 +1191,8 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.cancelled" => UserCanceled,
         "query.execution.query_queue_full" => QueryQueueFull,
         "query.execution.deadline_exceeded" => ExceededTimeLimit,
+        "query.execution.exceeded_global_memory_limit" => ExceededGlobalMemoryLimit,
+        "query.execution.cluster_out_of_memory" => ClusterOutOfMemory,
         "query.execution.exceeded_local_memory_limit" => ExceededLocalMemoryLimit,
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             InsufficientResources

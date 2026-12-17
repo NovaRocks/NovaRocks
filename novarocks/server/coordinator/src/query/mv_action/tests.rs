@@ -196,6 +196,7 @@ fn waiting_resumes_the_same_preparation_and_completes_once() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shortage {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Capacity,
     ProcessLimit,
     ProviderUnavailable,
@@ -220,6 +221,24 @@ impl Refresh {
 
 fn shortage(case: Shortage) -> QueryServiceError {
     match case {
+        Shortage::ClusterMemory(reason) => {
+            let state =
+                super::step::published_state_for_test(true).expect("original T was applied");
+            assert_eq!(
+                state,
+                novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted
+            );
+            assert_eq!(super::step::published_state_for_test(false), None);
+            let error = QueryServiceError::from_execution_failure(
+                ExecutionFailureInput::cluster_memory(reason),
+            )
+            .attach_external_effect_disposition(state);
+            assert_eq!(
+                super::classify_refresh_execution_failure(&error),
+                novarocks_mv::refresh_failure::MvRefreshFailureClass::RecoveryUnavailable
+            );
+            error
+        }
         Shortage::Capacity => original_error(WorkError::Capacity("original MV phase")),
         Shortage::ProviderUnavailable => original_error(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
@@ -286,12 +305,16 @@ async fn run(case: Shortage) {
     let cancellation = scope.cancellation().unwrap();
     let mut slot = Some(root.owner);
     let mut cx = Context::from_waker(Waker::noop());
+    let expected = shortage(case);
     let writes = writes::fixture_with_outcome(1, 16, writes::known_committed());
     let mut sequence = command();
-    let expected = shortage(case);
     assert_eq!(
         classify_refresh_execution_failure(&expected),
-        novarocks_mv::refresh_failure::MvRefreshFailureClass::TemporaryShortage
+        if matches!(case, Shortage::ClusterMemory(_)) {
+            novarocks_mv::refresh_failure::MvRefreshFailureClass::RecoveryUnavailable
+        } else {
+            novarocks_mv::refresh_failure::MvRefreshFailureClass::TemporaryShortage
+        }
     );
     let mut created = 0;
     let watchdog = Instant::now() + Duration::from_secs(15);
@@ -336,6 +359,15 @@ async fn run(case: Shortage) {
                         assert!(refresh.phase.is_none());
                     }
                     assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(60));
+                    if let Shortage::ClusterMemory(reason) = case {
+                        let error = novarocks_query::session_outcome::governed_cancellation_error(
+                            novarocks_workload_control::CancellationReason::ClusterMemory(reason),
+                        )
+                        .attach_external_effect_disposition(
+                            expected.external_effect_disposition().unwrap(),
+                        );
+                        return Poll::Ready(Err(error.into()));
+                    }
                     Poll::Ready(Err(expected.clone().into()))
                 },
             );
@@ -492,4 +524,18 @@ async fn process_limit_after_launch_does_not_restart_the_step() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn unavailable_before_assembly_does_not_restart_the_step() {
     run(Shortage::ProviderUnavailable).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cluster_memory_after_launch_preserves_committed_effect_without_restarting() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for (index, reason) in [Pressure, UserLimit(123), TotalLimit(34)]
+        .into_iter()
+        .enumerate()
+    {
+        if index != 0 {
+            tokio::time::pause();
+        }
+        run(Shortage::ClusterMemory(reason)).await;
+    }
 }

@@ -231,7 +231,9 @@ impl LogicalRuntimeInstall for LogicalRuntimeInstaller {
             .expect("original prepaid executor disposal work");
         let core = LogicalExecutionCore::new(start.clone());
         let observations = Arc::new(LogicalObservations::new());
-        let adapter = LogicalActor::new(core, funding.step_reservations(), observations.clone());
+        let mut adapter =
+            LogicalActor::new(core, funding.step_reservations(), observations.clone());
+        adapter.memory = executors.memory.clone();
         let runtime = &process.runtime;
         let registration = runtime
             .register_supervised_bound_with_source_cut(

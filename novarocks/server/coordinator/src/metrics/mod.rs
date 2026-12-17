@@ -145,6 +145,7 @@ pub(crate) struct CoordinatorMetricsRegistry {
     process_memory: Option<process_memory::ProcessMemoryGauges>,
     control_runtime: Option<CoordinatorRuntimeMetrics>,
     query_history: std::sync::OnceLock<query_history::QueryHistoryGauges>,
+    cluster_memory: std::sync::OnceLock<crate::cluster_memory::Metrics>,
 }
 
 impl CoordinatorMetricsRegistry {
@@ -198,6 +199,7 @@ impl CoordinatorMetricsRegistry {
             process_memory,
             control_runtime,
             query_history: std::sync::OnceLock::new(),
+            cluster_memory: std::sync::OnceLock::new(),
         }))
     }
 
@@ -216,6 +218,16 @@ impl CoordinatorMetricsRegistry {
         connector: ElasticExecutorObservation,
     ) -> Result<(), String> {
         executors::register(&self.registry, dispatcher, connector)
+    }
+
+    pub(crate) fn install_cluster_memory(
+        &self,
+        metrics: crate::cluster_memory::Metrics,
+    ) -> Result<(), String> {
+        metrics.register(&self.registry)?;
+        self.cluster_memory
+            .set(metrics)
+            .map_err(|_| "cluster memory observation already installed".into())
     }
 
     pub(crate) fn install_query_history(
@@ -241,6 +253,9 @@ impl CoordinatorMetricsRegistry {
             runtime.sample();
         }
         if let Some(metrics) = self.query_history.get() {
+            metrics.sample();
+        }
+        if let Some(metrics) = self.cluster_memory.get() {
             metrics.sample();
         }
         self.registry.gather()

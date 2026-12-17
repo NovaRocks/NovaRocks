@@ -756,3 +756,90 @@ async fn shared_deadline_retains_the_same_heartbeat_join_for_retry() {
         .unwrap();
     assert!(service.heartbeat_task.lock().unwrap().is_none());
 }
+
+#[test]
+fn memory_membership_survives_drain_but_not_a_coalesced_exit_and_reentry() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let mut changes = service.subscribe_memory_changes();
+    let p = descriptor(9010, 9011);
+    let now = Instant::now();
+    register(&service, &p, now);
+    assert!(service.memory_members().is_empty());
+    complete(&service, &p, test_heartbeat(&p), now);
+    let active = service.memory_members();
+    let member = &active[&p.process_id()];
+    assert_eq!(&member.endpoint, p.control_endpoint());
+    assert_eq!(member.state, WorkerNodeState::Active);
+    changes.borrow_and_update();
+    register(&service, &p, now);
+    complete(&service, &p, test_heartbeat(&p), now);
+    assert!(!changes.has_changed().unwrap());
+
+    let drain = || {
+        let mut reply = test_heartbeat(&p);
+        if let HeartbeatOutcome::Ok { reported_state, .. } = &mut reply {
+            *reported_state = WorkerReportedState::Draining;
+        }
+        complete(&service, &p, reply, now);
+    };
+    drain();
+    assert!(service.memory_members_current(&active));
+    let draining = service.memory_members();
+    assert_eq!(draining[&p.process_id()].state, WorkerNodeState::Draining);
+    assert_eq!(draining[&p.process_id()].membership, member.membership);
+    assert!(service.snapshot().unwrap().targets().is_empty());
+    changes.borrow_and_update();
+    drain();
+    assert!(!changes.has_changed().unwrap());
+    complete(
+        &service,
+        &p,
+        HeartbeatOutcome::Failed { err: "lost".into() },
+        now,
+    );
+    assert!(service.memory_members().is_empty());
+    assert!(!service.memory_members_current(&draining));
+    drain();
+    assert!(changes.has_changed().unwrap());
+    let again = service.memory_members();
+    assert_eq!(again[&p.process_id()].state, WorkerNodeState::Draining);
+    assert_ne!(again[&p.process_id()].membership, member.membership);
+    assert!(!service.memory_members_current(&draining));
+    changes.borrow_and_update();
+
+    let expired = now + REGISTRATION_TTL;
+    register(&service, &p, expired);
+    complete(&service, &p, test_heartbeat(&p), expired);
+    assert!(changes.has_changed().unwrap());
+    assert!(!service.memory_members_current(&again));
+    let reregistered = service.memory_members();
+    assert_ne!(reregistered[&p.process_id()].membership, member.membership);
+    let replacement = descriptor(9020, 9011);
+    complete(&service, &p, test_heartbeat(&replacement), expired);
+    assert!(!service.memory_members_current(&reregistered));
+    assert!(
+        service
+            .memory_members()
+            .contains_key(&replacement.process_id())
+    );
+}
+
+#[test]
+fn a_verified_but_incompatible_draining_process_cannot_supply_memory_readings() {
+    let service = ClusterWorkerService::new_transient_for_test(1);
+    let p = descriptor_at(
+        novarocks_cluster_types::testkit::worker_process_id(),
+        9010,
+        9011,
+        "other-build",
+        "topology-test",
+    );
+    let now = Instant::now();
+    register(&service, &p, now);
+    let mut reply = test_heartbeat(&p);
+    if let HeartbeatOutcome::Ok { reported_state, .. } = &mut reply {
+        *reported_state = WorkerReportedState::Draining;
+    }
+    complete(&service, &p, reply, now);
+    assert!(service.memory_members().is_empty());
+}

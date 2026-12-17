@@ -47,6 +47,7 @@ pub mod lifecycle;
 
 /// Validated membership and backend process wire values.
 pub mod membership;
+pub mod memory_info;
 
 pub mod rpc;
 

@@ -166,6 +166,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
 /// original QA inputs/results, not another execution identity or task owner.
 #[derive(Default)]
 pub(crate) struct OriginalComputationStart {
+    pub(super) memory_control: Option<novarocks_query::session_control::StatementMemoryControl>,
     pub(crate) reservation: Option<ReservedExecutionIdentity>,
     pub(crate) request: Option<novarocks_query::api::QueryExecutionRequest>,
     pub(crate) input: Option<novarocks_query::api::OriginalLogicalStartInput>,
@@ -189,6 +190,9 @@ impl OriginalComputationStart {
         &mut self,
         owner: &novarocks_query::session_control::GovernedActionContext<'_>,
     ) {
+        if self.memory_control.is_none() {
+            self.memory_control = owner.memory_control();
+        }
         if self.decision.is_none() {
             self.decision = owner.decision().cloned();
         }

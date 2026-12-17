@@ -230,7 +230,7 @@ impl CoordinatorQuerySession {
         statement_started_at: std::time::SystemTime,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
-        statement: GovernedQueryStatementOwner,
+        mut statement: GovernedQueryStatementOwner,
         state: SessionSqlState,
         deadline: Option<Instant>,
     ) -> Result<CommandStart, QueryServiceError> {
@@ -298,6 +298,7 @@ impl CoordinatorQuerySession {
             optimizer.optimizer_query_mem_limit_bytes =
                 Some(self.service.optimizer_query_mem_limit_bytes as f64);
         }
+        statement.freeze_memory_limits(settings.cluster_memory_limits());
         let options = query_options_from_session_settings(&settings);
         let entered = (|| {
             let window = statement

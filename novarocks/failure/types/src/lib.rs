@@ -166,6 +166,42 @@ pub mod memory_reason {
     // Memory reasons 12 and 14 are retired and must not be reused.
     pub const EXCEEDED_LOCAL_MEMORY_LIMIT: FailureReason =
         FailureReason::new(domain::MEMORY, NonZeroU16::new(13).unwrap());
+    pub const DISTRIBUTED_USER_LIMIT: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(15).unwrap());
+    pub const DISTRIBUTED_TOTAL_LIMIT: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(16).unwrap());
+    pub const CLUSTER_OUT_OF_MEMORY: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(17).unwrap());
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ClusterMemoryFailure {
+    UserLimit(u64),
+    TotalLimit(u64),
+    Pressure,
+}
+
+impl FailureProjection for ClusterMemoryFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use memory_reason::*;
+        let (reason, limit) = match *self {
+            Self::UserLimit(bytes) => (DISTRIBUTED_USER_LIMIT, bytes),
+            Self::TotalLimit(bytes) => (DISTRIBUTED_TOTAL_LIMIT, bytes),
+            Self::Pressure => {
+                return FailureFact::new(FailureClass::Resource, CLUSTER_OUT_OF_MEMORY);
+            }
+        };
+        FailureFact::new(FailureClass::Resource, reason).with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Query),
+            dimension: ResourceDimension::Bytes,
+            requested: None,
+            required_growth: None,
+            limit: Some(limit),
+            live: None,
+            committed: None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

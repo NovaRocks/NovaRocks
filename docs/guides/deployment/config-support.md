@@ -1012,7 +1012,7 @@
 | `query.initial-hash-partitions` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.low-memory-killer.delay` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.low-memory-killer.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.low-memory-killer.policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
+| `query.low-memory-killer.policy` | `config.properties` | coordinator | supported |  | novarocks-server-application | Choose the largest query reservation on blocked nodes or across all reporting nodes |
 | `query.manager-executor-pool-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-age` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-concurrent-queries` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum running statements in the default global resource group |

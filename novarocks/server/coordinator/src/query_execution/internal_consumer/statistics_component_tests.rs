@@ -316,3 +316,11 @@ async fn original_statistics_scoped_cpu_panic_keeps_original_source_cause_and_wi
  {
     original_statistics_scoped_cpu_case(true).await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn cluster_memory_during_statistics_after_root_end_preserves_the_failure_and_aborts() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for failure in [Pressure, UserLimit(1536), TotalLimit(1024)] {
+        run_actual_statistics_case(StatisticsRecipeCase::ClusterMemory(failure)).await;
+    }
+}

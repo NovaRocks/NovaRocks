@@ -1207,3 +1207,271 @@ async fn bounded_shutdown_wakes_when_an_outstanding_reservation_is_dropped() {
     drop(reservation);
     shutdown.await.unwrap();
 }
+
+#[tokio::test]
+async fn cluster_memory_withdrawal_precedes_ready_and_stale_calls_cannot_reach_a_successor() {
+    check_memory_target_retirement(true).await;
+    check_memory_target_retirement(false).await;
+}
+
+async fn check_memory_target_retirement(business_failure: bool) {
+    use crate::session_control::GovernedActionContext;
+    use novarocks_coordination_types::{
+        ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
+    };
+    use novarocks_workload_control::{
+        CancellationReason, ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    };
+
+    let control = WorkloadControl::try_new(
+        WorkloadConfig::default(),
+        ResourceConfig {
+            total_bytes: 128,
+            control_bytes: 16,
+            per_scope_bytes: 112,
+        },
+    )
+    .unwrap();
+    control.mark_ready().unwrap();
+    let root = control
+        .try_begin_root(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let scope = root.owner.scope();
+    let view = scope.cancellation().unwrap();
+    let mut owner = Some(root.owner);
+    let mut registry = LogicalExecutionRuntimeRegistry::new();
+    let handle = registry.handle();
+    let mut stale = None;
+    let mut observed = None;
+    for cycle in 0..3 {
+        let context = GovernedActionContext::new(&scope, &mut owner, &view, None, None);
+        let mut reservation = handle.reserve(execution(), vec![]).unwrap();
+        let end = reservation.bind_memory(context.memory_control()).unwrap();
+        assert!(handle.memory_candidates(Default::default()).is_empty());
+        let start = start(reservation.actor_instance());
+        let port = Arc::new(Port::default());
+        port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);
+        let installed = reservation
+            .install_runtime(&start, Arc::new(Installed(port.clone())))
+            .unwrap();
+        let candidates = handle.memory_candidates(Default::default());
+        assert_eq!(candidates.len(), 1);
+        let candidate = candidates[0];
+        if let Some(old) = stale {
+            assert!(matches!(
+                handle.request_memory_failure(old, Failure::Pressure, || true),
+                MemoryRequest::Withdrawn
+            ));
+            assert_eq!(view.recorded_reason(), None);
+        }
+        stale = Some(candidate);
+        if cycle == 0 {
+            end.finish(None);
+            assert!(matches!(
+                handle.request_memory_failure(candidate, Failure::Pressure, || true),
+                MemoryRequest::Withdrawn
+            ));
+        } else if cycle == 1 {
+            end.supervised();
+            assert!(handle.memory_candidates(Default::default()).is_empty());
+        } else {
+            assert!(matches!(
+                handle.request_memory_failure(candidate, Failure::Pressure, || false),
+                MemoryRequest::Withdrawn
+            ));
+            let MemoryRequest::Requested(receipt) =
+                handle.request_memory_failure(candidate, Failure::Pressure, || {
+                    // Exactly the same slot guards delivery of Ready. This probe
+                    // runs after the generation check and before Root commit.
+                    assert!(end.delivery_excluded());
+                    assert_eq!(view.recorded_reason(), None);
+                    true
+                })
+            else {
+                panic!("original pressure request")
+            };
+            assert_eq!(
+                view.recorded_reason(),
+                Some(CancellationReason::ClusterMemory(Failure::Pressure))
+            );
+            assert_eq!(receipt.get(), None);
+            assert!(handle.memory_candidates(Default::default()).is_empty());
+            assert!(matches!(
+                handle.request_memory_failure(candidate, Failure::TotalLimit(0), || true),
+                MemoryRequest::AlreadyRequested
+            ));
+            let error = QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(
+                Failure::Pressure,
+            ));
+            if business_failure {
+                end.finish(Some(&error));
+            } else {
+                end.supervised();
+                assert_eq!(receipt.get(), Some(MemoryEnd::Supervised));
+                end.finish(Some(&error));
+            }
+            let first = receipt.get();
+            end.supervised();
+            assert_eq!(receipt.get(), first);
+            assert_eq!(
+                handle.memory_failure_totals(),
+                MemoryFailureTotals {
+                    pressure: u64::from(business_failure),
+                    ..Default::default()
+                }
+            );
+            observed = Some(receipt);
+        }
+        port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
+        port.progress();
+        handle
+            .join_and_retire(borrowed(&installed._registration))
+            .await
+            .unwrap();
+    }
+    registry
+        .shutdown_until(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+    owner
+        .take()
+        .unwrap()
+        .complete_after_terminal_cancel_settled();
+    root.business.release();
+    if !business_failure {
+        assert_eq!(observed.unwrap().get(), Some(MemoryEnd::Supervised));
+        return;
+    }
+    assert!(matches!(
+        observed.unwrap().get(),
+        Some(MemoryEnd::Business {
+            failure: Some(Failure::Pressure),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn cluster_memory_original_sql_limits_and_first_winner_survive_registry_retirement() {
+    use crate::{
+        cancellation::QueryCancellationReason,
+        query_control::QueryApplicationControl,
+        session_control::{GovernedStatementFinishOutcome, QueryCancelOutcome, SessionIdentity},
+        sql::session::ClusterMemoryLimits,
+    };
+    use novarocks_coordination_types::{
+        ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
+    };
+    use novarocks_workload_control::{
+        CancellationReason, ResourceConfig, ResultWindowClass, WorkloadConfig, WorkloadControl,
+    };
+
+    let workload = WorkloadControl::try_new(
+        WorkloadConfig::default(),
+        ResourceConfig {
+            total_bytes: 1024 * 1024,
+            control_bytes: 1024,
+            per_scope_bytes: 1024 * 1023,
+        },
+    )
+    .unwrap();
+    workload.mark_ready().unwrap();
+    let service = QueryApplicationControl::service();
+    let mut registry = LogicalExecutionRuntimeRegistry::new();
+    let handle = registry.handle();
+    let limits = ClusterMemoryLimits {
+        user_bytes: 17,
+        total_bytes: 13,
+    };
+    for first in [
+        None,
+        Some(QueryCancellationReason::ClientCancelRequested),
+        Some(QueryCancellationReason::DeadlineExceeded { timeout_ms: 50 }),
+    ] {
+        let lease = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let mut statement = service
+            .begin_queued_governed_query_statement_with_result(
+                lease.token(),
+                &workload.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            )
+            .await
+            .unwrap();
+        statement.freeze_memory_limits(limits);
+        let mut reservation = handle.reserve(execution(), vec![]).unwrap();
+        let end = reservation
+            .bind_memory(statement.action_context(None).memory_control())
+            .unwrap();
+        let start = start(reservation.actor_instance());
+        let port = Arc::new(Port::default());
+        port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);
+        let installed = reservation
+            .install_runtime(&start, Arc::new(Installed(port.clone())))
+            .unwrap();
+        let candidate = handle.memory_candidates(Default::default())[0];
+        assert_eq!(candidate.limits, limits);
+        let failure = Failure::TotalLimit(13);
+        if let Some(reason) = &first {
+            assert_eq!(
+                service.cancel_session_statement(lease.token(), reason.clone()),
+                QueryCancelOutcome::Requested
+            );
+        }
+        let result = handle.request_memory_failure(candidate, failure, || true);
+        let decision = statement.cancellation().recorded_reason().unwrap();
+        assert_eq!(
+            statement.decision().first().unwrap().cause,
+            crate::cancellation::StatementFailure::Cancellation(decision.clone())
+        );
+        if first.is_some() {
+            assert!(matches!(result, MemoryRequest::AlreadyRequested));
+            assert!(!matches!(decision, CancellationReason::ClusterMemory(_)));
+            end.supervised();
+        } else {
+            assert!(matches!(result, MemoryRequest::Requested(_)));
+            assert_eq!(decision, CancellationReason::ClusterMemory(failure));
+            assert_eq!(
+                service.cancel_session_statement(
+                    lease.token(),
+                    QueryCancellationReason::ClientCancelRequested
+                ),
+                QueryCancelOutcome::AlreadyRequested(QueryCancellationReason::ClusterMemory(
+                    failure
+                ))
+            );
+            end.finish(Some(&QueryExecutionError::from_execution(
+                ExecutionFailureInput::cluster_memory(failure),
+            )));
+        }
+        port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
+        port.progress();
+        handle
+            .join_and_retire(borrowed(&installed._registration))
+            .await
+            .unwrap();
+        assert_eq!(
+            statement.finish(),
+            GovernedStatementFinishOutcome::Cancelled(decision)
+        );
+        drop(lease);
+    }
+    assert_eq!(
+        handle.memory_failure_totals(),
+        MemoryFailureTotals {
+            total: 1,
+            ..Default::default()
+        }
+    );
+    registry
+        .shutdown_until(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
+}

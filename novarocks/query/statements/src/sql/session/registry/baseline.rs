@@ -16,10 +16,14 @@
 // under the License.
 
 //! The FE's typed deployment input for new sessions and RESET.
+use super::super::ClusterMemoryLimits;
 use super::*;
 
 #[derive(Clone, Debug)]
 pub struct SessionPropertyBaseline {
+    pub(super) cluster_memory: ClusterMemoryLimits,
+    pub(super) user_memory_visibility: SessionPropertyDefaultVisibility,
+    pub(super) total_memory_visibility: SessionPropertyDefaultVisibility,
     pub(super) query_max_run_time: Duration,
     pub(super) query_max_run_time_display: String,
     pub(super) max_recursion_depth: i32,
@@ -58,6 +62,9 @@ impl SessionPropertyBaseline {
             });
         }
         Ok(Self {
+            cluster_memory: ClusterMemoryLimits::default(),
+            user_memory_visibility: SessionPropertyDefaultVisibility::Public,
+            total_memory_visibility: SessionPropertyDefaultVisibility::Public,
             query_max_run_time: Duration::from_millis(millis),
             query_max_run_time_display: query_max_run_time.canonical_text(),
             max_recursion_depth,
@@ -66,6 +73,18 @@ impl SessionPropertyBaseline {
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_cluster_memory(
+        mut self,
+        limits: ClusterMemoryLimits,
+        user_visibility: SessionPropertyDefaultVisibility,
+        total_visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.cluster_memory = limits;
+        self.user_memory_visibility = user_visibility;
+        self.total_memory_visibility = total_visibility;
+        self
     }
 
     pub fn with_default_visibility(
@@ -81,6 +100,7 @@ impl SessionPropertyBaseline {
     }
 
     pub(in crate::sql::session) fn project_into(&self, state: &mut SessionSqlState) {
+        state.execution_settings.cluster_memory = self.cluster_memory;
         state
             .execution_settings
             .set_query_max_run_time(self.query_max_run_time);

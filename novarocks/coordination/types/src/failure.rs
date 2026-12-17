@@ -27,6 +27,7 @@ pub enum AttemptFailureClass {
     CommitUnknown,
 }
 use novarocks_cluster_types::WorkerProcessId;
+pub use novarocks_execution_types::failure::ClusterMemoryFailure;
 use novarocks_execution_types::{
     ParticipationRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
@@ -119,6 +120,35 @@ impl ExecutionFailureInput {
     pub const fn site(&self) -> ExecutionFailureSite {
         self.site
     }
+    pub fn cluster_memory(reason: ClusterMemoryFailure) -> Self {
+        let detail = match reason {
+            ClusterMemoryFailure::UserLimit(_) => "Distributed user memory limit exceeded",
+            ClusterMemoryFailure::TotalLimit(_) => "Distributed total memory limit exceeded",
+            ClusterMemoryFailure::Pressure => "Query killed because the cluster is out of memory.",
+        };
+        Self::new(
+            reason.failure_fact(),
+            SafeDetail::truncating(detail),
+            ExecutionFailureSite::Coordinator,
+        )
+    }
+
+    pub fn cluster_memory_failure(&self) -> Option<ClusterMemoryFailure> {
+        use novarocks_execution_types::failure::memory_reason::*;
+        if self.site != ExecutionFailureSite::Coordinator {
+            return None;
+        }
+        let reason = match self.fact.reason() {
+            DISTRIBUTED_USER_LIMIT => ClusterMemoryFailure::UserLimit(self.fact.resource()?.limit?),
+            DISTRIBUTED_TOTAL_LIMIT => {
+                ClusterMemoryFailure::TotalLimit(self.fact.resource()?.limit?)
+            }
+            CLUSTER_OUT_OF_MEMORY => ClusterMemoryFailure::Pressure,
+            _ => return None,
+        };
+        (self.fact == reason.failure_fact()).then_some(reason)
+    }
+
     pub fn is_no_nodes_available(&self) -> bool {
         self.site == ExecutionFailureSite::Coordinator
             && self.fact == QueryFailureReason::NoNodesAvailable.failure_fact()

@@ -558,10 +558,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Maximum SQL text length in UTF-16 code units";
     Server, "query.max-memory-per-node", Both, Resource(ProtectionKey::NodeQueryMemory.request()), Unavailable,
         "Logical-query memory protection per backend" => "Enforce the per-node query limit in the Worker memory pool";
+    Server, "query.low-memory-killer.policy", Fe, Supported(Text), Trino("total-reservation-on-blocked-nodes"),
+        "Choose the largest query reservation on blocked nodes or across all reporting nodes";
     Server, "query.max-memory", Fe, Resource(ProtectionKey::QueryUserMemory.request()), Unavailable,
-        "Whole-query user memory" => "Enforce query memory across execution processes";
+        "Sampled whole-query user memory across current workers" => "Enforce query memory across execution processes";
     Server, "query.max-total-memory", Fe, Resource(ProtectionKey::QueryTotalMemory.request()), Unavailable,
-        "Whole-query user and revocable memory" => "Enforce combined query and revocable memory across execution processes";
+        "Sampled whole-query total memory, currently equal to user memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),

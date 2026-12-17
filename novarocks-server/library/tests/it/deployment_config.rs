@@ -367,12 +367,61 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
 
 #[test]
 fn explicitly_requested_whole_query_protections_require_an_owner() {
-    for role in ["fe", "be"] {
-        let fixture = Directory::role(role);
-        for key in ["query.max-memory", "query.max-total-memory"] {
-            fixture.config(role, &format!("{key}=20GB\n"));
-            fixture.refuses(role, DiagnosticKind::UnfulfilledProtection, Some(key));
+    use novarocks_server_application::deployment_config::{ProtectionScope, ProtectionStatus};
+    let fixture = Directory::role("fe");
+    for (config, user, total) in [
+        ("", 20, 40),
+        ("query.max-memory=3GB\n", 3, 6),
+        ("query.max-total-memory=25GB\n", 20, 25),
+        ("query.max-memory=1GB\nquery.max-total-memory=3GB\n", 1, 3),
+    ] {
+        fixture.config("fe", config);
+        let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
+            panic!("Expected FE")
+        };
+        for (key, amount) in [
+            ("query.max-memory", user),
+            ("query.max-total-memory", total),
+        ] {
+            let (_, report) = fe
+                .memory_protections()
+                .find(|(name, _)| *name == key)
+                .unwrap();
+            assert_eq!(report.status, ProtectionStatus::Satisfied);
+            let actual = report.actual.as_ref().unwrap();
+            assert_eq!(actual.scope, ProtectionScope::WholeQuery);
+            assert_eq!(actual.bytes, amount * 1024_u64.pow(3));
         }
+    }
+    let fixture = Directory::role("be");
+    for key in ["query.max-memory", "query.max-total-memory"] {
+        fixture.config("be", &format!("{key}=20GB\n"));
+        fixture.refuses("be", DiagnosticKind::UnfulfilledProtection, Some(key));
+    }
+}
+
+#[test]
+fn cluster_memory_policy_is_required_and_limits_obey_the_deployment_relation() {
+    let fixture = Directory::role("fe");
+    let key = "query.low-memory-killer.policy";
+    for text in ["Total-Reservation", "total-reservation-on-blocked-nodes"] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        assert!(matches!(
+            fixture.prepare("fe").unwrap(),
+            ResolvedServerLaunch::Fe(_)
+        ));
+    }
+    for text in ["none", "NoNe", "NONE", "other"] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
+    }
+    for (key, text) in [
+        ("query.max-memory", "90%"),
+        ("query.max-total-memory", "19GB"),
+        ("query.max-memory", "9223372036854775807B"),
+    ] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
     }
 }
 

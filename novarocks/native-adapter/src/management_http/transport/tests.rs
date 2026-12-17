@@ -413,6 +413,57 @@ async fn blocked_tcp_write_exits_without_waiting_for_another_body_poll() {
 }
 
 #[tokio::test]
+async fn pending_result_poll_can_deliver_the_drain_decision_but_cannot_keep_the_connection_alive() {
+    let (mut client, server, peer) = sockets().await;
+    let (stop, stopped) = watch::channel(Stop::default());
+    let started = Arc::new(Notify::new());
+    let decision = Arc::new(Notify::new());
+    let ready = started.clone();
+    let outcome = decision.clone();
+    let router = Router::new().route(
+        "/",
+        get(move |request: axum::extract::Request| async move {
+            super::mark_result_poll(&request);
+            ready.notify_one();
+            outcome.notified().await;
+            "original deadline"
+        }),
+    );
+    let connection = tokio::spawn(serve_connection(
+        server,
+        peer,
+        router,
+        stopped,
+        false,
+        options(Duration::ZERO),
+    ));
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(3), started.notified())
+        .await
+        .unwrap();
+    tokio::time::pause();
+    stop.send(Stop {
+        closing: false,
+        write_deadline: Some(Instant::now()),
+    })
+    .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    decision.notify_one();
+    let mut response = String::new();
+    timeout(Duration::from_secs(3), client.read_to_string(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.starts_with("HTTP/1.1 200") && response.ends_with("original deadline"));
+    assert_eq!(connection.await.unwrap(), Exit::Finished);
+}
+
+#[tokio::test]
 async fn listener_shutdown_closes_partial_upload_and_joins_actual_exit() {
     let invoked = Arc::new(AtomicBool::new(false));
     let called = invoked.clone();

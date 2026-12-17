@@ -126,6 +126,13 @@ pub(crate) fn classify_refresh_execution_failure(
     use novarocks_failure_types::{FailureClass, FailureProjection, ResourceScope};
     use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
 
+    if error
+        .execution_failure()
+        .and_then(|input| input.cluster_memory_failure())
+        .is_some()
+    {
+        return Class::RecoveryUnavailable;
+    }
     let cause = error.failure_cause();
     let fact = error
         .execution_failure()

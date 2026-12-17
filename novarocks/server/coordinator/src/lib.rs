@@ -30,11 +30,13 @@ mod workload;
 pub use workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
 
 pub(crate) mod application;
+mod cluster_memory;
 pub use application::{
     CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
     CoordinatorQueryControlTimeouts,
 };
+pub use cluster_memory::LowMemoryKillerPolicy;
 pub(crate) mod capabilities;
 mod catalog_application;
 mod catalog_prune;

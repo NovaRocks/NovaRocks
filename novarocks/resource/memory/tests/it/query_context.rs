@@ -77,6 +77,96 @@ fn frozen_effective_limit_and_weak_registry() {
 }
 
 #[test]
+fn worker_snapshot_combines_tasks_and_direct_allocations_until_transfer_to_residual() {
+    assert!(
+        LocalMemoryManager::for_coordinator(MIB)
+            .worker_snapshot()
+            .is_none()
+    );
+    let manager = LocalMemoryManager::for_worker(4096 * MIB, MIB, 2048 * MIB).unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let first = query
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let second = manager
+        .open_query(QUERY, None)
+        .unwrap()
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(2),
+        )
+        .unwrap();
+    let filter = query
+        .open_memory_context(&attempt, MemoryConsumer::Named("RuntimeFilter"))
+        .unwrap();
+    const KIB: i64 = 1024;
+    let allocator = AttributingAllocator::new(System);
+    let allocate = |context: &novarocks_memory::MemoryTrackingContext, kib: usize| {
+        // The tagged allocation adds eight bytes to the requested layout.
+        let layout = Layout::from_size_align(kib * 1024 - 8, 8).unwrap();
+        let ptr = context.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!ptr.is_null());
+        (ptr, layout)
+    };
+    let blocks = [
+        allocate(&first, 500),
+        allocate(&second, 450),
+        allocate(&filter, 100),
+    ];
+    let before = manager.worker_snapshot().unwrap();
+    assert_eq!(before.capacity_bytes, 4095 * MIB);
+    assert_eq!(before.accounted_bytes, 1050 * KIB);
+    assert_eq!(before.balances, [(QUERY, 1050 * KIB)]);
+    assert_eq!(before.residual_bytes, 0);
+
+    drop(first);
+    let transferred = manager.worker_snapshot().unwrap();
+    assert_eq!(transferred.balances, [(QUERY, 550 * KIB)]);
+    assert_eq!(transferred.accounted_bytes, before.accounted_bytes);
+    assert_eq!(transferred.residual_bytes, 500 * KIB);
+    drop((second, filter, query));
+    let closed = manager.worker_snapshot().unwrap();
+    assert!(closed.balances.is_empty());
+    assert_eq!(closed.accounted_bytes, before.accounted_bytes);
+    assert_eq!(closed.residual_bytes, before.accounted_bytes);
+    for (ptr, layout) in blocks {
+        // SAFETY: each live allocation is freed once with its original layout.
+        unsafe { allocator.dealloc(ptr, layout) };
+    }
+    let released = manager.worker_snapshot().unwrap();
+    assert_eq!(released.accounted_bytes, 0);
+    assert_eq!(released.residual_bytes, 0);
+    assert_eq!(before.balances, [(QUERY, 1050 * KIB)]);
+}
+
+#[test]
+fn worker_snapshot_racing_last_reference_does_not_retain_queries() {
+    let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, MIB).unwrap();
+    let survivor = manager.open_query(QUERY, None).unwrap();
+    let other = ExternalRef::new(u64::MAX, u64::MAX - 1);
+    let closing = manager.open_query(other, None).unwrap();
+    let before = manager.worker_snapshot().unwrap();
+    let start = std::sync::Barrier::new(2);
+    let during = std::thread::scope(|threads| {
+        let sampler = threads.spawn(|| {
+            start.wait();
+            manager.worker_snapshot().unwrap()
+        });
+        start.wait();
+        drop(closing);
+        sampler.join().unwrap()
+    });
+    assert_eq!(manager.live_queries(), 1);
+    drop(survivor);
+    assert_eq!(manager.live_queries(), 0);
+    assert_eq!(before.balances.len(), 2);
+    assert!(before.balances.contains(&(other, 0)));
+    assert!(before.balances.contains(&(QUERY, 0)));
+    assert!(during.balances == [(QUERY, 0)] || during == before);
+}
+
+#[test]
 fn query_switches_and_safe_points_report_only_when_required() {
     let manager = LocalMemoryManager::for_worker(4 * MIB, MIB, 2 * MIB).unwrap();
     let pool = manager.pool().unwrap();
@@ -166,6 +256,9 @@ fn remote_free_can_precede_the_binding_threads_report() {
         assert_eq!(pool.accounted_bytes(), -520);
         assert_eq!(query.accounted_bytes(), -520);
         assert_eq!(task.accounted_bytes(), -520);
+        let snapshot = manager.worker_snapshot().unwrap();
+        assert_eq!(snapshot.accounted_bytes, -520);
+        assert_eq!(snapshot.balances, [(QUERY, -520)]);
         assert_eq!(binding::pending_bytes(), 520);
     })
     .unwrap();
@@ -410,6 +503,9 @@ fn explicit_resize_after_growth_keeps_the_original_scope_until_the_last_owner() 
     let backing = turn.run(|| unsafe { allocator.alloc(large) }).unwrap();
     assert!(!backing.is_null());
     assert_eq!(turn.remaining_bytes(), 0);
+    let snapshot = manager.worker_snapshot().unwrap();
+    assert_eq!(snapshot.accounted_bytes, 708);
+    assert_eq!(snapshot.balances, [(query.id(), 708)]);
     drop(turn);
     let origin = domain.explicit_owner();
     assert_eq!(domain.accounted_bytes(), 708);

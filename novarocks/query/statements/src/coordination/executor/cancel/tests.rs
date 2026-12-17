@@ -190,3 +190,37 @@ async fn stop_does_not_forge_delivery_for_selected_pending_cancellation() {
     root.owner.complete_after_terminal_cancel_settled();
     root.business.release();
 }
+
+#[tokio::test]
+async fn cluster_memory_first_reason_survives_original_observer_and_early_consumer() {
+    use novarocks_coordination_types::ClusterMemoryFailure::*;
+    use novarocks_logical_execution::{cancel::cancellation_decision, start::LogicalConclusion};
+    for failure in [UserLimit(111), TotalLimit(222), Pressure] {
+        let control = control();
+        let root = control
+            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .unwrap();
+        let observer = CancelObserver::new(root.owner.scope().cancellation().unwrap());
+        let reason = CancellationReason::ClusterMemory(failure);
+        root.owner.cancel(reason.clone());
+        root.owner.cancel(CancellationReason::ClientCancelRequested);
+        let facts = Arc::new(Mutex::new(Vec::new()));
+        let mut source = Source(facts.clone());
+        observer.observe(&mut source).await.unwrap();
+        let forwarded = match facts.lock().unwrap().as_slice() {
+            [LogicalHostFact::Cancelled(original)] => *original,
+            _ => panic!("expected one original cancellation"),
+        };
+        let decision = cancellation_decision(forwarded);
+        assert_eq!(decision.conclusion, LogicalConclusion::Failed);
+        assert_eq!(
+            decision.stop,
+            novarocks_coordination_types::AttemptStopReason::LogicalExecutionFailed
+        );
+        let early = crate::session_outcome::governed_cancellation_failure_input(reason);
+        assert_eq!(decision.failure.execution_failure(), Some(&early));
+        assert_eq!(early.cluster_memory_failure(), Some(failure));
+        root.owner.complete_after_terminal_cancel_settled();
+        root.business.release();
+    }
+}

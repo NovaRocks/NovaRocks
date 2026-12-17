@@ -21,12 +21,14 @@
 //! retains original ingress, actual runtime exit and Backend return custody.
 //! Cancellation of a wait never replaces these original retirement facts.
 
+mod memory;
 mod runtime_installed;
 use crate::api::logical_runtime::{
     InstalledLogicalExecution as InstalledRuntime, LogicalExit, LogicalSourceKind,
 };
 #[cfg(test)]
 use crate::api::logical_runtime::{LogicalHostFact, LogicalJoinReadiness};
+pub use memory::*;
 use runtime_installed::{RuntimeCarrier, RuntimeInstalledEntry};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +101,7 @@ impl Drop for LogicalExecutionRuntimeRegistry {
 }
 
 struct RegistryInner {
+    memory_failures: Arc<memory::MemoryFailureCounts>,
     id: u64,
     state: Mutex<RegistryState>,
     progress: Arc<Notify>,
@@ -322,6 +325,7 @@ pub(crate) struct LogicalExecutionRuntimeReservation {
     initial_execution: QueryExecutionId,
     generation: u64,
     active: bool,
+    memory: Option<MemoryTarget>,
     runtime_registration: Option<Arc<LogicalExecutionRegistration>>,
 }
 
@@ -427,6 +431,7 @@ impl LogicalExecutionRuntimeRegistry {
         Self {
             handle: LogicalExecutionRuntimeRegistryHandle {
                 inner: Arc::new(RegistryInner {
+                    memory_failures: Arc::default(),
                     id,
                     state: Mutex::new(RegistryState::default()),
                     progress: Arc::clone(&progress),
@@ -942,6 +947,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             initial_execution,
             generation,
             active: true,
+            memory: None,
             runtime_registration: None,
         })
     }
@@ -1524,6 +1530,7 @@ impl LogicalExecutionRuntimeReservation {
             state.entries.insert(
                 query,
                 RegistryEntry::RuntimeInstalled(RuntimeInstalledEntry {
+                    memory: self.memory.take(),
                     registration: registration.clone(),
                     actor_id: start.actor_instance,
                     carrier: carrier.clone(),

@@ -1274,6 +1274,53 @@ async fn client_query_lifecycle_returns_one_running_place_after_original_history
     assert_eq!(fixture.workload.snapshot().admitted_queries, 0);
 }
 
+#[test]
+fn public_failure_text_follows_the_original_history_and_last_reader() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(5),
+    }));
+    let registration = fixture.post(None);
+    fixture
+        .service
+        .settle_client_query(&registration, user_canceled(), fixture.at(1))
+        .unwrap();
+    registration.retain_public_failure(ABANDONED_QUERY, "wrong conclusion");
+    registration.retain_public_failure(USER_CANCELED, "original public message");
+    registration.retain_public_failure(USER_CANCELED, "later replay");
+    let status = || {
+        fixture
+            .service
+            .client_query_history_status()
+            .unwrap()
+            .failure_messages
+    };
+    assert_eq!(status().backings, 1);
+    let read = |pruned| {
+        let ClientQueryDetailLookup::Found(row) = fixture.service.observe_client_query_detail(
+            "root",
+            registration.id().as_str(),
+            pruned,
+            fixture.at(2),
+        ) else {
+            panic!("expected query history")
+        };
+        assert_eq!(row.observation.error, Some(USER_CANCELED));
+        row.failure_message
+    };
+    assert!(read(true).is_none());
+    let alias = read(false).unwrap();
+    assert_eq!(alias.as_str(), "original public message");
+    assert_eq!(status().requested_bytes, alias.retained_bytes().unwrap());
+    fixture
+        .service
+        .evict_client_query_history(fixture.at(6).monotonic);
+    assert_eq!(status().backings, 1);
+    drop(alias);
+    registration.retain_public_failure(USER_CANCELED, "already expired");
+    assert_eq!(status().requested_bytes, 0);
+}
+
 /// A protocol observer cannot see a lock that is held while its waker
 /// runs. Inspect the registry directly to detect re-entry without deadlock.
 #[tokio::test(start_paused = true)]

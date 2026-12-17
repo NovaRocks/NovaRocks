@@ -704,6 +704,21 @@ impl StatementObservationOwner {
     }
     /// Resolve the existing journal generation only after its exact attempt
     /// binding. The returned handle keeps the same weak owner and no grant.
+    pub(crate) fn observed_memory_queries(&self) -> std::collections::BTreeSet<QueryId> {
+        let Ok(mut state) = self.state.lock() else {
+            return Default::default();
+        };
+        if !self.active(&mut state) {
+            return Default::default();
+        }
+        state
+            .runs
+            .values()
+            .filter(|run| run.statement.is_some() && run.binding_error.is_none())
+            .filter_map(|run| run.logical_query)
+            .collect()
+    }
+
     pub(crate) fn root_observer_for_execution(
         self: &Arc<Self>,
         execution: QueryExecutionId,

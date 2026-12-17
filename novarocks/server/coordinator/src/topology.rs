@@ -41,6 +41,9 @@ use tokio::sync::{Notify, watch};
 
 mod catalog_manifest;
 mod management;
+mod memory;
+
+pub(crate) use memory::MemoryMember;
 
 pub(crate) use management::{CoordinatorNodeIdentity, NodeConflict, WorkerManagementSnapshot};
 
@@ -275,6 +278,8 @@ impl NodeVersionStatus {
 }
 
 struct BackendFacts {
+    // First heartbeat sequence in this continuous Active/Draining membership.
+    memory_joined: Option<u64>,
     descriptor: WorkerProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
     catalog_mode_matches: bool,
@@ -427,6 +432,7 @@ pub(crate) struct ClusterWorkerService {
     catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     placement_revision: watch::Sender<u64>,
     process_epoch: watch::Sender<u64>,
+    memory_changes: watch::Sender<()>,
 }
 
 impl ClusterWorkerService {
@@ -522,6 +528,7 @@ impl ClusterWorkerService {
             catalog_manifest_task: Mutex::new(None),
             placement_revision,
             process_epoch,
+            memory_changes: watch::channel(()).0,
         }
     }
 
@@ -754,34 +761,40 @@ impl ClusterWorkerService {
         clock_sample: Option<Instant>,
     ) {
         let HeartbeatReply { outcome, channel } = reply.into();
-        let Some((placement_changed, effect)) = self.with_state_at(clock_sample, |state, _| {
-            if state.stopping || state.terminal_error.is_some() {
-                return None;
-            }
-            let current = state.registrations.get(&probe.endpoint)?;
-            if current.id != probe.registration_id
-                || current.channel != probe.channel
-                || current.sequence != probe.sequence
-                || current.pending.is_none()
-            {
-                return None;
-            }
-            let before = revision_members(state);
-            let mut row = state.registrations.remove(&probe.endpoint).unwrap();
-            row.pending = None;
-            let effect = self.apply_heartbeat(state, probe, &mut row, outcome);
-            if matches!(effect, ProbeEffect::RetiredResponder)
-                && let (Some(channels), Some(acquired)) = (&self.rpc_channels, &channel)
-            {
-                channels.discard_heartbeat_response_channel(acquired);
-            }
-            row.publish_process_observation();
-            state.registrations.insert(probe.endpoint.clone(), row);
-            Some((
-                advance_if_membership_changed(state, before).unwrap_or(false),
-                effect,
-            ))
-        }) else {
+        let Some((placement_changed, memory_changed, effect)) =
+            self.with_state_at(clock_sample, |state, _| {
+                if state.stopping || state.terminal_error.is_some() {
+                    return None;
+                }
+                let current = state.registrations.get(&probe.endpoint)?;
+                if current.id != probe.registration_id
+                    || current.channel != probe.channel
+                    || current.sequence != probe.sequence
+                    || current.pending.is_none()
+                {
+                    return None;
+                }
+                let before = revision_members(state);
+                let prior_memory = current.memory_member();
+                let mut row = state.registrations.remove(&probe.endpoint).unwrap();
+                row.pending = None;
+                let effect = self.apply_heartbeat(state, probe, &mut row, outcome);
+                if matches!(effect, ProbeEffect::RetiredResponder)
+                    && let (Some(channels), Some(acquired)) = (&self.rpc_channels, &channel)
+                {
+                    channels.discard_heartbeat_response_channel(acquired);
+                }
+                row.publish_process_observation();
+                row.refresh_memory_membership();
+                let memory_changed = prior_memory != row.memory_member();
+                state.registrations.insert(probe.endpoint.clone(), row);
+                Some((
+                    advance_if_membership_changed(state, before).unwrap_or(false),
+                    memory_changed,
+                    effect,
+                ))
+            })
+        else {
             return;
         };
         let replaced = match effect {
@@ -793,6 +806,9 @@ impl ClusterWorkerService {
             }
             _ => false,
         };
+        if memory_changed {
+            self.memory_changes.send_replace(());
+        }
         self.publish_observation(placement_changed, replaced);
         self.catalog_manifest_wake.notify_one();
     }
@@ -939,6 +955,7 @@ impl ClusterWorkerService {
         }
         let expires_at = row.expires_at();
         let process = row.process.get_or_insert_with(|| BackendFacts {
+            memory_joined: None,
             descriptor,
             catalog_manifest: None,
             catalog_mode_matches,
@@ -1023,6 +1040,7 @@ impl ClusterWorkerService {
             (visit(&mut state, now), retired, changed)
         };
         if !retired.is_empty() {
+            self.memory_changes.send_replace(());
             if let Some(channels) = &self.rpc_channels {
                 for channel in retired {
                     channels.invalidate_heartbeat_channel(channel, false);

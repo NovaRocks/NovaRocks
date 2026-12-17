@@ -1135,6 +1135,11 @@ fn settle_client_result(
             "client query lost its original protocol registration",
         )),
     };
+    if let Some(error) = &error {
+        entry
+            .registration()
+            .retain_public_failure(error.failure(), &error.message);
+    }
     // A management DELETE and a statement DELETE share the wire identity.
     // Only a winning protocol cancellation counts as a client cancellation.
     let disposition = match error.as_ref().map(TrinoQueryError::failure) {
