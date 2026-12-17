@@ -26,8 +26,6 @@ pub enum BuiltinDisposition {
     InstalledHigherOrder,
     AggregateBoundary,
     WindowBoundary,
-    LoweredOnly,
-    Unavailable,
 }
 
 // Exactly the advertised canonical registry plus owner-derived dynamic vocabulary.
@@ -90,14 +88,11 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         "bool_or_state_visible",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
-    ("case", BuiltinDisposition::LoweredOnly),
-    ("cast", BuiltinDisposition::LoweredOnly),
     (
         "coalesce",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
     ),
     ("corr", BuiltinDisposition::AggregateBoundary),
-    ("cosh", BuiltinDisposition::Unavailable),
     (
         "count_distinct_state_union",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
@@ -118,10 +113,8 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
     ("covar_samp", BuiltinDisposition::AggregateBoundary),
     ("cume_dist", BuiltinDisposition::WindowBoundary),
     ("dense_rank", BuiltinDisposition::WindowBoundary),
-    ("every", BuiltinDisposition::AggregateBoundary),
     ("filter", BuiltinDisposition::InstalledHigherOrder),
     ("first_value", BuiltinDisposition::WindowBoundary),
-    ("format", BuiltinDisposition::Unavailable),
     (
         "get_json_bool",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
@@ -142,8 +135,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         "get_json_string",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
     ),
-    ("group_concat", BuiltinDisposition::AggregateBoundary),
-    ("grouping", BuiltinDisposition::LoweredOnly),
     (
         "if",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
@@ -152,15 +143,10 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         "ifnull",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
     ),
-    ("is_not_null", BuiltinDisposition::Unavailable),
-    ("is_null", BuiltinDisposition::Unavailable),
-    ("isnotnull", BuiltinDisposition::Unavailable),
-    ("isnull", BuiltinDisposition::Unavailable),
     (
         "json_exists",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
     ),
-    ("json_extract", BuiltinDisposition::Unavailable),
     (
         "json_keys",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
@@ -206,13 +192,11 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::NoRowError),
     ),
     ("ndv", BuiltinDisposition::AggregateBoundary),
-    ("negative", BuiltinDisposition::LoweredOnly),
     ("ntile", BuiltinDisposition::WindowBoundary),
     (
         "nullif",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
-    ("nvl", BuiltinDisposition::Unavailable),
     ("percent_rank", BuiltinDisposition::WindowBoundary),
     ("percentile_approx", BuiltinDisposition::AggregateBoundary),
     (
@@ -241,7 +225,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
     ("row_number", BuiltinDisposition::WindowBoundary),
-    ("sinh", BuiltinDisposition::Unavailable),
     (
         "state_all_zero",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
@@ -250,7 +233,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
     ("stddev", BuiltinDisposition::AggregateBoundary),
     ("stddev_pop", BuiltinDisposition::AggregateBoundary),
     ("stddev_samp", BuiltinDisposition::AggregateBoundary),
-    ("string_agg", BuiltinDisposition::AggregateBoundary),
     (
         "sum_state_union",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
@@ -259,9 +241,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
         "sum_state_visible",
         BuiltinDisposition::InstalledScalar(FunctionIntrinsicRowError::MayRaise),
     ),
-    ("tanh", BuiltinDisposition::Unavailable),
-    ("to_json", BuiltinDisposition::Unavailable),
-    ("to_unix_timestamp", BuiltinDisposition::Unavailable),
     ("transform", BuiltinDisposition::InstalledHigherOrder),
     ("transform_keys", BuiltinDisposition::InstalledHigherOrder),
     ("transform_values", BuiltinDisposition::InstalledHigherOrder),
@@ -274,7 +253,6 @@ const BUILTIN_DISPOSITIONS: &[(&str, BuiltinDisposition)] = &[
     ("variance", BuiltinDisposition::AggregateBoundary),
     ("variance_pop", BuiltinDisposition::AggregateBoundary),
     ("variance_samp", BuiltinDisposition::AggregateBoundary),
-    ("version", BuiltinDisposition::Unavailable),
 ];
 
 pub fn builtin_disposition(name: &str) -> Option<BuiltinDisposition> {
@@ -290,10 +268,6 @@ pub fn builtin_dispositions() -> &'static [(&'static str, BuiltinDisposition)] {
     static ALL: std::sync::LazyLock<Vec<(&str, BuiltinDisposition)>> =
         std::sync::LazyLock::new(|| {
             let mut declarations = BUILTIN_DISPOSITIONS.to_vec();
-            declarations.extend(
-                super::collection_lambda::UNAVAILABLE
-                    .map(|(name, _)| (name, BuiltinDisposition::Unavailable)),
-            );
             declarations.extend(super::json_path_owner::NAMES.iter().map(|name| {
                 (
                     *name,
@@ -304,26 +278,4 @@ pub fn builtin_dispositions() -> &'static [(&'static str, BuiltinDisposition)] {
             declarations
         });
     &ALL
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn disposition_manifest_is_unique_ordered_and_unknown_has_no_fact() {
-        let entries = builtin_dispositions();
-        let names = entries
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<BTreeSet<_>>();
-        assert!(!entries.is_empty());
-        assert_eq!(names.len(), entries.len());
-        assert!(entries.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        for &(name, disposition) in entries {
-            assert_eq!(builtin_disposition(name), Some(disposition));
-        }
-        assert_eq!(builtin_disposition("not_an_advertised_builtin"), None);
-    }
 }

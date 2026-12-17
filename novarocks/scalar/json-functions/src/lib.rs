@@ -48,6 +48,10 @@ impl FunctionBundleContributor for JsonFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        builder.register_name_diagnostic(
+            "json_extract",
+            novarocks_functions::NameDiagnostic::Unavailable,
+        )?;
         for &(operation, name) in FUNCTIONS {
             let facts = ScalarFunctionFacts {
                 name,

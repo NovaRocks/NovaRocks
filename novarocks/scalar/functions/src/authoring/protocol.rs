@@ -21,8 +21,8 @@ use super::{FunctionDependency, FunctionEffectDeclaration};
 use crate::{
     AggregateBindingDeclaration, AggregateOverloadFacts, FunctionBindingDeclaration,
     FunctionCatalogError, FunctionId, FunctionKind, FunctionOverloadDeclaration,
-    FunctionOverloadId, FunctionPublicSignature, FunctionSemantics, FunctionVisibility,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+    FunctionOverloadId, FunctionPublicSignature, FunctionVisibility, PureImplementationDeclaration,
+    PureImplementationId, PureKernelAbi,
 };
 
 pub enum Implementation {
@@ -32,7 +32,7 @@ pub enum Implementation {
         abi: PureKernelAbi,
     },
     DeclaredOnly(FunctionEffectDeclaration),
-    MetadataOnly(FunctionSemantics),
+    MetadataOnly(FunctionEffectDeclaration),
 }
 
 pub struct ProtocolOverload<V> {
@@ -113,17 +113,9 @@ pub fn register_overloads<V>(
                 declared_only.push(identity.clone());
                 effects
             }
-            Implementation::MetadataOnly(semantics) => {
+            Implementation::MetadataOnly(effects) => {
                 metadata = true;
-                declarations.push(FunctionOverloadDeclaration {
-                    identity,
-                    argument_pattern: signature,
-                    result_pattern: entry.result_pattern,
-                    aggregate,
-                    semantics,
-                    effects: None,
-                });
-                continue;
+                effects
             }
         };
         declarations.push(FunctionOverloadDeclaration::from_effects(

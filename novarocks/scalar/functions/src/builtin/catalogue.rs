@@ -36,8 +36,6 @@ use crate::{
 use arrow_schema::DataType;
 
 use super::intrinsic::{BuiltinDisposition, builtin_disposition};
-#[cfg(test)]
-use super::resolver::ResolveError;
 use super::{registry, resolver};
 use crate::binding_control::{self, ScalarTypes};
 use crate::scalar_construction::{borrow_creator, with_binding_creation};
@@ -732,10 +730,7 @@ fn builtin_aggregate_intermediate_nullable(name: &str) -> bool {
 }
 
 fn builtin_supports_ordered_update_channels(name: &str) -> bool {
-    matches!(
-        name,
-        "array_agg" | "array_agg_distinct" | "group_concat" | "string_agg" | "listagg"
-    )
+    matches!(name, "array_agg" | "array_agg_distinct" | "listagg")
 }
 
 /// How one builtin aggregate's single overload is spelled.
@@ -1036,9 +1031,7 @@ fn builtin_scalar_overload_id(
 
 fn builtin_scalar_semantics(name: &str) -> FunctionSemantics {
     let argument_evaluation = match name {
-        "case" | "coalesce" | "if" | "ifnull" | "nullif" | "nvl" | "try" => {
-            FunctionArgumentEvaluation::ShortCircuit
-        }
+        "coalesce" | "if" | "ifnull" | "nullif" | "try" => FunctionArgumentEvaluation::ShortCircuit,
         _ => FunctionArgumentEvaluation::Eager,
     };
     FunctionSemantics {
@@ -1106,53 +1099,16 @@ fn scalar_result_nullable_from_types(
         | "max_state_union"
         | "bool_or_state_union"
         | "bool_and_state_union" => false,
-        // These four decide their own result from the branches they choose
-        // between, so their nullability really is their arguments'.
-        "coalesce" | "ifnull" | "nvl" => {
+        "coalesce" | "ifnull" => {
             nullable_arguments(0..logical_argument_count, true, &value_nullable, work)?
         }
         "if" => nullable_arguments(1..logical_argument_count, false, &value_nullable, work)?,
-        "case" => nullable_arguments(
-            (1..logical_argument_count).step_by(2),
-            false,
-            &value_nullable,
-            work,
-        )?,
-        // A function that is total -- one that answers for every value of
-        // its declared argument types -- passes its arguments' nullability
-        // through. Everything else is nullable.
-        name if TOTAL_SCALAR_FUNCTIONS.contains(&name)
-            || matches!(
-                name,
-                "regexp_count" | "regexp_position" | "regexp_extract_all" | "regexp_replace"
-            ) =>
-        {
+        "regexp_count" | "regexp_position" | "regexp_extract_all" | "regexp_replace" => {
             nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
         }
         _ => true,
     })
 }
-
-/// Scalar functions that answer for every value of their argument types, and
-/// so return NULL only where an argument was already NULL.
-///
-/// This used to be stated the other way round: results were non-null unless
-/// the function appeared on a list of exceptions. But a scalar function in
-/// this engine returns NULL for any input outside its domain -- an unparsable
-/// bitmap, a decimal that overflows, a string operation whose result is too
-/// long, `substring_index(s, d, 0)`, a time before zero -- and that describes
-/// most of the string, date and bitmap families rather than a handful of
-/// names. An exception list of that shape could never be finished, and every
-/// name missing from it was a column the planner promised could not be null
-/// and then filled with nulls.
-///
-/// Stated this way each entry is a claim someone made deliberately, and being
-/// wrong about a name that is *absent* costs only an optimization. The
-/// aggregate side already defaults the same way.
-const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
-    // A null test is the one thing that is never null.
-    "isnull",
-];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
     match function_id.as_str() {
@@ -1345,11 +1301,6 @@ impl BuiltinScalarResolver {
         request: FunctionBindingRequest<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        if matches!(self.canonical_name.as_ref(), "cosh" | "sinh" | "tanh") {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                self.overloads[index].clone(),
-            ));
-        }
         self.apply_argument_rules(&mut resolved.argument_types, request, work)?;
         resolved.return_type = self
             .result_decision(request, work)?
@@ -2370,16 +2321,6 @@ fn scalar_overload_effects(
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
         }
-        "cosh" | "sinh" | "tanh" => Some(novarocks_scalar_types::FunctionEffectDeclaration {
-            value_stability: FunctionVolatility::Immutable,
-            own_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
-            failure_behavior: FunctionFailureBehavior::Propagate,
-            null_behavior: novarocks_scalar_types::FunctionNullBehavior::Strict,
-            argument_control: novarocks_scalar_types::ArgumentControl::OrderedNull,
-            instance_state: novarocks_scalar_types::FunctionInstanceState::None,
-            observable_effects: novarocks_scalar_types::ObservableEffects::NONE,
-            environment_dependencies: Box::new([]),
-        }),
         _ => None,
     }
 }
@@ -2569,6 +2510,9 @@ pub(crate) use contribute_legacy_builtin_functions as contribute_builtin_functio
 pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    for name in ["group_concat", "string_agg"] {
+        builder.register_name_diagnostic(name, crate::NameDiagnostic::AnalyzeLambdaArgument)?;
+    }
     builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
     for name in DYNAMIC_SCALAR_FUNCTIONS {
@@ -2599,16 +2543,8 @@ pub(crate) fn contribute_legacy_builtin_functions(
         let kind = match builtin_disposition(&name) {
             Some(BuiltinDisposition::InstalledScalar(_)) => FunctionKind::Scalar,
             Some(BuiltinDisposition::WindowBoundary) => FunctionKind::Window,
-            Some(BuiltinDisposition::Unavailable)
-                if matches!(name.as_str(), "cosh" | "sinh" | "tanh") =>
-            {
-                FunctionKind::Scalar
-            }
             Some(
-                BuiltinDisposition::AggregateBoundary
-                | BuiltinDisposition::InstalledHigherOrder
-                | BuiltinDisposition::LoweredOnly
-                | BuiltinDisposition::Unavailable,
+                BuiltinDisposition::AggregateBoundary | BuiltinDisposition::InstalledHigherOrder,
             ) => continue,
             None => {
                 return Err(FunctionCatalogError::InvalidStableIdentity {
@@ -3490,22 +3426,6 @@ mod tests {
         assert!(matches!(
             catalog.resolve_distinct_aggregate(DistinctAggregate::Count, empty, control),
             Err(FunctionBindingError::NoMatchingOverload)
-        ));
-    }
-
-    #[test]
-    fn negative_is_lowered_only_with_no_legacy_signature() {
-        assert_eq!(
-            resolver::resolve_scalar_value_signature_with_overload(
-                "negative",
-                &[FunctionValueType::new(DataType::Int32, true)],
-                crate::binding_test_control()
-            ),
-            Err(ResolveError::UnknownFunction)
-        );
-        assert!(matches!(
-            builtin_disposition("negative"),
-            Some(BuiltinDisposition::LoweredOnly)
         ));
     }
 

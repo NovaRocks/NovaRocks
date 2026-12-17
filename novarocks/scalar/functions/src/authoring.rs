@@ -43,6 +43,7 @@ pub(crate) mod relation;
 pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
 pub use relation::{ValueRelation, row_field_ordinal};
 mod diagnostic;
+pub use registration::unavailable_scalar;
 mod protocol;
 pub use protocol::{Implementation, ProtocolOverload, RegisteredOverloads, register_overloads};
 pub(crate) mod registration;
@@ -50,7 +51,7 @@ pub mod row;
 
 pub use diagnostic::{ScalarCallDiagnostic, diagnose_unmatched_scalar};
 
-fn scalar_overload_id(
+pub fn scalar_overload_id(
     name: &str,
     canonical: &str,
 ) -> Result<crate::FunctionOverloadId, novarocks_scalar_types::FunctionIdentityError> {

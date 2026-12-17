@@ -623,6 +623,85 @@ pub(super) fn request_arguments<'a>(
     binding_control::scalar_types(request, work)
 }
 
+/// Register a real signature that is recognized during selection but has no kernel.
+pub fn unavailable_scalar(
+    name: &str,
+    signature: super::Signature,
+    effects: FunctionEffectDeclaration,
+) -> Result<FunctionDefinition, FunctionCatalogError> {
+    let canonical = signature.canonical();
+    let null_behavior = effects.null_behavior.clone();
+    let registered = super::register_overloads(
+        name,
+        FunctionKind::Scalar,
+        FunctionVisibility::Public,
+        [super::ProtocolOverload {
+            variant: (),
+            signature: canonical.clone().into(),
+            result_pattern: canonical.clone().into(),
+            display: Vec::new(),
+            implementation: super::Implementation::MetadataOnly(effects),
+            aggregate: None,
+        }],
+        None,
+    )?;
+    FunctionDefinition::try_new_bound(
+        name,
+        FunctionVisibility::Public,
+        registered.declaration,
+        Arc::new(UnavailableScalar {
+            identity: registered.variants[0].0.clone(),
+            signature,
+            canonical,
+            null_behavior,
+        }),
+    )
+}
+
+struct UnavailableScalar {
+    identity: FunctionOverloadId,
+    signature: super::Signature,
+    canonical: String,
+    null_behavior: super::FunctionNullBehavior,
+}
+
+impl FunctionBindingResolver for UnavailableScalar {
+    fn resolve(
+        &self,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        binding_scope(control, |work| {
+            let arguments = request_arguments(request, work)?;
+            let candidate = OverloadCandidate {
+                index: 0,
+                signature: &self.signature,
+                canonical: &self.canonical,
+                returns_null_on_unknown: returns_null_on_unknown(
+                    FunctionKind::Scalar,
+                    &self.null_behavior,
+                    arguments,
+                    work,
+                )?,
+                result_type: None,
+            };
+            select_authored_overload_observed(|_| &self.identity, &[candidate], arguments, work)?;
+            Err(FunctionBindingError::UnavailableImplementation(
+                self.identity.clone(),
+            ))
+        })
+    }
+
+    fn validate_selected(
+        &self,
+        _selected: &FunctionBindingSelection,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.resolve(request, control).map(|_| ())
+    }
+}
+
 impl FunctionBindingResolver for AuthoredScalar {
     fn begin_higher_order_binding(
         &self,

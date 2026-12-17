@@ -45,6 +45,16 @@ impl FunctionBundleContributor for CollectionFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        for name in ["none_match", "reduce", "zip_with", "map_zip_with"] {
+            let id = novarocks_functions::FunctionOverloadId::try_new(format!(
+                "builtin.scalar/{name}/lambda-v1"
+            ))
+            .expect("valid lambda identity");
+            builder.register_name_diagnostic(
+                name,
+                novarocks_functions::NameDiagnostic::UnavailableLambda(id),
+            )?;
+        }
         collection_projection::register(builder)?;
         generation::register(builder)?;
         access::register(builder)?;

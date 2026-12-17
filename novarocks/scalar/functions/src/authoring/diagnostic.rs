@@ -37,6 +37,7 @@ fn varchar(width: &'static str) -> TypeSpec {
 /// diagnostic keeps the original selection failure, including for invalid trim calls.
 pub fn diagnose_unmatched_scalar<'a>(
     name: &str,
+    diagnostic: Option<&crate::NameDiagnostic>,
     mut arguments: impl ExactSizeIterator<Item = &'a ValueKind>,
 ) -> Option<ScalarCallDiagnostic> {
     let no_match = ScalarCallDiagnostic::Binding(FunctionBindingError::NoMatchingOverload);
@@ -51,7 +52,12 @@ pub fn diagnose_unmatched_scalar<'a>(
                     "Type of first argument to format() must be VARCHAR (actual: {actual:?})"
                 )));
             }
-            Signature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8)
+            let crate::NameDiagnostic::UnavailableSignature(id) = diagnostic? else {
+                return None;
+            };
+            return Some(ScalarCallDiagnostic::Binding(
+                FunctionBindingError::UnavailableImplementation(id.clone()),
+            ));
         }
         ("$overlay", arity @ (3 | 4)) => {
             let bigint = ValueKind::Scalar(DataType::Int64);
@@ -116,7 +122,7 @@ mod tests {
         let check = |name: &str, args: &[&ValueKind], canonical: &str| {
             let id = scalar_overload_id(name, canonical).unwrap();
             assert_eq!(
-                diagnose_unmatched_scalar(name, args.iter().copied()),
+                diagnose_unmatched_scalar(name, None, args.iter().copied()),
                 Some(ScalarCallDiagnostic::Binding(
                     FunctionBindingError::UnavailableImplementation(id)
                 ))
@@ -136,7 +142,10 @@ mod tests {
             &[&text, &text, &number, &number],
             "(varchar(x),varchar(y),i64,i64)->varchar(x+y)",
         );
-        check("format", &[&text, &text, &number], "(utf8,any...)->utf8");
+        assert_eq!(
+            diagnose_unmatched_scalar("format", None, [&text, &number].into_iter()),
+            None
+        );
     }
 
     #[test]
@@ -149,16 +158,19 @@ mod tests {
             ("$overlay", 5),
         ] {
             assert_eq!(
-                diagnose_unmatched_scalar(name, std::iter::repeat_n(&text, arity)),
+                diagnose_unmatched_scalar(name, None, std::iter::repeat_n(&text, arity)),
                 Some(ScalarCallDiagnostic::Binding(
                     FunctionBindingError::NoMatchingOverload
                 ))
             );
         }
         for name in ["trim", "ltrim", "rtrim", "upper"] {
-            assert_eq!(diagnose_unmatched_scalar(name, [&text].into_iter()), None);
             assert_eq!(
-                diagnose_unmatched_scalar(name, [&text; 3].into_iter()),
+                diagnose_unmatched_scalar(name, None, [&text].into_iter()),
+                None
+            );
+            assert_eq!(
+                diagnose_unmatched_scalar(name, None, [&text; 3].into_iter()),
                 None
             );
         }

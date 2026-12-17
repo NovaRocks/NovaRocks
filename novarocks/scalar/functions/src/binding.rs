@@ -1278,12 +1278,15 @@ impl EngineFunctionCatalog {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             work.step()?;
-            let definition = self.definition(name, FunctionKind::Scalar).ok_or_else(|| {
-                crate::builtin::collection_lambda::unavailable_overload(name).map_or(
-                    FunctionBindingError::UnknownFunction,
-                    FunctionBindingError::UnavailableImplementation,
-                )
-            })?;
+            let definition =
+                self.definition(name, FunctionKind::Scalar).ok_or_else(|| {
+                    match self.name_diagnostic(name) {
+                        Some(crate::NameDiagnostic::UnavailableLambda(id)) => {
+                            FunctionBindingError::UnavailableImplementation(id.clone())
+                        }
+                        _ => FunctionBindingError::UnknownFunction,
+                    }
+                })?;
             if definition.visibility == FunctionVisibility::Hidden {
                 return Err(FunctionBindingError::HiddenFunction);
             }

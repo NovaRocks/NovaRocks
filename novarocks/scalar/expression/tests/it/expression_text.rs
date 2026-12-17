@@ -209,7 +209,7 @@ fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
 
 #[test]
 fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (name, sql) in [
@@ -533,6 +533,33 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
         constant(source, &context).batch.values.to_data(),
         Int64Array::from(vec![2_147_483_648]).to_data(),
     );
+}
+
+#[test]
+fn format_diagnostic_requires_the_injected_text_family() {
+    use novarocks_functions::FunctionBindingError;
+    let parameters = parameters();
+    for (functions, registered) in [(installed(&[&Text]), true), (installed(&[&Numeric]), false)] {
+        let Err(TextError::Typing {
+            cause: TypingError::Binding(error),
+            ..
+        }) = type_expression_text(
+            "format('%s', 7)",
+            &[],
+            &context(&functions, &parameters),
+            &HarnessControl,
+        )
+        else {
+            panic!("expected a binding error")
+        };
+        if registered {
+            assert!(
+                matches!(error, FunctionBindingError::UnavailableImplementation(id) if id.as_str()=="builtin.scalar/format/(utf8,any...)->utf8")
+            );
+        } else {
+            assert_eq!(error, FunctionBindingError::UnknownFunction);
+        }
+    }
 }
 
 #[test]

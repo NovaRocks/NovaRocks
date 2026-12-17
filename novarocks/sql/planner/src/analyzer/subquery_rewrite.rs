@@ -612,12 +612,12 @@ impl<'a> AnalyzerContext<'a> {
             kind: ExprKind::Literal(LiteralValue::Int(1)),
             value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
-        let resolved = super::resolve_expr::resolve_aggregate_function_call_with_order(
+        let (resolved, _) = super::resolve_expr::resolve_aggregate_function_call_with_order(
             &self.binding_finalizer(),
             "max",
             false,
             std::slice::from_ref(&marker_argument),
-            &[],
+            || Ok(Vec::new()),
             self.constant_policy,
             self.purpose,
             super::resolve_expr::AggregateCallSite::Group(novarocks_sql_parser::SYNTHETIC),

@@ -175,6 +175,13 @@ impl ScalarPresenceCatalog {
     }
 }
 impl SqlFunctionCatalog for ScalarPresenceCatalog {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        match &self.installed {
+            Some(installed) => installed.metadata().name_diagnostic(name),
+            None => self.original.name_diagnostic(name),
+        }
+    }
+
     fn session_scalar(&self, name: &str) -> Option<&novarocks_functions::SessionScalar> {
         match &self.installed {
             Some(installed) => installed.metadata().session_scalar(name),

@@ -785,3 +785,39 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     assert_eq!(key.direction, SortDirection::Descending);
     assert_eq!(key.null_ordering, NullOrdering::First);
 }
+
+#[test]
+fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind::{
+            UnavailableImplementation, UnknownColumn, UnknownFunction, UnsupportedExpression,
+        },
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    for (expr, kind, start, end) in [
+        ("assert_true(TRUE)", UnknownFunction, 7, 24),
+        ("assert_true(TRUE) OVER ()", UnsupportedExpression, 7, 32),
+        ("assert_true(missing_col,x -> x)", UnknownColumn, 19, 30),
+        ("group_concat(missing_col,x -> x)", UnknownColumn, 20, 31),
+        ("string_agg(missing_col,x -> x)", UnknownColumn, 18, 29),
+        ("not_registered(missing_col,x -> x)", UnknownFunction, 7, 41),
+        ("format('%s',7)", UnavailableImplementation, 7, 21),
+        ("cosh()", UnsupportedExpression, 7, 13),
+        ("version()", UnsupportedExpression, 7, 16),
+        ("json_extract(1)", UnsupportedExpression, 7, 22),
+    ] {
+        let sql = format!("SELECT {expr}");
+        let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
+            try_sql_source_with_declared_fields(&sql, &[])
+        else {
+            panic!("expected analysis failure for {sql}")
+        };
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(start, end)),
+            "{sql}"
+        );
+    }
+}

@@ -24,17 +24,10 @@ use novarocks_functions::{
 /// Project existing unavailable declarations after actual catalogue selection.
 pub(super) fn selection_error(
     name: &str,
+    diagnostic: Option<&novarocks_functions::NameDiagnostic>,
     children: &[ChildTyping],
     error: FunctionBindingError,
 ) -> TypingError {
-    if error == FunctionBindingError::UnknownFunction
-        && novarocks_functions::builtin::intrinsic::builtin_disposition(name)
-            == Some(novarocks_functions::builtin::intrinsic::BuiltinDisposition::LoweredOnly)
-    {
-        return TypingError::Unsupported(format!(
-            "builtin function `{name}` has no admitted selected scalar implementation"
-        ));
-    }
     if !matches!(
         error,
         FunctionBindingError::UnknownFunction | FunctionBindingError::NoMatchingOverload
@@ -44,7 +37,7 @@ pub(super) fn selection_error(
     let arguments = children
         .iter()
         .map(|child| child.value_type.value_type().kind());
-    match diagnose_unmatched_scalar(name, arguments) {
+    match diagnose_unmatched_scalar(name, diagnostic, arguments) {
         Some(ScalarCallDiagnostic::Binding(error)) => error.into(),
         Some(ScalarCallDiagnostic::TypeMismatch(message)) => TypingError::TypeMismatch(message),
         None => error.into(),
@@ -71,13 +64,14 @@ mod tests {
             FunctionBindingError::InvalidBinding("selected binding".into()),
         ] {
             assert!(matches!(
-                selection_error("format", &children, error.clone()),
+                selection_error("format", None, &children, error.clone()),
                 TypingError::Binding(actual) if actual == error
             ));
         }
         assert!(matches!(
             selection_error(
                 "format",
+                None,
                 &children,
                 FunctionBindingError::Control(CompileControlError::Cancelled)
             ),

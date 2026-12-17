@@ -37,6 +37,24 @@ impl FunctionBundleContributor for NumericFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        for name in ["cosh", "sinh", "tanh"] {
+            builder.register(novarocks_functions::authoring::unavailable_scalar(
+                name,
+                Signature::new(vec![TypeSpec::Float64], TypeSpec::Float64),
+                FunctionEffectDeclaration {
+                    value_stability: FunctionVolatility::Immutable,
+                    own_row_error: FunctionIntrinsicRowError::NoRowError,
+                    failure_behavior: FunctionFailureBehavior::Propagate,
+                    null_behavior: FunctionNullBehavior::Strict,
+                    argument_control: ArgumentControl::OrderedNull,
+                    instance_state: FunctionInstanceState::None,
+                    observable_effects: ObservableEffects::NONE,
+                    environment_dependencies: Box::new([]),
+                },
+            )?)?;
+            builder
+                .register_name_diagnostic(name, novarocks_functions::NameDiagnostic::Unavailable)?;
+        }
         for (name, body) in [
             ("atan2", BinaryMath::Atan2),
             ("power", BinaryMath::Power),

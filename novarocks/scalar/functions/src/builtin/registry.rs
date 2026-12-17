@@ -111,14 +111,12 @@ static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<LegacySignature>>> =
     LazyLock::new(|| {
         let mut m: HashMap<String, Vec<LegacySignature>> = HashMap::new();
         register_string_fns(&mut m);
-        register_numeric_fns(&mut m);
         register_condition_fns(&mut m);
         register_map_fns(&mut m);
         register_window_fns(&mut m);
         register_hll_fns(&mut m);
         register_json_fns(&mut m);
         register_mv_state_fns(&mut m);
-        register_misc_fns(&mut m);
         register_aggregate_in_expr_fns(&mut m);
         m
     });
@@ -150,13 +148,6 @@ fn add(map: &mut HashMap<String, Vec<LegacySignature>>, name: &str, mut sig: Leg
 fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     use crate::signature::CharacterWidth;
     use novarocks_scalar_types::CharacterKind;
-    add(
-        m,
-        "format",
-        LegacySignature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8)
-            .with_argument_coercion(),
-    );
-
     let source = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
     let pattern = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("p"));
     let replacement = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("y"));
@@ -200,52 +191,13 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             LegacySignature::new(arguments, result).with_argument_coercion(),
         );
     }
-
-    // group_concat / string_agg accept any number of args (variadic) and
-    // return Utf8. They're aggregates but show up in expression context
-    // through the analyzer's projection.
-    for name in ["group_concat", "string_agg"] {
-        add(
-            m,
-            name,
-            LegacySignature::variadic(vec![TypeSpec::Utf8], TypeSpec::Utf8),
-        );
-    }
 }
-
-// ---------------------------------------------------------------------------
-// Numeric functions
-// ---------------------------------------------------------------------------
-
-fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    for name in ["sinh", "cosh", "tanh"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Float64], TypeSpec::Float64)
-                .with_argument_coercion(),
-        );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Datetime functions
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Condition functions
 // ---------------------------------------------------------------------------
 
 fn register_condition_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    // isnull / isnotnull take anything, return Boolean. Polymorphic so
-    // they accept any type.
-    for name in ["isnull", "isnotnull", "is_null", "is_not_null"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Any("T")], TypeSpec::Boolean),
-        );
-    }
     add(
         m,
         "try",
@@ -259,28 +211,22 @@ fn register_condition_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     // because the two `T` slots disagree concretely.
     //
     //   ifnull(a, b)     -> wider_type(a, b)
-    //   nvl(a, b)        -> wider_type(a, b)
     //   coalesce(...)    -> wider_type over all args
-    //   case(...)        -> wider_type over all args
     //   if(cond, t, e)   -> wider_type(t, e) — first arg is Boolean
-    for name in ["ifnull", "nvl"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![TypeSpec::Any("T"), TypeSpec::Any("T")],
-                TypeSpec::Any("T"),
-            )
-            .with_widening(),
-        );
-    }
-    for name in ["coalesce", "case"] {
-        add(
-            m,
-            name,
-            LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")).with_widening(),
-        );
-    }
+    add(
+        m,
+        "ifnull",
+        LegacySignature::new(
+            vec![TypeSpec::Any("T"), TypeSpec::Any("T")],
+            TypeSpec::Any("T"),
+        )
+        .with_widening(),
+    );
+    add(
+        m,
+        "coalesce",
+        LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")).with_widening(),
+    );
     // `if(cond, t, e)`: cond is Boolean, t/e widen. The first position
     // (Boolean) is concrete so widening doesn't apply there; the two
     // `Any("T")` slots widen against each other.
@@ -335,12 +281,6 @@ fn register_window_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     for name in ["cume_dist", "percent_rank"] {
         add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
     }
-    // GROUPING appears in expression context as a virtual column.
-    add(
-        m,
-        "grouping",
-        LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Int64),
-    );
     // lag/lead: the value's type is what comes back. The offset is a count,
     // not another value of that type, and the default is checked against the
     // value by the analyzer's own LEAD/LAG rule - which is stricter than
@@ -555,10 +495,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         (&["get_json_int"], TypeSpec::Int64),
         (&["get_json_double"], TypeSpec::Float64),
         (&["json_length"], TypeSpec::Int64),
-        (
-            &["json_extract", "get_json_string", "get_json_object"],
-            TypeSpec::Utf8,
-        ),
+        (&["get_json_string", "get_json_object"], TypeSpec::Utf8),
     ];
     for (names, ret) in accessors {
         for name in *names {
@@ -577,13 +514,11 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     );
 
     // One document in, one answer out.
-    for name in ["to_json", "json_keys"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
-        );
-    }
+    add(
+        m,
+        "json_keys",
+        LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
+    );
     for name in [
         crate::json_canonical::FUNCTION_NAME,
         crate::json_canonical::VIEW_FUNCTION_NAME,
@@ -594,26 +529,6 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             LegacySignature::new(vec![TypeSpec::Json], TypeSpec::Binary),
         );
     }
-}
-
-// ---------------------------------------------------------------------------
-// Iceberg transform functions.
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Misc functions.
-// ---------------------------------------------------------------------------
-
-fn register_misc_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    add(m, "version", LegacySignature::new(vec![], TypeSpec::Utf8));
-    // cast: preserves first-arg type. (Special — analyzer's type_hint is
-    // usually authoritative for cast, so the registry answer is rarely
-    // used; we register defensively to avoid UnknownFunction.)
-    add(
-        m,
-        "cast",
-        LegacySignature::variadic(vec![TypeSpec::Any("T")], TypeSpec::Any("T")),
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -638,7 +553,7 @@ fn register_aggregate_in_expr_fns(m: &mut HashMap<String, Vec<LegacySignature>>)
         );
     }
     // Boolean aggregates.
-    for name in ["bool_or", "bool_and", "every"] {
+    for name in ["bool_or", "bool_and"] {
         add(
             m,
             name,

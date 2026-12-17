@@ -21,11 +21,7 @@
 //! remain here. Declarations, overload selection and result type policies live
 //! in `novarocks_functions::builtin`; this adapter owns no second resolver.
 
-pub(crate) use novarocks_functions::builtin::intrinsic::{BuiltinDisposition, builtin_disposition};
 pub(crate) use novarocks_functions::builtin::resolver;
-#[cfg(test)]
-#[path = "intrinsic.rs"]
-mod intrinsic_integration_tests;
 #[cfg(test)]
 mod selected_preparation_tests;
 #[cfg(test)]
@@ -131,6 +127,10 @@ pub(crate) fn aggregate_selection(
 impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
     fn snapshot(&self) -> Arc<dyn crate::compiler::SqlFunctionCatalog> {
         Arc::new(self.clone())
+    }
+
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        EngineFunctionCatalog::name_diagnostic(self, name)
     }
 
     fn session_scalar(&self, name: &str) -> Option<&novarocks_functions::SessionScalar> {
@@ -666,96 +666,70 @@ fn require_sql_aggregate_input(
     Ok(())
 }
 
-pub(crate) fn resolve_sql_aggregate_call(
+/// Select the original logical call before inspecting function ORDER BY.
+pub(crate) fn select_sql_aggregate(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     name: &str,
     distinct: bool,
-    args: &[crate::analysis::TypedExpr],
-    order_by: &[crate::analysis::SortItem],
-    constant_policy: novarocks_functions::ConstantValidation,
+    window: bool,
+    request: FunctionBindingRequest<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-    bind_aggregate_arguments(args, order_by, constant_policy, control, |request| {
-        let bound = match public_aggregate_target(name, distinct) {
-            PublicAggregateTarget::Named(executable) => catalog.resolve_aggregate_binding(
-                executable,
-                request.logical_argument_count,
-                request.arguments,
-                control,
-            ),
-            PublicAggregateTarget::Distinct(aggregate) => {
-                catalog.resolve_distinct_aggregate(aggregate, request, control)
-            }
-        }?;
-        catalog.admit_call_lifecycle_observed(
-            &bound,
+    match public_aggregate_target(name, distinct && !window) {
+        PublicAggregateTarget::Named(executable) => catalog.resolve_aggregate_binding(
+            executable,
+            request.logical_argument_count,
             request.arguments,
-            novarocks_functions::PureCallLifecycle::AggregateModifiers {
-                distinct,
-                ordered: !order_by.is_empty(),
-            },
             control,
-        )?;
-        Ok(bound)
-    })
+        ),
+        PublicAggregateTarget::Distinct(aggregate) => {
+            catalog.resolve_distinct_aggregate(aggregate, request, control)
+        }
+    }
 }
 
-pub(crate) fn resolve_sql_aggregate_window_call(
+/// Appended update channels must satisfy the selected overload. They cannot
+/// change the SQL argument count or trigger a new name lookup.
+pub(crate) fn finish_sql_aggregate(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
-    name: &str,
+    mut binding: ResolvedFunctionBinding,
     distinct: bool,
-    args: &[crate::analysis::TypedExpr],
-    order_by: &[crate::analysis::SortItem],
-    constant_policy: novarocks_functions::ConstantValidation,
+    window: bool,
+    arguments: &[FunctionArgument],
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     use novarocks_functions::PureCallLifecycle;
-
-    bind_aggregate_arguments(args, order_by, constant_policy, control, |request| {
-        let logical = catalog.resolve_aggregate_binding(
-            name,
-            request.logical_argument_count,
-            &request.arguments[..request.logical_argument_count],
-            control,
-        )?;
-        let lifecycle = PureCallLifecycle::AggregateWindow {
-            distinct,
-            ordered: !order_by.is_empty(),
-        };
-        if order_by.is_empty() {
-            catalog.admit_call_lifecycle_observed(
-                &logical,
-                request.arguments,
-                lifecycle,
-                control,
-            )?;
-            return Ok(logical);
-        }
+    let ordered = arguments.len() > binding.logical_argument_count;
+    if ordered {
         let selected = catalog
-            .resolve_aggregate_binding(
-                name,
-                request.logical_argument_count,
-                request.arguments,
+            .select_exact_overload_observed(
+                &binding.function_id,
+                binding.kind,
+                &binding.selected.overload,
+                FunctionBindingRequest {
+                    arguments,
+                    logical_argument_count: binding.logical_argument_count,
+                    expected_result_type: None,
+                },
                 control,
             )
             .map_err(|error| match error {
-                FunctionBindingError::NoMatchingOverload => {
+                FunctionBindingError::NoMatchingOverload if window => {
                     FunctionBindingError::UnavailableImplementation(
-                        logical.selected.overload.clone(),
+                        binding.selected.overload.clone(),
                     )
                 }
                 error => error,
             })?;
-        if selected.function_id != logical.function_id
-            || selected.selected.overload != logical.selected.overload
-        {
-            return Err(FunctionBindingError::InvalidBinding(
-                "function ORDER BY changed the selected aggregate window overload".into(),
-            ));
-        }
-        catalog.admit_call_lifecycle_observed(&selected, request.arguments, lifecycle, control)?;
-        Ok(selected)
-    })
+        binding.selected = Arc::unwrap_or_clone(selected);
+    }
+    let lifecycle = if window {
+        PureCallLifecycle::AggregateWindow { distinct, ordered }
+    } else {
+        PureCallLifecycle::AggregateModifiers { distinct, ordered }
+    };
+    catalog.admit_call_lifecycle_observed(&binding, arguments, lifecycle, control)?;
+    Ok(binding)
 }
 
 enum PublicAggregateTarget<'a> {
@@ -782,18 +756,35 @@ fn bind_aggregate_arguments(
         FunctionBindingRequest<'_>,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError>,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+    let mut arguments = Vec::new();
+    extend_aggregate_arguments(
+        &mut arguments,
+        args.iter().chain(order_by.iter().map(|item| &item.expr)),
+        constant_policy,
+        control,
+    )?;
+    bind(FunctionBindingRequest {
+        expected_result_type: None,
+        logical_argument_count: args.len(),
+        arguments: &arguments,
+    })
+}
+
+pub(crate) fn extend_aggregate_arguments<'a>(
+    arguments: &mut Vec<FunctionArgument>,
+    sources: impl Iterator<Item = &'a crate::analysis::TypedExpr>,
+    constant_policy: novarocks_functions::ConstantValidation,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<(), FunctionBindingError> {
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
         novarocks_scalar_types::CompilePhase::FunctionSpecialization,
     )?;
     let result = (|| {
-        let count = args
-            .len()
-            .checked_add(order_by.len())
-            .filter(|count| *count <= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS)
-            .ok_or(novarocks_scalar_types::CompileControlError::ResourceExhausted)?;
-        let mut arguments = Vec::with_capacity(count);
-        for argument in args.iter().chain(order_by.iter().map(|item| &item.expr)) {
+        for argument in sources {
+            if arguments.len() >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
+                return Err(novarocks_scalar_types::CompileControlError::ResourceExhausted.into());
+            }
             work.step()?;
             work.flush()?;
             arguments.push(crate::analysis::function_argument(
@@ -803,12 +794,7 @@ fn bind_aggregate_arguments(
             )?);
             work.flush()?;
         }
-        work.flush()?;
-        bind(FunctionBindingRequest {
-            expected_result_type: None,
-            logical_argument_count: args.len(),
-            arguments: &arguments,
-        })
+        Ok(())
     })();
     if matches!(result, Err(FunctionBindingError::Control(_))) {
         return result;

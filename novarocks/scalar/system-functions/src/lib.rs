@@ -29,6 +29,10 @@ impl FunctionBundleContributor for SystemFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        builder.register_name_diagnostic(
+            "version",
+            novarocks_functions::NameDiagnostic::Unavailable,
+        )?;
         sleep::register(builder)?;
         assert_true::register(builder)?;
         builder.register_session_scalar(novarocks_functions::SessionScalar::current_groups())

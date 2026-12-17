@@ -164,6 +164,19 @@ struct FunctionMetadata<'a> {
     window: Option<&'a ast::Window>,
     null_treatment: Option<ast::NullTreatment>,
 }
+impl FunctionMetadata<'_> {
+    fn check_argument_count(&self, name: &str) -> Result<(), AnalyzeError> {
+        // Trino 484 ExpressionAnalyzer checks the SQL call after resolution.
+        if self.original.is_some_and(|call| call.arguments.len() > 127) {
+            return Err(AnalyzeError::too_many_arguments(
+                format!("Too many arguments for function call {name}()"),
+                self.span,
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn unsupported_remaining_root(expr: &ast::Expr) -> bool {
     matches!(
         expr,
@@ -2186,17 +2199,18 @@ impl<'a> super::AnalyzerContext<'a> {
                 .recognizes_scalar_name(&name, &[], self.control)
                 .map_err(AnalyzeError::function_resolution)?;
             if !known_scalar {
-                if let Some(overload) =
-                    novarocks_functions::builtin::collection_lambda::unavailable_overload(&name)
+                let diagnostic = self.function_catalog.name_diagnostic(&name);
+                if let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
+                    diagnostic
                 {
                     return Err(AnalyzeError::function_binding(
                         novarocks_functions::FunctionBindingError::UnavailableImplementation(
-                            overload,
+                            overload.clone(),
                         ),
                     )
                     .at_type_mismatch(func.span));
                 }
-                if crate::functions::builtin_disposition(&name).is_none() {
+                if diagnostic.is_none() {
                     return Err(AnalyzeError::unknown_function(
                         format!("Unknown function: {name}"),
                         func.span,
@@ -2403,17 +2417,19 @@ impl<'a> super::AnalyzerContext<'a> {
             ));
         }
 
-        // Extract ORDER BY within function args (for aggregates like array_agg)
-        let func_order_by = match func.original {
-            Some(original) => self.extract_function_order_by(original, scope, &args_typed)?,
-            None => Vec::new(),
+        let analyze_order = |name: &str, args: &[TypedExpr]| {
+            func.check_argument_count(name)?;
+            match func.original {
+                Some(call) => self.extract_function_order_by(call, scope, args),
+                None => Ok(Vec::new()),
+            }
         };
 
         // Check for window function: func(...) OVER (...)
         if let Some(window_type) = func.window {
             let window_only = self.function_catalog.contains_window(&name);
-            let aggregate_binding = if window_only {
-                None
+            let (aggregate_binding, mut func_order_by) = if window_only {
+                (None, Vec::new())
             } else {
                 if !self.function_catalog.contains_aggregate(&name) {
                     let known_scalar = self
@@ -2422,10 +2438,11 @@ impl<'a> super::AnalyzerContext<'a> {
                         .map_err(AnalyzeError::function_resolution)?;
                     if !known_scalar {
                         if matches!(
-                            crate::functions::builtin_disposition(&name),
+                            self.function_catalog.name_diagnostic(&name),
                             Some(
-                                crate::functions::BuiltinDisposition::Unavailable
-                                    | crate::functions::BuiltinDisposition::LoweredOnly
+                                novarocks_functions::NameDiagnostic::Unavailable
+                                    | novarocks_functions::NameDiagnostic::UnavailableLambda(_)
+                                    | novarocks_functions::NameDiagnostic::UnavailableSignature(_)
                             )
                         ) {
                             return Err(AnalyzeError::unsupported_expression(
@@ -2445,24 +2462,21 @@ impl<'a> super::AnalyzerContext<'a> {
                         func.span,
                     ));
                 }
-                let binding = resolve_aggregate_function_call_with_order(
+                let (binding, order) = resolve_aggregate_function_call_with_order(
                     &self.binding_finalizer(),
                     &name,
                     is_distinct,
                     &args_typed,
-                    &func_order_by,
+                    || analyze_order(&name, &args_typed),
                     self.constant_policy,
                     self.purpose,
                     AggregateCallSite::Window(func.span),
                 )?;
-                Some(self.with_aggregate_state_source(binding, is_distinct, &func_order_by)?)
+                (
+                    Some(self.with_aggregate_state_source(binding, is_distinct, &order)?),
+                    order,
+                )
             };
-            if window_only && (is_distinct || !func_order_by.is_empty()) {
-                return Err(AnalyzeError::unsupported_expression(
-                    format!("{name} does not support aggregate modifiers with OVER"),
-                    func.span,
-                ));
-            }
             if matches!(name.as_str(), "lead" | "lag")
                 && let ast::Window::Specification(specification) = window_type
             {
@@ -2496,6 +2510,13 @@ impl<'a> super::AnalyzerContext<'a> {
                     self.constant_policy,
                 )?;
                 args_typed = coerced;
+                func_order_by = analyze_order(&name, &args_typed)?;
+                if is_distinct || !func_order_by.is_empty() {
+                    return Err(AnalyzeError::unsupported_expression(
+                        format!("{name} does not support aggregate modifiers with OVER"),
+                        func.span,
+                    ));
+                }
                 binding
             };
             self.observe_argument_types(
@@ -2544,12 +2565,12 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         if is_aggregate_function(self.function_catalog, &name) {
-            let signature = resolve_aggregate_function_call_with_order(
+            let (signature, func_order_by) = resolve_aggregate_function_call_with_order(
                 &self.binding_finalizer(),
                 &name,
                 is_distinct,
                 &args_typed,
-                &func_order_by,
+                || analyze_order(&name, &args_typed),
                 self.constant_policy,
                 self.purpose,
                 AggregateCallSite::Group(func.span),
@@ -2605,6 +2626,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     func.span,
                 ));
             }
+            analyze_order(&name, &args_typed)?;
             return self.type_session_scalar(scalar, func.span);
         }
 
@@ -2621,10 +2643,10 @@ impl<'a> super::AnalyzerContext<'a> {
             .map_err(|error| {
                 if error.kind() == AnalyzeErrorKind::UnknownFunction
                     && matches!(
-                        crate::functions::builtin_disposition(&name),
-                        Some(
-                            crate::functions::BuiltinDisposition::Unavailable
-                                | crate::functions::BuiltinDisposition::LoweredOnly
+                        self.function_catalog.name_diagnostic(&name),
+                        Some(novarocks_functions::NameDiagnostic::Unavailable
+                            | novarocks_functions::NameDiagnostic::UnavailableLambda(_)
+                            | novarocks_functions::NameDiagnostic::UnavailableSignature(_)
                         )
                     )
                 {
@@ -2636,14 +2658,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     error
                 }
             })?;
-        if bound.binding.function_id.as_str() == "builtin.scalar/concat/v1"
-            && bound.binding.logical_argument_count > 127
-        {
-            return Err(AnalyzeError::too_many_arguments(
-                "Too many arguments for function call concat()",
-                func.span,
-            ));
-        }
+        analyze_order(&name, &bound.args)?;
         Ok(TypedExpr {
             value_type: bound.value_type().clone(),
             kind: ExprKind::FunctionCall {
@@ -2701,6 +2716,7 @@ impl<'a> super::AnalyzerContext<'a> {
             },
         };
         let bound = self.finish_collection_lambda(&candidate, collection, lambda, func.span)?;
+        func.check_argument_count(&name)?;
         Ok(TypedExpr {
             value_type: bound.value_type().clone(),
             kind: ExprKind::FunctionCall {
@@ -3858,11 +3874,12 @@ pub(super) fn resolve_aggregate_function_call(
         name,
         false,
         args,
-        &[],
+        || Ok(Vec::new()),
         constant_policy,
         super::QueryAnalysisPurpose::Ordinary,
         AggregateCallSite::Group(span),
     )
+    .map(|(binding, _)| binding)
 }
 
 fn ordered_aggregate_syntax(expression: &ast::Expr) -> Result<String, AnalyzeError> {
@@ -3934,42 +3951,16 @@ pub(super) fn resolve_aggregate_function_call_with_order(
     name: &str,
     distinct: bool,
     args: &[TypedExpr],
-    function_order_by: &[SortItem],
+    analyze_order: impl FnOnce() -> Result<Vec<SortItem>, AnalyzeError>,
     constant_policy: novarocks_functions::ConstantValidation,
     purpose: super::QueryAnalysisPurpose,
     site: AggregateCallSite,
-) -> Result<crate::binding::SqlFunctionBinding, AnalyzeError> {
-    let arg_types = args
-        .iter()
-        .map(|argument| argument.value_type.data_type().clone())
-        .collect::<Vec<_>>();
-    let (binding, span) = match site {
-        AggregateCallSite::Window(span) => (
-            crate::functions::resolve_sql_aggregate_window_call(
-                finalizer.catalog,
-                name,
-                distinct,
-                args,
-                function_order_by,
-                constant_policy,
-                finalizer.control,
-            ),
-            span,
-        ),
-        AggregateCallSite::Group(span) => (
-            crate::functions::resolve_sql_aggregate_call(
-                finalizer.catalog,
-                name,
-                distinct,
-                args,
-                function_order_by,
-                constant_policy,
-                finalizer.control,
-            ),
-            span,
-        ),
+) -> Result<(crate::binding::SqlFunctionBinding, Vec<SortItem>), AnalyzeError> {
+    let (window, span) = match site {
+        AggregateCallSite::Window(span) => (true, span),
+        AggregateCallSite::Group(span) => (false, span),
     };
-    let binding = binding.map_err(|error| {
+    let map_error = |error: novarocks_functions::FunctionBindingError| {
         if let novarocks_functions::FunctionBindingError::Control(error) = error {
             return AnalyzeError::control(error);
         }
@@ -3995,14 +3986,58 @@ pub(super) fn resolve_aggregate_function_call_with_order(
                 span,
             );
         }
+        let arg_types = args
+            .iter()
+            .map(|arg| arg.value_type.data_type())
+            .collect::<Vec<_>>();
         let message = format!("cannot bind aggregate `{name}` for {arg_types:?}: {error}");
         if error == novarocks_functions::FunctionBindingError::NoMatchingOverload {
             AnalyzeError::unknown_function(message, span)
         } else {
             AnalyzeError::type_mismatch(message, span)
         }
-    })?;
-    finalizer.finish(binding, name, span)
+    };
+    let mut arguments = Vec::with_capacity(args.len());
+    crate::functions::extend_aggregate_arguments(
+        &mut arguments,
+        args.iter(),
+        constant_policy,
+        finalizer.control,
+    )
+    .map_err(map_error)?;
+    let logical = crate::functions::select_sql_aggregate(
+        finalizer.catalog,
+        name,
+        distinct,
+        window,
+        novarocks_functions::FunctionBindingRequest {
+            arguments: &arguments,
+            logical_argument_count: args.len(),
+            expected_result_type: None,
+        },
+        finalizer.control,
+    )
+    .map_err(map_error)?;
+    let order = analyze_order()?;
+    if !order.is_empty() {
+        crate::functions::extend_aggregate_arguments(
+            &mut arguments,
+            order.iter().map(|item| &item.expr),
+            constant_policy,
+            finalizer.control,
+        )
+        .map_err(map_error)?;
+    }
+    let binding = crate::functions::finish_sql_aggregate(
+        finalizer.catalog,
+        logical,
+        distinct,
+        window,
+        &arguments,
+        finalizer.control,
+    )
+    .map_err(map_error)?;
+    Ok((finalizer.finish(binding, name, span)?, order))
 }
 
 fn analyzer_aggregate_alias(name: &str) -> Option<&'static str> {
@@ -4214,7 +4249,7 @@ mod tests {
         };
         let Some(ScalarCallDiagnostic::Binding(
             error @ FunctionBindingError::UnavailableImplementation(_),
-        )) = diagnose_unmatched_scalar(name, arguments.iter())
+        )) = diagnose_unmatched_scalar(name, None, arguments.iter())
         else {
             panic!("expected unavailable declaration for {name}");
         };
@@ -5361,20 +5396,208 @@ mod tests {
         }
     }
 
+    use crate::compiler::SqlFunctionCatalog;
+    use novarocks_functions::{
+        FunctionArgument, FunctionBindingError, FunctionResolutionError, FunctionVolatility,
+        ResolvedAggregateSignature, ResolvedFunctionBinding, ResolvedFunctionSignature,
+    };
+    use novarocks_scalar_types::{FunctionValueType, PureCompileControl};
+    use std::sync::Arc;
+
     #[test]
-    fn concat_argument_limit_applies_to_sql_calls() {
-        let query = |n| format!("SELECT concat({})", vec!["'x'"; n].join(","));
-        analyze_projection_expr(&query(127)).unwrap();
-        let query = novarocks_sql_parser::parser::parse_query(&query(128)).unwrap();
-        let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Too many arguments for function call concat()"),
-            "{error}"
-        );
+    fn format_without_a_diagnostic_keeps_the_original_selection_failure() {
+        let error =
+            analyze_projection_expr_with_function_catalog("SELECT format('%s', 7)", &Variadic)
+                .unwrap_err();
+        assert!(error.contains("Unknown function: format"), "{error}");
     }
 
+    #[derive(Clone, Debug)]
+    struct Variadic;
+
+    impl Variadic {
+        fn bind(
+            args: &[FunctionArgument],
+            aggregate: bool,
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+            let functions = crate::functions::builtin_sql_function_catalog();
+            let mut binding = if aggregate {
+                functions.resolve_aggregate_binding("count", 0, &[], control)?
+            } else {
+                functions.resolve_window_binding("row_number", &[], control)?
+            };
+            binding.logical_argument_count = args.len();
+            binding.selected.argument_types =
+                novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
+                    args.iter().map(FunctionArgument::argument_type).collect(),
+                );
+            Ok(binding)
+        }
+    }
+
+    impl SqlFunctionCatalog for Variadic {
+        fn snapshot(&self) -> Arc<dyn SqlFunctionCatalog> {
+            Arc::new(self.clone())
+        }
+        fn resolve_scalar_signature(
+            &self,
+            name: &str,
+            args: &[DataType],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
+            crate::functions::builtin_sql_function_catalog()
+                .resolve_scalar_signature(name, args, control)
+        }
+        fn resolve_scalar_binding(
+            &self,
+            name: &str,
+            args: &[FunctionArgument],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+            crate::functions::builtin_sql_function_catalog()
+                .resolve_scalar_binding(name, args, control)
+        }
+        fn resolve_value_conversion_binding(
+            &self,
+            arg: &FunctionArgument,
+            target: &FunctionValueType,
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+            crate::functions::builtin_sql_function_catalog()
+                .resolve_value_conversion_binding(arg, target, control)
+        }
+
+        fn contains_aggregate(&self, name: &str) -> bool {
+            name == "many_agg"
+        }
+        fn contains_window(&self, name: &str) -> bool {
+            name == "many_win"
+        }
+        fn resolve_aggregate_binding(
+            &self,
+            name: &str,
+            n: usize,
+            args: &[FunctionArgument],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+            assert_eq!(name, "many_agg");
+            assert_eq!(n, args.len());
+            Self::bind(args, true, control)
+        }
+        fn resolve_window_binding(
+            &self,
+            name: &str,
+            args: &[FunctionArgument],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+            assert_eq!(name, "many_win");
+            Self::bind(args, false, control)
+        }
+        fn select_exact_overload_observed(
+            &self,
+            function: &novarocks_functions::FunctionId,
+            kind: novarocks_functions::FunctionKind,
+            overload: &novarocks_functions::FunctionOverloadId,
+            request: novarocks_functions::FunctionBindingRequest<'_>,
+            control: &dyn PureCompileControl,
+        ) -> Result<Arc<novarocks_functions::FunctionBindingSelection>, FunctionBindingError>
+        {
+            let aggregate = kind == novarocks_functions::FunctionKind::Aggregate;
+            if aggregate {
+                // Ordered aggregate channels arrive after the syntax limit.
+                assert_eq!(request.logical_argument_count, 127);
+                assert_eq!(request.arguments.len(), 128);
+            } else {
+                // Window coercions finish before the original call is checked.
+                assert_eq!(request.arguments.len(), request.logical_argument_count);
+            }
+            let bound = Self::bind(request.arguments, aggregate, control)?;
+            assert_eq!(&bound.function_id, function);
+            assert_eq!(&bound.selected.overload, overload);
+            Ok(Arc::new(bound.selected))
+        }
+        fn resolve_aggregate_signature(
+            &self,
+            name: &str,
+            args: &[DataType],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+            crate::functions::builtin_sql_function_catalog()
+                .resolve_aggregate_signature(name, args, control)
+        }
+        fn resolve_aggregate_trusted(
+            &self,
+            name: &str,
+            args: &[DataType],
+            control: &dyn PureCompileControl,
+        ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+            crate::functions::builtin_sql_function_catalog()
+                .resolve_aggregate_trusted(name, args, control)
+        }
+        fn volatility(&self, name: &str) -> FunctionVolatility {
+            crate::functions::builtin_sql_function_catalog().volatility(name)
+        }
+    }
+    #[test]
+    fn ordinary_call_limit_counts_syntax_after_selection_before_ordering() {
+        use crate::analyze_error::AnalyzeErrorKind::{TooManyArguments, UnknownColumn};
+        let analyze_call = |sql: &str, catalog: &dyn SqlFunctionCatalog| {
+            let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+            super::super::analyze_with_function_catalog(
+                &query,
+                &EmptyCatalog,
+                "default",
+                catalog,
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .map(|_| ())
+        };
+        for (name, value, suffix) in [
+            ("concat", "'x'", ""),
+            ("many_agg", "1", ""),
+            ("many_win", "1", " OVER ()"),
+        ] {
+            let catalog: &dyn SqlFunctionCatalog = if name == "concat" {
+                crate::functions::builtin_sql_function_catalog()
+            } else {
+                &Variadic
+            };
+            let call = |n, tail: &str| {
+                format!("SELECT {name}({}{tail}){suffix}", vec![value; n].join(","))
+            };
+            analyze_call(&call(127, ""), catalog).unwrap();
+            for tail in ["", " ORDER BY missing_col"] {
+                let sql = call(128, tail);
+                let error = analyze_call(&sql, catalog).unwrap_err();
+                assert_eq!(error.kind(), TooManyArguments, "{sql}: {error}");
+                assert_eq!(
+                    error.message(),
+                    format!("Too many arguments for function call {name}()")
+                );
+                assert_eq!(
+                    error.span(),
+                    Some(novarocks_sql_parser::Span::new(7, sql.len()))
+                );
+            }
+            for tail in [" ORDER BY missing_col", ",missing_arg ORDER BY missing_col"] {
+                let error = analyze_call(&call(127, tail), catalog).unwrap_err();
+                assert_eq!(error.kind(), UnknownColumn, "{name}: {error}");
+            }
+        }
+        let args = vec!["1"; 127].join(",");
+        analyze_call(
+            &format!("SELECT many_agg({args} ORDER BY 1) FILTER (WHERE TRUE)"),
+            &Variadic,
+        )
+        .unwrap();
+        analyze_call(
+            &format!("SELECT many_win({args}) OVER (PARTITION BY 1 ORDER BY 1)"),
+            &Variadic,
+        )
+        .unwrap();
+    }
     #[test]
     fn derived_char_concat_width_preserves_type_resolution_failure() {
         use crate::analyze_error::AnalyzeErrorKind;
@@ -5454,7 +5677,11 @@ mod tests {
             assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
             assert_eq!(
                 error.message(),
-                unavailable_message(name, &arguments),
+                if name == "format" {
+                    "selected overload `builtin.scalar/format/(utf8,any...)->utf8` has no installed implementation for the selected carrier".to_owned()
+                } else {
+                    unavailable_message(name, &arguments)
+                },
                 "{expression}"
             );
         }
@@ -8852,15 +9079,9 @@ mod tests {
     fn unavailable_builtin_is_explicitly_rejected_before_false_filter_pruning() {
         analyze_projection_expr("select reverse(ARRAY[1,2]) where false").unwrap();
         let isnull = analyze_projection_expr("select isnull(1) where false").unwrap_err();
-        assert!(
-            isnull.contains("no admitted selected scalar implementation"),
-            "{isnull}"
-        );
+        assert!(isnull.contains("Unknown function"), "{isnull}");
         let cosh = analyze_projection_expr("select cosh(1) where false").unwrap_err();
-        assert!(
-            cosh.contains("builtin.scalar/cosh/(f64)->f64;strict;coerce"),
-            "{cosh}"
-        );
+        assert!(cosh.contains("builtin.scalar/cosh/(f64)->f64"), "{cosh}");
         assert!(cosh.contains("has no installed implementation"), "{cosh}");
         for sql in [
             "select array_reverse([1,2]) where false",

@@ -438,10 +438,6 @@ fn json_producer_domains_follow_exact_registered_owners() {
             "{name}"
         );
     }
-    assert_eq!(
-        super::builtin_disposition("to_json"),
-        Some(super::BuiltinDisposition::Unavailable)
-    );
     for name in ["parse_json", "json_array", "json_object", "to_json"] {
         assert!(catalog.definition(name, FunctionKind::Scalar).is_none());
         let arguments = [value(json())];

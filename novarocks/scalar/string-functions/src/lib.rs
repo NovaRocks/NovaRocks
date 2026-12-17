@@ -51,6 +51,15 @@ impl FunctionBundleContributor for StringFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        let signature =
+            Signature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8);
+        let id =
+            novarocks_functions::authoring::scalar_overload_id("format", &signature.canonical())
+                .expect("valid format signature");
+        builder.register_name_diagnostic(
+            "format",
+            novarocks_functions::NameDiagnostic::UnavailableSignature(id),
+        )?;
         builder.register_partial_scalar("string-functions", reverse::definition()?)?;
         builder.register_partial_scalar("string-functions", split::definition()?)?;
         split_to_map::register(builder)?;

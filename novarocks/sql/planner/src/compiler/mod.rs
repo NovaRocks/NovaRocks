@@ -367,6 +367,11 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         self.admit_bound_lifecycle_observed(binding, lifecycle, control)
     }
 
+    /// Name diagnostics neither publish a scalar nor authorize a call.
+    fn name_diagnostic(&self, _name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        None
+    }
+
     /// Scalars bound to a caller are evaluated by the analyzer from this
     /// statement's environment before producing a plan constant.
     fn session_scalar(&self, _name: &str) -> Option<&novarocks_functions::SessionScalar> {

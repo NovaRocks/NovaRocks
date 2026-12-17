@@ -38,6 +38,10 @@ use crate::compiler::SqlFunctionCatalog;
 struct StatementScalarCatalog<'a>(&'a dyn SqlFunctionCatalog);
 
 impl ScalarBindingCatalog for StatementScalarCatalog<'_> {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        self.0.name_diagnostic(name)
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,

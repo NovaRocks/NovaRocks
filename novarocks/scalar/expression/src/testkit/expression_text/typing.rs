@@ -536,12 +536,14 @@ impl<'a> TextTyping<'a> {
                 .functions
                 .definition(&name, FunctionKind::Scalar)
                 .is_none()
-                && let Some(overload) =
-                    novarocks_functions::builtin::collection_lambda::unavailable_overload(&name)
+                && let Some(novarocks_functions::NameDiagnostic::UnavailableLambda(overload)) =
+                    self.functions.name_diagnostic(&name)
             {
                 return Err(typing_error(
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
-                        .into(),
+                    novarocks_functions::FunctionBindingError::UnavailableImplementation(
+                        overload.clone(),
+                    )
+                    .into(),
                     span,
                 ));
             }
