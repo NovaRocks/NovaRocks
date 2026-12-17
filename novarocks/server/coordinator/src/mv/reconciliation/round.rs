@@ -17,6 +17,8 @@
 
 //! One scan owns one installer, from the first admission observation to exchange.
 
+// Design: ADR-0343 (docs/adr/ADR-0343-reconcile-mv-rewrite-candidates-from-iceberg.md)
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -53,7 +53,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 `coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
-`catalog/real-rest-listing` 验证真实 REST 的零枚举注册、SQL 精确计数、独立余量核对和清理。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
+`catalog/real-rest-listing` 在首轮扫描等待时验证注册、前台分页请求和 SQL 计数，核对 CASCADE 在首个变更前取得两份无续页的完整清单。保持等待直到原 FE 正常退出，再确认观察器静默和独立余量。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
 
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用本次运行独占的 REST Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
@@ -292,6 +292,14 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按provider/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
 常规 Rust 使用唯一 workspace/tests/bins/dev 主图和 nextest 逐测试进程；不再维护 normal/control 七包串行分图。实际开发 cfg 决定能力是否编入，准确有限授权继续逐角色生效。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行；外部 MySQL StateStore provider gate 与 fixture 保留。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
+
+### MV 改写候选对账
+
+使用 `--cluster-size 3` 和下列 `--member`，需要私有 Java REST 和 MinIO。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
+
+- `system-scenario:mv/rewrite-index-restart-and-shutdown` 核对重启后首轮在途与发布后查询，以及休眠和响应未完时的 SIGTERM。
+- `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
+- `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
 ### MV 刷新与条件发布
 

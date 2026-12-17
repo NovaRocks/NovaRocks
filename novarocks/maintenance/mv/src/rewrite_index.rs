@@ -539,6 +539,7 @@ impl RewriteRound {
         Ok(())
     }
 
+    // Design: ADR-0343 (docs/adr/ADR-0343-reconcile-mv-rewrite-candidates-from-iceberg.md)
     /// All admission checks have already run. Decide against one live snapshot
     /// before advancing any revision, including revisions for retired names.
     pub fn publish(mut self, current: &HashMap<ConnectorInstanceId, CatalogStatus>) -> Publication {

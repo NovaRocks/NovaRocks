@@ -820,6 +820,7 @@ Iceberg REST catalog integration and request behavior
 **System secondary**
 
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -1202,6 +1203,9 @@ Query substitution using materialized views and rewrite eligibility
 **System primary**
 
 - `system-scenario:mv/rewrite-final-target-binding` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
+- `system-scenario:mv/rewrite-index-partial-discovery` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/partial.rs)
+- `system-scenario:mv/rewrite-index-restart-and-shutdown` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/restart.rs)
 - `system-scenario:mv/rewrite-pinned-projection` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.storage`
