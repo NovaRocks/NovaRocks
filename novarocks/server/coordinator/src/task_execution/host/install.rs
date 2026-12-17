@@ -116,7 +116,6 @@ pub(crate) struct InstallAttemptHost<'a> {
     pub(crate) data: &'a CoordinatorDataRuntime,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) activation: novarocks_coordination_types::AttemptActivationIdentity,
-    pub(crate) authorization_limits: novarocks_coordination_types::AttemptAuthorizationLimits,
     pub(crate) logical: &'a crate::query_execution::logical_binding::BoundLogicalPorts,
     pub(crate) link: &'a crate::control_runtime::logical::links::AttemptActivationLinkLoan,
     pub(crate) logical_inputs: &'a mut crate::control_runtime::logical::LogicalInputsLoan,
@@ -153,7 +152,6 @@ impl InstallAttemptHost<'_> {
             data,
             clock,
             activation,
-            authorization_limits,
             logical,
             link,
             logical_inputs,
@@ -179,7 +177,6 @@ impl InstallAttemptHost<'_> {
             .map_err(preparation_failure)?;
         let runtime = process.actor_runtime();
         let ledger = process.ledger();
-        let layout = process.transport_capacity();
         let participants = NonZeroUsize::new(prepared.participants())
             .ok_or_else(|| preparation_failure("empty original Backend roster"))?;
         #[cfg(not(test))]
@@ -213,7 +210,7 @@ impl InstallAttemptHost<'_> {
         .into_iter()
         .flatten()
         .collect::<Box<[_]>>();
-        let dispatch = policy.coordination.dispatch;
+        let tasks = prepared.graph().tasks().count();
         let task_ids = split_ref.map(|_| {
             prepared
                 .graph()
@@ -226,13 +223,13 @@ impl InstallAttemptHost<'_> {
             retain_diagnostics,
             observe_task_summaries,
         };
-        let reads_final_info = lifecycle.reads_final_task_info();
+        let reads_final_info = lifecycle.reads_final_task_info() || observe_lifecycle;
+        let control_permits = policy.coordination.control_permits;
         let projected = AttemptManifestProjection::from_prepared_manifest(
             prepared,
             establish,
             AttemptActivationInputs {
                 identity: activation,
-                authorization_limits,
                 ids,
                 initial_now,
                 lifecycle,
@@ -262,10 +259,11 @@ impl InstallAttemptHost<'_> {
         let mut geometry = match AttemptHostGeometry::derive(
             funding.scope().id(),
             participants,
-            dispatch,
-            layout,
+            tasks,
+            control_permits,
             projected.pumps(),
             reads_final_info,
+            projected.diagnostic_participations(),
         ) {
             Ok(geometry) => geometry,
             Err(error) => {
@@ -277,7 +275,6 @@ impl InstallAttemptHost<'_> {
             NonZeroU64::new(logical.registration.actor().get()).unwrap(),
         );
         geometry.sources.owner = logical_source;
-        geometry.sources.qa = logical_source;
         let BoundAttemptManifestProjection {
             start,
             members,
@@ -307,12 +304,31 @@ impl InstallAttemptHost<'_> {
         // actor owns Core. The profile lookup is filled by the same split runner.
         let split_profile = split_ref.map(|reference| (reference, Arc::new(OnceLock::new())));
         let diagnostics = AttemptDiagnosticSources::new(&start, split_profile.clone());
+        let diagnostic_reads = reads_final_info.then(|| {
+            let records = DiagnosticRecords::new(results);
+            let references = start
+                .plan
+                .headers
+                .iter()
+                .filter(|(_, header)| {
+                    header.has_runtime_filter && (retain_diagnostics || observe_lifecycle)
+                })
+                .map(|(&participation, _)| {
+                    let reference = PayloadRef(next_payload);
+                    next_payload = next_payload
+                        .checked_add(1)
+                        .expect("original diagnostic payload namespace");
+                    (participation, reference)
+                })
+                .collect();
+            records.bind(clock.clone(), diagnostics.clone(), references);
+            records
+        });
         let mut registered = match AttemptActor::register(
             runtime,
             start,
             &members,
             scope.clone(),
-            layout.clone(),
             config,
             failure_work.work(),
         ) {
@@ -373,7 +389,7 @@ impl InstallAttemptHost<'_> {
                 .expect("prepaid original observation Source")
         };
         let (work, payer) = funding.parent();
-        let capacity = registered
+        registered
             .bind_source_parent(runtime, work, payer)
             .expect("prepaid original attempt Source");
         let membership = registered
@@ -418,20 +434,12 @@ impl InstallAttemptHost<'_> {
             },
         )
         .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
-        let requests_port = super::port::requests::AttemptRequests::new(
-            activation,
-            registered.original.clone(),
-            logical.registration.clone(),
-            NonZeroUsize::new(3).unwrap(),
-            retirement.host_waker(),
-        );
         let receipts = Arc::new(super::port::abort::AbortReceiptTable::new(activation));
         let endpoints = super::port::AttemptPortEndpoints::bind(
             logical.registration.clone(),
             registered.original.clone(),
             activation,
             startup.witness.clone(),
-            requests_port,
             facts.clone(),
             control,
             abort,
@@ -440,6 +448,20 @@ impl InstallAttemptHost<'_> {
         .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
         let observation = logical.bind_observation(link, activation, observe_lifecycle);
         facts.bind_observation(observation.clone());
+        let counter = super::transport::CounterWindow::new(
+            registered
+                .reserve_standing(
+                    runtime,
+                    registered.original.actor(),
+                    novarocks_control_runtime_core::mailbox::InputClass::Lifecycle,
+                    work,
+                )
+                .expect("prepaid original counter cutoff"),
+            retirement.host_waker(),
+            startup.witness.clone(),
+            activation.execution(),
+            publications.protocol.statement_execution().cloned(),
+        );
         if let Some(writer) = publications.protocol.statement_execution() {
             facts.bind_statement_execution(writer.clone());
         }
@@ -459,6 +481,7 @@ impl InstallAttemptHost<'_> {
                 work,
                 &subscriptions,
                 AttemptSendInputs {
+                    parent: payer.id(),
                     ledger,
                     clock: clock.clone(),
                     observer: OBSERVER,
@@ -472,17 +495,9 @@ impl InstallAttemptHost<'_> {
             report_author,
             idle,
         };
-        let mut admission = registered
-            .prepare_admission_source(runtime, work, payer, OBSERVER, geometry.admission_results)
-            .expect("prepaid original admission Source");
+        let payloads = super::transport::SendPayloads::new(creations);
         #[cfg(test)]
-        let fixture_admission_failures = admission.failure_records_for_fixture();
-        for (reference, original) in creations {
-            admission
-                .install_creation(reference, original)
-                .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
-        }
-        let diagnostic_reads = reads_final_info.then(|| DiagnosticRecords::new(results));
+        let fixture_admission_failures = payloads.failure_records_for_fixture();
         #[allow(unused_mut)]
         let mut publication = PublicationRecord::new(
             activation,
@@ -510,8 +525,9 @@ impl InstallAttemptHost<'_> {
                 auxiliary.raw_failure_publisher(),
             );
         let transport = AttemptTransportBinding {
+            counter,
             retirement,
-            admission,
+            payloads,
             port_binding: super::adapter::AttemptPortSourceBinding {
                 endpoints: endpoints.clone(),
                 establish,
@@ -530,9 +546,11 @@ impl InstallAttemptHost<'_> {
             process: process
                 .prepare_attempt_process_source(&registered, work, payer, OBSERVER)
                 .expect("prepaid original process observation Source"),
-            publication: registered
-                .prepare_publication_source(runtime, work, payer, OBSERVER, publication.clone())
-                .expect("prepaid original publication Source"),
+            publication: std::array::from_fn(|_| {
+                registered
+                    .prepare_publication_source(runtime, work, payer, OBSERVER, publication.clone())
+                    .expect("prepaid original publication Source")
+            }),
             release: registered
                 .prepare_transport_release_source(runtime, work, payer, OBSERVER)
                 .expect("prepaid original release Source"),
@@ -571,7 +589,6 @@ impl InstallAttemptHost<'_> {
             runtime,
             work,
             startup,
-            capacity,
             membership,
             Box::new(auxiliary),
             &executor,

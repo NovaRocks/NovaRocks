@@ -54,8 +54,8 @@ use crate::scenario::ScenarioContext;
 /// participation. This is the successor of the retired `NOVAROCKS_QUERY_INIT_APPLIED`:
 /// the point at which a backend admits an attempt's identity and agrees to hold
 /// resources for it.
-pub const PARTICIPATION_ESTABLISH_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+pub const PARTICIPATION_HEADER_APPLIED: &str =
+    novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
 
 /// A backend moved its participation out of `Active` on the coordinator's release, which
 /// is the operation that carries its sealed observation back. This is the
@@ -163,7 +163,7 @@ pub fn assert_query_completed_across_boundary(
 
     loop {
         let established =
-            backends_with_marker(context, PARTICIPATION_ESTABLISH_APPLIED, &execution_id)?;
+            backends_with_marker(context, PARTICIPATION_HEADER_APPLIED, &execution_id)?;
         let released = backends_with_marker(context, RELEASE_APPLIED, &execution_id)?;
         if !established.is_empty() && released == established {
             return Ok(established);

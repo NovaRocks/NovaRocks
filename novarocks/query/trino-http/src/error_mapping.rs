@@ -1036,7 +1036,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     // Control facts retain their authored classes even if their reason matches.
     if [
         QueryFailureReason::BackendLost,
-        QueryFailureReason::TaskLeaseExpired,
+        QueryFailureReason::TaskAbandoned,
         QueryFailureReason::ObservationLost,
     ]
     .iter()

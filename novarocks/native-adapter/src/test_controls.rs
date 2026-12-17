@@ -324,7 +324,7 @@ impl RpcTestControls {
         let mut selected = None;
         for grant in self.faults.iter().filter(|grant| {
             grant.bind
-                && grant.kind == QueryLifecycleFaultKind::RestartAfterEstablishParticipation
+                && grant.kind == QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader
                 && grant.statement_run_token == nomination.statement_run_token
                 && grant.handle.cancellation().is_active()
         }) {
@@ -415,8 +415,9 @@ impl RpcTestControls {
                     | "preparation-hold"
                     | "prepared-failure-exit-hold"
                     | "unused-create-disposal-hold"
-                    | "participation-owner-panic-on-renew"
-                    | "participation-work-failure-on-renew"
+                    | "participation-owner-panic-on-domain-advance"
+                    | "participation-owner-panic-on-release"
+                    | "participation-work-failure-on-domain-advance"
             ) {
                 let preparation = matches!(
                     action,
@@ -448,8 +449,9 @@ impl RpcTestControls {
                 };
                 if matches!(
                     action,
-                    "participation-owner-panic-on-renew"
-                        | "participation-work-failure-on-renew"
+                    "participation-owner-panic-on-domain-advance"
+                        | "participation-owner-panic-on-release"
+                        | "participation-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     keys.push("trigger_operation");
@@ -515,8 +517,9 @@ impl RpcTestControls {
                 };
                 let trigger_operation = if matches!(
                     action,
-                    "participation-owner-panic-on-renew"
-                        | "participation-work-failure-on-renew"
+                    "participation-owner-panic-on-domain-advance"
+                        | "participation-owner-panic-on-release"
+                        | "participation-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     let values = parameters["trigger_operation"]
@@ -1430,7 +1433,19 @@ impl RpcTestControls {
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
-            "participation-owner-panic-on-renew",
+            "participation-owner-panic-on-domain-advance",
+            participation,
+            None,
+            Some(operation),
+        )
+    }
+    pub(crate) fn claim_release_owner_panic(
+        &self,
+        participation: ParticipationRef,
+        operation: novarocks_execution_types::TaskOperationId,
+    ) -> Result<Option<RpcHoldClaim>, String> {
+        self.claim_participation_selected(
+            "participation-owner-panic-on-release",
             participation,
             None,
             Some(operation),
@@ -1442,7 +1457,7 @@ impl RpcTestControls {
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
-            "participation-work-failure-on-renew",
+            "participation-work-failure-on-domain-advance",
             participation,
             None,
             Some(operation),
@@ -2175,7 +2190,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn retired_frozen_nomination_cannot_publish_prefer_or_spend_bind_permission() {
-        let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
+        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let fixture = controlled(kind.as_str());
         let declaration = SessionDeclaration {
             schema_version: 1,
@@ -2289,7 +2304,7 @@ pub(crate) mod tests {
                 ),
             ),
             ("statement_run_token", serde_json::json!("foreign-token")),
-            ("action", serde_json::json!("lease-renewal-ack-drop")),
+            ("action", serde_json::json!("task-status-subscription-drop")),
             ("backend_index", serde_json::json!(1)),
             ("schema_version", serde_json::json!(2)),
             ("event", serde_json::json!("hit")),
@@ -3090,7 +3105,7 @@ pub(crate) mod tests {
             .unwrap();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = "first-selection";
-        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
+        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-task-status-subscription-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
         let path = directory.path().join("fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
@@ -3597,7 +3612,7 @@ pub(crate) mod tests {
             domain_grants: vec![DomainGrant {
                 domain: "native".into(),
                 grant_id: "restart-placement".into(),
-                parameters: serde_json::json!({"action":"bind-restart-after-establish-participation", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
+                parameters: serde_json::json!({"action":"bind-restart-after-participation-creation-header", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
             }],
         };
         let path = directory.path().join("placement.json");
@@ -3690,8 +3705,8 @@ pub(crate) mod tests {
             handshake_secret: "01234567890123456789012345678901".into(),
             domain_grants: [
                 ("bind-create-task-ack-drop", "original-input"),
-                ("bind-lease-renewal-ack-drop", "original-input"),
-                ("bind-restart-after-establish-participation", "fresh-input"),
+                ("bind-task-status-subscription-drop", "original-input"),
+                ("bind-restart-after-participation-creation-header", "fresh-input"),
             ].into_iter().enumerate().map(|(index, (action, token))| DomainGrant {
                 domain: "native".into(),
                 grant_id: format!("input-{index}"),

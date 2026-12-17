@@ -122,6 +122,9 @@ impl AttemptCore for Core {
         }
         let mut round_result = None;
         if self.started && self.backend_tail.is_none() {
+            if let Err(err) = self.settle_observation_losses() {
+                self.fail(protocol(err));
+            }
             if let Err(err) = self.advance(wake) {
                 self.fail(protocol(err));
             }
@@ -134,6 +137,13 @@ impl AttemptCore for Core {
             } else {
                 round_result = Some(Ok(()));
             }
+        } else if !self.started && self.closed_business && self.convergence.end.is_some() {
+            // Activation may fail after binding the actor but before sending
+            // StartProtocol. Settle only the original observers and local
+            // resources. No protocol publication or business work can start.
+            self.drive_observation()?;
+            self.drive_diagnostics()?;
+            self.drive_convergence()?;
         }
         let selection = if self.publishing.is_some() {
             InputSelection::Only(self.sources.publication)
@@ -144,7 +154,14 @@ impl AttemptCore for Core {
         } else {
             InputSelection::Prefer(self.sources.backend_source)
         };
-        let notice_action = if round_result.is_some() {
+        let root_control_processed = root_control_processed
+            .map(|input| self.issue().map(|(action, _)| (action, input)))
+            .transpose()?;
+        let notice_action = if self.diagnostic_failure.is_some()
+            || round_result
+                .as_ref()
+                .is_some_and(|result| result.is_err() || root_control_processed.is_none())
+        {
             Some(self.issue()?.0)
         } else {
             None
@@ -234,12 +251,15 @@ impl Core {
                     .require_result_terminal_control(root)
                     .map_err(protocol);
                 self.port(Output::TerminalControlResult { token, result })?;
-                if let Some(ex) = self.subscriptions.first_exhausted()
-                    && ex.participation.worker_process_id() == root.worker_process_id()
+                if let Some(p) = self
+                    .execution
+                    .graph()
+                    .participation_on_backend(root.worker_process_id())
+                    && let Some(state) = self.subscriptions.exhaustion(p)
                 {
                     self.fail(protocol(Error::ParticipantUnobservable {
                         backend: root.worker_process_id(),
-                        state: ex.state,
+                        state,
                     }));
                 }
             }
@@ -262,23 +282,22 @@ impl Core {
                             c.before_input(now, self.terminal.stop_reason().is_some(), s);
                             Ok::<_, Error>(())
                         })?;
-                        self.diagnostic_deadline = Some(ready.diagnostic_deadline);
                     }
                 } else {
                     self.execution.with_diagnostics(|c, _| c.stop_starting());
                 }
-                if self.lifecycle_diagnostics {
-                    self.diagnostic_deadline = Some(
-                        self.diagnostic_deadline
-                            .map_or(remote_deadline, |deadline| deadline.max(remote_deadline)),
-                    );
-                }
-                if mode == Mode::Cleanup {
-                    self.stop_business(false)?;
-                } else {
-                    self.execution.begin_normal_drain();
-                }
                 self.begin_convergence(remote_deadline)?;
+                match mode {
+                    Mode::Normal => {
+                        self.execution.begin_normal_drain();
+                        self.allow_normal_release();
+                    }
+                    Mode::Cleanup => self.stop_business(false)?,
+                    Mode::LogicalOwnerFailed => {
+                        self.stop_business(false)?;
+                        self.close_participations(true);
+                    }
+                }
             }
         }
         Ok(())

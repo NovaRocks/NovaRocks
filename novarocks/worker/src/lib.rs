@@ -43,7 +43,6 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 use std::num::NonZeroUsize;
 
-mod admission_epoch;
 mod catalog_manager;
 mod catalog_manager_config;
 mod clock;
@@ -61,10 +60,8 @@ pub mod guarded_bytes;
 mod host;
 mod inbound_capability;
 mod ingress;
-mod lease;
 mod lifecycle;
 mod local_activity;
-mod operation;
 pub mod read_attempt;
 mod receipt;
 mod reliable_transport;
@@ -119,7 +116,6 @@ pub mod runtime_filter {
     pub mod typed_scan;
 }
 
-pub use admission_epoch::WorkerAdmissionEpochAuthority;
 pub use catalog_manager::{
     CatalogManager, CatalogManagerError, CatalogPinSnapshot, CatalogPruneResult,
     ConnectorExecutionRoleBindingFactorySet, DevMemoryCatalogDefinitions, DevMemoryCatalogSetError,
@@ -130,23 +126,22 @@ pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
 pub use control_runtime::lifecycle_read::TaskReadError;
 pub use control_runtime::node_api::{
     ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
-    ProcessMemorySubmission, ProcessMemoryTarget, WorkerCancelOutcome, WorkerControlDelivery,
-    WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply, WorkerIngressBacking,
-    WorkerIngressResponsibility, WorkerMonotonicInstant, WorkerParticipationDelivery,
-    WorkerParticipationReplyBody, WorkerRequestError, WorkerRequestRefusal, WorkerRequestResult,
-    WorkerRootDelivery, WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind,
-    WorkerTaskControl, WorkerTaskDelivery,
+    ProcessMemorySubmission, ProcessMemoryTarget, WorkerAbortDelivery, WorkerCancelOutcome,
+    WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
+    WorkerIngressBacking, WorkerIngressResponsibility, WorkerMonotonicInstant,
+    WorkerParticipationDelivery, WorkerParticipationReplyBody, WorkerRequestError,
+    WorkerRequestRefusal, WorkerRequestResult, WorkerRootDelivery, WorkerRootRead,
+    WorkerRootReadError, WorkerRootReadErrorKind, WorkerTaskControl, WorkerTaskDelivery,
 };
 pub use control_runtime::node_bootstrap::{
-    NODE_CONTROL_STEP_BUDGET, NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig,
     NodeControlConfig, NodeParticipationCoreConfig, NodeWorkers, WorkerNodeConfig,
     WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
 };
 pub use control_runtime::node_geometry::{NodeGeometry, NodeGeometryError, NodeGeometryInputs};
 pub use control_runtime::node_metrics::WorkerDetachmentBlockers;
 pub use control_runtime::node_metrics::{
-    WorkerAdmissionSnapshot, WorkerCapacityRefusalKind, WorkerControlPlanePhase,
-    WorkerControlPlaneSnapshot, WorkerControlPlaneTimerSnapshot, WorkerControlPlaneWorkerSnapshot,
+    WorkerCapacityRefusalKind, WorkerControlPlanePhase, WorkerControlPlaneSnapshot,
+    WorkerControlPlaneTimerSnapshot, WorkerControlPlaneWorkerSnapshot,
     WorkerExecutionQuiescenceSnapshot, WorkerNodeMetricsSnapshot,
     WorkerParticipationRetentionSnapshot, WorkerPreparationObservationError,
     WorkerPreparationSnapshot, WorkerProtocolRetentionSnapshot, WorkerRuntimeInputClass,
@@ -179,9 +174,9 @@ pub use drain::{WorkerDrainState, WorkerServingState};
 #[cfg(novarocks_dev_controls)]
 pub use host::TestTaskUpdateConsumptionReservation;
 pub use host::{
-    FrozenCodecContent, HostRejection, ParticipationHost, ParticipationHostFactory,
-    ParticipationHostInstance, ParticipationMaterializationControl, PreparationControlLoan,
-    PreparedTaskInstallation, ReleasedParticipationEvidence, RunnableTask, SharedFactsRequest,
+    FinalParticipationEvidence, FrozenCodecContent, HostRejection, ParticipationHost,
+    ParticipationHostFactory, ParticipationHostInstance, ParticipationMaterializationControl,
+    PreparationControlLoan, PreparedTaskInstallation, RunnableTask, SharedFactsRequest,
     TaskExecutionHost, TaskIngressRetirement,
 };
 pub use inbound_capability::{
@@ -189,7 +184,6 @@ pub use inbound_capability::{
     NormalClosedInbound, TaskInboundCapabilities,
 };
 pub use ingress::{IngressRejection, authorize_inbound_frame};
-pub use lease::{InstalledLease, LeaseBounds, LeaseProgression, MonotonicInstant, RequestHorizon};
 pub use lifecycle::{
     LatchOutcome, OperationAdmission, ParticipationEvent, ParticipationOperationKind,
     ParticipationTransition, RootDrainAction, TaskTransition, TerminationLatch,
@@ -201,8 +195,6 @@ pub use novarocks_control_runtime::history::{
 };
 pub use novarocks_control_runtime_core::history::EffectHistoryPhase as WorkerEffectHistoryPhase;
 pub use novarocks_control_runtime_core::history::HistoryFact as WorkerHistoryFact;
-pub use novarocks_execution_types::AdmissionEpochCapability;
-pub use novarocks_worker_decisions::admission::AdmissionTicketObservation as NodeAdmissionTicketObservation;
 pub use novarocks_worker_decisions::observation::{
     CoveredObservationBookmark as NodeCoveredObservationBookmark,
     CoveredObservationFact as NodeCoveredObservationFact,
@@ -212,12 +204,13 @@ pub use novarocks_worker_decisions::participation::{
     TerminalIntent as TaskTerminalIntent, TerminalObservation as TaskTerminalObservation,
     TerminalStatistics as TaskTerminalStatistics,
 };
+pub use novarocks_worker_decisions::retention::MonotonicInstant;
 
-pub use operation::OperationWaitCaps;
+pub use novarocks_execution_types::OperationWaitCaps;
 pub use receipt::{
-    AdmissionTicketOutcome, CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome,
-    FinalTaskInfoOutcome, OperationReceipt, ParticipationOutcome, QuiesceParticipationOutcome,
-    ReleaseAcknowledgement, ReleaseParticipationOutcome, TaskDynamicFilterRead, UpdateTaskOutcome,
+    CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
+    OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement, ReleaseParticipationOutcome,
+    TaskDynamicFilterRead, UpdateTaskOutcome,
 };
 pub use reliable_transport::{
     ReliableTransportAckOutcome, ReliableTransportFailOpenReason, ReliableTransportFailureOutcome,
@@ -252,7 +245,7 @@ pub use task_lifecycle::{
     TaskStartPermit, TaskStartRefusal, TaskStopIntent, TaskTerminalPermit,
 };
 pub use task_protocol_event::{
-    ParticipationLifecycleEvent, ParticipationLifecycleFact, RuntimeFilterReleaseObservation,
+    ParticipationLifecycleEvent, ParticipationLifecycleFact, RuntimeFilterSealObservation,
     TaskProtocolEvent,
 };
 

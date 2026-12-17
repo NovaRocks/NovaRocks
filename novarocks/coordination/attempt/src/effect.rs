@@ -173,6 +173,8 @@ pub enum EffectBody {
     },
     /// Drain the original local pumps while convergence replies remain live.
     PrepareLocalConvergence,
+    /// No remaining observer can start a read or consume a new counter.
+    CloseObservations,
     OpenSubscription(std::sync::Arc<crate::observation::SubscriptionRequest>),
     /// Update the same generation's applied request record. This does not
     /// alter or restart the immutable RPC. Reopen uses explicit Close/Open.

@@ -16,26 +16,19 @@
 // under the License.
 
 use super::{AckPayload, OperationAcknowledgement, OperationAcknowledgementResult};
-use crate::task_execution::operation::{IngressRejection, OperationDispatchResult};
+use crate::task_execution::operation::OperationDispatchResult;
 use novarocks_attempt::{
     failure::{
         AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure, ProtocolFailure,
     },
-    input::{
-        AckPayload as PassiveAck, LocalDispatchResult, OperationObservation, OperationReply,
-        OperationReplyResult, SendGeneration,
-    },
-    operation::IngressRejection as PassiveIngress,
-    start::PayloadRef,
+    input::{LocalDispatchResult, OperationObservation, OperationReply, OperationReplyResult},
 };
-use novarocks_execution_types::{TaskOperationId, operation::OperationResult};
+use novarocks_execution_types::TaskOperationId;
 use novarocks_query::execution_error::ExecutionFailureSite;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AttemptReceiptError {
     WrongOperation,
-    WrongReleaseContribution,
     WrongWorkloadFailure,
     InvalidDispatchResult,
 }
@@ -47,22 +40,12 @@ impl OperationAcknowledgement {
     pub(crate) fn attempt_observation(
         &self,
         operation: TaskOperationId,
-        generation: SendGeneration,
-        retained_filter: Option<PayloadRef>,
+        generation: novarocks_coordination_types::AttemptActionId,
+        reply_contract_violation: bool,
         retained_workload: Option<HostFailureRef>,
     ) -> Result<OperationObservation, AttemptReceiptError> {
         if self.operation_id() != operation {
             return Err(AttemptReceiptError::WrongOperation);
-        }
-        if matches!(
-            self.payload(),
-            AckPayload::Release {
-                runtime_filter: Some(_),
-                ..
-            }
-        ) != retained_filter.is_some()
-        {
-            return Err(AttemptReceiptError::WrongReleaseContribution);
         }
         let workload = match self.dispatch_result() {
             OperationDispatchResult::NonWorkerRejected if self.local_failure().is_none() => {
@@ -75,24 +58,9 @@ impl OperationAcknowledgement {
         }
 
         let result = match self.original_result() {
-            OperationAcknowledgementResult::Worker(OperationResult::Verdict {
-                outcome,
-                detail,
-                acknowledgement,
-            }) => OperationReplyResult::Worker(OperationResult::Verdict {
-                outcome: *outcome,
-                detail: detail.clone(),
-                acknowledgement: acknowledgement
-                    .as_ref()
-                    .map(|ack| passive_payload(ack, retained_filter)),
-            }),
-            OperationAcknowledgementResult::Worker(OperationResult::DomainFailure {
-                outcome,
-                failure,
-            }) => OperationReplyResult::Worker(OperationResult::DomainFailure {
-                outcome: *outcome,
-                failure: failure.clone(),
-            }),
+            OperationAcknowledgementResult::Worker(result) => {
+                OperationReplyResult::Worker(result.clone())
+            }
             OperationAcknowledgementResult::NonWorker {
                 dispatch,
                 payload: AckPayload::None,
@@ -101,17 +69,13 @@ impl OperationAcknowledgement {
             } => {
                 let result = match dispatch {
                     OperationDispatchResult::IngressRejected(rejection) => {
-                        LocalDispatchResult::IngressRejected(match rejection {
-                            IngressRejection::WaitingCapacity => PassiveIngress::WaitingCapacity,
-                            IngressRejection::BodyLimit => PassiveIngress::BodyLimit,
-                            IngressRejection::UnclassifiedCapacity => {
-                                PassiveIngress::UnclassifiedCapacity
-                            }
-                        })
+                        LocalDispatchResult::IngressRejected(*rejection)
                     }
-                    OperationDispatchResult::NonWorkerRejected
-                    | OperationDispatchResult::ApplyReplyContractViolation => {
+                    OperationDispatchResult::NonWorkerRejected => {
                         LocalDispatchResult::NonWorkerRejected
+                    }
+                    OperationDispatchResult::ApplyReplyContractViolation => {
+                        LocalDispatchResult::ApplyReplyContractViolation
                     }
                     OperationDispatchResult::TransportUnknown => {
                         LocalDispatchResult::TransportUnknown
@@ -149,30 +113,13 @@ impl OperationAcknowledgement {
         };
         Ok(OperationObservation {
             generation,
+            reply_contract_violation,
             reply: OperationReply {
                 operation_id: operation,
                 kind: self.kind(),
                 result,
             },
         })
-    }
-}
-
-fn passive_payload(payload: &AckPayload, retained_filter: Option<PayloadRef>) -> PassiveAck {
-    match payload {
-        AckPayload::None => PassiveAck::None,
-        AckPayload::AdmissionTicket(receipt) => PassiveAck::AdmissionTicket(*receipt),
-        AckPayload::Create(receipt) => PassiveAck::Create(receipt.clone()),
-        AckPayload::Update(receipt) => PassiveAck::Update(receipt.clone()),
-        AckPayload::Participation(receipt) => PassiveAck::Participation(receipt.clone()),
-        AckPayload::Quiesce(receipt) => PassiveAck::Quiesce(Arc::new(receipt.clone())),
-        AckPayload::Release {
-            receipt, outcome, ..
-        } => PassiveAck::Release {
-            receipt: receipt.clone(),
-            outcome: *outcome,
-            runtime_filter: retained_filter,
-        },
     }
 }
 
@@ -200,151 +147,4 @@ pub(in crate::task_execution) fn failure_site(site: ExecutionFailureSite) -> Att
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::task_execution::error::local_protocol_refusal;
-    use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_types::{
-        OperationKind, OperationOutcome, SafeDetail,
-        operation::{DomainFailureOutcome, OperationDomainFailure},
-    };
-    use std::num::NonZeroU64;
-
-    fn generation(value: u64) -> SendGeneration {
-        SendGeneration::new(AttemptActionId::new(NonZeroU64::new(value).unwrap()))
-    }
-
-    #[test]
-    fn exact_send_projects_its_original_worker_and_local_branches() {
-        let operation = novarocks_execution_types::testkit::task_operation_id();
-        let kind = OperationKind::CreateTask;
-        let error = local_protocol_refusal(kind, OperationOutcome::ResourceExhausted);
-        let detail = SafeDetail::truncating("original worker failure");
-        let domain = OperationDomainFailure::new(error.fact(), detail.clone());
-        let worker = OperationAcknowledgement::worker_domain_failure(
-            operation,
-            kind,
-            DomainFailureOutcome::ResourceExhausted,
-            domain.clone(),
-        );
-        let local = OperationAcknowledgement::local_refusal(operation, kind, error.clone());
-        let projected = worker
-            .attempt_observation(operation, generation(2), None, None)
-            .unwrap();
-        assert_eq!(projected.generation, generation(2));
-        assert_eq!(projected.reply.operation_id, operation);
-        assert_eq!(projected.reply.kind, kind);
-        assert!(matches!(
-            projected.reply.result,
-            OperationReplyResult::Worker(OperationResult::DomainFailure {
-                outcome: DomainFailureOutcome::ResourceExhausted,
-                failure,
-            }) if failure == domain
-        ));
-
-        let projected = local
-            .attempt_observation(operation, generation(3), None, None)
-            .unwrap();
-        assert_eq!(projected.generation, generation(3));
-        assert_eq!(projected.reply.worker_outcome(), None);
-        assert!(matches!(
-            projected.reply.result,
-            OperationReplyResult::Local {
-                result: LocalDispatchResult::NonWorkerRejected,
-                failure: None,
-                protocol_failure: Some(ProtocolFailure {
-                    fact, detail, site: AttemptFailureSite::Attempt,
-                }),
-                ..
-            } if fact == error.fact() && detail == *error.detail()
-        ));
-        assert!(matches!(
-            worker.attempt_observation(
-                novarocks_execution_types::testkit::task_operation_id(),
-                generation(2),
-                None,
-                None
-            ),
-            Err(AttemptReceiptError::WrongOperation)
-        ));
-        assert!(matches!(
-            worker.attempt_observation(
-                operation,
-                generation(2),
-                None,
-                Some(HostFailureRef(NonZeroU64::MIN))
-            ),
-            Err(AttemptReceiptError::WrongWorkloadFailure)
-        ));
-        assert!(matches!(
-            worker.attempt_observation(
-                operation,
-                generation(2),
-                Some(PayloadRef(NonZeroU64::MIN)),
-                None
-            ),
-            Err(AttemptReceiptError::WrongReleaseContribution)
-        ));
-    }
-
-    #[test]
-    fn original_local_governance_refusal_maps_to_its_retained_host_error() {
-        let operation = novarocks_execution_types::testkit::task_operation_id();
-        let kind = OperationKind::AcquireParticipationAdmissionTicket;
-        let original = novarocks_workload_control::WorkError::Cancelled(
-            novarocks_workload_control::CancellationReason::Requested,
-        );
-        let refusal =
-            OperationAcknowledgement::local_governance_refusal(operation, kind, original.clone());
-        assert_eq!(refusal.governance_failure(), Some(&original));
-        assert!(refusal.local_failure().is_none());
-        assert!(matches!(
-            refusal.attempt_observation(operation, generation(2), None, None),
-            Err(AttemptReceiptError::WrongWorkloadFailure),
-        ));
-        let retained = HostFailureRef(NonZeroU64::MIN);
-        let observation = refusal
-            .attempt_observation(operation, generation(2), None, Some(retained))
-            .unwrap();
-        assert_eq!(observation.reply.worker_outcome(), None);
-        assert_eq!(observation.reply.local_failure(), None);
-        assert_eq!(observation.reply.host_failure().unwrap().original, retained);
-    }
-
-    #[test]
-    fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
-        let operation = novarocks_execution_types::testkit::task_operation_id();
-        let kind = OperationKind::UpdateTask;
-        let unknown = OperationAcknowledgement::transport_unknown(operation, kind);
-        let refused = OperationAcknowledgement::from_dispatch_result(
-            operation,
-            kind,
-            OperationDispatchResult::IngressRejected(IngressRejection::WaitingCapacity),
-            AckPayload::None,
-        );
-        let unknown = unknown
-            .attempt_observation(operation, generation(1), None, None)
-            .unwrap();
-        let refused = refused
-            .attempt_observation(operation, generation(2), None, None)
-            .unwrap();
-        assert_eq!(unknown.generation, generation(1));
-        assert_eq!(refused.generation, generation(2));
-        assert_eq!(unknown.reply.worker_outcome(), None);
-        assert_eq!(refused.reply.worker_outcome(), None);
-        assert!(matches!(
-            unknown.reply.result,
-            OperationReplyResult::Local {
-                result: LocalDispatchResult::TransportUnknown,
-                ..
-            }
-        ));
-        assert!(matches!(
-            refused.reply.result,
-            OperationReplyResult::Local {
-                result: LocalDispatchResult::IngressRejected(PassiveIngress::WaitingCapacity),
-                ..
-            }
-        ));
-    }
-}
+mod tests;

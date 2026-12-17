@@ -1771,7 +1771,7 @@ fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &s
         proto::TaskState::Finished,
     )?;
     ensure!(
-        next.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+        next.release(context)? == proto::ReleaseParticipationOutcome::Released,
         "fresh same-worker Participation did not release"
     );
     Ok(())

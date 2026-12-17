@@ -826,11 +826,7 @@ fn decode_request(request: &SubscriptionRequest) -> RevisionStatusSubscription {
 fn project_event(event: CoveredStatusStreamEvent) -> ObservationEvent {
     let fact = match event.fact {
         CoveredStatusStreamFact::Status(value) => ObservationFact::Status(value),
-        CoveredStatusStreamFact::ParticipationConvergence(value) => {
-            ObservationFact::ParticipationConvergence(value)
-        }
-        CoveredStatusStreamFact::TaskConvergence(value) => ObservationFact::TaskConvergence(value),
-        CoveredStatusStreamFact::Quiesce(value) => ObservationFact::Quiesce(Arc::new(value)),
+        CoveredStatusStreamFact::FinalCounters(value) => ObservationFact::FinalCounters(value),
         CoveredStatusStreamFact::CatchUpComplete(value) => ObservationFact::CatchUpComplete {
             generation: value.generation,
             initial_cut: value.initial_cut,

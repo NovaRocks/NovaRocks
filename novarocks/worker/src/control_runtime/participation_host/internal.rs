@@ -26,8 +26,8 @@ use crate::control_runtime::actors::{
 use crate::control_runtime_policy::StorageNeed;
 use novarocks_control_runtime::{
     actor_turn::{
-        ActorRegistration, ActorRuntime, ActorTurnError, EffectCompletionRefusal, EffectTicket,
-        InputPhase, ReservedInputObligation, StandingInputObligation, TimerSourceState,
+        ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket, InputPhase,
+        ReservedInputObligation, StandingInputObligation, TimerSourceState,
     },
     obligation::WorkObligation,
 };
@@ -38,15 +38,13 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
-    control::ControlEffect,
-    creation::PayloadId,
-    participation::{ParticipationEffect, ParticipationInput},
+    control::ControlEffect, creation::PayloadId, participation::ParticipationInput,
 };
 
 pub(super) const PARTICIPATION_INTERNAL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ParticipationActor::MAX_STEP_ACTIONS,
+    effects: ParticipationActor::BATCH_SLOTS,
     cuts: 0,
     replies: 0,
     completions: 0,
@@ -57,6 +55,7 @@ pub(super) const PARTICIPATION_INTERNAL_STORAGE: StorageNeed = StorageNeed {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ParticipationInternalAdvance {
     Idle,
+    Opened(ScopedWorkRef),
     Waiting(InputId),
     Submitted(InputId),
     AwaitingFailurePublication,
@@ -68,7 +67,8 @@ pub(in crate::control_runtime) struct ParticipationInternal {
     binding: Option<Binding>,
     permit: Option<ReservedInputObligation<WorkerActor>>,
     input_obligation: Option<StandingInputObligation<WorkerActor>>,
-    pending: bool,
+    observations: std::collections::VecDeque<ObservationEvent>,
+    opening: Option<ScopedWorkRef>,
     work_failure_pending: bool,
     work_failure_sent: bool,
     // The same single input is borrowed by its physical-disposal owner until
@@ -78,6 +78,17 @@ pub(in crate::control_runtime) struct ParticipationInternal {
     failed: bool,
     closed: bool,
 }
+#[derive(Clone, Copy)]
+pub(super) enum ObservationEvent {
+    Opened(
+        u64,
+        novarocks_worker_decisions::observation::SubscriptionId,
+        ScopedWorkRef,
+    ),
+    Ended(u64, novarocks_worker_decisions::observation::SubscriptionId),
+    FiltersSealed,
+}
+
 struct Binding {
     runtime: ActorRuntime<WorkerActor>,
     registration: ActorRegistration,
@@ -89,7 +100,7 @@ impl ParticipationInternal {
     pub(super) fn detachment_source(
         &mut self,
     ) -> Result<Option<&mut StandingInputObligation<WorkerActor>>, ActorTurnError> {
-        if self.pending
+        if !self.observations.is_empty()
             || self.work_failure_pending
             || self.continuation.is_some()
             || self.failed
@@ -159,31 +170,18 @@ impl ParticipationInternal {
             .as_ref()
             .ok_or(ActorTurnError::UnknownStandingInput)
     }
-    fn accept_wake(&mut self, ticket: &EffectTicket<WorkerAction>) -> Result<(), ActorTurnError> {
-        let original = self.binding()?;
-        original
-            .runtime
-            .validate_registration(&original.registration)?;
-        original.runtime.validate_effect_ticket(ticket)?;
-        if ticket.actor != original.registration.actor()
-            || !matches!(
-                &ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::WakeInternal)
-            )
-        {
-            return Err(ActorTurnError::PublicationTargetMismatch);
-        }
-        if self.closed || self.failed {
-            return Err(ActorTurnError::Closed);
-        }
-        // Closing future sources does not discard a previously committed hint.
-        // The actual batch is completed immediately, before reusing this role.
-        self.pending = true;
-        let original = self.binding()?;
-        original.runtime.notify_host_actor(&original.registration)
-    }
+
     /// Borrow the original paid self-source. A concurrent continuation
     /// retains its own input until its real consumption is observed.
+    pub(super) fn note_observation(&mut self, event: ObservationEvent) -> bool {
+        // Detached subscriptions are diagnostic only. The original actor is
+        // already closed to business and cannot be abandoned a second time.
+        if !self.closed && !self.failed && !self.source_ended {
+            self.observations.push_back(event);
+            return true;
+        }
+        false
+    }
     pub(super) fn note_work_failure(&mut self) {
         if !self.closed && !self.failed && !self.source_ended && !self.work_failure_sent {
             self.work_failure_pending = true;
@@ -206,7 +204,15 @@ impl ParticipationInternal {
                 .runtime
                 .retire_input(original.registration.actor(), input)
             {
-                Ok(()) => {}
+                Ok(()) => {
+                    // The first frame may leave only after the real source
+                    // binding reached the liveness owner. Timer rechecks and
+                    // later ends now see the same generation and subscription.
+                    if let Some(work) = self.opening {
+                        self.opening = None;
+                        return Ok(ParticipationInternalAdvance::Opened(work));
+                    }
+                }
                 Err(
                     ActorTurnError::InputStillQueued
                     | ActorTurnError::EffectsRemain
@@ -215,7 +221,7 @@ impl ParticipationInternal {
                 Err(error) => return Err(error),
             }
         }
-        if !self.pending && !self.work_failure_pending {
+        if !self.work_failure_pending && self.observations.is_empty() {
             return Ok(ParticipationInternalAdvance::Idle);
         }
         if original
@@ -235,7 +241,31 @@ impl ParticipationInternal {
                     command: if self.work_failure_pending {
                         ParticipationInput::HostWorkFailed
                     } else {
-                        ParticipationInput::NextInternal
+                        let participation = original.participation;
+                        match self
+                            .observations
+                            .front()
+                            .copied()
+                            .expect("queued observation")
+                        {
+                            ObservationEvent::Opened(generation, id, _) => {
+                                ParticipationInput::SubscriptionOpened {
+                                    participation,
+                                    generation,
+                                    id,
+                                }
+                            }
+                            ObservationEvent::Ended(generation, id) => {
+                                ParticipationInput::SubscriptionEnded {
+                                    participation,
+                                    generation,
+                                    id,
+                                }
+                            }
+                            ObservationEvent::FiltersSealed => {
+                                ParticipationInput::RuntimeFiltersSealed { participation }
+                            }
+                        }
                     },
                 },
             ))
@@ -243,8 +273,8 @@ impl ParticipationInternal {
         if self.work_failure_pending {
             self.work_failure_sent = true;
             self.work_failure_pending = false;
-        } else {
-            self.pending = false;
+        } else if let Some(ObservationEvent::Opened(_, _, work)) = self.observations.pop_front() {
+            self.opening = Some(work);
         }
         Ok(ParticipationInternalAdvance::Submitted(input))
     }
@@ -259,7 +289,7 @@ impl ParticipationInternal {
         &self,
         supervisor: InputId,
     ) -> Result<bool, ActorTurnError> {
-        if !self.failed || !self.source_ended || self.pending || self.continuation.is_some() {
+        if !self.failed || !self.source_ended || self.continuation.is_some() {
             return Ok(false);
         }
         let original = self.binding()?;
@@ -306,7 +336,7 @@ impl ParticipationInternal {
         self.try_submit_continuation(ParticipationInput::TaskExecutionCustodyRetired {
             task,
             payload,
-            close_epoch,
+            close_epoch: local_key(close_epoch.get()),
         })
     }
     /// A real read-seal transfer releases an already registered original R.
@@ -316,7 +346,10 @@ impl ParticipationInternal {
         request: InputId,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Result<Option<InputId>, ActorTurnError> {
-        self.try_submit_continuation(ParticipationInput::ResumeTaskRead { request, task })
+        self.try_submit_continuation(ParticipationInput::ResumeTaskRead {
+            request: local_key(request.get()),
+            task,
+        })
     }
     /// These continuations borrow the original single self-source position, in order
     /// with an existing hint. Busy retains the caller's same disposal owner.
@@ -327,7 +360,7 @@ impl ParticipationInternal {
         if self.closed || self.failed {
             return Err(ActorTurnError::Closed);
         }
-        if self.continuation.is_some() {
+        if self.continuation.is_some() || self.opening.is_some() || !self.observations.is_empty() {
             return Ok(None);
         }
         let original = self.binding()?;
@@ -436,8 +469,9 @@ impl ParticipationInternal {
         // The original Core was discarded. There is no computation to resume.
         // A filled input still needs its actual failed-input abandonment and
         // batch retirement; neither is acknowledged by clearing this bool.
-        self.pending = false;
         self.work_failure_pending = false;
+        self.observations.clear();
+        self.opening = None;
         self.failed = true;
         self.source_ended = true;
         Ok(())
@@ -453,11 +487,7 @@ impl ParticipationInternal {
         if self.closed {
             return Ok(true);
         }
-        if !self.source_ended
-            || self.pending
-            || self.work_failure_pending
-            || self.continuation.is_some()
-        {
+        if !self.source_ended || self.work_failure_pending || self.continuation.is_some() {
             return Ok(false);
         }
         let original = self.binding()?;
@@ -535,17 +565,6 @@ impl ParticipationInternal {
     }
 }
 impl ParticipationHostRecord {
-    /// Transfer the actual scheduling hint and immediately finish its original
-    /// effect, so a continuation can retire its own old batch before refilling.
-    pub(crate) fn handoff_internal_wake(
-        &mut self,
-        ticket: EffectTicket<WorkerAction>,
-    ) -> Result<(), EffectCompletionRefusal<WorkerAction>> {
-        if let Err(error) = self.resources.internal.accept_wake(&ticket) {
-            return Err(EffectCompletionRefusal { error, ticket });
-        }
-        self.complete_host_effect(ticket)
-    }
     #[cfg(test)]
     pub(crate) fn advance_internal(
         &mut self,
@@ -565,3 +584,5 @@ impl ParticipationHostRecord {
         self.resources.internal.close()
     }
 }
+
+use crate::control_runtime::request_endpoint::local_key;

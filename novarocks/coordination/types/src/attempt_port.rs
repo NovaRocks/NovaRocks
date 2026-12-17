@@ -99,6 +99,9 @@ pub enum AttemptStopReason {
 pub enum AttemptConvergenceMode {
     Normal,
     Cleanup,
+    /// The failed logical owner can no longer issue Abort. Its supervisor
+    /// transfers that responsibility with the original cleanup deadline.
+    LogicalOwnerFailed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

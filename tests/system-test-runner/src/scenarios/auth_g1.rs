@@ -382,7 +382,7 @@ impl Scenario for G1 {
             let root = plan.reserve_transport("g1-establish")?;
             let token = plan.fresh_domain_secret()?;
             let target = &workers[REPLAY_WORKER];
-            let action = "establish-participation-ack-drop";
+            let action = "participation-creation-header-ack-drop";
             let mut parameters = json!({
                 "action":action, "root":root, "backend_index":REPLAY_WORKER,
                 "statement_run_token":token, "target_session_id":target.session_id

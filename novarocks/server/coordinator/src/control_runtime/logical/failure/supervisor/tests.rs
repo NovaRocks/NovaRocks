@@ -167,7 +167,7 @@ fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_dispositio
         &[a, a],
         &AttemptConvergenceClosure::Evidence(vec![
             (a, C::WorkerProcessReplaced),
-            (a, C::WorkerStoppedAndParticipationFenced)
+            (a, C::ClosureAcknowledged)
         ])
     ));
     assert!(

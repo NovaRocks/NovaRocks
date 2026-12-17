@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
 use novarocks_workload_control::{
     ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
@@ -58,15 +57,5 @@ impl GovernedWireRole {
         self.root.business.release();
         self.control.close_admission();
         self.control.shutdown()
-    }
-    pub(super) fn reserve(
-        &self,
-        sink: &RpcTaskOperationSink,
-        intent: &OperationIntent,
-    ) -> Box<dyn crate::task_execution::intent::TaskOperationQueuePermit> {
-        match sink.try_reserve_queue(intent.queue_request()) {
-            TaskOperationQueueAdmission::Admitted(permit) => permit,
-            other => panic!("wire fixture queue unavailable: {other:?}"),
-        }
     }
 }

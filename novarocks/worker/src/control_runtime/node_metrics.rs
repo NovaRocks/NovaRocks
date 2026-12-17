@@ -76,21 +76,9 @@ pub use novarocks_control_runtime::observation::{
 pub use novarocks_control_runtime::transaction::CapacityObservationError as WorkerRuntimeObservationError;
 pub use novarocks_control_runtime_core::mailbox::InputClass as WorkerRuntimeInputClass;
 
-/// The original Control Core's one published admission projection. Only the
-/// epoch field carries its existing protocol meaning; the count grants nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ControlAdmissionProjection {
-    pub epoch: novarocks_execution_types::AdmissionEpochCapability,
-    pub logical_live_grants: usize,
-    pub admission_retention: novarocks_worker_decisions::admission::AdmissionRetentionInventory,
+pub(crate) struct ControlRetentionProjection {
     pub control_retention: novarocks_worker_decisions::control::ControlRetentionInventory,
-}
-
-/// Issued/redeemed grants remain logical-live until Core commits their terminal
-/// transition. This is a metadata count, not capacity or a physical-exit receipt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkerAdmissionSnapshot {
-    pub logical_live_grants: u64,
 }
 
 /// Live task and request observations from independent owners.
@@ -261,6 +249,5 @@ impl WorkerParticipationRetentionSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerProtocolRetentionSnapshot {
     pub participations: WorkerParticipationRetentionSnapshot,
-    pub admission: novarocks_worker_decisions::admission::AdmissionRetentionInventory,
     pub control: novarocks_worker_decisions::control::ControlRetentionInventory,
 }

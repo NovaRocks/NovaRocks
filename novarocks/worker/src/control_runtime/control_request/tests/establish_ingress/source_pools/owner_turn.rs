@@ -72,20 +72,15 @@ fn original_ready_turn_submits_getter_return_and_disposes_rejected_source_before
     });
     // The owner consumed the actual return and filled the original input; no
     // test-side call to take_establish_ingress or submit_request is involved.
-    f.runtime.poll_one(Tick(2)).unwrap();
+    f.runtime.poll_one(Tick(100_000_000_001)).unwrap();
     f.root.index_control_effects(64).unwrap();
-    let body = f.next_control_body();
-    let reference = crate::control_runtime::effect_dispatch::EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    f.complete_body(body);
-    f.root.control_completion_observed(reference).unwrap();
     let reply = f.next_control_body();
     f.root.publish_request_reply(reply).unwrap();
     let delivery = external.try_take().unwrap();
-    let gone = delivery.body()
-        == &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone));
+    let timed_out = delivery.body()
+        == &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OperationTimedOut,
+        )));
     let held_for_delivery = f
         .root
         .advance_ready_requests(&handles, None, 8)
@@ -102,7 +97,7 @@ fn original_ready_turn_submits_getter_return_and_disposes_rejected_source_before
     let fees_zero = f.root.request_ready().registered() as u64 == 0;
     f.finish();
     foreign.finish();
-    assert!(wrong_owner && untouched && gone && held_for_delivery && fees_zero);
+    assert!(wrong_owner && untouched && timed_out && held_for_delivery && fees_zero);
     assert_eq!(submitted.submitted, 1);
     assert_eq!(retired.retired, 1);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
@@ -182,7 +177,9 @@ fn original_ready_turn_publishes_getter_panic_failure_without_claiming_raw_exit(
     f.root.publish_request_reply(reply).unwrap();
     let delivery = external.try_take().unwrap();
     let failed = delivery.body()
-        == &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed));
+        == &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OwnerFailed,
+        )));
     drop(delivery);
     drop(external);
     let completed = advance_until(&mut f, &handles, |f| f.root.resources().requests.is_empty());

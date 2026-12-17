@@ -235,7 +235,9 @@ impl QueryTaskExecution {
         self.split.tasks.insert(task, delivery);
         let stopping = self.terminal_cleanup_started || self.split.state != PumpState::Running;
         if stopping || self.normal_drain_started {
-            let settlement = if stopping {
+            // The first normal stand-down is final for the producer even if
+            // cleanup has since closed the pump or another Task has failed.
+            let settlement = if !self.normal_drain_started {
                 SplitDeliverySettlement::Unknown(
                     "split assignment stopped before Admission".to_owned(),
                 )

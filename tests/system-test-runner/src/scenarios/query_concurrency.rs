@@ -1040,18 +1040,6 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
         "query.max-queued-queries",
         queue_limit.to_string(),
     );
-    for (key, value) in [
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
-            concurrency_limit,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
-            concurrency_limit,
-        ),
-    ] {
-        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
-    }
     // One cooperative driver per BE keeps the production 1FE+3BE boundary
     // while isolating queue and credit behavior from host CPU saturation.
     overlay.set(
@@ -1067,9 +1055,9 @@ fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> Sce
     let mut overlay = workload_overlay(concurrency_limit);
     overlay.set(
         RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
-        cleanup_timeout_ms.to_string(),
+        RoleFile::Config,
+        "query.remote-task.max-error-duration",
+        format!("{cleanup_timeout_ms}ms"),
     );
     ScenarioLaunchConfig {
         config_overlay: overlay,

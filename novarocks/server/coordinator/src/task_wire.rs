@@ -25,13 +25,11 @@ pub use crate::rpc::task_result_transport::wire::{
 pub use crate::rpc::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
 pub use crate::rpc::task_transport::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
-    ChannelFailureClass, CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest,
-    SentOperation, classify_apply_status, classify_channel_failure, decode_ack, decode_ack_owned,
-    decode_covered_status_event, decode_operation_receipts,
-    encode_establish_participation_operation, encode_method_batches, encode_operation,
-    encode_participation_operation, encode_task_domains, project_ack_payload,
-    project_ack_payload_owned, project_acknowledgement, project_acknowledgement_owned,
-    subscription_rejection_is_fatal, validate_covered_event_participation,
+    CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest, SentOperation,
+    classify_apply_status, decode_covered_status_event, encode_apply_batch, encode_header,
+    encode_operation, encode_participation_operation, encode_task_domains, project_ack_payload,
+    project_acknowledgement, project_apply_response, subscription_rejection_is_fatal,
+    validate_covered_event_participation,
 };
 pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
 pub use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};

@@ -220,6 +220,9 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
         control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     ) -> Self {
+        self.data_runtime.subscription_scope = control_rpc
+            .as_ref()
+            .and_then(|grant| grant.subscription_scope());
         self.data_runtime.control_rpc = control_rpc;
         self.split_open_control = split_open_control;
         self.statement_observation = statement_observation;
@@ -242,7 +245,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         >,
         clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     ) -> Self {
-        let transport_budget = attempt_runtime.transport_capacity().transport_budget();
+        let transport_budget = attempt_runtime.transport_budget();
         Self {
             #[cfg(all(test, novarocks_dev_controls))]
             original_install_probe: None,
@@ -1024,11 +1027,19 @@ impl ProjectedManifestAttempt {
         let process = host.runtime.attempt_runtime.upgrade().ok_or_else(|| {
             projection_message("the original coordinator attempt runtime is closed")
         })?;
-        // The original clock and opaque Establish getters run while their
+        // The original clock and opaque participation getters run while their
         // entire pending projection still owns the M/Ready/resource slots.
         let initial_now = host.runtime.clock.now();
         host.establish_preparation
-            .freeze(&host.establish, host.participations.iter().copied())
+            .freeze(
+                &host.establish,
+                host.participations.iter().copied(),
+                logical
+                    .start
+                    .budgets
+                    .operation_wait_caps
+                    .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
+            )
             .map_err(|error| {
                 AttemptActivationFailure::new(AttemptPreparationFailure::from_input(
                     error.preparation_input(),
@@ -1050,7 +1061,6 @@ impl ProjectedManifestAttempt {
             None => false,
         };
         let prepared = host.prepared.take().unwrap();
-        let leases = crate::task_execution::lease::RequestedLeaseDurations::DEFAULT;
         #[cfg(novarocks_dev_controls)]
         let root_observer = host
             .runtime
@@ -1060,11 +1070,6 @@ impl ProjectedManifestAttempt {
         let observe_dev_root = root_observer.is_some();
         #[cfg(not(novarocks_dev_controls))]
         let observe_dev_root = false;
-        let limits = novarocks_coordination_types::AttemptAuthorizationLimits {
-            activation,
-            establish_per_participation: logical.start.budgets.establish_per_participation,
-            abort_per_participation: logical.start.budgets.abort_per_participation,
-        };
         let original = InstallAttemptHost {
             #[cfg(test)]
             fixture_observation_budget: None,
@@ -1079,7 +1084,6 @@ impl ProjectedManifestAttempt {
             data: &host.runtime.data_runtime,
             clock: host.runtime.clock.clone(),
             activation,
-            authorization_limits: limits,
             logical: &logical,
             link: &link,
             logical_inputs: &mut logical_inputs,
@@ -1109,8 +1113,9 @@ impl ProjectedManifestAttempt {
             policy: AttemptPlanPolicy {
                 coordination: host.runtime.coordination_budgets,
                 retry: host.runtime.task_update_retry_policy,
-                initial_lease: leases.initial(),
-                steady_lease: leases.steady(),
+                wait_caps: logical.start.budgets.operation_wait_caps,
+                max_error_duration: logical.start.budgets.remote_cleanup_timeout,
+                statement_deadline: logical.start.statement_deadline,
             },
             ids: attempt_id_seed(),
             retain_diagnostics: host.retain_diagnostics,
@@ -1814,11 +1819,7 @@ impl ProductionManifestAttemptProjection {
             RpcTaskResultTransport::new(
                 inputs.backends.clone(),
                 result_runtime,
-                TaskReadGrace::new(
-                    self.runtime
-                        .transport_budget()
-                        .coordinator_queue_residence(),
-                ),
+                TaskReadGrace::DEFAULT,
             )
             .map_err(projection_message)?,
         );

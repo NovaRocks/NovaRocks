@@ -26,18 +26,15 @@
 use novarocks_execution::runtime::task::{
     LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail,
 };
-use novarocks_execution_types::AdmissionTicketId;
 use novarocks_worker::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits};
 use novarocks_worker::{
-    AdmissionEpochCapability, LeaseBounds, NODE_CONTROL_STEP_BUDGET,
-    NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig, NodeControlConfig, NodeGeometry,
-    NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers, ObservationProjection,
-    ParticipationHostFactory, ParticipationHostInstance, RequestHorizon, TaskCompletionReservation,
-    TaskCompletionSupervisor, TaskIngressRetirement, TaskPreparationCapture, TaskPreparationChild,
-    TaskPreparationChildExit, TaskPreparationOutputExit, TaskTerminalAction, TaskTerminalIntent,
-    TaskTerminalObservation, WorkerAdmissionEpochAuthority, WorkerControlReplyBody,
-    WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime, WorkerParticipationReplyBody,
-    WorkerTaskControl,
+    NodeControlConfig, NodeGeometry, NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers,
+    ObservationProjection, ParticipationHostFactory, ParticipationHostInstance,
+    TaskCompletionReservation, TaskCompletionSupervisor, TaskIngressRetirement,
+    TaskPreparationCapture, TaskPreparationChild, TaskPreparationChildExit,
+    TaskPreparationOutputExit, TaskTerminalAction, TaskTerminalIntent, TaskTerminalObservation,
+    WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime,
+    WorkerParticipationReplyBody, WorkerTaskControl,
 };
 use std::any::Any;
 use std::future::{Future, poll_fn};
@@ -72,11 +69,9 @@ use novarocks_execution_types::task_execution::domain::{
     CredentialEpoch, PlanNodeId,
 };
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_types::task_execution::lease::{LeaseSequence, LeaseValidFor};
 use novarocks_execution_types::task_execution::operation::{
-    AcquireParticipationAdmissionTicket, CreateTask, CredentialUpdate, EstablishParticipation,
-    OperationOutcome, QuiesceParticipation, ReleaseParticipation, RenewParticipationLease,
-    TaskDomainUpdate,
+    CreateTask, CredentialUpdate, OperationOutcome, ParticipationCreationHeader,
+    ReleaseParticipation, TaskDomainUpdate,
 };
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
 use novarocks_execution_types::task_execution::transition::ParticipationState;
@@ -91,8 +86,8 @@ use novarocks_result_types::{
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
-    HostRejection, ManualClock, PreparedTaskInstallation, ReleasedParticipationEvidence,
-    RunnableTask, SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
+    FinalParticipationEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
+    SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
     TaskProtocolEvent, TaskProtocolObserver, TaskResultLifecycle, TaskStatusReporter,
     WorkerResultRetainedLimits,
 };
@@ -162,8 +157,8 @@ impl ParticipationHostInstance for FixtureParticipationHost {
         assert_eq!(request.participation(), self.0);
         Ok(())
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
-        ReleasedParticipationEvidence::none()
+    fn release(&self) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,
@@ -672,32 +667,10 @@ impl Fixture {
         let clock = Arc::new(ManualClock::new());
         let (node, ingress) = start_node(backend, clock.clone(), host.clone(), health, history);
         let control = node.task_control();
-        let lease = || LeaseValidFor::new(Duration::from_secs(10)).unwrap();
-        let ticket = AdmissionTicketId::try_from_bytes(
-            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
-        )
-        .unwrap();
-        let admitted = await_original(control.acquire(
-            AcquireParticipationAdmissionTicket::new(
-                novarocks_execution_types::testkit::task_operation_id(),
-                participation,
-                lease(),
-                control.admission_epoch_capability(),
-            ),
-            ticket,
-            deadline(&control),
-        ))
-        .unwrap();
-        assert!(matches!(
-            admitted.body(),
-            WorkerControlReplyBody::Admission(Ok(_))
-        ));
-        drop(admitted);
         let established = await_original(control.establish(
-            EstablishParticipation::new(
+            ParticipationCreationHeader::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 participation,
-                ticket,
                 Arc::new(Content),
                 Arc::new(Content),
                 Arc::new(Content),
@@ -706,7 +679,6 @@ impl Fixture {
                     CredentialEpoch::FIRST,
                     Arc::new(Secret),
                 ),
-                lease(),
                 novarocks_execution_types::OperationIdentity::Background,
             ),
             deadline(&control),
@@ -838,22 +810,6 @@ impl Fixture {
         granted(self.budget.try_reserve_process(bytes).unwrap())
     }
     fn seal(&self) {
-        let reply = await_original(self.control.quiesce(
-            QuiesceParticipation::new(
-                novarocks_execution_types::testkit::task_operation_id(),
-                self.participation,
-            ),
-            deadline(&self.control),
-        ))
-        .unwrap();
-        assert!(matches!(
-            reply.body(),
-            WorkerParticipationReplyBody::Quiesce {
-                outcome: OperationOutcome::Accepted,
-                ..
-            }
-        ));
-        drop(reply);
         let control = self.control.clone();
         let participation = self.participation;
         *self.release.lock().unwrap() = Some(std::thread::spawn(move || {
@@ -874,10 +830,7 @@ impl Fixture {
     }
     fn released(&self) {
         let release = self.release.lock().unwrap().take().unwrap();
-        assert_eq!(
-            release.join().unwrap(),
-            ParticipationState::TerminalRetained
-        );
+        assert_eq!(release.join().unwrap(), ParticipationState::Releasing);
     }
 }
 impl Drop for Fixture {
@@ -960,13 +913,9 @@ fn start_node(
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 1,
-        max_batch_items: 1,
         root_read_holders: 2,
     })
     .unwrap();
-    let tickets =
-        NodeAdmissionTicketConfig::new(Duration::from_secs(10), RequestHorizon::DEFAULT.total())
-            .unwrap();
     let geometry = NodeGeometry::try_new(NodeGeometryInputs {
         policy,
         rpc_root_data_holders: nz(2),
@@ -975,7 +924,6 @@ fn start_node(
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
-        initial_admission_epoch: AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
         clock,
         participation_factory: Arc::new(FixtureParticipationFactory),
         execution,
@@ -989,15 +937,13 @@ fn start_node(
             health,
         ),
         control: NodeControlConfig {
-            step_budget: NODE_CONTROL_STEP_BUDGET,
+            info_max_age: INFO_MAX_AGE,
         },
         participation: NodeParticipationCoreConfig {
-            request_horizon: RequestHorizon::DEFAULT,
-            step_budget: NODE_PARTICIPATION_STEP_BUDGET,
-            lease_bounds: LeaseBounds::DEFAULT,
+            client_timeout: Duration::from_secs(30),
+            info_max_age: INFO_MAX_AGE,
             metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
         },
-        tickets,
         geometry,
         workers: NodeWorkers {
             pollers: nz(1),
@@ -1022,8 +968,8 @@ fn start_node(
         )),
     )
 }
+const INFO_MAX_AGE: Duration = Duration::from_secs(60);
 fn observation_projection() -> ObservationProjection {
-    use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
     use novarocks_rpc_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact,
         RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
@@ -1034,14 +980,9 @@ fn observation_projection() -> ObservationProjection {
         use novarocks_worker::{
             NodeCoveredObservationFact as Fact, ObservationProjectionError as Error,
         };
-        if let Fact::Quiesce(receipt) = fact {
-            return revision_quiesce_fact_size_bound(receipt).ok_or(Error::InvalidFact);
-        }
         let fact = match fact {
             Fact::Status(v) => WireFact::Status(v.clone()),
-            Fact::TaskConvergence(v) => WireFact::TaskConvergence(*v),
-            Fact::ParticipationConvergence(v) => WireFact::ParticipationConvergence(*v),
-            Fact::Quiesce(_) => unreachable!(),
+            Fact::FinalCounters(v) => WireFact::FinalCounters(*v),
         };
         encode_revision_status_event(&CoveredStatusStreamEvent {
             fact,
@@ -1308,25 +1249,19 @@ mod root_observation_tests {
         let mut read = Box::pin(reader.read(&request));
         pending(read.as_mut()).await;
         fixture.seal();
-        // Observe the original Core through an admitted control request;
-        // closing the channel alone is not a Participation-state receipt. This
-        // closed-participation Renew cannot extend its original lease.
-        let releasing = await_original(fixture.control.renew(
-            RenewParticipationLease::new(
+        // Replay the original close while the first delivery still owns its read.
+        let replay = await_original(fixture.control.release(
+            ReleaseParticipation::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 fixture.participation,
-                LeaseSequence::new(1),
-                LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             ),
             deadline(&fixture.control),
         ))
         .unwrap();
-        let WorkerParticipationReplyBody::Participation(ack) = releasing.body() else {
-            panic!("the original closed-participation Renew must return its Participation receipt");
-        };
-        assert_eq!(ack.receipt.participation(), fixture.participation);
-        assert_eq!(ack.receipt.state(), ParticipationState::Releasing);
-        drop(releasing);
+        assert!(
+            matches!(replay.body(),WorkerParticipationReplyBody::Release{participation,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:ParticipationState::Releasing,..}if *participation==fixture.participation)
+        );
+        drop(replay);
         let reply = owned(
             tokio::time::timeout(Duration::from_millis(100), read)
                 .await
@@ -1419,22 +1354,29 @@ async fn pending<F: Future>(future: std::pin::Pin<&mut F>) {
 async fn participation_read_survives_task_retirement_and_horizon() {
     let fixture = Fixture::new(false);
     fixture.finish();
-    for sequence in 1..=25 {
-        fixture.clock.advance(Duration::from_secs(5));
-        let renewed = await_original(fixture.control.renew(
-            RenewParticipationLease::new(
-                novarocks_execution_types::testkit::task_operation_id(),
-                fixture.participation,
-                LeaseSequence::new(sequence),
-                LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            ),
+    // A covered status subscription keeps this participation live beyond H.
+    let mut stream = fixture
+        .control
+        .begin_status_subscription(
+            fixture.participation,
+            novarocks_execution_types::testkit::task_operation_id(),
             deadline(&fixture.control),
-        ))
+            1,
+            0,
+        )
         .unwrap();
-        assert!(
-            matches!(renewed.body(), WorkerParticipationReplyBody::Participation(ack) if ack.outcome == OperationOutcome::Accepted)
-        );
-    }
+    let frame = stream.next().await.expect("the original task has a status");
+    frame
+        .delivered()
+        .unwrap_or_else(|_| panic!("status delivery failed"));
+    fixture.clock.advance(INFO_MAX_AGE * 2);
+    fixture
+        .node
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .notify_clock_changed();
     let request = fixture.request(Some(1), 0, 1);
     for _ in 0..2 {
         let reply = owned(fixture.reader.read(&request).await);
@@ -1445,6 +1387,7 @@ async fn participation_read_survives_task_retirement_and_horizon() {
         assert_eq!(data.end_after_data().unwrap().output_rows, 1);
         assert_eq!(reply.reply().accepted_consumed, 0);
     }
+    drop(stream);
     wait_until(|| fixture.control.metrics_snapshot().requests == 0);
     let ack = owned(fixture.reader.read(&fixture.request(None, 2, 1)).await);
     assert_eq!(ack.reply().accepted_consumed, 2);
@@ -1741,6 +1684,31 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
     drop(filler);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn final_participation_snapshot_and_release_do_not_wait_for_the_original_root_delivery() {
+    let fixture = Fixture::new(false);
+    fixture.finish();
+    let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
+    let short_read = || {
+        fixture.control.get_final_participation_info(
+            fixture.participation,
+            Instant::now() + Duration::from_secs(5),
+        )
+    };
+    let mut early = Box::pin(short_read());
+    pending(early.as_mut()).await;
+    fixture.seal();
+    fixture.released();
+    assert!(early.await.unwrap().runtime_filter().is_none());
+    assert!(short_read().await.unwrap().runtime_filter().is_none());
+    assert!(
+        !fixture.root.physical_idle(),
+        "the outstanding Root delivery has not exited"
+    );
+    drop(reply);
+    wait_until(|| fixture.root.physical_idle());
+}
+
 #[tokio::test]
 async fn release_wakes_admitted_long_poll_and_late_route_uses_real_ack() {
     let fixture = Fixture::new(false);
@@ -1800,25 +1768,7 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
             if once.swap(true, Ordering::AcqRel) {
                 return;
             }
-            let reply = await_original(control.quiesce(
-                QuiesceParticipation::new(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
-                ),
-                deadline(&control),
-            ))
-            .unwrap();
-            assert!(matches!(
-                reply.body(),
-                WorkerParticipationReplyBody::Quiesce {
-                    outcome: OperationOutcome::Accepted,
-                    ..
-                }
-            ));
-            drop(reply);
-            // The release delivery waits for this same read holder to exit.
-            // Drive the actual request on a joined owner, never wait for its
-            // completion recursively inside the holder's own callback.
+            // Close admission inside the callback while the original read still owns its delivery.
             let control = control.clone();
             *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
                 let result = await_original(control.release(
@@ -1832,7 +1782,7 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                 assert!(matches!(
                     result.body(),
                     WorkerParticipationReplyBody::Release {
-                        state: ParticipationState::TerminalRetained,
+                        state: ParticipationState::Releasing,
                         ..
                     }
                 ));
@@ -1851,6 +1801,7 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
     // Closing reads precedes the actual seal and notification work. The
     // original Release establishes that both can retire after the reply exits.
     release.lock().unwrap().take().unwrap().join().unwrap();
+    wait_until(|| fixture.root.physical_idle());
     assert!(
         fixture.root.physical_idle(),
         "original admission and metadata rolled back"

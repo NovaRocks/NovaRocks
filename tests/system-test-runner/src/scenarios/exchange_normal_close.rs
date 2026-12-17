@@ -486,7 +486,7 @@ impl SameProducerNormalClose {
             }
         }
         for session in &sessions {
-            if let Err(error) = session.release_when_ready(context) {
+            if let Err(error) = session.release(context) {
                 cleanup_error.get_or_insert(error);
             }
         }

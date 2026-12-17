@@ -20,7 +20,7 @@
 use super::execution_info::StatementObservationBacking;
 use super::{StatementStageState, StatementTaskAcceptance};
 use novarocks_execution_types::{
-    ExchangeEdgeId, FinalTaskInfo, PlanNodeId, TaskConvergenceReceipt, TaskExecutionCounters,
+    ExchangeEdgeId, FinalTaskInfo, PlanNodeId, TaskExecutionCounters, TaskFinalCounters,
     TaskIdentity, TaskStatus,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId};
@@ -115,7 +115,7 @@ pub struct StatementDetailTask {
     pub identity: TaskIdentity,
     pub acceptance: Option<StatementTaskAcceptance>,
     pub status: Option<Arc<TaskStatus>>,
-    pub convergence: Option<TaskConvergenceReceipt>,
+    pub final_counters: Option<TaskFinalCounters>,
     pub operators: StatementDetailOperators,
 }
 

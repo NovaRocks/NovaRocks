@@ -624,10 +624,14 @@ fn normal_stop_ticket(
         .dispatch
         .index_committed(
             &runtime,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
         )
         .unwrap();
-    for _ in 0..crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS {
+    for _ in 0..runtime
+        .committed_effects(participation_actor(), input)
+        .unwrap()
+        .len()
+    {
         let ticket = f
             .service
             .participation(f.identity)
@@ -637,7 +641,7 @@ fn normal_stop_ticket(
             .dispatch
             .take_ready(
                 &runtime,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
             )
             .unwrap()
             .expect("the real summary has a ready publication or StopTask action");

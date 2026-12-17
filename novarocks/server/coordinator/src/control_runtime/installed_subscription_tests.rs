@@ -228,7 +228,7 @@ async fn run_original_recipe_shape(
     let kind = novarocks_result_types::RootOutputKind::CountOnly;
     if !unstarted {
         if controlled_reopen {
-            peer.enable_single_root_first_subscription_eof_before_create(root_task, kind);
+            peer.enable_single_root_eof_before_first_catch_up(root_task, kind);
         } else {
             peer.enable_single_root_lifecycle(root_task, kind);
         }
@@ -403,7 +403,6 @@ async fn run_original_recipe_shape(
             tokio::task::yield_now().await;
         }
         peer.release_single_root_first_subscription();
-        peer.release_single_root_create();
     }
     let normal_first = if early_normal.is_some() {
         early_normal
@@ -705,6 +704,7 @@ async fn run_original_recipe_shape(
     }
     let subscribed = !peer.subscription_requests().is_empty();
     let released = peer.single_root_release_observed();
+    let aborted = peer.single_root_abort_observed();
     let no_backend_dispatch =
         peer.subscription_requests().is_empty() && peer.applied_requests().is_empty();
     let read_closed = logical
@@ -841,8 +841,8 @@ async fn run_original_recipe_shape(
         assert_eq!(receipt.activation(), actual_ready_cut.unwrap().activation());
         match receipt.closure().as_ref() {
             novarocks_coordination_types::AttemptConvergenceClosure::Evidence(_) => assert!(
-                released,
-                "positive remote closure requires the actual peer's release"
+                aborted,
+                "the original failure must be fenced by the peer's Abort receipt"
             ),
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
                 exact_participations,
@@ -877,8 +877,8 @@ async fn run_original_recipe_shape(
         match receipt.closure().as_ref() {
             novarocks_coordination_types::AttemptConvergenceClosure::Evidence(_) => {
                 assert!(
-                    released,
-                    "positive shutdown closure requires the actual peer release"
+                    released || aborted,
+                    "positive shutdown closure requires an original Release or Abort receipt"
                 );
             }
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
@@ -902,7 +902,10 @@ async fn run_original_recipe_shape(
                 && ready_ok
                 && original_remote_closure
         );
-        assert!(subscribed && released && read_closed && end_offered && actual_acked == 1);
+        assert!(
+            subscribed && released && read_closed && end_offered && actual_acked == 1,
+            "normal closure: subscribed={subscribed}, released={released}, aborted={aborted}, read_closed={read_closed}, end_offered={end_offered}, acknowledged={actual_acked}"
+        );
     }
     if controlled_reopen {
         assert!(history.is_complete());
@@ -1167,7 +1170,17 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
     .await;
     assert!(
         exited.is_some(),
-        "actual AP exit, backend return, or dormant destructor remains unobserved"
+        "actual AP exit, backend return, or dormant destructor remains unobserved: exited={}, returns={}, drops={}, actor={:?}, pending={:?}, work={:?}, failure={}",
+        *installed.fixture_exit.observe_actual_exit().borrow(),
+        logical_exit.view().unwrap().pending_backend_returns(),
+        probe.activation_drop_observation().dormant_drops,
+        original
+            .process
+            .runtime
+            .snapshot(installed.fixture_sources.0),
+        original_pending_protocol(&original.process, installed.fixture_sources.0),
+        original.process.ledger.unresolved_work(),
+        original.logical.binding.original_failure_for_fixture()
     );
     let port_exit = novarocks_query::api::BackendInstalledAttemptPort::resources_exited(
         original.logical.binding.as_ref(),

@@ -289,7 +289,7 @@ pub(super) fn provider(
     replace("analysts")?;
     // Lose only the acknowledgement of the original, already installed
     // Participation. The statement must finish once, without another POST.
-    let dropped = novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    let dropped = novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
     let initial = cx.handle().be_log_count(REPLAY_WORKER, dropped)?;
     let baseline = crate::scenarios::connector::resource_baseline(cx)?;
     let insert = actor.submit(&selected.sql)?;

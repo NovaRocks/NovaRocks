@@ -206,3 +206,54 @@ fn domain_conflicts_and_expired_access_do_not_extend_a_pending_timeout() {
         ))
     );
 }
+
+#[test]
+fn host_release_is_local_and_later_than_the_protocol_reply() {
+    let mut c = core();
+    let mut port = Port::default();
+    activate(&mut c, &mut port);
+    let ack = c
+        .apply_fixture(
+            at(1),
+            rpc(operation(7), ParticipationCommand::Release),
+            &mut port,
+        )
+        .unwrap();
+    assert_eq!(
+        ack.requests[0].result,
+        RequestResult::Outcome(OperationOutcome::Accepted)
+    );
+    assert!(
+        ack.effects
+            .iter()
+            .all(|e| !matches!(e, ParticipationEffect::LocalHostReleased { .. }))
+    );
+    let sealed = c
+        .handle(
+            at(2),
+            ParticipationInput::RuntimeFiltersSealed {
+                participation: participation(),
+            },
+            &mut port,
+        )
+        .unwrap();
+    assert!(
+        sealed
+            .effects
+            .iter()
+            .any(|e| matches!(e, ParticipationEffect::ReleaseHost { .. }))
+    );
+    let exited = c
+        .handle(at(3), ParticipationInput::HostReleased, &mut port)
+        .unwrap();
+    assert!(exited.requests.is_empty());
+    assert_eq!(
+        exited.effects,
+        vec![ParticipationEffect::LocalHostReleased {
+            participation: participation(),
+            close_epoch: c.generation(),
+            abort_observation: None
+        }]
+    );
+    assert!(!c.is_compact_retained());
+}

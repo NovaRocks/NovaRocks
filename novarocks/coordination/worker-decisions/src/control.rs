@@ -834,6 +834,13 @@ impl ControlCore {
                 row.state = ParticipationState::TerminalRetained;
                 if matches!(input, ControlInput::ExecutionRetired { .. }) {
                     if let Some(reservation) = row.reservation.take() {
+                        // Keep the original directory projection through the
+                        // host's real retirement and its eventual removal.
+                        step.effects.push(ControlEffect::Route {
+                            participation,
+                            state: ParticipationState::TerminalRetained,
+                            generation: row.generation,
+                        });
                         step.effects
                             .push(ControlEffect::RetireReservation(reservation));
                     }
@@ -843,9 +850,15 @@ impl ControlCore {
                 self.check_removal(participation, &mut step);
             }
             ControlInput::HostRemoved { participation } => {
-                if !self.hosted(participation)?.removal_requested {
+                let row = self.hosted(participation)?;
+                if !row.removal_requested {
                     return Err(CoreError::IllegalFact);
                 }
+                step.effects.push(ControlEffect::Route {
+                    participation,
+                    state: ParticipationState::Gone,
+                    generation: row.generation,
+                });
                 self.remove(participation);
             }
             ControlInput::FenceCoordinator { coordinator } => {

@@ -27,6 +27,14 @@ impl Core {
         operations: Vec<OperationIntent>,
         cleanup: Option<Time>,
     ) -> Result<Action, Error> {
+        // The port publishes the send identity before the host may submit
+        // this batch. Allocate the two actions in their handoff order.
+        let publication = matches!(
+            operations.first(),
+            Some(OperationIntent::CreationHeader { .. })
+        )
+        .then(|| self.issue())
+        .transpose()?;
         let (send, _) = self.issue()?;
         let batch = self.dispatch.batch(self.now, send, operations, cleanup)?;
         if let Some(OperationIntent::CreationHeader { participation, .. }) = batch.header() {
@@ -36,12 +44,15 @@ impl Core {
                 .owner_mut(p)
                 .ok_or(Error::UnknownOperation)?
                 .dispatch(id, send)?;
-            self.port(Output::HeaderDispatch {
-                send,
-                participation: p,
-                operation_id: id,
-                settlement: Settlement::TransportOwned,
-            })?;
+            self.push_port(
+                publication.expect("header batch has a publication").0,
+                Output::HeaderDispatch {
+                    send,
+                    participation: p,
+                    operation_id: id,
+                    settlement: Settlement::TransportOwned,
+                },
+            );
         }
         for item in batch.items() {
             match item {
@@ -199,8 +210,18 @@ impl Core {
             if self.closed_business || self.closure_started.contains_key(&p) {
                 continue;
             }
-            if withdrawn && !self.execution.requires_task_observation(p) {
-                self.close_part(p)?;
+            // With no remaining demand, fence a possibly sent, unresolved
+            // header with Abort. Confirmed participants still need the normal
+            // drain cut before Release. Withdraw only the affected Task here.
+            if withdrawn
+                && !self.execution.requires_task_observation(p)
+                && !self
+                    .execution
+                    .owner(p)
+                    .ok_or(Error::UnknownOperation)?
+                    .acknowledged()
+            {
+                self.close_part(p, true)?;
                 continue;
             }
             for intent in self.execution.next_intents(task)? {
@@ -220,7 +241,7 @@ impl Core {
             .map_or(deadline, |end| end.min(deadline));
         *self.closure_started.entry(p).or_insert(deadline)
     }
-    fn close_part(&mut self, p: Part) -> Result<(), Error> {
+    fn close_part(&mut self, p: Part, abort: bool) -> Result<(), Error> {
         if self.closure_started.contains_key(&p) {
             return Ok(());
         }
@@ -247,7 +268,7 @@ impl Core {
             return Ok(());
         }
         let id = self.execution.issue_operation_id();
-        let op = if admitted {
+        let op = if admitted && !abort {
             OperationIntent::ReleaseParticipation(ReleaseParticipation::new(id, p))
         } else {
             OperationIntent::AbortParticipation(AbortParticipation::new(
@@ -294,6 +315,20 @@ impl Core {
         self.aborts.insert(id, action);
         Ok(())
     }
+    // Logical convergence follows the original Root read's final ACK.
+    // It can arrive before or after the final local demand disappears.
+    pub(super) fn allow_normal_release(&mut self) {
+        if !std::mem::replace(&mut self.normal_release_permitted, true) && self.closed_business {
+            self.close_participations(false);
+        }
+    }
+    pub(super) fn close_participations(&mut self, abort: bool) {
+        for p in self.headers.keys().copied().collect::<Vec<_>>() {
+            if let Err(error) = self.close_part(p, abort) {
+                self.diagnostic_failure.get_or_insert(protocol(error));
+            }
+        }
+    }
     pub(super) fn stop_business(&mut self, success: bool) -> Result<(), Error> {
         if self.closed_business {
             return Ok(());
@@ -308,10 +343,10 @@ impl Core {
         for effect in self.dispatch.withdrawable().collect::<Vec<_>>() {
             self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
         }
+        if success && self.normal_release_permitted {
+            self.close_participations(false);
+        }
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
-            if success && let Err(error) = self.close_part(p) {
-                self.diagnostic_failure.get_or_insert(protocol(error));
-            }
             for task in self.execution.participants_tasks(p).to_vec() {
                 let mut row = self.execution.task_by_identity(task).unwrap();
                 row.discard_creation_after_attempt_failure();
@@ -475,6 +510,11 @@ impl Core {
                     settlement: settlement.clone().unwrap_or(Settlement::TransportUnknown),
                 })?;
                 let _ = settlement?;
+                if self.convergence.end.is_some()
+                    && !self.execution.owner(*p).unwrap().may_have_started()
+                {
+                    self.convergence.observe(*p, Evidence::NeverEstablished);
+                }
                 if already {
                     retry = false;
                 } else if let Some(r) = &reply
@@ -544,9 +584,15 @@ impl Core {
                     && let Some(r) = &reply
                     && !unknown
                 {
-                    self.diagnostic_failure.get_or_insert_with(|| {
-                        protocol(crate::error::dispatch_rejection(r, r.kind))
-                    });
+                    if r.kind == Kind::AbortParticipation
+                        && r.worker_outcome() == Some(OperationOutcome::OwnerFailed)
+                    {
+                        self.record_abort_failure(p, r)?;
+                    } else {
+                        self.diagnostic_failure.get_or_insert_with(|| {
+                            protocol(crate::error::dispatch_rejection(r, r.kind))
+                        });
+                    }
                 }
             }
             _ => {
@@ -569,10 +615,17 @@ impl Core {
                     retry |= r.kind == Kind::CreateTask
                         && r.worker_outcome() == Some(OperationOutcome::NotReady);
                 } else {
-                    self.execution
-                        .task_by_identity(task)
-                        .unwrap()
-                        .rollback_unsent(id);
+                    // Keep ownership of the same pending update or cancel
+                    // through backoff. A new operation must not overtake it.
+                    if op.kind() == Kind::CreateTask
+                        || self.closed_business
+                        || self.closure_started.contains_key(&p)
+                    {
+                        self.execution
+                            .task_by_identity(task)
+                            .unwrap()
+                            .rollback_unsent(id);
+                    }
                     if op.kind() == Kind::CreateTask {
                         self.reconcile_contributor(task, p)?;
                     }
@@ -628,6 +681,19 @@ impl Core {
         }
         Ok(())
     }
+    fn record_abort_failure(&mut self, p: Part, reply: &OperationReply) -> Result<(), Error> {
+        // Preserve the exact failure as a diagnostic after the terminal cut.
+        let rejection = reply.worker_header().ok_or(Error::UnknownOperation)?;
+        self.fail(protocol(Error::OperationFailed {
+            task: None,
+            create_rejected_without_custody: false,
+            participation: p,
+            operation_id: reply.operation_id,
+            kind: reply.kind,
+            rejection,
+        }));
+        Ok(())
+    }
     fn late_receipt(
         &mut self,
         send: Action,
@@ -666,6 +732,29 @@ impl Core {
                 return Err(Error::UnknownOperation);
             }
             let Some(verdict) = closure(p, reply) else {
+                // A definitive owner failure retires the original Abort and
+                // withdraws its replay, without proving remote closure.
+                if reply.worker_outcome() == Some(OperationOutcome::OwnerFailed)
+                    && let Some(action) = self.late_aborts.remove(&(send, id))
+                {
+                    self.port(Output::AbortSettlement {
+                        abort_action: action,
+                        generation: send,
+                        receipt_generation: None,
+                        participation: p,
+                        operation_id: id,
+                        settlement: AbortIssueSettlement::FailedClosed,
+                    })?;
+                    self.retries.remove(&id);
+                    self.dispatch.finish(id);
+                    if let Some(current) = self.dispatch.active.get(&id).map(|s| s.generation) {
+                        self.emit(
+                            EffectClass::Cleanup,
+                            EffectBody::Withdraw { effect: current },
+                        )?;
+                    }
+                    self.record_abort_failure(p, reply)?;
+                }
                 return Ok(());
             };
             self.execution.owner_mut(p).unwrap().confirm_closure();

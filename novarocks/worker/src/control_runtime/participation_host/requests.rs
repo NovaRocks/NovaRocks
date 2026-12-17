@@ -73,11 +73,10 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::{OperationOutcome, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
-    creation::RequestReplyTag,
-    lease::MonotonicInstant,
     participation::{
         ParticipationCommand, ParticipationInput, ParticipationReplyBody, RequestResult,
     },
+    retention::MonotonicInstant,
 };
 use std::sync::Arc;
 
@@ -86,7 +85,7 @@ use std::sync::Arc;
 pub(crate) const PARTICIPATION_REQUEST_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
     cuts: 0,
     replies: 1,
     completions: 1,
@@ -124,7 +123,6 @@ pub(crate) enum ParticipationRequestError {
     OwnerFailed,
     AdmissionClosed,
     MissingCoreReceipt,
-    MissingReleaseObservation,
     SubmissionUnresolved,
     RejectedCapture(rejected_capture::RejectedCaptureFailure),
     TaskPredecessorRequired,
@@ -177,9 +175,6 @@ impl std::fmt::Display for ParticipationRequestError {
             Self::AdmissionClosed => f.write_str("Participation request admission is closed"),
             Self::MissingCoreReceipt => {
                 f.write_str("Participation request original Core receipt is missing")
-            }
-            Self::MissingReleaseObservation => {
-                f.write_str("Participation request original release observation is missing")
             }
             Self::SubmissionUnresolved => {
                 f.write_str("Participation request submission remains unresolved")
@@ -251,7 +246,6 @@ impl std::error::Error for ParticipationRequestError {
             | Self::OwnerFailed
             | Self::AdmissionClosed
             | Self::MissingCoreReceipt
-            | Self::MissingReleaseObservation
             | Self::SubmissionUnresolved
             | Self::TaskPredecessorRequired
             | Self::Causal(_)
@@ -567,7 +561,7 @@ pub(crate) struct ParticipationRequestCustody {
     class: InputClass,
     work: ScopedWorkRef,
     endpoint: ParticipationRequestEndpoint,
-    request: Option<RequestReplyTag>,
+    request: Option<RequestBinding>,
     task_route: Option<TaskRequestRoute>,
     domain: Option<domain_progress::DomainRequest>,
     permit: Option<ReservedInputObligation<WorkerActor>>,
@@ -582,7 +576,7 @@ pub(crate) struct ParticipationRequestCustody {
     started: bool,
     failed_message: Option<RefusedRequestInput>,
     #[cfg(novarocks_dev_controls)]
-    owner_panic_on_renew: bool,
+    owner_panic_selected: bool,
     published: Option<(InputId, ActionId)>,
     reply_completed: bool,
     input_retired: bool,
@@ -605,7 +599,6 @@ pub(crate) struct ParticipationRequestCustody {
         Option<crate::control_runtime::request_observation::RequestObservationJob>,
     protocol_observation_kind:
         crate::control_runtime::request_observation::ParticipationObservationKind,
-    release_observation: Option<crate::RuntimeFilterReleaseObservation>,
 }
 /// Test-only neutral observations of one actual R. No Work, Scope, report,
 /// completion consumer or unique authority escapes through this snapshot.
@@ -722,7 +715,7 @@ impl ParticipationRequestCustody {
         source: ActorId,
         class: InputClass,
         metadata: RequestMetadata,
-        header: fn(RequestReplyTag) -> H,
+        header: fn(RequestBinding) -> H,
         endpoint_kind: fn(
             Arc<RequestEndpoint<ParticipationReplyBody, H>>,
         ) -> ParticipationRequestEndpoint,
@@ -798,7 +791,7 @@ impl ParticipationRequestCustody {
             Ok(permit) => permit,
             Err(error) => return Err((ParticipationRequestError::ActorTurn(error), Some(partial))),
         };
-        let request = RequestReplyTag {
+        let request = RequestBinding {
             token: permit.id(),
             author: partial.work.reference(),
             operation,
@@ -895,7 +888,7 @@ impl ParticipationRequestCustody {
                 started: false,
                 failed_message: None,
                 #[cfg(novarocks_dev_controls)]
-                owner_panic_on_renew: false,
+                owner_panic_selected: false,
                 published: None,
                 reply_completed: false,
                 input_retired: false,
@@ -916,12 +909,11 @@ impl ParticipationRequestCustody {
                 protocol_observation: Default::default(),
                 pending_protocol_observation: None,
                 protocol_observation_kind: Default::default(),
-                release_observation: None,
             },
             handle,
         ))
     }
-    pub(crate) fn request(&self) -> RequestReplyTag {
+    pub(crate) fn request(&self) -> RequestBinding {
         self.request
             .expect("the original RPC has its actual input receipt")
     }
@@ -990,9 +982,6 @@ impl ParticipationRequestCustody {
         }
         self.expected_task = command.task();
         self.protocol_observation_kind = match &command {
-            ParticipationCommand::Renew { .. } => {
-                crate::control_runtime::request_observation::ParticipationObservationKind::Renew
-            }
             ParticipationCommand::Abort { .. } => {
                 crate::control_runtime::request_observation::ParticipationObservationKind::Abort
             }
@@ -1008,16 +997,16 @@ impl ParticipationRequestCustody {
             command: ParticipationInput::Request(command),
         };
         #[cfg(novarocks_dev_controls)]
-        let message = if std::mem::take(&mut self.owner_panic_on_renew) {
+        let message = if std::mem::take(&mut self.owner_panic_selected) {
             let ParticipationMessage::Command {
                 work,
                 request: Some(request),
                 command,
             } = message
             else {
-                unreachable!("the same admitted Renew retains its metadata");
+                unreachable!("the same admitted operation retains its metadata");
             };
-            ParticipationMessage::TestOwnerPanicOnRenew {
+            ParticipationMessage::TestOwnerPanicOnRequest {
                 work,
                 request,
                 command,
@@ -1047,7 +1036,6 @@ impl ParticipationRequestCustody {
     pub(crate) fn publish(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
-        fence: Option<std::num::NonZeroU64>,
     ) -> Result<
         novarocks_control_runtime::actor_turn::CompletedEffect<WorkerActor>,
         ParticipationRequestPublishRefusal,
@@ -1067,35 +1055,8 @@ impl ParticipationRequestCustody {
             }
             _ => return Err(reject(ParticipationRequestError::WrongRequest, ticket)),
         };
-        let body = match (&*body, fence) {
-            (ParticipationReplyBody::Quiesce { outcome, receipt }, Some(fence)) => {
-                let Some(receipt) = receipt.as_ref().clone().with_fence_revision(fence) else {
-                    return Err(reject(
-                        ParticipationRequestError::BodyResultMismatch,
-                        ticket,
-                    ));
-                };
-                Arc::new(ParticipationReplyBody::Quiesce {
-                    outcome: *outcome,
-                    receipt: Arc::new(receipt),
-                })
-            }
-            (ParticipationReplyBody::Quiesce { .. }, None) | (_, Some(_)) => {
-                return Err(reject(
-                    ParticipationRequestError::BodyResultMismatch,
-                    ticket,
-                ));
-            }
-            (_, None) => body,
-        };
         if ticket.actor != self.actor || !self.submitted || self.reply_completed {
             return Err(reject(ParticipationRequestError::WrongPhase, ticket));
-        }
-        if let Some(stream) = &mut self.observation
-            && !body.matches(RequestResult::Outcome(OperationOutcome::Accepted))
-        {
-            // A Core intake refusal emitted no Subscribe effect.
-            stream.handed_off = true;
         }
         let key = (ticket.input, ticket.descriptor.id);
         if let Some(original) = self.published {
@@ -1103,25 +1064,11 @@ impl ParticipationRequestCustody {
                 return Err(reject(ParticipationRequestError::WrongRequest, ticket));
             }
         } else {
-            if matches!(
-                &*body,
-                ParticipationReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::Released,
-                    ..
-                }
-            ) && self.release_observation.is_none()
-            {
-                return Err(reject(
-                    ParticipationRequestError::MissingReleaseObservation,
-                    ticket,
-                ));
-            }
             let event = crate::control_runtime::request_observation::participation_event(
                 self.endpoint.metadata().operation,
                 self.protocol_observation_kind,
                 &body,
                 result,
-                self.release_observation,
             );
             if let Err((error, body)) =
                 self.runtime
@@ -1132,6 +1079,13 @@ impl ParticipationRequestCustody {
                     ticket,
                     body,
                 });
+            }
+            // Rejected intake has no Subscribe effect and no source to
+            // unsubscribe. The actual reply delivery still holds the R.
+            if self.observation.is_some()
+                && result != RequestResult::Outcome(OperationOutcome::Accepted)
+            {
+                self.observation = None;
             }
             self.protocol_observation.stage(event);
             self.published = Some(key);
@@ -1152,6 +1106,12 @@ impl ParticipationRequestCustody {
         &mut self,
         session: &mut FailurePublicationSession<WorkerActor>,
     ) -> Result<bool, ParticipationRequestError> {
+        if let Some(stream) = &mut self.observation {
+            // Failure publication may replace an uncommitted Subscribe input.
+            // It creates no new source, and an already bound source still
+            // waits for its original observer's actual end.
+            stream.handed_off = true;
+        }
         if self.endpoint.reply().is_committed() {
             // The immutable first commitment may already have been taken by
             // its external reader. Failure cannot replace it, but the original
@@ -1231,12 +1191,12 @@ impl ParticipationRequestCustody {
         };
         let ordinary = matches!(message,WorkerMessage::Participation(ParticipationMessage::Command {
             work,request:Some(metadata),command:ParticipationInput::Request(
-                ParticipationCommand::Renew{..}|ParticipationCommand::Quiesce|ParticipationCommand::Abort{..}|ParticipationCommand::Release),
+                ParticipationCommand::Abort{..}|ParticipationCommand::Release),
         }) if *work==self.work && metadata.operation==original.operation && metadata.deadline==original.deadline);
         #[cfg(novarocks_dev_controls)]
         let ordinary = ordinary
-            || matches!(message,WorkerMessage::Participation(ParticipationMessage::TestOwnerPanicOnRenew {
-            work,request:metadata,command:ParticipationInput::Request(ParticipationCommand::Renew{..}),
+            || matches!(message,WorkerMessage::Participation(ParticipationMessage::TestOwnerPanicOnRequest {
+            work,request:metadata,command:ParticipationInput::Request(ParticipationCommand::Release),
         }) if *work==self.work && metadata.operation==original.operation && metadata.deadline==original.deadline);
         ordinary
     }
@@ -1424,10 +1384,7 @@ impl ParticipationRequestCustody {
                 command: ParticipationInput::Request(command),
             }) if matches!(
                 &command,
-                ParticipationCommand::Renew { .. }
-                    | ParticipationCommand::Quiesce
-                    | ParticipationCommand::Abort { .. }
-                    | ParticipationCommand::Release
+                ParticipationCommand::Abort { .. } | ParticipationCommand::Release
             ) =>
             {
                 // The selected command vocabulary contains only ordinary
@@ -1435,16 +1392,12 @@ impl ParticipationRequestCustody {
                 let _original_fields = (work, metadata, command, refused.error);
             }
             #[cfg(novarocks_dev_controls)]
-            WorkerMessage::Participation(ParticipationMessage::TestOwnerPanicOnRenew {
+            WorkerMessage::Participation(ParticipationMessage::TestOwnerPanicOnRequest {
                 work,
                 request: metadata,
-                command:
-                    ParticipationInput::Request(ParticipationCommand::Renew {
-                        sequence,
-                        valid_for,
-                    }),
+                command: ParticipationInput::Request(ParticipationCommand::Release),
             }) => {
-                let _original_fields = (work, metadata, sequence, valid_for, refused.error);
+                let _original_fields = (work, metadata, refused.error);
             }
             message => {
                 self.failed_message = Some(RefusedRequestInput {
@@ -1813,7 +1766,7 @@ impl ParticipationHostRecord {
     pub(crate) fn original_task_request_for_test(
         &self,
         work: ScopedWorkRef,
-    ) -> Option<(RequestReplyTag, TaskIdentity, bool, bool)> {
+    ) -> Option<(RequestBinding, TaskIdentity, bool, bool)> {
         let original = self.resources.requests.get(&work)?;
         let route = original.task_route.as_ref()?;
         Some((
@@ -2101,15 +2054,26 @@ impl ParticipationHostRecord {
             }),
         }
     }
-    /// The adapter has consumed an exact declared session action. Bind its
-    /// neutral marker before filling this already admitted original R input.
+    /// The capture and this marker share the original host lock. No rich
+    /// domain projection can submit the marked operation before this point.
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn mark_owner_panic_on_advance(&mut self, work: ScopedWorkRef) {
+        let request = self
+            .resources
+            .requests
+            .get_mut(&work)
+            .expect("just captured domain");
+        assert!(!request.submitted && request.task_route.is_none());
+        request.owner_panic_selected = true;
+    }
+    /// The original replay reaches the same control request and compact owner.
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn submit_request_owner_panic(
         &mut self,
         work: ScopedWorkRef,
         command: ParticipationCommand,
     ) -> Result<(), ParticipationRequestSubmitRefusal> {
-        if !matches!(&command, ParticipationCommand::Renew { .. }) {
+        if !matches!(&command, ParticipationCommand::Release) {
             return Err(ParticipationRequestSubmitRefusal {
                 error: ParticipationRequestError::WrongRequest,
                 command: Some(command),
@@ -2127,31 +2091,13 @@ impl ParticipationHostRecord {
                 command: Some(command),
             });
         }
-        original.owner_panic_on_renew = true;
+        original.owner_panic_selected = true;
         self.submit_request(work, command)
-    }
-    /// Read-only evidence that the original Participation can no longer
-    /// install a runtime filter before its physical Release.
-    pub(crate) fn release_filter_declaration_frozen(&self) -> bool {
-        self.control_runtime
-            .snapshot(self.actor)
-            .is_ok_and(|state| !state.external_open)
-            && self
-                .resources
-                .host_jobs
-                .as_ref()
-                .is_some_and(|jobs| jobs.source_consumed().unwrap_or(false))
-            && self
-                .resources
-                .requests
-                .values()
-                .all(|request| request.domain.as_ref().is_none_or(|domain| domain.retired))
     }
 
     pub(crate) fn publish_request_reply(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
-        fence: Option<std::num::NonZeroU64>,
     ) -> Result<
         novarocks_control_runtime::actor_turn::CompletedEffect<WorkerActor>,
         ParticipationRequestPublishRefusal,
@@ -2169,19 +2115,13 @@ impl ParticipationHostRecord {
             WorkerAction::Reply(reply) => self.request_inputs.get(&reply.request.token).copied(),
             _ => None,
         };
-        let released_observation = self
-            .resources
-            .host_jobs
-            .as_ref()
-            .and_then(|jobs| jobs.released_observation());
         let Some(original) = work.and_then(|work| self.resources.requests.get_mut(&work)) else {
             return Err(ParticipationRequestPublishRefusal::Rejected {
                 error: ParticipationRequestError::UnknownRequest,
                 ticket,
             });
         };
-        original.release_observation = released_observation;
-        let completed = original.publish(ticket, fence)?;
+        let completed = original.publish(ticket)?;
         self.notify_effect_producer_task(producer);
         Ok(completed)
     }
@@ -2391,9 +2331,6 @@ impl ParticipationHostRecord {
         self.advance_deferred_task_read(work)?;
         self.advance_observation_request(work, 1)?;
         if let Some(original) = self.resources.requests.get_mut(&work) {
-            if original.observation.is_some() && !original.endpoint.external_ended() {
-                return Ok(false);
-            }
             if original.observation.is_some() {
                 return Ok(false);
             }
@@ -3029,7 +2966,7 @@ impl ParticipationHostRecord {
             started: false,
             failed_message: None,
             #[cfg(novarocks_dev_controls)]
-            owner_panic_on_renew: false,
+            owner_panic_selected: false,
             published: None,
             reply_completed: false,
             input_retired: false,
@@ -3045,7 +2982,6 @@ impl ParticipationHostRecord {
             protocol_observation: Default::default(),
             pending_protocol_observation: None,
             protocol_observation_kind: Default::default(),
-            release_observation: None,
             observation: None,
             retired_task_read: None,
             deferred_task_read: None,
@@ -3644,7 +3580,7 @@ impl ParticipationRequestCustody {
                 root.cut_waiting = false;
                 let input = permit.id();
                 self.permit = Some(permit);
-                self.request = Some(RequestReplyTag {
+                self.request = Some(RequestBinding {
                     token: input,
                     author: self.work,
                     operation: metadata.operation,
@@ -3894,7 +3830,7 @@ impl ParticipationHostRecord {
         };
         let work = *self
             .request_inputs
-            .get(request)
+            .get(&input_id(*request))
             .ok_or(ParticipationRequestError::UnknownRequest)?;
         let registration = self.registration().clone();
         let financial_scope = self.request_scope().clone();
@@ -3906,7 +3842,7 @@ impl ParticipationHostRecord {
         if original.expected_task != Some(*task)
             || original.actor != self.actor
             || original.work != work
-            || original.request().token != *request
+            || original.request().token != input_id(*request)
             || original.request().author != original.work
             || !original.started
             || !original
@@ -3949,3 +3885,10 @@ impl ParticipationHostRecord {
         Ok(())
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;
+
+use crate::control_runtime::request_endpoint::RequestBinding;
+
+use crate::control_runtime::request_endpoint::input_id;

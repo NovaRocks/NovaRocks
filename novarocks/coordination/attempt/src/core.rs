@@ -83,7 +83,9 @@ pub struct AttemptStep {
     /// Transfer in order. Record HeaderDispatch before the matching SendBatch.
     pub effects: Vec<AttemptEffect>,
     pub notice_action: Option<Action>,
-    pub root_control_processed: Option<AttemptInputId>,
+    /// The original root acknowledgement is independent of a failure
+    /// discovered while driving the same round.
+    pub root_control_processed: Option<(Action, AttemptInputId)>,
     pub diagnostic_failure: Option<AttemptFailure>,
     pub round_result: Option<Result<(), AttemptFailure>>,
 }
@@ -124,6 +126,7 @@ pub struct Core {
     header_owner: BTreeMap<Op, Part>,
     closure_started: BTreeMap<Part, Time>,
     closed_business: bool,
+    normal_release_permitted: bool,
     expected_sent: bool,
     counters_closed: bool,
     diagnostic_publication: Option<Action>,
@@ -134,13 +137,33 @@ pub struct Core {
     info_flights: BTreeSet<Action>,
     info_candidates: BTreeSet<Part>,
     lifecycle_diagnostics: bool,
-    diagnostic_deadline: Option<Time>,
+    observation_windows: (Option<Time>, Option<Time>),
     effects: Vec<AttemptEffect>,
+    observation_losses: Vec<subscriptions::SubscriptionExhaustion>,
     diagnostic_failure: Option<AttemptFailure>,
     failure: Option<AttemptFailure>,
     backend_tail: Option<AttemptInputId>,
 }
 impl Core {
+    /// Observe an already accepted Task failure without selecting a terminal.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn selected_task_failure_for_test(
+        &self,
+    ) -> Option<&novarocks_coordination_types::SelectedTaskTermination> {
+        self.execution.selected_task_failure()
+    }
+
+    /// Observe the demand latch and its live recovery deadline in a fixture.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn terminal_control_state_for_test(&self) -> (bool, Option<Time>) {
+        (
+            self.execution.result_terminal_control_required(),
+            self.execution.result_terminal_control_recovery_deadline(),
+        )
+    }
+
     fn from_start(start: AttemptStart) -> Result<Self, Error> {
         let AttemptStart {
             activation,
@@ -312,6 +335,7 @@ impl Core {
             aborts: BTreeMap::new(),
             closure_started: BTreeMap::new(),
             closed_business: false,
+            normal_release_permitted: false,
             expected_sent: false,
             counters_closed: false,
             diagnostic_publication: None,
@@ -322,8 +346,9 @@ impl Core {
             info_flights: BTreeSet::new(),
             info_candidates: BTreeSet::new(),
             lifecycle_diagnostics: observe_lifecycle_diagnostics,
-            diagnostic_deadline: None,
+            observation_windows: (None, None),
             effects: Vec::new(),
+            observation_losses: Vec::new(),
             diagnostic_failure: None,
             failure: None,
             backend_tail: None,
@@ -344,6 +369,10 @@ impl Core {
     }
     fn port(&mut self, body: Output<AttemptFailure>) -> Result<Action, Error> {
         let (id, _) = self.issue()?;
+        self.push_port(id, body);
+        Ok(id)
+    }
+    fn push_port(&mut self, id: Action, body: Output<AttemptFailure>) {
         self.effects.push(AttemptEffect {
             id,
             class: EffectClass::Reply,
@@ -353,7 +382,6 @@ impl Core {
                 body,
             }),
         });
-        Ok(id)
     }
     fn fail(&mut self, failure: AttemptFailure) {
         if self.closed_business {

@@ -97,7 +97,7 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let occupier_need = StorageNeed {
         inputs: control_positions,
         batches: control_positions,
-        effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS
+        effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
             * control_positions,
         ..header_storage()
     };
@@ -159,8 +159,8 @@ fn a_failed_route_input_returns_its_partial_report_and_survives_repeated_retirem
     let cancel = f.f.root.take_control_effect(64).unwrap().unwrap();
     let timer_input = cancel.input;
     let cancelled_original = matches!(&cancel.effect,
-        WorkerAction::Control { effect: ControlEffect::CancelEstablishRoute { request, .. }, .. }
-        if request.token == input);
+        WorkerAction::Control { effect: ControlEffect::CancelHeaderRoute { request, .. }, .. }
+        if request.token.get() == input.get());
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let premature = f.f.root.take_retired_route_disposal(input);
     let source_not_yet_disposable = premature.is_none();
@@ -347,7 +347,7 @@ fn a_route_keeps_every_escrow_unit_until_its_exact_participation_header_retires(
 
     assert!(matches!(
         result,
-        EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
     ));
     assert!(first);
     assert!(escrow_held);

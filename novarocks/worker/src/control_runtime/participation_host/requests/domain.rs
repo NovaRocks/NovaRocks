@@ -436,7 +436,7 @@ impl DomainCustody {
                 task,
                 payload,
                 progressions,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && state.task == Some(*task)
                 && *payload == self.0.binding.payload =>
             {
@@ -451,7 +451,7 @@ impl DomainCustody {
                     return Err((DomainHostError::WrongPlan, author));
                 }
                 Operation::TaskApply {
-                    request: *request,
+                    request: input_id(*request),
                     task: *task,
                     plan: progressions.clone(),
                 }
@@ -460,13 +460,13 @@ impl DomainCustody {
                 request,
                 payload,
                 progression,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && state.task.is_none()
                 && *payload == self.0.binding.payload
                 && author.is_participation() =>
             {
                 Operation::ParticipationApply {
-                    request: *request,
+                    request: input_id(*request),
                     progression: *progression,
                 }
             }
@@ -476,13 +476,13 @@ impl DomainCustody {
                     payload,
                     expected,
                 },
-            ) if state.request == Some(*request)
+            ) if state.request == Some(input_id(*request))
                 && state.task.is_none()
                 && *payload == self.0.binding.payload
                 && author.is_participation() =>
             {
                 Operation::Compare {
-                    request: *request,
+                    request: input_id(*request),
                     expected: *expected,
                 }
             }
@@ -593,7 +593,7 @@ impl DomainCustody {
                 request,
                 payload,
                 task,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && *payload == self.0.binding.payload
                 && *task == state.task =>
             {
@@ -683,10 +683,10 @@ impl DomainCustody {
         match input {
             ParticipationInput::ParticipationUpdateApplied { request, .. }
             | ParticipationInput::ParticipationCredentialCompared { request, .. } => {
-                state.task.is_none() && state.request == Some(*request)
+                state.task.is_none() && state.request == Some(input_id(*request))
             }
             ParticipationInput::TaskUpdateApplied { request, task, .. } => {
-                state.task == Some(*task) && state.request == Some(*request)
+                state.task == Some(*task) && state.request == Some(input_id(*request))
             }
             _ => false,
         }
@@ -1117,7 +1117,7 @@ impl DomainHostJob {
                     }
                     // The actual original Task ended before installation. No
                     // Host application or queued depth is fabricated here.
-                    return Ok(Some(ParticipationInput::TaskUpdateApplied { request: *request, task: *task,
+                    return Ok(Some(ParticipationInput::TaskUpdateApplied { request: local_key(request.get()), task: *task,
                         result: Err(DomainRefusal {
                             outcome: novarocks_execution_types::operation::DomainFailureOutcome::InvalidStateOrRequest,
                             failure: novarocks_execution_types::operation::OperationDomainFailure::new(
@@ -1162,7 +1162,7 @@ impl DomainHostJob {
                     }
                 };
                 Ok(Some(ParticipationInput::TaskUpdateApplied {
-                    request: *request,
+                    request: local_key(request.get()),
                     task: *task,
                     result,
                 }))
@@ -1216,7 +1216,7 @@ impl DomainHostJob {
                     Ok(())
                 };
                 Ok(Some(ParticipationInput::ParticipationUpdateApplied {
-                    request: *request,
+                    request: local_key(request.get()),
                     result,
                 }))
             }
@@ -1258,7 +1258,7 @@ impl DomainHostJob {
                     .expect("original Participation instance")
                     .clear_comparison_on_host();
                 Ok(Some(ParticipationInput::ParticipationCredentialCompared {
-                    request: *request,
+                    request: local_key(request.get()),
                     expected: *expected,
                     result: Ok(input.same_material),
                 }))
@@ -1351,3 +1351,5 @@ fn dispose_on_host(rich: &mut Rich) {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::{input_id, local_key};

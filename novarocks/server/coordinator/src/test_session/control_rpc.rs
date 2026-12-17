@@ -36,6 +36,7 @@ use std::{
 enum Action {
     RefuseCreate,
     HoldDial,
+    SubscriptionLiveness,
     Observe,
 }
 #[derive(Deserialize)]
@@ -46,6 +47,7 @@ struct Target {
     barrier: Option<PathBuf>,
 }
 struct Grant {
+    probe: Option<novarocks_dev_controls::scope::ActionClaim>,
     permission: GrantHandle,
     target: Target,
     execution: OnceLock<QueryExecutionId>,
@@ -85,10 +87,20 @@ impl ControlRpc {
             {
                 return Err("Invalid control RPC authorization".into());
             }
+            let probe = if target.action == Action::SubscriptionLiveness {
+                let mut claim = permission
+                    .claim_once(scope.process())
+                    .map_err(|e| e.to_string())?;
+                claim.record_hit().map_err(|e| e.to_string())?;
+                Some(claim)
+            } else {
+                None
+            };
             if actions
                 .insert(
                     target.token.clone(),
                     Grant {
+                        probe,
                         permission,
                         target,
                         execution: OnceLock::new(),
@@ -102,6 +114,18 @@ impl ControlRpc {
             }
         }
         Ok(Some(Arc::new(Self(actions, OnceLock::new()))))
+    }
+    pub(crate) fn subscription_scope(
+        &self,
+    ) -> Option<novarocks_dev_controls::scope::ControlCancellation> {
+        self.0.values().find_map(|grant| {
+            if grant.target.action == Action::HoldDial {
+                // The same scenario exercises the pool before its exact short dial.
+                Some(grant.permission.cancellation())
+            } else {
+                grant.probe.as_ref().map(|probe| probe.cancellation())
+            }
+        })
     }
     pub(crate) fn bind(&self, execution: QueryExecutionId, nomination: &StatementWorkNomination) {
         let Some(grant) = self.0.get(&nomination.statement_run_token) else {

@@ -37,7 +37,6 @@ use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::identity::TaskIdentity;
 use novarocks_observation_markers::ObservationAction;
 use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::budget::TransportBudget;
 use novarocks_rpc_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde::Deserialize;
@@ -55,7 +54,7 @@ const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
 const METRIC_CAP: usize = 1024 * 1024;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const ESTABLISH: &str = novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+const ESTABLISH: &str = novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
 const PREPARED_ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 // Observation storage bound only; this does not change TaskGraph or admission caps.
 const MARKERS_PER_BACKEND: usize = 8;
@@ -1159,30 +1158,38 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
     let [coordinator] = coordinators.as_slice() else {
         anyhow::bail!("effective coordinator config is not unique");
     };
-    let key = "novarocks.runtime.task-operation-queue-residence-ms";
+    let key = "query.remote-task.max-error-duration";
     let row = crate::scenario::effective_property(coordinator, key)?;
-    let millis = crate::scenario::effective_unsigned(coordinator, key)?;
-    let source = match row["origin"].as_str() {
+    ensure!(
+        row["value"]["state"] == "effective",
+        "missing effective {key}"
+    );
+    let text = row["value"]["text"]
+        .as_str()
+        .context("missing duration text")?;
+    let (millis, source) = match row["origin"].as_str() {
         Some("default") => {
             ensure!(
-                u128::from(millis)
-                    == TransportBudget::DEFAULT
-                        .coordinator_queue_residence()
-                        .as_millis(),
-                "effective FE RPC queue grace differs from the Transport budget default"
+                text == "1m",
+                "unexpected FE remote operation default {text}"
             );
-            "server-serde-default"
+            (60_000_u64, "server-default")
         }
-        Some("explicit") => "effective-explicit-config",
-        _ => anyhow::bail!("invalid effective FE RPC queue grace origin"),
+        Some("explicit") => (
+            text.strip_suffix("ms")
+                .context("expected effective duration in milliseconds")?
+                .parse::<u64>()?,
+            "effective-explicit-config",
+        ),
+        _ => anyhow::bail!("invalid effective {key} origin"),
     };
     ensure!(
         millis >= 5000,
-        "effective FE RPC queue grace cannot cover original five-second capture"
+        "effective FE remote operation timeout cannot cover original five-second capture"
     );
     evidence["effective_launch"] = actual;
     evidence["effective_capture_grace"] =
-        json!({"queue_residence_millis":millis,"source":source,"capture_millis":5000});
+        json!({"remote_task_max_error_millis":millis,"source":source,"capture_millis":5000});
     Ok(())
 }
 

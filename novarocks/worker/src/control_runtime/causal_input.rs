@@ -418,7 +418,7 @@ impl InputAuthor {
                 .expect("original rejected close event") =
                 Some(ParticipationInput::ApplyTaskClose {
                     task: self.task(),
-                    generation,
+                    generation: local_key(generation.get()),
                     intent,
                 });
             drop(self.authority.take());
@@ -496,10 +496,10 @@ mod tests {
     };
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        lease::{LeaseBounds, MonotonicInstant},
         participation::{
             ParticipationConfig, ParticipationCore, ParticipationEffect, RequestResult,
         },
+        retention::MonotonicInstant,
     };
     use std::{
         collections::BTreeMap,
@@ -559,7 +559,7 @@ mod tests {
                 .enumerate()
             {
                 let (mut work, capacity) = scope
-                    .reserve_next(generation(), novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::MAX_STEP_ACTIONS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }), kind, WorkAdmission::External)
+                    .reserve_next(generation(), novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }), kind, WorkAdmission::External)
                     .unwrap()
                     .bind(kind)
                     .unwrap();
@@ -571,13 +571,12 @@ mod tests {
             let identity = participation();
             let core = ParticipationCore::new(
                 identity,
-                generation(),
+                std::num::NonZeroU64::MIN,
                 crate::control_runtime::actors::tests::initial_establishment(),
                 ParticipationConfig {
-                    step_budget: ParticipationCore::MAX_STEP_WORK,
-                    lease_bounds: LeaseBounds::DEFAULT,
+                    client_timeout: std::time::Duration::from_secs(30),
+                    info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
-                    request_horizon: crate::RequestHorizon::DEFAULT,
                 },
             )
             .unwrap();
@@ -590,7 +589,7 @@ mod tests {
                         crate::control_runtime_policy::IngressPositionLimits {
                             ordinary_running: 1,
                             ordinary_waiting: 0,
-                            max_batch_items: 1,
+
                             root_read_holders: 1,
                         },
                     )
@@ -602,7 +601,7 @@ mod tests {
                         crate::control_runtime_policy::IngressPositionLimits {
                             ordinary_running: 1,
                             ordinary_waiting: 0,
-                            max_batch_items: 1,
+
                             root_read_holders: 1,
                         },
                     )
@@ -624,12 +623,12 @@ mod tests {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         turn_budget,
                         max_step_work:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_WORK,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )
@@ -698,15 +697,7 @@ mod tests {
         fn drain_for(&mut self, target: ActorId, input: InputId) -> Vec<WorkerAction> {
             let mut outputs = Vec::new();
             loop {
-                let inventory = self
-                    .runtime
-                    .effect_inventory(
-                        target,
-                        input,
-                        None,
-                        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-                    )
-                    .unwrap();
+                let inventory = self.runtime.committed_effects(target, input).unwrap();
                 let states: BTreeMap<_, _> = inventory.iter().map(|(d, s)| (d.id, *s)).collect();
                 for (descriptor, state) in inventory {
                     if state == EffectState::Pending {
@@ -729,7 +720,7 @@ mod tests {
                     .ready_effects(
                         target,
                         input,
-                        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                        self.runtime.committed_effects(target, input).unwrap().len(),
                     )
                     .unwrap();
                 if ready.is_empty() {
@@ -741,7 +732,11 @@ mod tests {
                         WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
                             reservation,
                             ..
-                        }) => Some(*reservation),
+                        }) => Some(
+                            crate::control_runtime::request_endpoint::runtime_reservation(
+                                *reservation,
+                            ),
+                        ),
                         WorkerAction::Control { admitted, .. } => *admitted,
                         _ => None,
                     };
@@ -790,7 +785,9 @@ mod tests {
                     {
                         let (mut work, mut capacity) = self
                             .jobs
-                            .remove(id)
+                            .remove(
+                                &crate::control_runtime::request_endpoint::runtime_reservation(*id),
+                            )
                             .expect("actual control reservation custody");
                         work.body_exited().unwrap();
                         work.captures_exited().unwrap();
@@ -959,7 +956,7 @@ mod tests {
                         inputs: 2,
                         batches: 2,
                         effects: 2
-                            * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         replies: 1,
                         ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                     },
@@ -1177,7 +1174,7 @@ mod tests {
             WorkerAction::Participation(ParticipationEffect::PublishTask { state, convergence, .. })
                 if *state == novarocks_execution_types::TaskState::Running && !convergence.actual_stopped())));
         assert!(!effects.iter().any(|effect| matches!(effect,
-            WorkerAction::Participation(ParticipationEffect::PublishTaskConvergence { snapshot, .. })
+            WorkerAction::Participation(ParticipationEffect::LocalTaskProgress { snapshot, .. })
                 if snapshot.actual_stopped())));
         assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
         f.ingress
@@ -1367,3 +1364,5 @@ mod tests {
         assert!(f.health.failure().is_some());
     }
 }
+
+use crate::control_runtime::request_endpoint::local_key;

@@ -25,7 +25,7 @@ use crate::rpc::{
         RpcCallSource,
         wire::{self, EncodedMethodRequest},
     },
-    transport::{ChannelAcquisitionError, Client},
+    transport::Client,
 };
 use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
@@ -33,12 +33,6 @@ use crate::task_execution::{
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_rpc_codec::rpc::RpcMethod;
 
-pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> OperationDispatchResult {
-    wire::classify_channel_failure(match error {
-        ChannelAcquisitionError::Fatal(_) => wire::ChannelFailureClass::Fatal,
-        ChannelAcquisitionError::RetryableNetwork(_) => wire::ChannelFailureClass::RetryableNetwork,
-    })
-}
 fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
     wire::classify_apply_status(status)
 }

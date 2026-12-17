@@ -753,6 +753,13 @@ pub enum ParticipationEffect {
         reason: Option<AbortCause>,
         targets: usize,
     },
+    /// The real host acknowledged its release after local Task retirement.
+    /// No scope removal, remote acknowledgement or wire observation is implied.
+    LocalHostReleased {
+        participation: ParticipationRef,
+        close_epoch: NonZeroU64,
+        abort_observation: Option<ParticipationAbortOrigin>,
+    },
     ReleaseHost {
         participation: ParticipationRef,
         generation: NonZeroU64,
@@ -1938,6 +1945,14 @@ impl ParticipationCore {
                 }
                 self.host_releasing = false;
                 self.state = ParticipationState::TerminalRetained;
+                step.effects.push(ParticipationEffect::LocalHostReleased {
+                    participation: self.identity,
+                    close_epoch: self.generation,
+                    abort_observation: match self.closing {
+                        Some(ParticipationClose::Abort(origin)) => Some(origin),
+                        _ => None,
+                    },
+                });
             }
             ParticipationInput::Tick => {
                 while let Some((due, task)) = self.metric_deadlines.first().copied() {

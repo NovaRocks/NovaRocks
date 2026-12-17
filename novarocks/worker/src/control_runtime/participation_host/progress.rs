@@ -44,7 +44,6 @@ pub(super) struct PendingHostJobs {
     // This is not a copy of runtime obligations or a second work queue.
     pub(super) actor_effect: Option<EffectTicket<WorkerAction>>,
     /// The single source fence awaiting all already accepted Task statuses.
-    pub(super) fence_wait: Option<EffectTicket<WorkerAction>>,
     #[cfg(test)]
     pub(super) hold_status_for_test: Option<(novarocks_execution_types::TaskIdentity, bool)>,
     #[cfg(test)]
@@ -57,10 +56,10 @@ pub(super) struct PendingHostJobs {
     #[cfg(test)]
     pub(super) first_status_revision_for_test: Option<u64>,
 
-    // Exactly the two original close actions can await their real host jobs
+    // The original close action can await its real host job
     // without blocking unrelated stop/release effects in the same batch.
-    pub(super) close_fanouts:
-        Vec<super::task_io::participation_admission::ParticipationCloseFanout>,
+    pub(super) close_fanout:
+        Option<super::task_io::participation_admission::ParticipationCloseFanout>,
     pub(super) actor_seal: Option<EffectTicket<WorkerAction>>,
     pub(super) root_release_after: Option<novarocks_execution_types::TaskIdentity>,
     pub(super) root_release_finished: bool,
@@ -312,6 +311,17 @@ impl ParticipationHostRecord {
                 return Err(ParticipationHostJobError::WrongOwner.into());
             }
         }
+        if failed.is_some() {
+            crate::control_runtime::lifecycle_read::publish_final_participation(
+                &self.final_info,
+                Err(novarocks_execution_types::OperationOutcome::OwnerFailed),
+            );
+        } else if !self.seal_reported && self.final_info.borrow().is_some() {
+            self.seal_reported = true;
+            self.resources
+                .internal
+                .note_observation(super::internal::ObservationEvent::FiltersSealed);
+        }
         let release_ready = self.advance_release_execution_gate(budget);
         let jobs = self
             .resources
@@ -380,6 +390,14 @@ impl ParticipationHostRecord {
                 .advance()
                 .map_err(ParticipationHostJobError::ActorTurn)?,
         );
+
+        if let Some(super::ParticipationInternalAdvance::Opened(work)) = progress.internal {
+            if let Some(request) = self.resources.requests.get_mut(&work) {
+                request.observation_bound();
+            }
+            // A disconnect or replacement may already be queued behind it.
+            self.notify_host_progress();
+        }
 
         let stopped = jobs
             .scope_stopped()

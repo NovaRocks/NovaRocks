@@ -31,7 +31,6 @@ use futures::stream::{FuturesUnordered, StreamExt};
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{ClusterRole, RpcEndpoint, WorkerProcessId};
-use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_types::{
     CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
     WorkerReportedState,
@@ -288,7 +287,6 @@ struct BackendFacts {
     version_status: NodeVersionStatus,
     endpoint_owned: bool,
     num_cores: u32,
-    admission_epoch_capability: AdmissionEpochCapability,
     scheduled_fragments: u64,
     observation: Arc<ProcessObservation>,
 }
@@ -820,36 +818,28 @@ impl ClusterWorkerService {
         row: &mut Registration,
         outcome: HeartbeatOutcome,
     ) -> ProbeEffect {
-        let (descriptor, reported_state, num_cores, admission_epoch_capability, reported_ms) =
-            match outcome {
-                HeartbeatOutcome::Ok {
-                    descriptor,
-                    reported_state,
-                    num_cores,
-                    admission_epoch_capability,
-                    now_ms,
-                } => (
-                    descriptor,
-                    reported_state,
-                    num_cores,
-                    admission_epoch_capability,
-                    now_ms,
-                ),
-                HeartbeatOutcome::Failed { err } => {
-                    row.heartbeat_ms = Some(now_ms());
-                    row.heartbeat_result = Some("failed");
-                    row.failures = row.failures.saturating_add(1);
-                    row.last_error = Some(err);
-                    if row.failures >= state.timeout_retries
-                        && let Some(process) = &mut row.process
-                    {
-                        process.exact_identity_verified = false;
-                        release_endpoint(&mut state.endpoint_owners, &probe.endpoint, process);
-                    }
-                    record_worker_heartbeat("failed");
-                    return ProbeEffect::None;
+        let (descriptor, reported_state, num_cores, reported_ms) = match outcome {
+            HeartbeatOutcome::Ok {
+                descriptor,
+                reported_state,
+                num_cores,
+                now_ms,
+            } => (descriptor, reported_state, num_cores, now_ms),
+            HeartbeatOutcome::Failed { err } => {
+                row.heartbeat_ms = Some(now_ms());
+                row.heartbeat_result = Some("failed");
+                row.failures = row.failures.saturating_add(1);
+                row.last_error = Some(err);
+                if row.failures >= state.timeout_retries
+                    && let Some(process) = &mut row.process
+                {
+                    process.exact_identity_verified = false;
+                    release_endpoint(&mut state.endpoint_owners, &probe.endpoint, process);
                 }
-            };
+                record_worker_heartbeat("failed");
+                return ProbeEffect::None;
+            }
+        };
         let process_id = descriptor.process_id();
         let invalid = if descriptor.control_endpoint().rpc_endpoint() != &probe.endpoint {
             Some((
@@ -964,7 +954,6 @@ impl ClusterWorkerService {
             version_status,
             endpoint_owned: false,
             num_cores,
-            admission_epoch_capability,
             scheduled_fragments: 0,
             observation: Arc::new(ProcessObservation::new(expires_at)),
         });
@@ -972,7 +961,6 @@ impl ClusterWorkerService {
         process.reported_state = latched_reported_state(process.reported_state, reported_state);
         process.version_status = version_status;
         process.num_cores = num_cores;
-        process.admission_epoch_capability = admission_epoch_capability;
         update_endpoint_owner(&mut state.endpoint_owners, &probe.endpoint, process);
         row.last_error = None;
         row.heartbeat_ms = Some(reported_ms);
@@ -1506,11 +1494,7 @@ fn live_targets(state: &TopologyState) -> Vec<LiveWorkerTarget> {
         .filter(|facts| facts.eligible())
         .enumerate()
         .map(|(membership_ordinal, facts)| {
-            let target = LiveWorkerTarget::new(
-                membership_ordinal,
-                facts.descriptor.clone(),
-                facts.admission_epoch_capability,
-            );
+            let target = LiveWorkerTarget::new(membership_ordinal, facts.descriptor.clone());
             match &facts.catalog_manifest {
                 Some(manifest) => target
                     .with_catalog_manifest(Arc::clone(manifest))
@@ -1599,7 +1583,6 @@ fn test_heartbeat(descriptor: &WorkerProcessDescriptor) -> HeartbeatOutcome {
         descriptor: descriptor.clone(),
         reported_state: WorkerReportedState::Running,
         num_cores: 1,
-        admission_epoch_capability: AdmissionEpochCapability::try_from_bytes([7; 16]).unwrap(),
         now_ms: now_ms(),
     }
 }

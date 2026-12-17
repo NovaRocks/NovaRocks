@@ -655,6 +655,11 @@ impl TrinoQueryRegistry {
                     }
                     let _ = finisher.await;
                 }
+                if abort_finisher {
+                    // Drain has withdrawn the page. Release the original
+                    // counter observers even when no terminal GET arrived.
+                    entry.registration().release_execution_delivery();
+                }
                 let timer = entry.timer.lock().expect("query timer").take();
                 if let Some(timer) = timer {
                     let _ = timer.await;
@@ -1465,3 +1470,6 @@ mod command_update_type_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod tests;

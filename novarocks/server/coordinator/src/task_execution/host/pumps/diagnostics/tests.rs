@@ -38,7 +38,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    FinalTaskInfoKey, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
+    FinalTaskInfoKey, TaskExecutionCounters, TaskFinalCounters, TaskStopVersion,
 };
 use novarocks_execution_types::{
     OperatorCounter, OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState, TaskStatus,
@@ -54,6 +54,17 @@ struct OriginalTransport {
     reads: Mutex<VecDeque<(TaskIdentity, Arc<FinalTaskInfo>)>>,
 }
 impl TaskResultTransport for OriginalTransport {
+    fn final_participation_info(
+        &self,
+        _: novarocks_execution_types::ParticipationRef,
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+    > {
+        panic!("this task-only fixture has no runtime filter contribution")
+    }
+
     fn final_task_info(
         &self,
         requested: FinalTaskInfoKey,
@@ -118,7 +129,7 @@ fn task(id: u32) -> TaskIdentity {
     )
 }
 fn key(task: TaskIdentity) -> FinalTaskInfoKey {
-    FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST)
+    FinalTaskInfoKey::new(task, TaskStopVersion::FIRST)
 }
 
 fn info(task: TaskIdentity) -> Arc<FinalTaskInfo> {
@@ -266,7 +277,7 @@ impl Fixture {
             .unwrap();
         let fact = run_future(
             exit,
-            self.records.run_admitted_read(request, task),
+            self.records.run_admitted_read(request, task, None),
             PanicSink::new(),
         )
         .await
@@ -420,7 +431,12 @@ async fn foreign_status_keeps_requested_reference_and_exact_once_discard() {
 }
 
 #[tokio::test]
-async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result() {
+async fn paid_diagnostic_source_delivers_the_original_result_and_actual_exit_together() {
+    for failed in [false, true] {
+        pending_summary_at_original_read_exit(failed).await;
+    }
+}
+async fn pending_summary_at_original_read_exit(failed: bool) {
     use crate::{
         control_runtime::transport_withdrawal::AttemptEffectEnvelope,
         task_execution::host::{
@@ -430,7 +446,7 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
         },
     };
     use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass};
-    use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
+    use novarocks_coordination_types::AttemptActionId;
     use std::time::Duration;
     use tokio::sync::oneshot;
 
@@ -439,6 +455,17 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
         polled: Arc<tokio::sync::Notify>,
     }
     impl TaskResultTransport for GatedRead {
+        fn final_participation_info(
+            &self,
+            _: novarocks_execution_types::ParticipationRef,
+            _: tokio::time::Instant,
+        ) -> futures::future::BoxFuture<
+            '_,
+            Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+        > {
+            panic!("this task-only fixture has no runtime filter contribution")
+        }
+
         fn final_task_info(
             &self,
             _: FinalTaskInfoKey,
@@ -473,8 +500,8 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
         body: EffectBody::CollectDiagnostics {
             request,
             task,
-            stop_version: TaskConvergenceVersion::FIRST,
-            deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(1))),
+            stop_version: TaskStopVersion::FIRST,
+            deadline: None,
         },
     });
     let inbox = WithdrawalInbox::with_commands(&scope, [(effect.clone(), None)], [16; 4]);
@@ -547,9 +574,9 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             drive(&inbox, &mut source, &mut retirement, false);
-            if let Some((exit, fact)) = inbox.try_commit_next() {
-                assert!(matches!(fact, ExecutorFact::ActualExit { effect } if effect == effect_id));
-                let (input, fact) = inbox.try_commit_next().unwrap();
+            if let Some((input, fact)) = inbox.try_commit_next() {
+                let (exit, exit_fact) = inbox.try_commit_next().unwrap();
+                assert!(matches!(exit_fact, ExecutorFact::ActualExit { effect } if effect == effect_id));
                 assert!(matches!(fact, ExecutorFact::DiagnosticsFinished {
                     request: actual, task: actual_task,
                     result: DiagnosticRead::Available(FinalTaskInfoProjection { reference, .. }),
@@ -561,12 +588,240 @@ async fn paid_diagnostic_source_reports_actual_exit_before_its_original_result()
             tokio::task::yield_now().await;
         }
     }).await.unwrap();
+    // Both normal closure and supervision may retire the finished
+    // producer. The already handed-off summary still reads the same row.
+    source.set_publication_pending(true);
+    inbox
+        .runtime()
+        .notify_host_actor(inbox.registration())
+        .unwrap();
+    drive(&inbox, &mut source, &mut retirement, false);
+    assert!(retirement.is_empty());
+    source.request_retirement_scan();
+    while source.progress(false, false, false, 1, true, drop).more {}
+    assert_eq!(records.read_count(), 0);
+    while source.progress(failed, !failed, true, 1, true, drop).more {}
+    assert!(!source.is_drained());
     let recovered = records
         .take_information(FinalTaskInfoRef::new(request, task))
         .unwrap();
     assert_eq!(pointer, std::ptr::from_ref(recovered.as_ref()) as usize);
     drop(recovered);
+    source.set_publication_pending(false);
 
+    inbox
+        .runtime()
+        .notify_host_actor(inbox.registration())
+        .unwrap();
+    drive(&inbox, &mut source, &mut retirement, true);
+    assert!(retirement.is_empty() && source.is_drained());
+    parent.body_exited().unwrap();
+    parent.captures_exited().unwrap();
+    payer.finish().unwrap();
+    scope.close_external().unwrap();
+    ledger.reap_scope_ready(scope.id(), 32).unwrap();
+    assert!(scope.join_ready().unwrap());
+    inbox
+        .runtime()
+        .close_actor_admission(inbox.registration().actor())
+        .unwrap();
+    while let Some(turn) = inbox.runtime().claim_host_actor() {
+        turn.release(false).unwrap();
+    }
+    inbox
+        .runtime()
+        .seal_actor(inbox.registration().actor())
+        .unwrap();
+    inbox.finish();
+}
+
+#[tokio::test]
+async fn three_participations_start_short_reads_before_any_original_reply() {
+    use crate::{
+        control_runtime::transport_withdrawal::AttemptEffectEnvelope,
+        task_execution::host::{
+            custody::{TransportRetirements, tests::WithdrawalInbox},
+            pumps::AttemptPumpSource,
+            transport::handoff_actor_transport,
+        },
+    };
+    use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass};
+    use novarocks_coordination_types::AttemptActionId;
+    use std::time::Duration;
+
+    use novarocks_execution_types::OperationOutcome;
+    struct Concurrent(Arc<tokio::sync::Barrier>);
+    impl TaskResultTransport for Concurrent {
+        fn final_participation_info(
+            &self,
+            _: ParticipationRef,
+            _: tokio::time::Instant,
+        ) -> futures::future::BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+            Box::pin(async move {
+                self.0.wait().await;
+                Ok(FinalParticipationInfoRead::Unavailable(
+                    OperationOutcome::Gone,
+                ))
+            })
+        }
+        fn final_task_info(
+            &self,
+            _: FinalTaskInfoKey,
+        ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+            panic!("an RF request is never a Task read")
+        }
+    }
+    let mut start = crate::task_execution::host::adapter::tests::start();
+    start.observe_lifecycle_diagnostics = true;
+    let (part, mut header) = start.plan.headers.pop_first().unwrap();
+    header.has_runtime_filter = true;
+    let mut addresses = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    let mut commands = Vec::new();
+    let deadline = MonotonicInstant::from_origin(Duration::from_secs(10));
+    for i in 1..=3u64 {
+        let p = ParticipationRef::new(
+            part.query_execution_id(),
+            part.coordinator_process_id(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let id = NonZeroU64::new(i).unwrap();
+        let action = AttemptActionId::new(id);
+        header.material = PayloadRef(id);
+        start.plan.headers.insert(p, header);
+        addresses.insert(p, PayloadRef(NonZeroU64::new(i + 10).unwrap()));
+        expected.insert(p, (request(i), action));
+        commands.push(AttemptEffectEnvelope::new(AttemptEffect {
+            id: action,
+            class: EffectClass::Settlement,
+            body: EffectBody::CollectParticipationInfo {
+                request: request(i),
+                participation: p,
+                deadline,
+            },
+        }));
+    }
+    let gate = Arc::new(tokio::sync::Barrier::new(commands.len() + 1));
+    let records = DiagnosticRecords::new(Arc::new(Concurrent(gate.clone())));
+    records.bind(
+        Arc::new(crate::task_execution::clock::ManualClock::new()),
+        AttemptDiagnosticSources::new(&start, None),
+        addresses,
+    );
+    let ledger = RuntimeLedger::new(ResourceVector::default());
+    let scope = ledger.open_scope_next(None, generation()).unwrap();
+    let (mut parent, mut payer) = scope
+        .reserve_next(
+            generation(),
+            ReservationResources::work_only(),
+            WorkKind::Cleanup,
+            WorkAdmission::External,
+        )
+        .unwrap()
+        .bind(WorkKind::Cleanup)
+        .unwrap();
+    parent.start().unwrap();
+
+    let inbox = WithdrawalInbox::with_commands(
+        &scope,
+        commands.iter().map(|command| (command.clone(), None)),
+        [16; 4],
+    );
+    let mut source = AttemptPumpSource::bind(
+        inbox.runtime(),
+        inbox.registration(),
+        inbox.source(),
+        &parent,
+        &payer,
+        ConsumerId::new(1).unwrap(),
+        None,
+        Some(records.clone()),
+        None,
+    )
+    .unwrap();
+
+    let handle = tokio::runtime::Handle::current();
+    let mut retirement = TransportRetirements::new(
+        inbox.runtime().clone(),
+        inbox.registration().clone(),
+        handle.clone(),
+        source.capacity(),
+    );
+
+    for effect in commands {
+        let position = source
+            .prepay(&effect)
+            .unwrap()
+            .expect("the original participation owns its read position");
+        let ticket = inbox.command(&parent, effect.protocol.id);
+        let command = ticket.input;
+        let mut original = source.bind_job(&ticket, position);
+        retirement
+            .track(effect, original.transport.take().unwrap())
+            .unwrap_or_else(|_| panic!("exact original diagnostic Join"));
+        handoff_actor_transport(&handle, original)
+            .unwrap_or_else(|_| panic!("original diagnostic handoff"));
+        inbox
+            .runtime()
+            .effect_completed(ticket)
+            .unwrap_or_else(|_| panic!("original diagnostic handoff completion"));
+        inbox
+            .runtime()
+            .retire_input(inbox.registration().actor(), command)
+            .unwrap();
+    }
+    fn drive(
+        inbox: &WithdrawalInbox,
+        source: &mut AttemptPumpSource,
+        retirement: &mut TransportRetirements,
+        closing: bool,
+    ) {
+        while let Some(turn) = inbox.runtime().claim_host_actor() {
+            let transport = retirement.progress(&turn, 1, |effect, event| {
+                source
+                    .transport_event(effect, event)
+                    .unwrap_or_else(|original| std::panic::resume_unwind(original))
+            });
+            let source = source.progress(false, closing, closing, 1, true, drop);
+            turn.release(transport.more || source.more).unwrap();
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(2), gate.wait())
+        .await
+        .expect("one held short read cannot block another participant");
+    let mut exits = expected
+        .values()
+        .map(|(_, action)| *action)
+        .collect::<std::collections::BTreeSet<_>>();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            drive(&inbox, &mut source, &mut retirement, false);
+            while let Some((input, fact)) = inbox.try_commit_next() {
+                match fact {
+                    ExecutorFact::ParticipationInfoFinished {
+                        participation,
+                        request,
+                        result: Err(DiagnosticReadFailure::Unavailable(OperationOutcome::Gone)),
+                    } => {
+                        assert_eq!(expected.remove(&participation).unwrap().0, request);
+                    }
+                    ExecutorFact::ActualExit { effect } => assert!(exits.remove(&effect)),
+                    other => panic!("foreign short-read effect: {other:?}"),
+                }
+                inbox
+                    .runtime()
+                    .retire_input(inbox.registration().actor(), input)
+                    .unwrap();
+            }
+            if expected.is_empty() && exits.is_empty() && retirement.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     inbox
         .runtime()
         .notify_host_actor(inbox.registration())
@@ -661,8 +916,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     use novarocks_attempt::port_output::AttemptToLogicalBody;
     use novarocks_attempt::{
         AttemptCore, Core, InputSelection,
-        capacity::{QueueStage, StepContext},
-        config::DispatchLane,
         effect::{AttemptEffect, EffectBody, Publication},
         input::{
             AttemptInput, AttemptInputClaim, AttemptInputId, AttemptSourceCut,
@@ -670,41 +923,19 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             ObservationOpening, PublicationApplied, ReceivedObservation,
         },
         start::{
-            FrozenCreation, FrozenEstablish, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph,
+            FrozenCreation, FrozenExchangeEdge, FrozenHeader, FrozenTask, FrozenTaskGraph,
             PayloadRef,
         },
     };
     use novarocks_coordination_types::{
-        AttemptActionId, AttemptComputationCut, AttemptConvergenceMode, LogicalToAttempt,
-        LogicalToAttemptBody, MonotonicClock,
+        AttemptComputationCut, AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
+        MonotonicClock,
     };
-    use novarocks_execution_types::AdmissionEpochCapability;
+
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
     use std::time::{Duration, Instant};
     use tokio::sync::{Notify, oneshot};
-
-    struct Units(usize);
-    impl StepContext for Units {
-        fn charge(&mut self, units: usize) -> bool {
-            let Some(remaining) = self.0.checked_sub(units) else {
-                return false;
-            };
-            self.0 = remaining;
-            true
-        }
-
-        fn reserve_queue_stage(
-            &mut self,
-            _: DispatchLane,
-            _: bool,
-            _: WorkerProcessId,
-            _: usize,
-            _: usize,
-        ) -> QueueStage {
-            panic!("this fixture holds the original remote observation instead of sending")
-        }
-    }
 
     struct HeldRead {
         receive: Mutex<Option<oneshot::Receiver<Arc<FinalTaskInfo>>>>,
@@ -712,6 +943,17 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         exited: Arc<AtomicUsize>,
     }
     impl TaskResultTransport for HeldRead {
+        fn final_participation_info(
+            &self,
+            _: novarocks_execution_types::ParticipationRef,
+            _: tokio::time::Instant,
+        ) -> futures::future::BoxFuture<
+            '_,
+            Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+        > {
+            panic!("this task-only fixture has no runtime filter contribution")
+        }
+
         fn final_task_info(
             &self,
             _: FinalTaskInfoKey,
@@ -901,11 +1143,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     start.activation.identity = activation;
     start.activation.policy.retain_diagnostics = true;
     let binding = logical.binding.bound().unwrap();
-    start.plan.authorization_limits = novarocks_coordination_types::AttemptAuthorizationLimits {
-        activation,
-        establish_per_participation: binding.start.budgets.establish_per_participation,
-        abort_per_participation: binding.start.budgets.abort_per_participation,
-    };
+    start.plan.wait_caps = binding.start.budgets.operation_wait_caps;
     drop(binding);
     start.plan.graph = FrozenTaskGraph {
         root,
@@ -926,7 +1164,10 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                         // Creation is scripted by the original accepted statuses.
                         creation: FrozenCreation {
                             resource: PayloadRef(NonZeroU64::new(index as u64 + 1).unwrap()),
-                            queued_bytes: 256,
+                            size: novarocks_attempt::start::OperationSize {
+                                request: 256,
+                                reply: 128,
+                            },
                         },
                     },
                 )
@@ -972,17 +1213,15 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             })
             .collect(),
     };
-    let backend = participation.worker_process_id();
-    start.plan.admission_epochs = [(
-        backend,
-        AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-    )]
-    .into();
-    start.plan.establish_material = [(
+    start.plan.headers = [(
         participation,
-        FrozenEstablish {
+        FrozenHeader {
+            has_runtime_filter: true,
             material: PayloadRef(NonZeroU64::new(100).unwrap()),
-            queued_bytes: 256,
+            size: novarocks_attempt::start::OperationSize {
+                request: 256,
+                reply: 128,
+            },
         },
     )]
     .into();
@@ -999,10 +1238,23 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    let publication = AttemptPublicationOwner::new(
-        PublicationRecord::new(activation, protocol, Some(profile), Some(records.clone())),
-        Some(AttemptDiagnosticSources::new(&start, None)),
+    let diagnostics = AttemptDiagnosticSources::new(&start, None);
+    records.bind(
+        clock.clone(),
+        diagnostics.clone(),
+        [(participation, start.plan.headers[&participation].material)].into(),
     );
+    let sources = start.sources;
+    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut record =
+        PublicationRecord::new(activation, protocol, Some(profile), Some(records.clone()));
+    let covered_generation = crate::task_execution::host::adapter::tests::installed_streams(
+        &mut core,
+        sources,
+        original_cut,
+        Some(&mut record),
+    )[&participation];
+    let publication = AttemptPublicationOwner::new(record, Some(diagnostics));
     // Bind only passive metadata here; the real Source/HostExit composition is
     // tested separately. Deliberately never poll Backend RecordReady before the
     // Core's actual profile publication below.
@@ -1027,18 +1279,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     observation.notify_cut_registered();
     assert_eq!(observation.original_registered_cut(), Some(ready));
 
-    let sources = start.sources;
-    let mut core = <Core as AttemptCore>::new(start).unwrap();
-    core.admit_original_for_test(participation);
-    let generation_id = NonZeroU64::new(400).unwrap();
-    let covered_generation = core
-        .open_subscription_for_test(
-            participation,
-            AttemptActionId::new(generation_id),
-            AttemptRequestToken::new(generation_id),
-            &mut Units(128),
-        )
-        .unwrap();
     let mut sequence = 0;
     let mut step = |core: &mut Core, now, source, input| {
         sequence += 1;
@@ -1058,20 +1298,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 }),
             },
             input,
-            &mut Units(128),
         )
         .unwrap()
     };
-    let started = step(
-        &mut core,
-        clock.now(),
-        sources.actor,
-        AttemptInput::Bootstrap,
-    );
-    assert_eq!(
-        started.selection,
-        InputSelection::Prefer(sources.backend_source)
-    );
     let mut observed = step(
         &mut core,
         clock.now(),
@@ -1083,9 +1312,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                     .cloned()
                     .map(ObservationFact::Status)
                     .chain([root, stopped_sibling].into_iter().map(|task| {
-                        ObservationFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+                        ObservationFact::FinalCounters(TaskFinalCounters::actual_stopped(
                             task,
-                            TaskConvergenceVersion::FIRST,
+                            TaskStopVersion::FIRST,
                             TaskExecutionCounters::no_work(),
                         ))
                     }))
@@ -1108,12 +1337,15 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         )),
     );
     for _ in 0..32 {
-        if let Some(effect) = observed.effect.take() {
+        if !observed.effects.is_empty() {
+            let effect = observed.effects.remove(0);
             match effect.body {
                 EffectBody::Publish(value) => {
                     let (input, error) = publication.publish(effect.id, &value).await;
                     assert!(error.is_none());
-                    observed = step(&mut core, clock.now(), sources.publication, input);
+                    let next = step(&mut core, clock.now(), sources.publication, input);
+                    observed.selection = next.selection;
+                    observed.effects.extend(next.effects);
                     continue;
                 }
                 EffectBody::Port(original) => {
@@ -1149,7 +1381,10 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                     );
                     continue;
                 }
-                EffectBody::ReleaseCreationPayload { .. } => {}
+                EffectBody::ReleaseCreationPayload { .. }
+                | EffectBody::CloseSubscription { .. } => {
+                    continue;
+                }
                 other => panic!("unexpected startup effect {other:?}"),
             }
         }
@@ -1184,15 +1419,30 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             },
         })
     };
-    step(
+    let mut convergence = step(
         &mut core,
         clock.now(),
         sources.actor,
         converge(ready.convergence_deadline()),
     );
-    let read = step(&mut core, clock.now(), sources.actor, AttemptInput::Timer)
-        .effect
-        .expect("the original Core selected the original diagnostic read");
+    let mut next = 0;
+    while next < convergence.effects.len() {
+        let effect = &convergence.effects[next];
+        if let EffectBody::Publish(value) = &effect.body {
+            let (input, error) = publication.publish(effect.id, value).await;
+            assert!(error.is_none());
+            convergence
+                .effects
+                .extend(step(&mut core, clock.now(), sources.publication, input).effects);
+        }
+        next += 1;
+    }
+    let read_index = convergence
+        .effects
+        .iter()
+        .position(|effect| matches!(effect.body, EffectBody::CollectDiagnostics { .. }))
+        .expect("original diagnostic read");
+    let read = convergence.effects.remove(read_index);
     let EffectBody::CollectDiagnostics {
         request,
         task,
@@ -1202,7 +1452,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     else {
         panic!("expected the original diagnostic effect");
     };
-    assert_eq!((task, stop_version), (root, TaskConvergenceVersion::FIRST));
+    assert_eq!((task, stop_version), (root, TaskStopVersion::FIRST));
     assert_eq!(deadline, Some(ready.diagnostic_deadline()));
     let effect_id = read.id;
     let read = AttemptEffectEnvelope::new(AttemptEffect {
@@ -1214,7 +1464,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         },
         ..read
     });
-    let process_step = step(&mut core, clock.now(), sources.actor, AttemptInput::Timer);
+
     let Some(AttemptEffect {
         body:
             EffectBody::ObserveProcess {
@@ -1222,15 +1472,14 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 participation: process_participation,
             },
         ..
-    }) = process_step.effect
+    }) = convergence
+        .effects
+        .into_iter()
+        .find(|effect| matches!(effect.body, EffectBody::ObserveProcess { .. }))
     else {
-        panic!("the original admission ticket prevents unproven remote closure");
+        panic!("the issued header requires original remote evidence");
     };
     assert_eq!(process_participation, participation);
-    assert_eq!(
-        process_step.selection,
-        InputSelection::Only(sources.process)
-    );
     assert_eq!(core.next_deadline(), Some(ready.diagnostic_deadline()));
 
     let ledger = RuntimeLedger::new(ResourceVector::default());
@@ -1310,9 +1559,17 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         sources.actor,
         converge(later_remote),
     );
-    assert_eq!(reentry.selection, InputSelection::Only(sources.process));
+    assert!(
+        !reentry
+            .effects
+            .iter()
+            .any(|effect| matches!(effect.body, EffectBody::CollectDiagnostics { .. }))
+    );
     let before = step(&mut core, clock.now(), sources.actor, AttemptInput::Timer);
-    assert!(before.effect.is_none());
+    assert!(!before.effects.iter().any(|effect| matches!(
+        effect.body,
+        EffectBody::Publish(Publication::Diagnostics(_))
+    )));
     assert!(observer.current(ready).unwrap().is_none());
     assert_eq!(core.next_deadline(), Some(ready.diagnostic_deadline()));
     clock.advance(Duration::from_nanos(1));
@@ -1322,7 +1579,12 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         id: publication_effect,
         body: EffectBody::Publish(value @ Publication::Diagnostics(_)),
         ..
-    }) = selected.effect
+    }) = selected.effects.into_iter().find(|effect| {
+        matches!(
+            effect.body,
+            EffectBody::Publish(Publication::Diagnostics(_))
+        )
+    })
     else {
         panic!("Core did not select the original Ready deadline");
     };
@@ -1350,10 +1612,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     assert!(observation.register_cut(foreign).is_err());
     assert_eq!(observation.original_registered_cut(), Some(ready));
     let after_publication = step(&mut core, clock.now(), sources.publication, published);
-    assert_eq!(
-        after_publication.selection,
-        InputSelection::Only(sources.process)
-    );
+    assert!(after_publication.effects.iter().any(|effect|matches!(&effect.body,EffectBody::Port(port) if matches!(port.body,AttemptToLogicalBody::DiagnosticsPublished))));
     let snapshot = observer
         .current(ready)
         .unwrap()
@@ -1404,9 +1663,28 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     );
     let mut remote_reported = false;
     for _ in 0..16 {
-        if let Some(effect) = remote.effect.take() {
+        for effect in remote.effects.drain(..) {
+            if matches!(
+                effect.body,
+                EffectBody::CloseSubscription { .. } | EffectBody::Withdraw { .. }
+            ) {
+                continue;
+            }
+            if let EffectBody::Publish(novarocks_attempt::effect::Publication::Counter(
+                novarocks_coordination_types::CounterObservation::Unavailable(unavailable),
+            )) = &effect.body
+            {
+                assert_eq!(
+                    unavailable.worker_process_id(),
+                    participation.worker_process_id()
+                );
+                continue;
+            }
             let EffectBody::Port(port) = effect.body else {
-                panic!("local convergence cannot close before the original diagnostic read");
+                panic!(
+                    "local convergence cannot close before the original diagnostic read: {:?}",
+                    effect.body
+                );
             };
             assert!(matches!(
                 port.body,
@@ -1447,8 +1725,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     let (actual_exit, late_result) = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             drive_host(&mut pump, &mut retirement, false);
-            if let Some((exit_input, actual_exit)) = inbox.try_commit_next() {
-                let (result_input, late_result) =
+            if let Some((result_input, late_result)) = inbox.try_commit_next() {
+                let (exit_input, actual_exit) =
                     inbox.try_commit_next().expect("original causal successor");
                 for input in [exit_input, result_input] {
                     inbox
@@ -1465,13 +1743,6 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     .unwrap();
     assert_eq!(exited.load(Ordering::SeqCst), 1);
     assert!(matches!(&actual_exit, ExecutorFact::ActualExit { effect } if *effect == effect_id));
-    let retired_read = step(
-        &mut core,
-        clock.now(),
-        sources.transport,
-        AttemptInput::Executor(actual_exit),
-    );
-    assert!(retired_read.effect.is_none() && retired_read.diagnostic_failure.is_none());
     let late = step(
         &mut core,
         clock.now(),
@@ -1487,12 +1758,22 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 information,
             },
         ..
-    }) = late.effect
+    }) = late
+        .effects
+        .into_iter()
+        .find(|effect| matches!(effect.body, EffectBody::DisposeDiagnosticInfo { .. }))
     else {
         panic!("late original final-info must return to its disposal owner");
     };
     assert_eq!((original_request, original_task), (request, task));
     assert_eq!(information, FinalTaskInfoRef::new(request, task));
+    let retired_read = step(
+        &mut core,
+        clock.now(),
+        sources.transport,
+        AttemptInput::Executor(actual_exit),
+    );
+    assert!(retired_read.diagnostic_failure.is_none());
     let disposed = records.discard_information(information).unwrap().unwrap();
     assert_eq!(std::ptr::from_ref(disposed.as_ref()) as usize, address);
     drop(disposed);
@@ -1577,4 +1858,253 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     data.drain_rpc_outgoing_until(until).await.unwrap();
     assert!(peer.settle().await);
     assert!(process.original_registries_empty_for_fixture());
+}
+
+struct ParticipationTransport {
+    original: ParticipationRef,
+    read: Mutex<Option<FinalParticipationInfoRead>>,
+    requested: std::sync::atomic::AtomicUsize,
+}
+impl TaskResultTransport for ParticipationTransport {
+    fn final_participation_info(
+        &self,
+        original: ParticipationRef,
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+        assert_eq!(original, self.original);
+        self.requested
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let reply = self.read.lock().unwrap().take();
+        Box::pin(async move {
+            match reply {
+                Some(reply) => Ok(reply),
+                None => std::future::pending().await,
+            }
+        })
+    }
+    fn final_task_info(
+        &self,
+        _: FinalTaskInfoKey,
+    ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        panic!("a participation read must not use a Task address")
+    }
+}
+
+#[tokio::test]
+async fn original_participation_read_shares_only_the_exact_diagnostic_alias_after_stream_exit() {
+    use crate::query_execution::lifecycle_diagnostics::RuntimeFilterTerminalRollupSnapshot;
+    use crate::task_execution::host::{
+        adapter::tests::start,
+        publication::{
+            AttemptDiagnosticSources, DiagnosticPayloadAddress, OriginalDiagnosticPayload,
+            OriginalDiagnosticRecords,
+        },
+    };
+    use novarocks_attempt::{effect::PumpKind, publication::RuntimeFilterDiagnostic};
+    use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+    use novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry as RawTelemetry;
+    use novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    #[derive(Debug)]
+    struct OriginalTelemetry(RawTelemetry);
+    impl CanonicalTerminalTelemetry for OriginalTelemetry {
+        fn terminal_telemetry(&self, ordinal: usize) -> &RawTelemetry {
+            assert_eq!(ordinal, 0);
+            &self.0
+        }
+
+        fn release_alias(self: Arc<Self>) {
+            drop(self);
+        }
+    }
+
+    let mut start = start();
+    start.activation.policy.retain_diagnostics = true;
+    start.observe_lifecycle_diagnostics = true;
+    let split_ref = PayloadRef(NonZeroU64::new(11).unwrap());
+    start.plan.pumps = Box::new([(split_ref, PumpKind::SplitAssignment)]);
+    let part = *start.plan.headers.first_key_value().unwrap().0;
+    let profile = Arc::new(OnceLock::new());
+    let sources = AttemptDiagnosticSources::new(&start, Some((split_ref, profile.clone())));
+    start.activation.policy.retain_diagnostics = false;
+    let lifecycle = AttemptDiagnosticSources::new(&start, Some((split_ref, profile.clone())));
+    let binding = sources.binding();
+    assert_eq!(binding.activation, start.activation.identity);
+    assert_eq!(binding.root, start.plan.graph.root);
+    assert_eq!(binding.participations, &[part]);
+    assert_eq!(
+        binding.fragments,
+        &[(
+            binding.root,
+            start.plan.graph.tasks[&binding.root.task_id()].fragment_id
+        )]
+    );
+    assert!(
+        sources
+            .payload(DiagnosticPayloadAddress::SplitProfile(split_ref))
+            .is_none()
+    );
+    let original_profile = SplitSourceProfile {
+        files_considered: 23,
+        ..SplitSourceProfile::default()
+    };
+    profile.set(original_profile).unwrap();
+    assert!(matches!(
+        sources.payload(DiagnosticPayloadAddress::SplitProfile(split_ref)),
+        Some(OriginalDiagnosticPayload::SplitProfile { activation, root, profile })
+            if activation == binding.activation && root == binding.root && profile == original_profile
+    ));
+
+    let earlier_ref = PayloadRef(NonZeroU64::new(17).unwrap());
+    let later_ref = PayloadRef(NonZeroU64::new(19).unwrap());
+    let mut telemetry = crate::fixtures::facts::fixture_runtime_filter_contribution();
+    let original = Arc::new(OriginalTelemetry(telemetry.as_proto().clone()));
+    let backing: Arc<dyn CanonicalTerminalTelemetry> = original.clone();
+    telemetry.bind_canonical_owner(Arc::downgrade(&backing), 0);
+    drop(backing);
+
+    let lookup = |reference| DiagnosticPayloadAddress::RuntimeFilter {
+        backend: part.worker_process_id(),
+        reference,
+    };
+    assert!(sources.payload(lookup(earlier_ref)).is_none());
+    assert!(
+        lifecycle
+            .participation_report(part, later_ref)
+            .unwrap()
+            .record(&telemetry)
+    );
+    assert!(lifecycle.payload(lookup(later_ref)).is_none());
+    assert!(lifecycle.take_participation_records().is_none());
+    let transport = Arc::new(ParticipationTransport {
+        original: part,
+        read: Mutex::new(Some(FinalParticipationInfoRead::Available(telemetry))),
+        requested: Default::default(),
+    });
+    let records = DiagnosticRecords::new(transport.clone());
+    records.bind(
+        Arc::new(crate::task_execution::clock::ManualClock::new()),
+        sources.clone(),
+        [(part, later_ref)].into(),
+    );
+    let fact = records
+        .run_participation_read(
+            request(17),
+            part,
+            MonotonicInstant::from_origin(Duration::from_secs(1)),
+            HostFailureRef(earlier_ref.0),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(fact,ExecutorFact::ParticipationInfoFinished{participation,request:r,result:Ok(value)} if participation==part&&r==request(17)&&value==later_ref)
+    );
+    assert_eq!(
+        transport
+            .requested
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let Some(OriginalDiagnosticPayload::RuntimeFilter {
+        telemetry: retained,
+        ..
+    }) = sources.payload(lookup(later_ref))
+    else {
+        panic!("expected selected diagnostic alias")
+    };
+    assert!(std::ptr::eq(retained.as_proto(), &original.0));
+    assert!(sources.payload(lookup(earlier_ref)).is_none());
+    assert!(
+        !sources
+            .participation_report(part, earlier_ref)
+            .unwrap()
+            .record(&retained)
+    );
+    assert_eq!(Arc::strong_count(&original), 3);
+    sources.publication_complete();
+    assert!(sources.payload(lookup(later_ref)).is_none());
+    assert_eq!(Arc::strong_count(&original), 2);
+    drop(retained);
+    assert_eq!(Arc::strong_count(&original), 1);
+    let selection = RuntimeFilterDiagnostic {
+        complete: true,
+        contributions: vec![(part.worker_process_id(), later_ref.0)],
+    };
+    let Some(RuntimeFilterTerminalRollupSnapshot::Available(rollup)) =
+        sources.take_lifecycle_rollup(Some(&selection))
+    else {
+        panic!("the opt-in lifecycle projection no longer needs the canonical reply");
+    };
+    assert_eq!(rollup.participants.len(), 1);
+    assert_eq!(
+        rollup.participants[0].participant.process_id,
+        part.worker_process_id()
+    );
+    assert_eq!(
+        lifecycle.take_lifecycle_rollup(Some(&selection)),
+        Some(RuntimeFilterTerminalRollupSnapshot::Available(rollup))
+    );
+    assert!(sources.take_lifecycle_rollup(Some(&selection)).is_none());
+}
+#[tokio::test]
+async fn participation_short_read_observes_its_own_deadline_failure_and_unavailable_outcome() {
+    use novarocks_execution_types::OperationOutcome;
+    use std::time::Duration;
+    let mut start = crate::task_execution::host::adapter::tests::start();
+    start.activation.policy.retain_diagnostics = true;
+    let part = *start.plan.headers.keys().next().unwrap();
+    let original = start.plan.headers[&part].material;
+    let sources = AttemptDiagnosticSources::new(&start, None);
+    let transport = Arc::new(ParticipationTransport {
+        original: part,
+        read: Mutex::new(Some(FinalParticipationInfoRead::Unavailable(
+            OperationOutcome::Gone,
+        ))),
+        requested: Default::default(),
+    });
+    let records = DiagnosticRecords::new(transport.clone());
+    records.bind(
+        Arc::new(crate::task_execution::clock::ManualClock::new()),
+        sources,
+        [(part, original)].into(),
+    );
+    let deadline = MonotonicInstant::from_origin(Duration::from_secs(1));
+    let failure = HostFailureRef(NonZeroU64::new(37).unwrap());
+    let expired = records
+        .run_participation_read(request(1), part, MonotonicInstant::ORIGIN, failure)
+        .await
+        .unwrap();
+    assert!(
+        matches!(expired,ExecutorFact::ParticipationInfoFinished{result:Err(DiagnosticReadFailure::Failed(exact)),..} if exact==failure)
+    );
+    assert_eq!(
+        transport
+            .requested
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let unavailable = records
+        .run_participation_read(request(2), part, deadline, failure)
+        .await
+        .unwrap();
+    assert!(matches!(
+        unavailable,
+        ExecutorFact::ParticipationInfoFinished {
+            result: Err(DiagnosticReadFailure::Unavailable(OperationOutcome::Gone)),
+            ..
+        }
+    ));
+    let mut pending = Box::pin(records.run_participation_read(request(3), part, deadline, failure));
+    assert!(futures::poll!(pending.as_mut()).is_pending());
+    drop(pending);
+    assert_eq!(
+        transport
+            .requested
+            .load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+    assert_eq!(Arc::strong_count(&records), 1);
+    assert_eq!(records.failures.lock().unwrap().len(), 1);
 }

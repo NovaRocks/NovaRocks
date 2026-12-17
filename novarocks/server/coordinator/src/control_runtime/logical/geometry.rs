@@ -25,7 +25,6 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_logical_execution::start::LogicalStart;
 
-pub(super) const OUTPUT_UNITS: usize = 32;
 // Six Backend operations, Start/Stop/Reply, four consumer operations,
 // register/settle running work, port delivery, lifecycle diagnostics and
 // two independent tails. Each purpose retains its original exit position.
@@ -58,25 +57,23 @@ impl LogicalGeometry {
         // and the independently prepaid infrastructure marker.
         mailbox[InputClass::Lifecycle.index()] = reports.checked_add(4).ok_or(OVERFLOW)?;
         mailbox[InputClass::Control.index()] = 2; // original cancel cause and coalescing close
-        // Authorization and data request inlets;
-        // consumer and snapshot inlets are shared by the original execution.
-        mailbox[InputClass::Ordinary.index()] = 4;
+        // Data request, consumer and snapshot each retain one original inlet.
+        mailbox[InputClass::Ordinary.index()] = 3;
         mailbox[InputClass::Timer.index()] = 1;
         let max_batches = mailbox
             .into_iter()
             .try_fold(0usize, usize::checked_add)
             .ok_or(OVERFLOW)?;
-        let max_step_work = OUTPUT_UNITS.checked_mul(2).ok_or(OVERFLOW)?;
+        let max_step_work: usize = 1;
         let config = ActorConfig {
             mailbox,
             max_batches,
-            max_effects_per_step: OUTPUT_UNITS,
+            max_effects_per_step: 1, // Each fresh step reserves the complete actual batch.
             max_dependencies_per_effect: 0,
             max_step_work,
-            turn_budget: max_step_work
-                .checked_add(1)
-                .and_then(|n| n.checked_mul(InputClass::ALL.len()))
-                .ok_or(OVERFLOW)?,
+            // One selection and one batch reservation per paid input.
+            // The host shares the turn for retirement and effect dispatch.
+            turn_budget: max_batches.checked_mul(1 + max_step_work).ok_or(OVERFLOW)?,
         }
         .validate()?;
         // Use the SAME actor address formula as AttemptHostGeometry. Scopes

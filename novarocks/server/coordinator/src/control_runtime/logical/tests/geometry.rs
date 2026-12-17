@@ -19,23 +19,17 @@
 use super::progress::{assert_actual_exit, completed, finish_with_history, until};
 use crate::fixtures::{AttemptCase, AttemptScript, CoordinatorFixture, LogicalCase, LogicalScript};
 use novarocks_coordination_types::{
-    AttemptAuthorizationDecision, AttemptConvergenceClosure, AttemptIssueSettlement,
-    AttemptParticipationConvergence, AttemptRequestToken, ExecutionFailure, ExecutionFailureInput,
-    ExecutionFailureSite, IdSeed, OperationIds, QueryFailureReason,
-    logical_port::{
-        AttemptAuthorization, AttemptTerminal, AttemptToLogicalBody, LogicalToAttemptBody,
-    },
+    AttemptActionId, AttemptConvergenceClosure, AttemptIssueSettlement,
+    AttemptParticipationConvergence, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
+    IdSeed, OperationIds, QueryFailureReason,
+    logical_port::{AttemptTerminal, AttemptToLogicalBody},
 };
 use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
-    ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
-    failure::FailureProjection,
+    OperationOutcome, ParticipationRef, SafeDetail, failure::FailureProjection,
 };
 use novarocks_logical_execution::effect::{BackendEffect, ConsumerEffect, LogicalEffectBody};
 use novarocks_query::coordination::executor::GovernanceObligationState;
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, sync::Arc};
 
 fn original_failure(participation: ParticipationRef, detail: &'static str) -> ExecutionFailure {
     ExecutionFailure::from_input(ExecutionFailureInput::new(
@@ -57,7 +51,7 @@ fn remote_positive(roster: &[ParticipationRef], established: bool) -> AttemptToL
                     (
                         p,
                         if established {
-                            AttemptParticipationConvergence::WorkerStoppedAndParticipationFenced
+                            AttemptParticipationConvergence::ClosureAcknowledged
                         } else {
                             AttemptParticipationConvergence::NeverEstablished
                         },
@@ -114,171 +108,46 @@ async fn settle_script_attempt(
             LogicalEffectBody::AttemptLifecycleDiagnostic(diagnostic) if diagnostic.activation == attempt.activation))).await;
 }
 
-fn token(n: u64) -> AttemptRequestToken {
-    AttemptRequestToken::new(NonZeroU64::new(n).unwrap())
-}
-fn operation(tag: u128) -> TaskOperationId {
-    OperationIds::new(IdSeed::new(tag, 701)).issue()
-}
-#[derive(Debug)]
-struct Metadata(ContentFingerprint);
-impl CodecOwnedContent for Metadata {
-    fn fingerprint(&self) -> ContentFingerprint {
-        self.0
-    }
-    fn encoded_len(&self) -> usize {
-        1
-    }
-}
-struct Secret;
-impl ConfidentialContent for Secret {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn matches(&self, other: &dyn ConfidentialContent) -> bool {
-        other.encoded_len() == 1
-    }
-}
-fn original_establish(
-    participation: ParticipationRef,
-    receipt: ParticipationAdmissionTicketReceipt,
-    tag: u8,
-) -> AttemptAuthorization {
-    let content = |offset| {
-        Arc::new(Metadata(ContentFingerprint::from_bytes([tag + offset; 16])))
-            as Arc<dyn CodecOwnedContent>
-    };
-    let original = EstablishParticipation::new(
-        operation(9000 + u128::from(tag)),
-        participation,
-        receipt.ticket_id(),
-        content(0),
-        content(1),
-        content(2),
-        CredentialUpdate::new(
-            CredentialDomainId::new(u64::from(tag)),
-            CredentialEpoch::new(1).unwrap(),
-            Arc::new(Secret),
-        ),
-        LeaseValidFor::new(Duration::from_secs(1)).unwrap(),
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    );
-    AttemptAuthorization::Establish {
-        participation,
-        operation_id: original.envelope().operation_id(),
-        ticket_id: original.admission_ticket_id(),
-        semantics: original.semantic_identity(),
-    }
-}
 async fn establish_all(
     fixture: &mut CoordinatorFixture,
     logical: &LogicalCase,
     attempt: &AttemptCase,
     roster: &[ParticipationRef],
 ) {
-    for (index, participation) in roster.iter().copied().enumerate() {
-        let tag = 40 + u8::try_from(index).unwrap();
-        let ttl = LeaseValidFor::new(Duration::from_secs(10)).unwrap();
-        let request = AcquireParticipationAdmissionTicket::new(
-            operation(6000 + index as u128),
-            participation,
-            ttl,
-            AdmissionEpochCapability::try_from_bytes([tag; 16]).unwrap(),
-        );
-        let receipt = ParticipationAdmissionTicketReceipt::new(
-            AdmissionTicketId::try_from_bytes([tag; 16]).unwrap(),
-            participation,
-            ttl,
-        );
-        let ask = token(6000 + index as u64 * 2);
-        attempt
-            .script
-            .enqueue(AttemptToLogicalBody::AuthorizationRequest {
-                token: ask,
-                request: AttemptAuthorization::BeginAdmission(request),
-            });
-        until(fixture,logical,|_| attempt.script.received().iter().any(|m|matches!(m.body,LogicalToAttemptBody::AuthorizationReply{token,..}if token==ask))).await;
-        let issue = attempt
-            .script
-            .received()
-            .iter()
-            .find_map(|m| match m.body {
-                LogicalToAttemptBody::AuthorizationReply {
-                    token,
-                    decision: Ok(AttemptAuthorizationDecision::AdmissionStarted(issue)),
-                } if token == ask => Some(issue),
-                _ => None,
-            })
-            .expect("original admission request");
-        let settle = token(6001 + index as u64 * 2);
-        attempt
-            .script
-            .enqueue(AttemptToLogicalBody::AuthorizationRequest {
-                token: settle,
-                request: AttemptAuthorization::SettleAdmission {
-                    issue,
-                    participation,
-                    operation_id: request.envelope().operation_id(),
-                    outcome: Some(OperationOutcome::Accepted),
-                    receipt: Some(receipt),
-                    prior_transport_unknown: false,
-                },
-            });
-        until(fixture,logical,|_| attempt.script.received().iter().any(|m|matches!(m.body,LogicalToAttemptBody::AuthorizationReply{token,decision:Ok(AttemptAuthorizationDecision::AdmissionGranted)} if token==settle))).await;
-        let request = original_establish(participation, receipt, tag);
-        let AttemptAuthorization::Establish { operation_id, .. } = request else {
-            unreachable!()
-        };
-        let asked = token(9000 + index as u64 * 3);
-        attempt
-            .script
-            .enqueue(AttemptToLogicalBody::AuthorizationRequest {
-                token: asked,
-                request,
-            });
-        until(fixture, logical, |_| attempt.script.received().iter().any(|message|
-            matches!(message.body, LogicalToAttemptBody::AuthorizationReply { token: actual, .. } if actual == asked))).await;
-        let authorization = attempt
-            .script
-            .received()
-            .into_iter()
-            .find_map(|message| match message.body {
-                LogicalToAttemptBody::AuthorizationReply {
-                    token: actual,
-                    decision: Ok(AttemptAuthorizationDecision::EstablishAuthorized(authorization)),
-                } if actual == asked => Some(authorization),
-                _ => None,
-            })
-            .expect("the exact admission ticket must authorize its own participation");
-        for (offset, settlement) in [
-            (1, AttemptIssueSettlement::TransportOwned),
-            (
-                2,
-                AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-            ),
+    for (index, &participation) in roster.iter().enumerate() {
+        let send = AttemptActionId::new(NonZeroU64::new(6000 + index as u64).unwrap());
+        let operation_id = OperationIds::new(IdSeed::new(6000 + index as u128, 701)).issue();
+        for settlement in [
+            AttemptIssueSettlement::TransportOwned,
+            AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
         ] {
-            let asked = token(9000 + index as u64 * 3 + offset);
-            attempt
+            let action = attempt
                 .script
-                .enqueue(AttemptToLogicalBody::EstablishSettlement {
-                    token: asked,
-                    authorization,
+                .enqueue(AttemptToLogicalBody::HeaderDispatch {
+                    send,
                     participation,
                     operation_id,
                     settlement,
                 });
-            until(fixture, logical, |_| attempt.script.received().iter().any(|message|
-                matches!(message.body, LogicalToAttemptBody::EstablishSettlementReply { token: actual, .. } if actual == asked))).await;
-            assert!(attempt.script.received().iter().any(|message| matches!(&message.body,
-                LogicalToAttemptBody::EstablishSettlementReply { token: actual, authorization: exact, result: Ok(()) }
-                if *actual == asked && *exact == authorization)),
-                "each original authorization has its own successful exact settlement reply");
+            until(fixture, logical, |actual| {
+                attempt.script.published().contains(&action) && !actual.fact_occupied
+            })
+            .await;
+            assert_eq!(
+                attempt
+                    .script
+                    .published()
+                    .iter()
+                    .filter(|&&sent| sent == action)
+                    .count(),
+                1
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn original_roster_admits_and_establishes_every_member_before_success() {
+async fn original_roster_confirms_every_header_before_success() {
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
     let start = LogicalScript::start(8301, 3);

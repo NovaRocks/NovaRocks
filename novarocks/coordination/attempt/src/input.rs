@@ -30,7 +30,7 @@ use novarocks_execution_types::{
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum AckPayload {
     None,
     Create(Box<CreateTaskReceipt>),
@@ -247,6 +247,7 @@ pub enum WithdrawalOutcome {
 /// completion/visibility or work-exit authority beyond that specific apply.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublicationApplied {
+    Counter,
     RootStatus,
     SealResult,
     ProtocolBatch { published: bool },

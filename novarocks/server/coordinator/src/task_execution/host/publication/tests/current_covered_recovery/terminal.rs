@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Same Core closing ACK versus actual H2 participation receipt. No LP Ready,
+//! Same Core closing ACK versus actual H2 final counters. No LP Ready,
 //! Backend Create, actual Worker implementation or M5 assertion is made here.
 use super::*;
 use novarocks_attempt::port_output::AbortIssueSettlement;
@@ -23,8 +23,7 @@ use novarocks_coordination_types::{
     AttemptStopReason, ExecutionFailure, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_execution_types::{
-    OperationOutcome, ParticipationConvergenceReceipt, ParticipationConvergenceState,
-    ParticipationConvergenceVersion,
+    OperationOutcome, TaskExecutionCounters, TaskFinalCounters, TaskStopVersion,
 };
 
 fn close_pending(rig: &Rig, generation: NonZeroU64) -> bool {
@@ -64,7 +63,7 @@ fn apply_original_close(
     source.close_generation(generation).unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participation_receipt() {
+async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
     let failure = ExecutionFailure::from_input(novarocks_attempt::port_projection::failure_input(
         QueryFailureReason::PreparationProtocol,
         "original residual subscription terminal",
@@ -97,7 +96,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     );
     assert!(
         !close_pending(rig, n(1)),
-        "the exact closing ACK supplied no actual Worker participation proof"
+        "the exact closing ACK supplies no missing counters"
     );
     let (effect, request) = rig
         .take_open(n(1))
@@ -164,7 +163,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     })
     .await;
     // The same original failure is delivered through the real current LP
-    // ticket too. Repeated Stop cannot turn closing ACK into Worker exit.
+    // ticket too. Repeated Stop cannot turn a closing ACK into final counters.
     rig.command(LogicalToAttemptBody::Stop {
         reason: AttemptStopReason::LogicalExecutionFailed,
         failure: failure.clone(),
@@ -183,7 +182,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
             .all(|row| !matches!(
                 &row.event,
                 ObservationEvent::Fact {
-                    fact: ObservationFact::ParticipationConvergence(_),
+                    fact: ObservationFact::FinalCounters(_),
                     ..
                 }
             ))
@@ -192,6 +191,25 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     assert_eq!(peer.open_covered_subscriptions(), 1);
     assert_eq!(*first.result.lock().unwrap(), None);
     assert!(source.reap_generation(n(1)).is_err());
+    // The original Stop may precede its cleanup cut. Its enabled lifecycle
+    // consumer receives no extra time from the repeated Stop or reconnect.
+    let end = MonotonicInstant::from_origin(Duration::from_secs(60));
+    rig.command(LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Cleanup,
+        remote_deadline: end,
+        computation_ready: None,
+        retain_diagnostics: false,
+    });
+    rig.drain(&[&first.phase]);
+    assert!(!close_pending(rig, n(1)));
+    assert!(
+        !rig.trace
+            .lock()
+            .unwrap()
+            .effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::CollectParticipationInfo { .. }))
+    );
     peer.close_held_subscriptions();
     drive_until(rig, source, &[&first.phase], |rig| close_pending(rig, n(1))).await;
     apply_original_close(rig, source, n(1));
@@ -229,16 +247,24 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
     assert_eq!(physical.resume_revision, 0);
     assert!(!close_pending(rig, n(2)));
     assert_eq!(*second.result.lock().unwrap(), None);
-    let original = ParticipationConvergenceReceipt::new(
-        rig.participation,
-        ParticipationConvergenceVersion::FIRST,
-        ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-    );
-    peer.publish_held_covered_event(frame(
-        CoveredStatusStreamFact::ParticipationConvergence(original),
-        None,
-    ))
-    .await;
+    let expected = rig
+        .tasks
+        .iter()
+        .map(|&task| {
+            TaskFinalCounters::actual_stopped(
+                task,
+                TaskStopVersion::FIRST,
+                TaskExecutionCounters::no_work(),
+            )
+        })
+        .collect::<Vec<_>>();
+    for &original in &expected {
+        peer.publish_held_covered_event(frame(
+            CoveredStatusStreamFact::FinalCounters(original),
+            None,
+        ))
+        .await;
+    }
     drive_until(rig, source, &[&second.phase], |rig| {
         close_pending(rig, n(2))
     })
@@ -252,10 +278,10 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
             .filter(|row| row.participation == rig.participation
                 && row.generation == n(2)
                 && matches!(&row.event,
-            ObservationEvent::Fact {fact:ObservationFact::ParticipationConvergence(got),..}
-                if *got==original))
+            ObservationEvent::Fact {fact:ObservationFact::FinalCounters(got),..}
+                if expected.contains(got)))
             .count(),
-        1,
+        expected.len(),
         "the same Core consumed exactly the actual late H2 proof"
     );
     assert_eq!(
@@ -264,6 +290,30 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_actual_participati
         "actual Worker proof/Core Close intent is not this original local future's exit"
     );
     assert!(source.reap_generation(n(2)).is_err());
+    // A short-read *intent* is observed here. This fixture has no actual
+    // short-read executor and cannot claim any resulting diagnostic value.
+    let selected = rig
+        .trace
+        .lock()
+        .unwrap()
+        .effects
+        .iter()
+        .filter_map(|effect| {
+            if let EffectBody::CollectParticipationInfo {
+                participation,
+                deadline,
+                ..
+            } = &effect.body
+            {
+                Some((*participation, *deadline))
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].0, rig.participation);
+    assert!(selected[0].1 <= end);
     // Act on THIS Core's actual Close, not a fixture timer/manual business cut.
     apply_original_close(rig, source, n(2));
     settle_original(rig, source, second).await;

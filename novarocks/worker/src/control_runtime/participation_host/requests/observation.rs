@@ -18,6 +18,7 @@
 //! A covered stream borrows the one original R and its one external observer.
 //! Frame selection is never an acknowledgement of ordered transport delivery.
 
+use super::super::internal::ObservationEvent;
 use super::{ParticipationRequestError, ParticipationRequestHandle};
 use crate::control_runtime::{
     actors::{WorkerAction, WorkerActor},
@@ -119,6 +120,11 @@ pub(crate) struct ParticipationObservationStream {
     outstanding: Arc<AtomicBool>,
 }
 impl ParticipationObservationStream {
+    pub(crate) fn end(&mut self) {
+        if let Some(mut host) = self.address.lock() {
+            host.stream_ended(self.work);
+        }
+    }
     pub(crate) fn from_request(
         address: ParticipationHostAddress,
         work: ScopedWorkRef,
@@ -236,6 +242,7 @@ impl ParticipationObservationStream {
 }
 impl Drop for ParticipationObservationStream {
     fn drop(&mut self) {
+        self.end();
         // Observer state is final before the last delivery can mark this R.
         drop(self.observer.take());
         drop(self.intake.take());
@@ -298,6 +305,7 @@ impl ParticipationHostRecord {
             }
             _ => return Err((ParticipationRequestError::WrongRequest, ticket)),
         };
+        let request = crate::control_runtime::request_endpoint::input_id(request);
         let Some(work) = self.request_inputs.get(&request).copied() else {
             return Err((ParticipationRequestError::UnknownRequest, ticket));
         };
@@ -346,6 +354,7 @@ impl ParticipationHostRecord {
             }) => (*request, *generation, *resume_revision),
             _ => return Err((ParticipationRequestError::WrongRequest, ticket)),
         };
+        let request = crate::control_runtime::request_endpoint::input_id(request);
         let Some(work) = self.request_inputs.get(&request).copied() else {
             return Err((ParticipationRequestError::UnknownRequest, ticket));
         };
@@ -369,14 +378,36 @@ impl ParticipationHostRecord {
             ));
         };
         state.handed_off = true;
+        let previous = source.current_owner();
+        let mut displaced = None;
         match source.begin_original_request(&ticket, work, generation, resume_revision) {
-            Ok(subscription) => state.subscription = Some(subscription),
+            Ok(subscription) => {
+                displaced = previous;
+                let pending = self
+                    .resources
+                    .internal
+                    .note_observation(ObservationEvent::Opened(generation, subscription.id, work));
+                if state.unsubscribing || original.endpoint.external_ended() {
+                    self.resources
+                        .internal
+                        .note_observation(ObservationEvent::Ended(generation, subscription.id));
+                    state.unsubscribing = true;
+                }
+                state.initialized = !pending;
+                state.subscription = Some(subscription);
+                original.notification.published();
+            }
             Err(error) => {
                 state.failure = Some(Arc::new(error));
                 original.notification.published();
             }
         }
         original.endpoint.external().notify();
+        if let Some(old) = displaced.and_then(|key| self.resources.requests.get_mut(&key)) {
+            old.notification.published();
+            old.endpoint.external().notify();
+        }
+        self.notify_host_progress();
         self.control_runtime
             .effect_completed(ticket)
             .map_err(|refusal| {
@@ -389,7 +420,7 @@ impl ParticipationHostRecord {
     pub(in crate::control_runtime::participation_host) fn advance_observation_request(
         &mut self,
         work: ScopedWorkRef,
-        budget: usize,
+        _budget: usize,
     ) -> Result<(), ParticipationRequestError> {
         let Some(original) = self.resources.requests.get_mut(&work) else {
             return Ok(());
@@ -397,50 +428,44 @@ impl ParticipationHostRecord {
         let Some(state) = original.observation.as_mut() else {
             return Ok(());
         };
-        let Some(source) = self.resources.observation.as_mut() else {
-            return Ok(());
-        };
-        if original.endpoint.external_ended() {
+        if original.endpoint.external_ended() && state.handed_off {
             if let Some(subscription) = &state.subscription {
-                if !state.unsubscribing {
-                    source
-                        .unsubscribe(subscription)
-                        .map_err(ParticipationRequestError::Observation)?;
-                    state.unsubscribing = true;
-                }
-                let progress = source
-                    .continue_unsubscribe(subscription, budget)
-                    .map_err(ParticipationRequestError::Observation)?;
-                if !progress.complete {
-                    original.endpoint.external().notify();
+                let Some(source) = self.resources.observation.as_mut() else {
                     return Ok(());
+                };
+                if !state.unsubscribing {
+                    self.resources
+                        .internal
+                        .note_observation(ObservationEvent::Ended(
+                            subscription.generation,
+                            subscription.id,
+                        ));
                 }
-            } else if !state.handed_off {
-                // The actual Subscribe effect still owns initialization.
-                return Ok(());
+                source
+                    .unsubscribe(subscription)
+                    .map_err(ParticipationRequestError::Observation)?;
             }
             original.observation = None;
-            return Ok(());
-        }
-        if !state.initialized
-            && state.failure.is_none()
-            && let Some(subscription) = &state.subscription
-        {
-            match source.continue_subscribe(subscription, budget) {
-                Ok(progress) => {
-                    state.initialized = progress.complete;
-                    if !progress.complete {
-                        original.endpoint.external().notify();
-                    }
-                }
-                Err(error) => state.failure = Some(Arc::new(error)),
-            }
-            if state.initialized || state.failure.is_some() {
-                original.notification.published();
-                original.endpoint.external().notify();
-            }
         }
         Ok(())
+    }
+    fn stream_ended(&mut self, work: ScopedWorkRef) {
+        let Some(state) = self
+            .resources
+            .requests
+            .get_mut(&work)
+            .and_then(|r| r.observation.as_mut())
+        else {
+            return;
+        };
+        if !std::mem::replace(&mut state.unsubscribing, true)
+            && let Some(s) = &state.subscription
+        {
+            self.resources
+                .internal
+                .note_observation(ObservationEvent::Ended(s.generation, s.id));
+            self.notify_host_progress();
+        }
     }
     fn select_observation(
         &mut self,
@@ -537,6 +562,13 @@ impl super::ParticipationRequestCustody {
     ) -> novarocks_control_runtime_core::identity::ScopeId {
         self.scope.id()
     }
+    pub(in crate::control_runtime::participation_host) fn observation_bound(&mut self) {
+        if let Some(subscription) = &mut self.observation {
+            subscription.initialized = true;
+            self.notification.published();
+            self.endpoint.external().notify();
+        }
+    }
     pub(in crate::control_runtime::participation_host) fn observation_published(&mut self) {
         if self.observation.is_some() {
             self.notification.published();
@@ -614,7 +646,7 @@ impl ParticipationHostRecord {
         ready: &crate::control_runtime::request_ready::ControlRequestReady,
         source: novarocks_control_runtime_core::identity::ActorId,
         operation: novarocks_execution_types::TaskOperationId,
-        deadline: novarocks_worker_decisions::lease::MonotonicInstant,
+        deadline: novarocks_worker_decisions::retention::MonotonicInstant,
         generation: u64,
         resume_revision: u64,
     ) -> Result<(ScopedWorkRef, ParticipationRequestHandle), ParticipationSubscriptionRefusal> {
@@ -627,13 +659,12 @@ impl ParticipationHostRecord {
                 deadline,
             )
             .map_err(ParticipationSubscriptionRefusal::Admission)?;
-        match self.submit_request(
-            work,
-            novarocks_worker_decisions::participation::ParticipationCommand::Subscribe {
-                generation,
-                resume_revision,
-            },
-        ) {
+        let command = novarocks_worker_decisions::participation::ParticipationCommand::Subscribe {
+            generation,
+            resume_revision,
+        };
+        let submitted = self.submit_request(work, command);
+        match submitted {
             Ok(()) => Ok((work, handle)),
             Err(error) => Err(ParticipationSubscriptionRefusal::Submit {
                 error: Box::new(error),

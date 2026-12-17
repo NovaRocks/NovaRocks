@@ -598,30 +598,50 @@ pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
 }
 
 pub fn creation_header(value: &ParticipationCreationHeader) -> SizeResult {
-    let catalog =
-        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
-            .ok_or(WireSizeError::NotCodecProduced)?;
-    let filter = stored_message::<novarocks::RuntimeFilterContribution>(
-        value.initial_runtime_filter().as_ref(),
+    pending_creation_header(
+        value.envelope().max_wait(),
+        PendingCreationHeader {
+            participation: value.participation(),
+            identity: value.identity(),
+            catalog_binding: value.catalog_binding().as_ref(),
+            initial_runtime_filter: value.initial_runtime_filter().as_ref(),
+            query_options: value.query_options().as_ref(),
+            initial_credential: value.initial_credential(),
+            has_query_deadline: value.query_deadline().is_some(),
+        },
     )
-    .ok_or(WireSizeError::NotCodecProduced)?;
-    let options = stored_message::<novarocks::QueryOptions>(value.query_options().as_ref())
+}
+
+/// Borrow the actual installation material before the Core allocates an
+/// operation identity. UUID-v7 length is part of the envelope contract.
+pub struct PendingCreationHeader<'a> {
+    pub participation: novarocks_execution_types::ParticipationRef,
+    pub identity: &'a OperationIdentity,
+    pub catalog_binding: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_runtime_filter: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub query_options: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_credential: &'a CredentialUpdate,
+    pub has_query_deadline: bool,
+}
+pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) -> SizeResult {
+    let catalog = stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding)
+        .ok_or(WireSizeError::NotCodecProduced)?;
+    let filter =
+        stored_message::<novarocks::RuntimeFilterContribution>(value.initial_runtime_filter)
+            .ok_or(WireSizeError::NotCodecProduced)?;
+    let options = stored_message::<novarocks::QueryOptions>(value.query_options)
         .ok_or(WireSizeError::NotCodecProduced)?;
     let body = sum([
-        operation_identity(value.identity())?,
-        message(1, participation(value.participation())?)?,
+        operation_identity(value.identity)?,
+        message(1, participation(value.participation)?)?,
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
-        message(4, credential(value.initial_credential())?)?,
-        message(13, envelope(value.envelope())?)?,
+        message(4, credential(value.initial_credential)?)?,
+        message(13, envelope_wait(wait)?)?,
         message(6, options.encoded_len())?,
         // Presence is fixed before quoting. fixed64 keeps the same space
         // when a later send projects a smaller remaining budget.
-        if value.query_deadline().is_some() {
-            9
-        } else {
-            0
-        },
+        if value.has_query_deadline { 9 } else { 0 },
     ])?;
     message(3, body)
 }

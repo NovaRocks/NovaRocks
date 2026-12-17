@@ -386,7 +386,7 @@ fn installed_child(
             registration: registration.clone(),
             kind: CoordinatorActorKind::Test,
             config,
-            policy: CoordinatorLanePolicy::attempt(1),
+            policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(ChildSource {
                 funding,
                 ledger: f.ledger.clone(),
@@ -396,7 +396,6 @@ fn installed_child(
             transport: None,
             ordered_observations: None,
             startup: None,
-            capacity: None,
             membership: None,
 
             local_exit: None,

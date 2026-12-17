@@ -17,53 +17,29 @@
 
 -- @sequential=true
 
--- A lost lease-renewal acknowledgement must not cost the query. The renewal
--- applies on the backend and the frontend never learns of it, so the frontend
--- resends from its own send time rather than assuming the lease is gone, and
--- the backend accepts the resend at the sequence it already holds.
---
--- The query has to outlive one renewal for this to test anything at all. The
--- initial lease is thirty seconds and the first renewal comes due around a
--- third of it, so a query that answers in under a second -- which every other
--- case here does -- would assert a marker that could never appear and pass or
--- fail for reasons having nothing to do with the lease. Hence the sleep.
---
--- Fifteen seconds, not more: the server's own query timeout in this fixture
--- is twenty-seven seconds, so a longer sleep kills the query before it can
--- assert anything. Fifteen clears the first renewal with margin on both sides.
---
--- The fault targets backend 0 because the renewing backends are the ones
--- hosting the long scan. A backend that finishes its own work early releases
--- its context before any renewal comes due, so arming it would drop an
--- acknowledgement that is never sent and the case would pass having tested
--- nothing.
---
--- What this does NOT cover, deliberately: sustained loss of renewals, where
--- the lease genuinely expires and the backend must stand its tasks down. That
--- needs a fault that stops renewing rather than one that drops a single
--- acknowledgement, and no such fault exists yet. The retired protocol's
--- heartbeat-loss case asserted that failure path; it has no port here, and
--- saying so is more useful than a case that looks like one.
+-- Drop the original stream before it delivers the first selected event.
+-- The same participation must catch up on a later generation and finish the scan.
 
 -- query 1
 -- @skip_result_check=true
-CREATE TABLE ${case_db}.lease_renewal (
+CREATE TABLE ${case_db}.subscription_recovery (
   id BIGINT,
   delay_s BIGINT
 ) WITH (format_version = 3);
 
 -- query 2
 -- @skip_result_check=true
-INSERT INTO ${case_db}.lease_renewal VALUES ROW(1, 15);
+INSERT INTO ${case_db}.subscription_recovery VALUES ROW(1, 15);
 
 -- query 3
--- @query_lifecycle_fault=lease-renewal-ack-drop,0
+-- @query_lifecycle_fault=task-status-subscription-drop,0
 -- @skip_result_check=true
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_LEASE_RENEWED,1
+-- @be_log_count_at_least=NOVAROCKS_TASK_STATUS_SUBSCRIPTION_DROPPED,1
+-- @be_log_count_at_least=NOVAROCKS_TASK_TERMINAL_RETAINED,1
 SELECT COUNT(*)
-FROM ${case_db}.lease_renewal
+FROM ${case_db}.subscription_recovery
 WHERE sleep(delay_s);
 
 -- query 4
 -- @result_contains=1
-SELECT COUNT(*) FROM ${case_db}.lease_renewal;
+SELECT COUNT(*) FROM ${case_db}.subscription_recovery;

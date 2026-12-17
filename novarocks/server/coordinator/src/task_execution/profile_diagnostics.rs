@@ -68,19 +68,19 @@ pub(crate) enum ProfileSplitDiagnostic {
     Missing(ProfileSplitDiagnosticMissing),
 }
 
-/// The release-carried runtime-filter contributions of one attempt.
+/// The participation-level runtime-filter contributions of one attempt.
 ///
 /// Contributions remain selected canonical diagnostic rows. Completeness is
 /// separate from row count and never substitutes for a participation's exit.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReleasedRuntimeFilterContributions {
+pub(crate) struct ParticipationRuntimeFilterContributions {
     contributions: Vec<(WorkerProcessId, QueryTerminalProfileContributionTelemetry)>,
     complete: bool,
     #[cfg(test)]
     participations: usize,
 }
 
-impl ReleasedRuntimeFilterContributions {
+impl ParticipationRuntimeFilterContributions {
     /// Assemble only previously selected canonical diagnostic rows. The caller
     /// resolves them under the original Source's admitted publication work.
     pub(crate) fn from_selected_diagnostics(
@@ -100,7 +100,7 @@ impl ReleasedRuntimeFilterContributions {
         &self.contributions
     }
 
-    /// Whether every participation this attempt placed has answered its release.
+    /// Whether all required participation contributions are available.
     pub const fn is_complete(&self) -> bool {
         self.complete
     }
@@ -115,7 +115,7 @@ pub(crate) struct ProfileDiagnosticSnapshot {
         reason = "The frozen profile records the original observation cutoff with its evidence."
     )]
     pub(crate) selected_at: MonotonicInstant,
-    pub(crate) runtime_filters: ReleasedRuntimeFilterContributions,
+    pub(crate) runtime_filters: ParticipationRuntimeFilterContributions,
     pub(crate) split: ProfileSplitDiagnostic,
     pub(crate) tasks: Box<[(TaskIdentity, ProfileTaskDiagnostic)]>,
     /// Actual graph attribution, in the same original expected Task order.
@@ -208,7 +208,10 @@ fn resolve_selected_diagnostic_sources(
     cut: &novarocks_attempt::publication::DiagnosticPublication,
     sources: super::host::publication::DiagnosticSourceSnapshot,
 ) -> Result<
-    (ReleasedRuntimeFilterContributions, ProfileSplitDiagnostic),
+    (
+        ParticipationRuntimeFilterContributions,
+        ProfileSplitDiagnostic,
+    ),
     super::error::TaskExecutionError,
 > {
     let exact = cut.ready.activation == original.activation

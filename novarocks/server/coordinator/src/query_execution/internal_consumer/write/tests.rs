@@ -445,7 +445,6 @@ impl ActualWriteRun {
                         novarocks_rpc_codec::operation::decode_operation(
                             &wire,
                             novarocks_rpc_codec::FieldPath::root("same_original_write_create"),
-                            std::time::Instant::now(),
                         )
                         .expect("the same accepted Create decodes")
                     else {
@@ -506,7 +505,6 @@ impl ActualWriteRun {
                     decode_operation(
                         &wire,
                         novarocks_rpc_codec::FieldPath::root("original_write_progress"),
-                        std::time::Instant::now(),
                     )
                     .map(|original| match original {
                         D::CreateTask(original) => ("Create", original.request().identity()),
@@ -1072,12 +1070,9 @@ impl ActualWriteRun {
                             self.process
                                 .actor_runtime()
                                 .input_header_authors(ap, input.input, 32),
-                            self.process.actor_runtime().effect_inventory(
-                                ap,
-                                input.input,
-                                None,
-                                32
-                            )
+                            self.process
+                                .actor_runtime()
+                                .committed_effects(ap, input.input)
                         );
                     }
                 }
@@ -1610,8 +1605,8 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 QueryProcessNamespace::new(0x9b8),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 LogicalExecutionSupervisorConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroUsize::MIN,
+                    std::time::Duration::from_secs(5),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
                     LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
                 ),
             );

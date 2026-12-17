@@ -63,7 +63,6 @@ pub(super) struct SubscriptionExhaustion {
 pub(super) struct Subscriptions {
     rows: BTreeMap<ParticipationRef, Row>,
     due: BTreeSet<(MonotonicInstant, ParticipationRef)>,
-    exhausted: BTreeMap<ParticipationRef, ParticipantObservationFailure>,
 }
 
 #[derive(Debug)]
@@ -97,7 +96,6 @@ impl Subscriptions {
         Ok(Self {
             rows,
             due: BTreeSet::new(),
-            exhausted: BTreeMap::new(),
         })
     }
 
@@ -124,30 +122,20 @@ impl Subscriptions {
             row.deadline = deadline;
         }
         let exhaustion = row.exhaustion();
-        let mut newly_exhausted = None;
-        if exhaustion != prior_exhaustion {
-            if let Some(state) = exhaustion {
-                self.exhausted.insert(participation, state);
-                newly_exhausted = Some(SubscriptionExhaustion {
-                    participation,
-                    state,
-                });
-            } else {
-                self.exhausted.remove(&participation);
-            }
-        }
+        let newly_exhausted = exhaustion
+            .filter(|_| exhaustion != prior_exhaustion)
+            .map(|state| SubscriptionExhaustion {
+                participation,
+                state,
+            });
         result.map(|value| (value, newly_exhausted))
     }
 
-    /// The frozen roster order also selects previously exhausted rows when
-    /// the original root starts waiting for terminal control.
-    pub(super) fn first_exhausted(&self) -> Option<SubscriptionExhaustion> {
-        self.exhausted
-            .first_key_value()
-            .map(|(&participation, &state)| SubscriptionExhaustion {
-                participation,
-                state,
-            })
+    pub(super) fn exhaustion(
+        &self,
+        participation: ParticipationRef,
+    ) -> Option<ParticipantObservationFailure> {
+        self.rows.get(&participation)?.exhaustion()
     }
 
     pub(super) fn activate(
@@ -168,7 +156,11 @@ impl Subscriptions {
         participation: ParticipationRef,
     ) -> Result<(), TaskExecutionError> {
         self.update(now, participation, |row| {
-            row.controller.stop();
+            // Exhaustion already requested a close. Keep its precise cause
+            // for a later demand for the original root's terminal status.
+            if row.exhaustion().is_none() {
+                row.controller.stop();
+            }
             Ok(())
         })
         .map(|((), _)| ())

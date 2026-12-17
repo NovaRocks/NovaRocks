@@ -114,7 +114,7 @@ impl ProcessControlOwner {
     /// Close the actual external Work gate and mailbox intake. Already
     /// admitted RPCs and cleanup producers retain all their original rights.
     /// The timer continues while existing requests and live Context work may
-    /// still need it. Pure ticket history does not delay process shutdown.
+    /// still need it. Retained early abort history does not delay process shutdown.
     pub(crate) fn begin_drain(&mut self) -> Result<(), RootDrainError> {
         if self.resources.teardown.scope_removed || self.resources.teardown.draining {
             return Ok(());

@@ -68,7 +68,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_worker_decisions::{
     control::{ControlCore, ControlInput},
-    lease::MonotonicInstant,
+    retention::MonotonicInstant,
 };
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
@@ -80,7 +80,7 @@ const FAILURE: usize = 2;
 pub(crate) const PROCESS_CONTROL_BOOTSTRAP_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ControlActor::MAX_STEP_ACTIONS,
+    effects: ControlActor::BATCH_SLOTS,
     cuts: 0,
     replies: 0,
     completions: 0,
@@ -130,33 +130,6 @@ impl std::error::Error for ProcessBootstrapError {
     }
 }
 
-#[must_use = "A refused wake retains its original effect ticket"]
-pub(crate) enum InternalWakeRefusal {
-    Rejected {
-        error: ControlInternalError,
-        ticket: EffectTicket<super::actors::WorkerAction>,
-    },
-    Completion(EffectCompletionRefusal<super::actors::WorkerAction>),
-}
-impl std::fmt::Debug for InternalWakeRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Rejected { error, ticket } => f
-                .debug_struct("Rejected")
-                .field("error", error)
-                .field("input", &ticket.input)
-                .field("action", &ticket.descriptor.id)
-                .finish_non_exhaustive(),
-            Self::Completion(refusal) => f
-                .debug_struct("Completion")
-                .field("error", &refusal.error)
-                .field("input", &refusal.ticket.input)
-                .field("action", &refusal.ticket.descriptor.id)
-                .finish_non_exhaustive(),
-        }
-    }
-}
-
 #[must_use = "A refused route handoff retains its original effect"]
 pub(crate) enum ControlRouteHandoffRefusal {
     Rejected {
@@ -188,8 +161,8 @@ impl std::fmt::Debug for ControlRouteHandoffRefusal {
 /// scope. No original role or paid bundle is dropped as an unused reservation.
 #[must_use = "Retain the process root until every original owner actually exits"]
 pub(crate) struct ProcessControlResources {
-    pub admission_snapshot: novarocks_control_runtime::publication::PublishedSnapshot<
-        super::node_metrics::ControlAdmissionProjection,
+    pub directory_snapshot: novarocks_control_runtime::publication::PublishedSnapshot<
+        super::node_metrics::ControlRetentionProjection,
     >,
     pub scope: ScopeHandle,
     pub metadata_resources: Vec<HostMetadataResources>,
@@ -281,9 +254,9 @@ impl ProcessControlOwner {
             error: ProcessBootstrapError::InvalidGeometry,
             resources: None,
         };
-        if binding.actor_config.max_step_work < ControlActor::MAX_STEP_WORK
-            || binding.actor_config.max_effects_per_step < ControlActor::MAX_STEP_ACTIONS
-            || binding.actor_config.max_dependencies_per_effect < ControlActor::MAX_STEP_ACTIONS
+        if binding.actor_config.max_step_work < ControlActor::BATCH_COST
+            || binding.actor_config.max_effects_per_step < ControlActor::BATCH_SLOTS
+            || binding.actor_config.max_dependencies_per_effect < ControlActor::BATCH_SLOTS
             || binding.actor_config.validate().is_err()
         {
             return Err(invalid());
@@ -298,12 +271,9 @@ impl ProcessControlOwner {
                 resources: None,
             })?;
         let mut resources = ProcessControlResources {
-            admission_snapshot: novarocks_control_runtime::publication::PublishedSnapshot::new(
+            directory_snapshot: novarocks_control_runtime::publication::PublishedSnapshot::new(
                 &scope,
-                std::sync::Arc::new(super::node_metrics::ControlAdmissionProjection {
-                    epoch: core.admission().capability(),
-                    logical_live_grants: core.admission().logical_live_grants(),
-                    admission_retention: core.admission().retention_inventory(),
+                std::sync::Arc::new(super::node_metrics::ControlRetentionProjection {
                     control_retention: core.retention_inventory(),
                 }),
             ),
@@ -530,42 +500,6 @@ impl ProcessControlOwner {
             }
         }
     }
-    #[cfg(test)]
-    fn accept_internal_wake(
-        &mut self,
-        ticket: &EffectTicket<super::actors::WorkerAction>,
-    ) -> Result<(), ControlInternalError> {
-        self.resources
-            .internal
-            .as_mut()
-            .ok_or(ControlInternalError::NotEnabled)?
-            .accept_wake(ticket)
-    }
-    pub(crate) fn handoff_internal_wake(
-        &mut self,
-        ticket: EffectTicket<super::actors::WorkerAction>,
-    ) -> Result<(), InternalWakeRefusal> {
-        let Some(source) = self.resources.internal.as_mut() else {
-            return Err(InternalWakeRefusal::Rejected {
-                error: ControlInternalError::NotEnabled,
-                ticket,
-            });
-        };
-        if let Err(error) = source.accept_wake(&ticket) {
-            return Err(InternalWakeRefusal::Rejected { error, ticket });
-        }
-        let completed = self
-            .runtime()
-            .effect_completed_with_receipt(ticket)
-            .map_err(InternalWakeRefusal::Completion)?;
-        if self
-            .control_completion_observed_with_receipt(&completed)
-            .is_err()
-        {
-            std::process::abort();
-        }
-        Ok(())
-    }
     pub(crate) fn advance_internal(&mut self) -> Result<InternalAdvance, ControlInternalError> {
         if self.resources.teardown.internal_closed {
             return Ok(InternalAdvance::Idle);
@@ -676,19 +610,6 @@ impl ProcessControlOwner {
         self.resources.requests.remove(&input);
     }
 
-    pub(crate) fn submit_ticket_observation(
-        &mut self,
-        input: InputId,
-        ticket: novarocks_execution_types::AdmissionTicketId,
-        participation: ParticipationRef,
-        preflight: bool,
-    ) -> Result<(), ControlRequestError> {
-        self.resources
-            .requests
-            .get_mut(&input)
-            .ok_or(ControlRequestError::WrongRequest)?
-            .submit_ticket_observation(ticket, participation, preflight)
-    }
     pub(crate) fn admit_establish_request(
         &mut self,
         source: ActorId,
@@ -706,7 +627,7 @@ impl ProcessControlOwner {
     pub(crate) fn begin_establish_ingress(
         &mut self,
         input: InputId,
-        request: novarocks_execution_types::EstablishParticipation,
+        request: novarocks_execution_types::ParticipationCreationHeader,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<
         super::establish_ingress::EstablishIngressJob,
@@ -833,7 +754,7 @@ impl ProcessControlOwner {
         use super::actors::WorkerAction;
         use novarocks_worker_decisions::control::ControlEffect;
         let WorkerAction::Control {
-            effect: ControlEffect::RouteEstablish { request, .. },
+            effect: ControlEffect::RouteHeader { request, .. },
             ..
         } = &ticket.effect
         else {
@@ -842,7 +763,11 @@ impl ProcessControlOwner {
                 ticket,
             });
         };
-        let Some(custody) = self.resources.requests.get_mut(&request.request.token) else {
+        let Some(custody) = self
+            .resources
+            .requests
+            .get_mut(&super::request_endpoint::input_id(request.request.token))
+        else {
             return Err(ControlRouteHandoffRefusal::Rejected {
                 error: ControlRequestError::WrongRequest,
                 ticket,
@@ -861,7 +786,10 @@ impl ProcessControlOwner {
                 .route_waiters
                 .entry(participation)
                 .or_default()
-                .insert(order, request.request.token)
+                .insert(
+                    order,
+                    super::request_endpoint::input_id(request.request.token)
+                )
                 .is_none()
         );
         // Always bind this pair's head, including when a newer R encounters
@@ -966,7 +894,7 @@ impl ProcessControlOwner {
         use super::actors::WorkerAction;
         use novarocks_worker_decisions::control::ControlEffect;
         let WorkerAction::Control {
-            effect: ControlEffect::CancelEstablishRoute { request, .. },
+            effect: ControlEffect::CancelHeaderRoute { request, .. },
             ..
         } = &ticket.effect
         else {
@@ -975,7 +903,7 @@ impl ProcessControlOwner {
                 ticket,
             });
         };
-        let Some(custody) = self.resources.requests.get_mut(&request.token) else {
+        let Some(custody) = self.resources.requests.get_mut(&input_id(request.token)) else {
             return Err(ControlRouteHandoffRefusal::Rejected {
                 error: ControlRequestError::WrongRequest,
                 ticket,
@@ -991,7 +919,7 @@ impl ProcessControlOwner {
                 .route_waiters
                 .get_mut(&participation)
                 .expect("cancel retains original route address");
-            assert_eq!(rows.remove(&order), Some(request.token));
+            assert_eq!(rows.remove(&order), Some(input_id(request.token)));
             if rows.is_empty() {
                 self.resources.route_waiters.remove(&participation);
                 self.resources.ready_routes.forget(participation);
@@ -1071,6 +999,7 @@ impl ProcessControlOwner {
     ) -> Result<(), ControlRequestPublishRefusal> {
         let token = match &ticket.effect {
             super::actors::WorkerAction::ControlReply(reply) => reply.request.token,
+            super::actors::WorkerAction::ForwardAbort(request) => request.token,
             _ => {
                 return Err(ControlRequestPublishRefusal::Rejected {
                     error: ControlRequestError::WrongEffect,
@@ -1172,8 +1101,8 @@ impl ProcessControlOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_worker_decisions::admission::AdmissionTicketConfig;
-    use novarocks_worker_decisions::{control::ControlConfig, lease::MonotonicInstant};
+
+    use novarocks_worker_decisions::{control::ControlConfig, retention::MonotonicInstant};
     use std::time::Duration;
 
     fn generation() -> Generation {
@@ -1189,10 +1118,8 @@ mod tests {
         ControlCore::new(
             backend,
             ControlConfig {
-                step_budget: ControlCore::MAX_STEP_WORK,
+                info_max_age: std::time::Duration::from_secs(60),
             },
-            AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap(),
-            [9; 8],
             MonotonicInstant::ORIGIN,
         )
         .unwrap()
@@ -1204,12 +1131,11 @@ mod tests {
             actor_config: ActorConfig {
                 mailbox: [1; 4],
                 max_batches: 4,
-                max_effects_per_step:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                max_effects_per_step: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 max_dependencies_per_effect:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                    crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 turn_budget: crate::control_runtime::actors::ControlActor::TURN_BUDGET,
-                max_step_work: crate::control_runtime::actors::ControlActor::MAX_STEP_WORK,
+                max_step_work: crate::control_runtime::actors::ControlActor::BATCH_COST,
             },
             // This bootstrap submits no request, ticket or Participation effect.
             // It cannot claim any such unpaid capability from these vectors.
@@ -1291,19 +1217,18 @@ mod tests {
         finish(&ledger, &runtime, resources);
     }
     #[test]
-    fn the_paid_internal_wake_completes_before_reusing_its_own_input_role() {
+    fn the_paid_lifecycle_role_waits_for_its_own_drain_before_issuing_ingress_closed() {
         use crate::control_runtime::{
             actors::{ControlMessage, WorkerAction, WorkerMessage},
             control_internal::{CONTROL_INTERNAL_STORAGE, InternalAdvance},
         };
         use novarocks_control_runtime::actor_turn::TimerSourceState;
         use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
-        use novarocks_worker_decisions::control::ControlEffect;
 
         let seed_storage = StorageNeed {
             inputs: 1,
             batches: 1,
-            effects: ControlCore::MAX_STEP_WORK,
+            effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
             work: 1,
             ..StorageNeed::default()
         };
@@ -1350,39 +1275,24 @@ mod tests {
                 .unwrap();
             assert!(runtime.poll_one(Tick(1)).unwrap());
             owner.index_control_effects(64).unwrap();
-            let mut wake = None;
-            for _ in 0..crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS {
-                let ticket = owner.take_control_effect(64).unwrap().unwrap();
-                if let WorkerAction::AdmissionEpoch(projection) = &ticket.effect {
-                    // Commit the actual preceding admission projection before
-                    // handling the wake from this same fenced Root step.
-                    runtime
-                        .commit_snapshot(
-                            &ticket,
-                            &owner.resources().admission_snapshot,
-                            std::sync::Arc::new(*projection),
-                        )
-                        .unwrap_or_else(|_| panic!("original admission projection commits"));
-                    let reference = EffectRef {
-                        input: ticket.input,
-                        action: ticket.descriptor.id,
-                    };
-                    runtime.effect_completed(ticket).unwrap();
-                    owner.control_completion_observed(reference).unwrap();
-                } else {
-                    wake = Some(ticket);
-                    break;
-                }
+            let ticket = owner.take_control_effect(64).unwrap().unwrap();
+            if let WorkerAction::ControlRetention(projection) = &ticket.effect {
+                runtime
+                    .commit_snapshot(
+                        &ticket,
+                        &owner.resources().directory_snapshot,
+                        std::sync::Arc::new(*projection),
+                    )
+                    .unwrap_or_else(|_| panic!("original admission projection commits"));
+                let reference = EffectRef {
+                    input: ticket.input,
+                    action: ticket.descriptor.id,
+                };
+                runtime.effect_completed(ticket).unwrap();
+                owner.control_completion_observed(reference).unwrap();
+            } else {
+                panic!("coordinator fencing must publish only the changed retention inventory");
             }
-            let wake = wake.expect("the same bounded Root step publishes its internal wake");
-            assert!(matches!(
-                &wake.effect,
-                WorkerAction::Control {
-                    effect: ControlEffect::WakeInternal,
-                    admitted: None
-                }
-            ));
-            owner.handoff_internal_wake(wake).unwrap();
             runtime.retire_input(actor(), input).unwrap();
         }
         seed_work.body_exited().unwrap();
@@ -1395,9 +1305,12 @@ mod tests {
         ledger
             .reap_scope_ready(owner.resources().scope.id(), 5)
             .unwrap();
+        let source = owner.resources.internal.as_mut().unwrap();
+        source.request_process_drain().unwrap();
+        source.confirm_ingress_closed().unwrap();
         let first = match owner.advance_internal().unwrap() {
             InternalAdvance::Submitted(input) => input,
-            other => panic!("paid pending wake must fill its own idle role: {other:?}"),
+            other => panic!("paid pending drain must fill its own idle role: {other:?}"),
         };
         assert_eq!(
             owner.advance_internal().unwrap(),
@@ -1405,22 +1318,10 @@ mod tests {
         );
         assert!(runtime.poll_one(Tick(2)).unwrap());
         owner.index_control_effects(64).unwrap();
-        let wake = owner.take_control_effect(64).unwrap().unwrap();
-        assert_eq!(wake.input, first);
-        owner.accept_internal_wake(&wake).unwrap();
-        assert_eq!(
-            owner.advance_internal().unwrap(),
-            InternalAdvance::Waiting(first)
-        );
-        let reference = EffectRef {
-            input: wake.input,
-            action: wake.descriptor.id,
-        };
-        runtime.effect_completed(wake).unwrap();
-        owner.control_completion_observed(reference).unwrap();
+        assert!(owner.take_control_effect(64).unwrap().is_none());
         let second = match owner.advance_internal().unwrap() {
             InternalAdvance::Submitted(input) => input,
-            other => panic!("the original wake effect must not pin its own next input: {other:?}"),
+            other => panic!("the original drain must not pin its own next input: {other:?}"),
         };
         assert_ne!(first, second);
         assert!(runtime.poll_one(Tick(3)).unwrap());
@@ -1571,29 +1472,28 @@ mod tests {
         finish(&ledger, &runtime, resources);
     }
     #[test]
-    fn ticket_replay_and_expiry_preserve_the_original_receipt_without_work_holders() {
-        exercise_ticket_replay_and_expiry(false);
+    fn early_abort_replay_and_expiry_preserve_the_original_receipt_without_work_holders() {
+        exercise_early_abort_replay_and_expiry(false);
     }
     #[test]
-    fn later_expiry_publication_cannot_overtake_the_original_ticket_reply_body() {
-        exercise_ticket_replay_and_expiry(true);
+    fn later_expiry_publication_cannot_overtake_the_original_abort_reply_body() {
+        exercise_early_abort_replay_and_expiry(true);
     }
-    fn exercise_ticket_replay_and_expiry(expire_before_reply_body: bool) {
+    fn exercise_early_abort_replay_and_expiry(expire_before_reply_body: bool) {
+        use crate::control_runtime::control_request::DirectoryDecision;
         use crate::control_runtime::{
             actors::WorkerAction,
             control_request::{CONTROL_REQUEST_STORAGE, ControlReplyBody},
             effect_dispatch::EffectRef,
         };
         use novarocks_control_runtime_core::identity::Tick;
-        use novarocks_execution_types::{
-            AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
-            ParticipationRef, TaskOperationId,
-        };
+        use novarocks_execution_types::{AbortCause, OperationOutcome};
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-        use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
+        use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+        use novarocks_worker_decisions::control::ControlInput;
 
         // Only the actual process and one external R own Work/storage.
-        // Ticket history is Core metadata and holds no extra payer.
+        // An early terminal record occupies the directory and no extra Work.
         let limits = PROCESS_CONTROL_BOOTSTRAP_STORAGE
             .checked_add(CONTROL_REQUEST_STORAGE)
             .unwrap()
@@ -1603,18 +1503,18 @@ mod tests {
         let runtime = ActorRuntime::new();
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let core = core_with_backend(backend);
-        let capability = core.admission().capability();
+
         let mut owner = ProcessControlOwner::bootstrap(&runtime, &ledger, core, binding()).unwrap();
         fn complete_marker(
             owner: &mut ProcessControlOwner,
             runtime: &ActorRuntime<WorkerActor>,
             marker: EffectTicket<WorkerAction>,
         ) {
-            if let WorkerAction::AdmissionEpoch(projection) = &marker.effect {
+            if let WorkerAction::ControlRetention(projection) = &marker.effect {
                 runtime
                     .commit_snapshot(
                         &marker,
-                        &owner.resources().admission_snapshot,
+                        &owner.resources().directory_snapshot,
                         std::sync::Arc::new(*projection),
                     )
                     .unwrap_or_else(|_| panic!("original admission projection commits"));
@@ -1637,7 +1537,7 @@ mod tests {
         bytes[8] = 0x80;
         let operation = TaskOperationId::try_from_bytes(bytes).unwrap();
         let mut original = None;
-        for ordinal in 1..=if expire_before_reply_body { 1 } else { 2 } {
+        for ordinal in 1u64..=if expire_before_reply_body { 1 } else { 2 } {
             let (input, mut external) = owner
                 .admit_request(
                     ActorId::new(2).unwrap(),
@@ -1648,100 +1548,102 @@ mod tests {
             owner
                 .submit_request(
                     input,
-                    ControlInput::Acquire {
-                        request: AcquireParticipationAdmissionTicket::new(
-                            operation,
-                            participation,
-                            LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                            capability,
-                        ),
-                        // A new issuer candidate is not immutable request semantics;
-                        // the second RPC must receive the first receipt.
-                        ticket: AdmissionTicketId::try_from_bytes([ordinal; 16]).unwrap(),
+                    ControlInput::Abort {
+                        participation,
+                        cause: AbortCause::QueryFailed,
                     },
                 )
                 .unwrap();
-            assert!(runtime.poll_one(Tick(ordinal.into())).unwrap());
+            assert!(runtime.poll_one(Tick(ordinal)).unwrap());
             owner
-                .index_control_effects(ControlCore::MAX_STEP_WORK)
+                .index_control_effects(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                 .unwrap();
             let mut body = owner
-                .take_control_effect(ControlCore::MAX_STEP_WORK)
+                .take_control_effect(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                 .unwrap()
                 .unwrap();
             assert_eq!(body.input, input);
-            if matches!(body.effect, WorkerAction::AdmissionEpoch(_)) {
+            if matches!(body.effect, WorkerAction::ControlRetention(_)) {
                 complete_marker(&mut owner, &runtime, body);
                 assert_eq!(
                     owner
                         .resources()
-                        .admission_snapshot
+                        .directory_snapshot
                         .borrow()
-                        .logical_live_grants,
+                        .control_retention
+                        .directory_records,
                     1
                 );
                 body = owner
-                    .take_control_effect(ControlCore::MAX_STEP_WORK)
+                    .take_control_effect(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                     .unwrap()
                     .unwrap();
             }
-            assert_eq!(body.input, input);
-            let receipt = match &body.effect {
-                WorkerAction::Control {
-                    effect:
-                        ControlEffect::AdmissionReply {
-                            result: Ok(receipt),
-                            ..
-                        },
-                    admitted: None,
-                } => *receipt,
-                other => panic!("the original metadata-only ticket grant: {other:?}"),
-            };
-            assert_eq!(*original.get_or_insert(receipt), receipt);
+            assert!(matches!(body.effect, WorkerAction::ControlReply(_)));
             if expire_before_reply_body {
                 let expiry = runtime.next_deadline().unwrap();
                 assert_eq!(runtime.advance_time(expiry, 1).unwrap(), 1);
                 assert!(runtime.poll_one(expiry).unwrap());
                 owner
-                    .index_control_effects(ControlCore::MAX_STEP_WORK)
+                    .index_control_effects(
+                        crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
+                    )
                     .unwrap();
-                // The later pure expiry is committed. Its new logical count
-                // cannot publish before the original grant/reply metadata lane
-                // completes; no ticket holder or retirement Work is involved.
+                // Expiry cannot overtake the original reply in the same metadata lane.
                 let timer = runtime.input_inventory(actor(), Some(input), 1).unwrap()[0].input;
                 assert_eq!(
                     runtime
-                        .ready_effects(actor(), timer, ControlCore::MAX_STEP_WORK)
+                        .ready_effects(
+                            actor(),
+                            timer,
+                            runtime.committed_effects(actor(), timer).unwrap().len()
+                        )
                         .unwrap()
                         .len(),
                     1
                 );
                 assert!(
                     owner
-                        .take_control_effect(ControlCore::MAX_STEP_WORK)
+                        .take_control_effect(
+                            crate::control_runtime::actors::ControlActor::BATCH_SLOTS
+                        )
                         .unwrap()
                         .is_none()
                 );
                 assert_eq!(
                     owner
                         .resources()
-                        .admission_snapshot
+                        .directory_snapshot
                         .borrow()
-                        .logical_live_grants,
+                        .control_retention
+                        .directory_records,
                     1
                 );
                 advanced_expiry = Some(expiry);
             }
-            complete_marker(&mut owner, &runtime, body);
-            let reply = owner
-                .take_control_effect(ControlCore::MAX_STEP_WORK)
-                .unwrap()
-                .unwrap();
+            let reply = body;
             assert_eq!(reply.input, input);
             owner.publish_request_reply(reply).unwrap();
             assert_eq!(owner.reap_ready_requests(1).unwrap(), 0);
             let delivery = external.try_take().unwrap();
-            assert_eq!(delivery.body(), &ControlReplyBody::Admission(Ok(receipt)));
+            let DirectoryDecision::Reply(ControlReplyBody::Participation(ack)) = delivery.body()
+            else {
+                panic!("the original early abort has a typed acknowledgement")
+            };
+            assert_eq!(
+                ack.outcome,
+                if ordinal == 1 {
+                    OperationOutcome::Accepted
+                } else {
+                    OperationOutcome::ParticipationTerminalReceipt
+                }
+            );
+            assert_eq!(ack.termination_cause, Some(AbortCause::QueryFailed));
+            assert_eq!(ack.receipt.participation(), participation);
+            assert_eq!(
+                original.get_or_insert_with(|| ack.receipt.clone()),
+                &ack.receipt
+            );
             assert_eq!(owner.reap_ready_requests(1).unwrap(), 0);
             assert_eq!(owner.resources().requests.len(), 1);
             drop(delivery);
@@ -1764,79 +1666,42 @@ mod tests {
             assert_eq!(runtime.advance_time(expiry, 1).unwrap(), 1);
             assert!(runtime.poll_one(expiry).unwrap());
             owner
-                .index_control_effects(ControlCore::MAX_STEP_WORK)
+                .index_control_effects(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                 .unwrap();
         }
         let inputs = runtime.input_inventory(actor(), None, 2).unwrap();
         assert_eq!(inputs.len(), 1);
         let timer = inputs[0].input;
         let expired = owner
-            .take_control_effect(ControlCore::MAX_STEP_WORK)
+            .take_control_effect(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
             .unwrap()
             .unwrap();
         assert_eq!(expired.input, timer);
         assert!(
-            matches!(expired.effect, WorkerAction::AdmissionEpoch(projection) if projection.logical_live_grants == 0)
+            matches!(expired.effect, WorkerAction::ControlRetention(projection) if projection.control_retention.directory_records == 0)
         );
         complete_marker(&mut owner, &runtime, expired);
         assert_eq!(
             owner
                 .resources()
-                .admission_snapshot
+                .directory_snapshot
                 .borrow()
-                .logical_live_grants,
+                .control_retention
+                .directory_records,
             0
         );
         assert!(
             owner
-                .take_control_effect(ControlCore::MAX_STEP_WORK)
+                .take_control_effect(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                 .unwrap()
                 .is_none(),
-            "ticket expiry has no retirement reservation or Work effect"
+            "record expiry has no retirement reservation or Work effect"
         );
         runtime.retire_input(actor(), timer).unwrap();
-        let before_forget = *owner.resources().admission_snapshot.borrow();
-        assert_eq!(before_forget.admission_retention.ticket_records, 1);
-        assert_eq!(before_forget.admission_retention.replay_decisions, 1);
-        let horizon = runtime.next_deadline().unwrap();
-        assert_eq!(runtime.advance_time(horizon, 1).unwrap(), 1);
-        assert!(runtime.poll_one(horizon).unwrap());
-        owner
-            .index_control_effects(ControlCore::MAX_STEP_WORK)
-            .unwrap();
-        let forgotten = owner
-            .take_control_effect(ControlCore::MAX_STEP_WORK)
-            .unwrap()
-            .unwrap();
-        let horizon_input = forgotten.input;
-        let WorkerAction::AdmissionEpoch(projection) = &forgotten.effect else {
-            panic!("the original replay-horizon inventory publication");
-        };
-        assert_eq!(projection.epoch, before_forget.epoch);
-        assert_eq!(
-            projection.logical_live_grants,
-            before_forget.logical_live_grants
-        );
-        assert_eq!(projection.admission_retention.ticket_records, 0);
-        assert_eq!(projection.admission_retention.acquisition_decisions, 0);
-        assert_eq!(projection.admission_retention.replay_decisions, 0);
-        complete_marker(&mut owner, &runtime, forgotten);
-        assert_eq!(
-            owner
-                .resources()
-                .admission_snapshot
-                .borrow()
-                .admission_retention
-                .ticket_records,
-            0
-        );
         assert!(
-            owner
-                .take_control_effect(ControlCore::MAX_STEP_WORK)
-                .unwrap()
-                .is_none()
+            runtime.next_deadline().is_none(),
+            "the early terminal entry has a single retention deadline"
         );
-        runtime.retire_input(actor(), horizon_input).unwrap();
         ledger
             .reap_scope_ready(owner.resources().scope.id(), 5)
             .unwrap();
@@ -1901,7 +1766,7 @@ mod tests {
             let request_need = StorageNeed {
                 inputs: 1,
                 batches: 1,
-                effects: ControlCore::MAX_STEP_WORK,
+                effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 work: 1,
                 ..StorageNeed::default()
             };
@@ -1943,9 +1808,9 @@ mod tests {
                     // It is not a supported I/O refusal or a query failure.
                     command: ControlInput::ExecutionRetired {
                         participation: unknown,
-                        retirement: novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
-                            close_epoch: generation(),
-                        },
+                        retirement: crate::control_runtime::request_endpoint::local_key(
+                            generation().get(),
+                        ),
                     },
                 }))
                 .unwrap();
@@ -1974,3 +1839,5 @@ mod tests {
         );
     }
 }
+
+use crate::control_runtime::request_endpoint::input_id;

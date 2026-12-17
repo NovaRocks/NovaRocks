@@ -1075,7 +1075,7 @@ impl TaskCausalInbox {
                     request: None,
                     command: ParticipationInput::Summary {
                         task: self.task,
-                        generation: self.generation,
+                        generation: local_key(self.generation.get()),
                         cut: Some(cut),
                         summary: input.prefix.summary,
                     },
@@ -1100,12 +1100,10 @@ impl TaskCausalInbox {
             _ => None,
         };
         let original_work = input.work;
+        // Both Release and Abort cross the Task's original close cut.
+        // Its subsequent summaries must carry that same applied generation.
         let next_generation = match &input.event {
-            ParticipationInput::ApplyTaskClose {
-                generation,
-                intent: TaskCloseIntent::Abort(_),
-                ..
-            } => Some(*generation),
+            ParticipationInput::ApplyTaskClose { generation, .. } => Some(*generation),
             _ => None,
         };
         // Both prepaid input positions were bound to this same actual
@@ -1119,7 +1117,7 @@ impl TaskCausalInbox {
         match cut_state.inputs.fill_with_receipt(prefix, event) {
             Ok((prefix, event)) => {
                 if let Some(generation) = next_generation {
-                    self.generation = generation;
+                    self.generation = runtime_generation(generation);
                 }
                 cut_state.delivered = Some(Delivered {
                     proof: prefix.or(Some(event)),
@@ -2014,3 +2012,5 @@ impl TaskCausalInbox {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::{local_key, runtime_generation};

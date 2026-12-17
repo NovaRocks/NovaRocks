@@ -86,6 +86,7 @@ enum Purpose {
     DynamicControl,
     DynamicReply,
     DiagnosticRead,
+    ParticipationRead,
     DiagnosticDisposal,
     SplitStart,
     SplitControl,
@@ -141,6 +142,7 @@ pub(crate) struct AttemptPumpSource {
     scan: usize,
     retirement_scan: RetirementScan,
     closing: bool,
+    publication_pending: bool,
     retiring_failures: bool,
 }
 
@@ -175,6 +177,9 @@ impl AttemptPumpSource {
             Purpose::DiagnosticRead,
             Purpose::DiagnosticDisposal,
         ];
+        let participation_lanes = diagnostics
+            .as_ref()
+            .map_or(0, |records| records.participation_lanes());
         let purposes = dynamic
             .is_some()
             .then_some(dynamic_lanes)
@@ -192,11 +197,16 @@ impl AttemptPumpSource {
                     .map(|_| [Purpose::SplitStart, Purpose::SplitControl])
                     .into_iter()
                     .flatten(),
-            );
+            )
+            .chain(std::iter::repeat_n(
+                Purpose::ParticipationRead,
+                participation_lanes,
+            ));
         let reserve =
             |class| Position::reserve_admitted(runtime, registration, source, class, parent);
         let mut lanes = Vec::with_capacity(
-            Self::role_count(dynamic.is_some(), diagnostics.is_some())
+            participation_lanes
+                + Self::role_count(dynamic.is_some(), diagnostics.is_some())
                 + 2 * usize::from(split.is_some()),
         );
         let mut callbacks = Vec::with_capacity(2 * usize::from(split.is_some()));
@@ -263,6 +273,7 @@ impl AttemptPumpSource {
             scan: 0,
             retirement_scan: RetirementScan::default(),
             closing: false,
+            publication_pending: false,
             retiring_failures: false,
         })
     }
@@ -311,6 +322,9 @@ impl AttemptPumpSource {
             {
                 Some(Purpose::DynamicReply)
             }
+            EffectBody::CollectParticipationInfo { .. } if self.diagnostics.is_some() => {
+                Some(Purpose::ParticipationRead)
+            }
             EffectBody::CollectDiagnostics { .. } if self.diagnostics.is_some() => {
                 Some(Purpose::DiagnosticRead)
             }
@@ -334,13 +348,21 @@ impl AttemptPumpSource {
         if self.closing || !self.ready(effect) {
             return Ok(None);
         }
-        let Some(lane) = self
-            .lanes
-            .iter()
-            .position(|lane| lane.purpose == purpose && lane.idle.is_some())
-        else {
-            return Ok(None);
+        let lane = if let EffectBody::CollectParticipationInfo { participation, .. } =
+            effect.protocol.body
+        {
+            let diagnostics = self.diagnostics.as_ref().unwrap();
+            let index = diagnostics
+                .participation_lane(participation)
+                .expect("original short read requires that participation's deployment");
+            let lane = self.lanes.len() - diagnostics.participation_lanes() + index;
+            self.lanes[lane].idle.is_some().then_some(lane)
+        } else {
+            self.lanes
+                .iter()
+                .position(|lane| lane.purpose == purpose && lane.idle.is_some())
         };
+        let Some(lane) = lane else { return Ok(None) };
         let kind = if matches!(effect.protocol.class, EffectClass::Cleanup) {
             WorkKind::Cleanup
         } else {
@@ -527,6 +549,13 @@ impl AttemptPumpSource {
                     });
                 BoundPumpWork::Collect(effect, records.clone())
             }
+            EffectBody::CollectParticipationInfo { .. } => BoundPumpWork::Collect(
+                effect,
+                self.diagnostics
+                    .as_ref()
+                    .expect("original diagnostic source")
+                    .clone(),
+            ),
             EffectBody::DisposeDiagnosticInfo { .. } => BoundPumpWork::Dispose(
                 effect,
                 self.diagnostics
@@ -595,12 +624,20 @@ impl AttemptPumpSource {
                 let result = match outcome {
                     Some(BodyOutcome::Pump(PumpOutcome::Completed(fact))) => {
                         if let Some(fact) = fact {
-                            let predecessor = matches!(
+                            let input = executor_input(fact);
+                            let (predecessor, event) = if matches!(
                                 live.effect.protocol.body,
                                 EffectBody::CollectDiagnostics { .. }
-                            )
-                            .then(|| executor_input(ExecutorFact::ActualExit { effect }));
-                            match original.fill_with_receipt(predecessor, executor_input(fact)) {
+                                    | EffectBody::CollectParticipationInfo { .. }
+                            ) {
+                                (
+                                    Some(input),
+                                    executor_input(ExecutorFact::ActualExit { effect }),
+                                )
+                            } else {
+                                (None, input)
+                            };
+                            match original.fill_with_receipt(predecessor, event) {
                                 Ok(_) => Ok(()),
                                 // Any accepted predecessor stays in its original runtime slot.
                                 // The refused values contain only neutral pump facts.
@@ -795,6 +832,16 @@ impl AttemptPumpSource {
         Ok(advanced)
     }
 
+    /// TaskSummary and Diagnostics may still read the original information
+    /// after its producing call has exited. Only their physical return matters,
+    /// even if the owning actor fails and cannot consume the result.
+    pub(crate) fn set_publication_pending(&mut self, pending: bool) {
+        if self.publication_pending && !pending {
+            self.retirement_scan.request();
+        }
+        self.publication_pending = pending;
+    }
+
     pub(crate) fn request_retirement_scan(&mut self) {
         self.retirement_scan.request();
     }
@@ -948,6 +995,9 @@ impl AttemptPumpSource {
             return Some(Box::new(DynamicDisposal(dynamic.records)));
         }
         if let Some(diagnostics) = &self.diagnostics {
+            if self.publication_pending {
+                return None;
+            }
             assert_eq!(diagnostics.read_count(), 0);
             if let Some(original) = diagnostics.take_closing_information() {
                 return Some(original);
@@ -978,687 +1028,4 @@ fn executor_input(fact: ExecutorFact) -> CoordinatorInput {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        query_execution::{
-            split_assignment::SplitAssignmentDriverError,
-            split_assignment_round::{
-                failure_observation_plan, failure_observation_plan_with_close,
-            },
-        },
-        rpc::data_runtime::CoordinatorDataRuntime,
-        task_execution::{
-            blocking_io::tests::until,
-            error::TaskExecutionError,
-            host::{
-                custody::tests::WithdrawalInbox,
-                pumps::{split::SplitPayloadRegistration, split_source::SplitPayloadError},
-            },
-        },
-        wake::CountingWake,
-    };
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_control_runtime::transaction::RuntimeLedger;
-    use novarocks_control_runtime_core::scope::WorkAdmission;
-    use novarocks_execution_types::failure::FailureProjection;
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_rpc_codec::lifecycle::QueryExecutionId;
-    use std::{
-        collections::BTreeMap,
-        sync::{atomic::Ordering, mpsc},
-        time::Duration,
-    };
-
-    struct NoPayloads;
-    impl SplitPayloadStore for NoPayloads {
-        fn install(
-            &mut self,
-            _: &SplitPayloadRegistration,
-        ) -> Result<Option<PayloadRef>, SplitPayloadError> {
-            panic!("dormant split does not produce a delivery")
-        }
-        fn detach(&mut self, _: PayloadRef) -> Result<Option<Original>, SplitPayloadError> {
-            panic!("dormant split has no retained request")
-        }
-    }
-
-    struct CloseRelease(Option<mpsc::Sender<()>>);
-    impl CloseRelease {
-        fn open(&mut self) {
-            self.0.take().unwrap().send(()).unwrap();
-        }
-    }
-    impl Drop for CloseRelease {
-        fn drop(&mut self) {
-            if let Some(release) = self.0.take() {
-                let _ = release.send(());
-            }
-        }
-    }
-
-    fn provider_resource_fact() -> novarocks_execution_types::failure::FailureFact {
-        ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "fixture").failure_fact()
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn original_source_joins_dormant_split_close_before_returning_its_roles() {
-        let handle = Handle::current();
-        let mut data = CoordinatorDataRuntime::new(handle.clone());
-        let blocking = data.connector_blocking_io().clone();
-        let execution =
-            QueryExecutionId::new(QueryId::new(19, 25), AttemptId::new(1).unwrap()).unwrap();
-        let (release, released) = mpsc::channel();
-        let mut release = CloseRelease(Some(release));
-        let (plan, enumerations, closes) =
-            failure_observation_plan(execution, blocking, Some(released));
-        let original = SplitPump::prepare(
-            PayloadRef(NonZeroU64::MIN),
-            execution,
-            plan,
-            BTreeMap::new(),
-            Arc::new(CountingWake::default()),
-            data.clone(),
-            Arc::default(),
-        )
-        .unwrap();
-
-        let ledger = RuntimeLedger::new(ResourceVector::default());
-        let generation = Generation::new(1).unwrap();
-        let scope = ledger.open_scope_next(None, generation).unwrap();
-        let (mut parent, mut payer) = scope
-            .reserve_next(
-                generation,
-                ReservationResources::work_only(),
-                WorkKind::Cleanup,
-                WorkAdmission::External,
-            )
-            .unwrap()
-            .bind(WorkKind::Cleanup)
-            .unwrap();
-        parent.start().unwrap();
-        let inbox = WithdrawalInbox::with_commands(&scope, [], [16; 4]);
-        let mut source = AttemptPumpSource::bind(
-            inbox.runtime(),
-            inbox.registration(),
-            inbox.source(),
-            &parent,
-            &payer,
-            ConsumerId::new(1).unwrap(),
-            None,
-            None,
-            Some(&original),
-        )
-        .unwrap();
-        let wake = Waker::noop();
-        let mut payloads = NoPayloads;
-        assert!(
-            source
-                .progress_split(false, true, true, true, &mut payloads, &handle, wake, drop)
-                .unwrap()
-        );
-        assert!(
-            source
-                .progress_split(false, true, true, true, &mut payloads, &handle, wake, drop)
-                .unwrap()
-        );
-        until(|| closes.load(Ordering::SeqCst) == 1);
-        assert!(
-            !source
-                .progress_split(false, true, true, true, &mut payloads, &handle, wake, drop)
-                .unwrap()
-        );
-        source.progress(false, true, true, 4, true, drop);
-        assert!(!source.is_drained());
-        assert!(!scope.join_ready().unwrap());
-
-        release.open();
-        let mut original_failure = None;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !source.is_drained() {
-                if let Err(error) = source.progress_split(
-                    false,
-                    true,
-                    true,
-                    true,
-                    &mut payloads,
-                    &handle,
-                    wake,
-                    drop,
-                ) {
-                    assert!(original_failure.is_none());
-                    original_failure = Some(
-                        *error
-                            .downcast::<TaskExecutionError>()
-                            .expect("original provider failure"),
-                    );
-                }
-                source.progress(false, true, true, 4, true, drop);
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let original_failure = original_failure.expect("one original dormant close diagnostic");
-        assert!(matches!(
-            original_failure,
-            TaskExecutionError::SplitAssignment(SplitAssignmentDriverError::SourceClose { .. })
-        ));
-        let projected = original_failure.preparation_input();
-        assert_eq!(projected.fact(), provider_resource_fact());
-        assert_eq!(
-            projected.detail().as_str(),
-            "closing the connector split source failed"
-        );
-        assert!(
-            !source
-                .progress_split(false, true, true, true, &mut payloads, &handle, wake, drop)
-                .unwrap(),
-            "the drained Source cannot report the same diagnostic again"
-        );
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
-        assert_eq!(enumerations.load(Ordering::SeqCst), 0);
-        inbox.assert_no_result();
-        parent.body_exited().unwrap();
-        parent.captures_exited().unwrap();
-        payer.finish().unwrap();
-        scope.close_external().unwrap();
-        ledger.reap_scope_ready(scope.id(), 32).unwrap();
-        assert!(scope.join_ready().unwrap());
-        inbox
-            .runtime()
-            .close_actor_admission(inbox.registration().actor())
-            .unwrap();
-        while let Some(turn) = inbox.runtime().claim_host_actor() {
-            turn.release(false).unwrap();
-        }
-        inbox
-            .runtime()
-            .seal_actor(inbox.registration().actor())
-            .unwrap();
-        inbox.finish();
-        data.shutdown_connector_io_until(
-            std::time::Instant::now() + std::time::Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn original_split_enumeration_settles_before_actual_provider_close_without_recovery() {
-        use crate::{
-            query_execution::lifecycle_plan::QueryCredentialLeases,
-            task_execution::{
-                host::{
-                    adapter::tests::start,
-                    custody::TransportRetirements,
-                    transport::{AttemptEstablishMaterial, handoff_actor_transport},
-                },
-                sources::AttemptEstablishFacts,
-            },
-        };
-        use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogicalBody};
-        use novarocks_attempt::{
-            AttemptCore, AttemptStep, Core, InputSelection,
-            capacity::{QueueStage, StepContext},
-            config::DispatchLane,
-            effect::Publication,
-            failure::AttemptFailure,
-            input::{
-                AttemptInputClaim, AttemptInputId, AttemptSourceCut, AttemptSourceId,
-                PublicationApplied,
-            },
-            publication::SplitDiagnosticObservation,
-        };
-        use novarocks_cluster_types::WorkerProcessId;
-        use novarocks_coordination_types::{AttemptFailureClass, MonotonicInstant};
-        use novarocks_execution_types::OperationKind;
-        use novarocks_query::execution_error::QueryFailureReason;
-
-        struct Units;
-        impl StepContext for Units {
-            fn charge(&mut self, _: usize) -> bool {
-                true
-            }
-            fn reserve_queue_stage(
-                &mut self,
-                _: DispatchLane,
-                _: bool,
-                _: WorkerProcessId,
-                _: usize,
-                _: usize,
-            ) -> QueueStage {
-                panic!("the ordinary failure occurs before backend Admission dispatch")
-            }
-        }
-
-        let mut frozen = start();
-        let participation = *frozen.plan.establish_material.keys().next().unwrap();
-        let execution = participation.query_execution_id();
-        let activation = frozen.activation.identity;
-        // The fixture runtime's original external Source is the transport callback role.
-        std::mem::swap(
-            &mut frozen.sources.transport,
-            &mut frozen.sources.publication,
-        );
-        let sources = frozen.sources;
-        let facts = AttemptEstablishFacts::freeze(
-            Default::default(),
-            [(participation.worker_process_id(), Default::default())],
-            Default::default(),
-            &QueryCredentialLeases::empty(),
-        )
-        .unwrap();
-        let mut next_payload = NonZeroU64::new(100).unwrap();
-        let (quotes, material) =
-            AttemptEstablishMaterial::project(&facts, [participation], &mut next_payload).unwrap();
-        frozen.plan.establish_material = quotes;
-        let _original_material = material;
-        let pump_ref = PayloadRef(next_payload);
-        frozen.plan.pumps = Box::new([(pump_ref, PumpKind::SplitAssignment)]);
-        let now = frozen.initial_now;
-        assert_eq!(now, MonotonicInstant::ORIGIN);
-        let mut core = <Core as AttemptCore>::new(frozen).unwrap();
-        let mut sequence = 100;
-        let mut step = move |source: AttemptSourceId, input, original: Option<InputId>| {
-            sequence += 1;
-            let input_id =
-                AttemptInputId(NonZeroU64::new(original.map_or(sequence, InputId::get)).unwrap());
-            core.handle(
-                now,
-                AttemptInputClaim {
-                    source,
-                    input: input_id,
-                    backend_cut: Some(AttemptSourceCut {
-                        source: sources.backend_source,
-                        tail: None,
-                    }),
-                    selected_cut: Some(AttemptSourceCut {
-                        source: sources.observation,
-                        tail: None,
-                    }),
-                },
-                input,
-                &mut Units,
-            )
-            .unwrap()
-        };
-        type Step = dyn FnMut(AttemptSourceId, AttemptInput, Option<InputId>) -> AttemptStep;
-        let next = |step: &mut Step, mut turn: AttemptStep| {
-            for _ in 0..24 {
-                if let Some(effect) = &turn.effect {
-                    if matches!(
-                        effect.body,
-                        EffectBody::Publish(Publication::ProtocolBatch(_))
-                    ) {
-                        turn = step(
-                            sources.publication,
-                            AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                                effect: effect.id,
-                                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-                            }),
-                            None,
-                        );
-                        continue;
-                    }
-                    return turn;
-                }
-                if turn.round_result.as_ref().is_some_and(Result::is_err)
-                    || turn.selection == InputSelection::Prefer(sources.backend_source)
-                {
-                    return turn;
-                }
-                assert!(matches!(turn.selection, InputSelection::Only(source)
-                    if source == sources.actor || source == sources.observation));
-                turn = step(sources.actor, AttemptInput::Timer, None);
-            }
-            panic!("original Core split cut did not advance");
-        };
-
-        step(sources.actor, AttemptInput::Bootstrap, None);
-        step(sources.actor, AttemptInput::StartProtocol, None);
-        let first = step(sources.actor, AttemptInput::Timer, None);
-        let started = next(&mut step, first).effect.unwrap();
-        let EffectBody::StartPump {
-            pump,
-            kind: PumpKind::SplitAssignment,
-        } = started.body
-        else {
-            panic!("Core must start the original split pump");
-        };
-        assert_eq!(pump, pump_ref);
-        let action = started.id;
-
-        let handle = Handle::current();
-        let mut data = CoordinatorDataRuntime::new(handle.clone());
-        let blocking = data.connector_blocking_io().clone();
-        let (release, released) = mpsc::channel();
-        let mut release = CloseRelease(Some(release));
-        let (plan, enumerations, closes) =
-            failure_observation_plan_with_close(execution, blocking, Some(released), false);
-        let original = SplitPump::prepare(
-            pump,
-            execution,
-            plan,
-            BTreeMap::new(),
-            Arc::new(CountingWake::default()),
-            data.clone(),
-            Arc::default(),
-        )
-        .unwrap();
-
-        let ledger = RuntimeLedger::new(ResourceVector::default());
-        let generation = Generation::new(1).unwrap();
-        let scope = ledger.open_scope_next(None, generation).unwrap();
-        let (mut parent, mut payer) = scope
-            .reserve_next(
-                generation,
-                ReservationResources::work_only(),
-                WorkKind::Settlement,
-                WorkAdmission::External,
-            )
-            .unwrap()
-            .bind(WorkKind::Settlement)
-            .unwrap();
-        parent.start().unwrap();
-        let started = AttemptEffectEnvelope::new(started);
-        let inbox = WithdrawalInbox::with_commands(&scope, [(started.clone(), None)], [16; 4]);
-        let runtime = inbox.runtime();
-        let actor = inbox.registration().actor();
-        assert_eq!(sources.transport.0.get(), inbox.source().get());
-        let mut source = AttemptPumpSource::bind(
-            runtime,
-            inbox.registration(),
-            inbox.source(),
-            &parent,
-            &payer,
-            ConsumerId::new(1).unwrap(),
-            None,
-            None,
-            Some(&original),
-        )
-        .unwrap();
-        let position = source.prepay(&started).unwrap().unwrap();
-        let ticket = inbox.command(&parent, action);
-        let command = ticket.input;
-        let mut job = source.bind_job(&ticket, position);
-        let mut retirement = TransportRetirements::new(
-            runtime.clone(),
-            inbox.registration().clone(),
-            handle.clone(),
-            source.capacity(),
-        );
-        retirement
-            .track(started, job.transport.take().unwrap())
-            .unwrap_or_else(|_| panic!("original split Join"));
-        handoff_actor_transport(&handle, job).unwrap_or_else(|_| panic!("original split handoff"));
-        runtime
-            .effect_completed(ticket)
-            .unwrap_or_else(|_| panic!("original split handoff receipt"));
-        runtime.retire_input(actor, command).unwrap();
-
-        // The scripted reply advances only this AP component. Its original
-        // transport admission stays held and no Worker receipt is supplied.
-        let step_after_start = step(sources.actor, AttemptInput::Timer, None);
-        let authorized = next(&mut step, step_after_start).effect.unwrap();
-        let EffectBody::Port(authorization) = authorized.body else {
-            panic!("the first backend candidate must ask original QA");
-        };
-        let AttemptToLogicalBody::AuthorizationRequest {
-            token,
-            request: novarocks_attempt::port_output::AttemptAuthorization::BeginAdmission(request),
-        } = authorization.body
-        else {
-            panic!("the original admission request")
-        };
-        assert_eq!(request.participation(), participation);
-        // Scripted AP-component reply, not an LP authorization or capacity grant.
-        let reply = novarocks_coordination_types::LogicalToAttempt {
-            activation,
-            body: novarocks_coordination_types::LogicalToAttemptBody::AuthorizationReply {
-                token,
-                decision: Ok(
-                    novarocks_coordination_types::AttemptAuthorizationDecision::AdmissionStarted(
-                        novarocks_coordination_types::AttemptAuthorizationRef::new(NonZeroU64::MIN),
-                    ),
-                ),
-            },
-        };
-        let applied = step(sources.qa, AttemptInput::Port(reply), None);
-        let queued = next(&mut step, applied).effect.unwrap();
-        let EffectBody::AdmitQueuedInput { operation, .. } = queued.body else {
-            panic!("the original backend Admission remains queued");
-        };
-        assert_eq!(
-            operation.kind(),
-            OperationKind::AcquireParticipationAdmissionTicket
-        );
-        let parked = step(sources.actor, AttemptInput::Timer, None);
-        let parked = next(&mut step, parked);
-        assert!(parked.effect.is_none());
-        assert_eq!(
-            parked.selection,
-            InputSelection::Prefer(sources.backend_source)
-        );
-
-        let (failed_input, observed) = tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                if closes.load(Ordering::SeqCst) == 1
-                    && let Some(report) = inbox.try_commit_next()
-                {
-                    break report;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let ExecutorFact::PumpFailed {
-            pump: original_pump,
-            failure: first,
-        } = &observed
-        else {
-            panic!("the original executor reports enumeration before close: {observed:?}");
-        };
-        assert_eq!(*original_pump, pump);
-        let AttemptFailure::Host(first_host) = first else {
-            panic!("the provider error stays in the original host record");
-        };
-        let first = first.clone();
-        let reference = first_host.original;
-        assert_eq!(reference.0.get(), action.get());
-        assert_eq!(enumerations.load(Ordering::SeqCst), 1);
-        assert!(!retirement.is_empty());
-        assert!(!source.local_exited());
-        assert!(!original.deliveries().producer_closed());
-        let failed = step(
-            sources.transport,
-            AttemptInput::Executor(observed),
-            Some(failed_input),
-        );
-        assert!(failed.stop_producing);
-        source.core_consumed(runtime, &[failed_input]);
-        let round = next(&mut step, failed);
-        assert_eq!(round.round_result, Some(Err(first.clone())));
-        let mut effect = round.effect;
-        let terminal = (0..24)
-            .find_map(|_| {
-                if let Some(current) = effect.take() {
-                    match current.body {
-                        EffectBody::Port(port)
-                            if matches!(port.body, AttemptToLogicalBody::AttemptTerminal(_)) =>
-                        {
-                            return Some(port);
-                        }
-                        EffectBody::Withdraw { effect } if effect == queued.id => {
-                            // No fixture transport admitted this original queue effect.
-                        }
-                        EffectBody::StopPump { pump: exact } if exact == pump => {
-                            original.request_stop();
-                        }
-                        EffectBody::ReleaseCreationPayload { task, .. } => {
-                            assert_eq!(task.query_execution_id(), execution);
-                        }
-                        other => panic!(
-                            "ordinary failure must publish without backend recovery: {other:?}"
-                        ),
-                    }
-                }
-                let continued = step(sources.actor, AttemptInput::Timer, None);
-                effect = next(&mut step, continued).effect;
-                None
-            })
-            .expect("ordinary terminal must publish while the original provider close is held");
-        assert!(matches!(
-            terminal.body,
-            AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(ref held)) if held == &first
-        ));
-        assert_eq!(terminal.activation, activation);
-        let selected = source.project_failure(reference).unwrap();
-        let original_error = source.take_failure(reference).unwrap();
-        assert!(matches!(
-            original_error,
-            OriginalHostFailure::Task(TaskExecutionError::SplitAssignment(
-                SplitAssignmentDriverError::SourceEnumeration { .. }
-            ))
-        ));
-        let canonical = novarocks_attempt::port_projection::project_attempt_message(
-            &terminal,
-            &mut |exact| (exact == reference).then(|| selected.clone()),
-            &mut |_, _| None,
-            &mut |_, _, _| None,
-        )
-        .unwrap();
-        let novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptTerminal(
-            novarocks_coordination_types::logical_port::AttemptTerminal::Failed(terminal),
-        ) = &canonical.body
-        else {
-            panic!("the original enumeration is a typed failure")
-        };
-        assert_eq!(terminal.input(), &selected);
-        assert_eq!(selected.fact(), provider_resource_fact());
-        assert_ne!(
-            selected.fact(),
-            QueryFailureReason::SplitAssignmentFailed.failure_fact()
-        );
-        assert_ne!(
-            selected.fact().reason(),
-            QueryFailureReason::BackendLost.failure_fact().reason()
-        );
-        assert_eq!(
-            selected.detail().as_str(),
-            "enumerating the connector split source failed"
-        );
-        assert!(!terminal.error().message().contains("opaque provider text"));
-        assert_eq!(terminal.class(), AttemptFailureClass::ResourceGovernance);
-        assert!(!retirement.is_empty());
-        assert!(!source.local_exited());
-        assert!(!original.deliveries().producer_closed());
-
-        let wake = retirement.host_waker();
-        let mut payloads = NoPayloads;
-        assert!(
-            source
-                .progress_split(
-                    false,
-                    true,
-                    false,
-                    true,
-                    &mut payloads,
-                    &handle,
-                    &wake,
-                    drop
-                )
-                .unwrap()
-        );
-        assert!(!source.local_exited());
-        release.open();
-        let mut profiles = 0;
-        let mut finishes = 0;
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !source.is_drained() || !retirement.is_empty() {
-                while let Some(turn) = runtime.claim_host_actor() {
-                    let original = retirement.progress(&turn, 4, |action, event| {
-                        source
-                            .transport_event(action, event)
-                            .unwrap_or_else(|error| std::panic::resume_unwind(error));
-                    });
-                    let progress = source.progress(false, true, true, 4, true, drop);
-                    turn.release(original.more || progress.more).unwrap();
-                }
-                while let Some((envelope, input)) = inbox.try_commit_envelope() {
-                    assert_eq!(envelope.source, inbox.source());
-                    match input {
-                        AttemptInput::Executor(ExecutorFact::SplitProfile {
-                            pump: exact,
-                            observation: SplitDiagnosticObservation::Failed,
-                        }) => {
-                            assert_eq!(envelope.class, InputClass::Ordinary);
-                            assert_eq!(exact, pump);
-                            profiles += 1;
-                        }
-                        AttemptInput::Executor(ExecutorFact::PumpFinished {
-                            pump: exact,
-                            result: Err(ref held),
-                        }) => {
-                            assert_eq!(envelope.class, InputClass::Lifecycle);
-                            assert_eq!(exact, pump);
-                            assert_eq!(held, &first);
-                            finishes += 1;
-                        }
-                        other => panic!(
-                            "unexpected split callback after the selected failure: {other:?}"
-                        ),
-                    }
-                    source.core_consumed(runtime, &[envelope.input]);
-                    retirement.original_input_progress();
-                }
-                if source.has_split_work() {
-                    source
-                        .progress_split(
-                            false,
-                            true,
-                            profiles == 1 && finishes == 1,
-                            true,
-                            &mut payloads,
-                            &handle,
-                            &wake,
-                            drop,
-                        )
-                        .unwrap();
-                }
-                source.progress(false, true, profiles == 1 && finishes == 1, 4, true, drop);
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!((profiles, finishes), (1, 1));
-        assert_eq!(enumerations.load(Ordering::SeqCst), 1);
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
-        assert!(original.deliveries().producer_closed());
-        assert_eq!(terminal.input(), &selected);
-        assert!(matches!(original_error, OriginalHostFailure::Task(_)));
-
-        parent.body_exited().unwrap();
-        parent.captures_exited().unwrap();
-        payer.finish().unwrap();
-        scope.close_external().unwrap();
-        ledger.reap_scope_ready(scope.id(), 32).unwrap();
-        assert!(scope.join_ready().unwrap());
-        runtime.close_actor_admission(actor).unwrap();
-        while let Some(turn) = runtime.claim_host_actor() {
-            turn.release(false).unwrap();
-        }
-        runtime.seal_actor(actor).unwrap();
-        inbox.finish();
-        ledger.remove_scope(scope.id()).unwrap();
-        assert!(ledger.is_empty());
-        drop(original);
-        data.shutdown_connector_io_until(
-            std::time::Instant::now() + std::time::Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
-    }
-}
+mod tests;

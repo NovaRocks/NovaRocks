@@ -157,7 +157,7 @@ pub(super) async fn assert_before_attempt(
             let effects = original
                 .process
                 .actor_runtime()
-                .effect_inventory(actor, input, None, 64)
+                .committed_effects(actor, input)
                 .unwrap();
             for (descriptor, state) in &effects {
                 if let Some(CoordinatorEffect::Logical(envelope)) = original
@@ -252,7 +252,7 @@ pub(super) async fn assert_before_attempt(
         let records = original
             .process
             .actor_runtime()
-            .effect_inventory(actor, *batch_input, None, 64)
+            .committed_effects(actor, *batch_input)
             .unwrap();
         assert!(
             records

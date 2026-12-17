@@ -17,7 +17,7 @@
 
 mod rescan;
 
-use super::super::requests::tests::support::*;
+use super::super::test_support::*;
 use super::*;
 use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
 use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass};
@@ -26,6 +26,13 @@ use novarocks_attempt::port_output::{
 };
 use novarocks_coordination_types::logical_port::AttemptTerminal;
 use std::{sync::atomic::Ordering, task::Waker};
+fn published(n: u64) -> AttemptToLogical {
+    AttemptToLogical {
+        activation: activation(),
+        action: action(n),
+        body: AttemptToLogicalBody::DiagnosticsPublished,
+    }
+}
 fn terminal(n: u64) -> AttemptToLogical {
     AttemptToLogical {
         activation: activation(),
@@ -457,7 +464,7 @@ fn source_fence_returns_original_fact_and_does_not_publish_or_fake_retire() {
     finish(f, &bank);
 }
 #[test]
-fn independent_authorization_role_can_handoff_while_lifecycle_position_is_still_occupied() {
+fn diagnostic_publication_follows_the_original_terminal_fact_after_retirement() {
     let mut f = Fixture::new();
     let (bank, _) = bank(&f);
     let first = f.emit(false, terminal_effect(17));
@@ -467,11 +474,13 @@ fn independent_authorization_role_can_handoff_while_lifecycle_position_is_still_
     f.runtime.effect_completed(first).unwrap();
     let ticket = f.emit(false, ap_effect(18));
     assert!(bank.try_loan(FactRole::Lifecycle).is_none());
-    let mut authorization = bank.try_loan(FactRole::Authorization).unwrap();
-    authorization
-        .publish_now(&f.runtime, &ticket, request(18))
+    f.consume();
+    bank.progress(FactRole::ALL.len(), false, false).unwrap();
+    let mut publication = bank.try_loan(FactRole::Lifecycle).unwrap();
+    publication
+        .publish_now(&f.runtime, &ticket, published(18))
         .unwrap();
-    drop(authorization);
+    drop(publication);
     f.runtime.effect_completed(ticket).unwrap();
     f.consume();
     assert_eq!(f.logical.seen.lock().unwrap().len(), 2);
@@ -582,7 +591,7 @@ fn settle_actual_logical_failure(
     };
     assert!(
         f.runtime
-            .effect_inventory(actor, supervisor, None, 1)
+            .committed_effects(actor, supervisor)
             .unwrap()
             .is_empty()
     );
@@ -981,10 +990,8 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
         let closure = original_evidence();
         let ticket = f.emit(false, convergence_effect(51, Some(closure.clone())));
         let mut positions = Vec::new();
-        for class in [InputClass::Lifecycle, InputClass::Ordinary]
-            .into_iter()
-            .take(original_positions)
-        {
+        for _ in 0..original_positions {
+            let class = InputClass::Lifecycle;
             positions.push(
                 f.runtime
                     .reserve_admitted_input_for(
@@ -1047,7 +1054,7 @@ fn failed_receiver_retains_same_original_proof_with_zero_or_partial_paid_positio
             &closure
         ));
         assert!(
-            bank.try_failed_receiver_loan(&f.runtime, &proof, FactRole::Authorization)
+            bank.try_failed_receiver_loan(&f.runtime, &proof, FactRole::Lifecycle)
                 .unwrap()
                 .is_none()
         );
@@ -1257,7 +1264,7 @@ fn failed_receiver_waits_for_original_lifecycle_loan_and_is_notified_when_it_ret
         future::Future,
         task::{Context, Poll},
     };
-    for target in [FactRole::Lifecycle, FactRole::Authorization] {
+    for target in FactRole::ALL {
         let f = std::mem::ManuallyDrop::new(Fixture::new());
         let (bank, attempt_wake) = bank(&f);
         let original = bank.try_loan(FactRole::Lifecycle).unwrap();
@@ -1494,13 +1501,12 @@ fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_sta
 }
 
 #[test]
-fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_role_loaned() {
+fn current_ticket_prepaid_position_converts_after_receiver_failure() {
     for closing in [false, true] {
         let mut f = std::mem::ManuallyDrop::new(Fixture::new());
         let (bank, _) = bank(&f);
-        let lifecycle = bank.try_loan(FactRole::Lifecycle).unwrap();
         let ticket = f.emit(false, ap_effect(62));
-        let mut original = bank.try_loan(FactRole::Authorization).unwrap();
+        let mut original = bank.try_loan(FactRole::Lifecycle).unwrap();
         let id = original.position.as_ref().unwrap().id();
         let failure_position = stage_actual_logical_failure(&f);
         f.runtime
@@ -1514,14 +1520,18 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
             bank.close_admission();
         }
         let refused = original
-            .publish_now(&f.runtime, &ticket, request(62))
+            .publish_now(&f.runtime, &ticket, published(62))
             .unwrap_err();
         assert!(matches!(
             refused.error,
             FactError::Closed | FactError::Runtime(ActorTurnError::ActorFailed)
         ));
         let before = f.runtime.snapshot(f.logical.registration.actor()).unwrap();
-        let mut failed = original.into_failed_receiver(&f.runtime, &proof).unwrap_or_else(|_| panic!("same unsubmitted original position converts without waiting for Lifecycle reader"));
+        let mut failed = original
+            .into_failed_receiver(&f.runtime, &proof)
+            .unwrap_or_else(|_| {
+                panic!("same unsubmitted original position converts without another position")
+            });
         let after = f.runtime.snapshot(f.logical.registration.actor()).unwrap();
         assert_eq!(
             (before.inputs, before.standing_inputs),
@@ -1533,7 +1543,7 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
             .unwrap();
         drop(failed);
         assert_eq!(
-            bank.lock().slots[FactRole::Authorization.index()]
+            bank.lock().slots[FactRole::Lifecycle.index()]
                 .position
                 .as_ref()
                 .unwrap()
@@ -1545,7 +1555,6 @@ fn current_ticket_prepaid_position_converts_after_receiver_failure_with_another_
             "receiver failure grants no positive closure"
         );
         f.runtime.effect_completed(ticket).unwrap();
-        drop(lifecycle);
         settle_actual_logical_failure(&f, failure_position);
         bank.close_admission();
         let mut complete = false;
@@ -1605,9 +1614,7 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
         else {
             panic!("same original AP failure batch")
         };
-        let descriptor = f.runtime.effect_inventory(actor, input, None, 1).unwrap()[0]
-            .0
-            .id;
+        let descriptor = f.runtime.committed_effects(actor, input).unwrap()[0].0.id;
         let ticket = f.runtime.take_effect(actor, input, descriptor).unwrap();
         let header = failure_work.work().retirement_observer();
         let report = failure_work.report().clone();

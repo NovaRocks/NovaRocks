@@ -47,7 +47,7 @@ pub(crate) const OPEN_SUMMARY_STORAGE: crate::control_runtime_policy::StorageNee
     crate::control_runtime_policy::StorageNeed {
         inputs: 1,
         batches: 1,
-        effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+        effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
         cuts: 0,
         replies: 0,
         completions: 0,
@@ -172,7 +172,7 @@ impl TaskOpenSummaryInbox {
             request: None,
             command: ParticipationInput::Summary {
                 task: self.task,
-                generation,
+                generation: local_key(generation.get()),
                 cut: None,
                 summary: summary.summary,
             },
@@ -245,10 +245,7 @@ impl TaskOpenSummaryInbox {
             return Ok(progress);
         }
         if let Some(input) = self.input.in_flight()? {
-            const AUTHOR_BOUND: usize = 2 * super::actors::ParticipationActor::MAX_STEP_ACTIONS + 2;
-            let authors = self
-                .runtime
-                .input_header_authors(self.actor, input, AUTHOR_BOUND)?;
+            let authors = self.runtime.input_all_header_authors(self.actor, input)?;
             match self.runtime.retire_input(self.actor, input) {
                 Ok(()) => {
                     progress.progressed = true;
@@ -908,33 +905,10 @@ mod tests {
                 _ => None,
             })
         };
-        let (close_generation, close_intent) = match selected_close(&fenced_effects) {
-            Some(original) => original,
-            None => {
-                assert_eq!(
-                    fenced_effects
-                        .iter()
-                        .filter(|effect| matches!(
-                            effect,
-                            super::super::actors::WorkerAction::Participation(
-                                ParticipationEffect::WakeInternal
-                            )
-                        ))
-                        .count(),
-                    1,
-                    "the Actor retains the actual close cursor behind one prepaid wake"
-                );
-                let next = f.send(
-                    ParticipationInput::NextInternal,
-                    None,
-                    InputClass::Lifecycle,
-                    2,
-                );
-                f.runtime.poll_one(Tick(2)).unwrap();
-                selected_close(&f.drain(next))
-                    .expect("the real remaining close slice selects this original Task")
-            }
-        };
+        let (close_generation, close_intent) =
+            selected_close(&fenced_effects).expect("the complete close selects this original Task");
+        let close_generation =
+            crate::control_runtime::request_endpoint::runtime_generation(close_generation);
         assert_eq!(
             close_intent,
             TaskCloseIntent::Abort(AbortCause::QueryFailed)
@@ -951,7 +925,7 @@ mod tests {
                         work_headers: 1,
                         inputs: 2,
                         batches: 2,
-                        effects: 2 * super::super::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                        effects: 2 * super::super::actors::ParticipationActor::BATCH_SLOTS,
                         replies: 1,
                         ..OwnedSlotNeed::default()
                     },
@@ -1283,7 +1257,10 @@ mod tests {
         };
         assert_eq!(*work, resources.lifetime.work().reference());
         assert_eq!(*task, resources.port.identity());
-        assert_eq!(*epoch, generation());
+        assert_eq!(
+            *epoch,
+            crate::control_runtime::request_endpoint::local_key(generation().get())
+        );
         assert_eq!(*cut, None);
         assert_eq!(
             summary.candidate_sources().collect::<Vec<_>>(),
@@ -1298,3 +1275,5 @@ mod tests {
         let _retained = ManuallyDrop::new((f, resources, open));
     }
 }
+
+use crate::control_runtime::request_endpoint::local_key;

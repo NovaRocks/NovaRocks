@@ -18,7 +18,6 @@
 //! Original S4 tier: current AP Core, real H2 Source and exact Root carrier.
 //! Open/ordinary protocol acknowledgements are explicit protocol-fixture
 //! inputs. They claim no Backend Create, Worker, logical Ready or resource grant.
-#[path = "current_covered_recovery/terminal.rs"]
 mod terminal;
 
 use super::*;
@@ -59,8 +58,6 @@ use crate::{
 };
 use novarocks_attempt::{
     AttemptCore, Core, InputSelection,
-    capacity::{QueueStage, StepContext},
-    config::DispatchLane,
     effect::{AttemptEffect, EffectBody, Publication},
     input::{
         AttemptInput, AttemptInputClaim, AttemptInputId, AttemptSourceCut, AttemptSourceId,
@@ -96,8 +93,8 @@ use novarocks_coordination_types::{
     LogicalToAttempt, LogicalToAttemptBody, MonotonicClock, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    CancelReason, ParticipationRef, ParticipationState, QuiesceParticipationReceipt, TaskIdentity,
-    TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TerminationDetail,
+    CancelReason, ParticipationRef, ParticipationState, TaskIdentity, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TerminationDetail,
 };
 use novarocks_logical_execution::{
     LogicalActionId,
@@ -152,24 +149,6 @@ struct Trace {
     // Passive public Core turn summaries only; no private decision state.
     turns: Vec<String>,
     phases: Vec<novarocks_attempt::input::SubscriptionPhaseSnapshot>,
-}
-struct PaidUnits<'a, 'step>(&'a mut ActorStep<'step, CoordinatorEffect>);
-impl StepContext for PaidUnits<'_, '_> {
-    fn charge(&mut self, units: usize) -> bool {
-        units <= self.0.remaining().saturating_sub(1) && self.0.charge(units)
-    }
-    fn reserve_queue_stage(
-        &mut self,
-        _: DispatchLane,
-        _: bool,
-        _: novarocks_cluster_types::WorkerProcessId,
-        _: usize,
-        _: usize,
-    ) -> QueueStage {
-        // AdmitQueuedInput remains a SCRIPTED protocol intent. No queue grant
-        // is fabricated by this lower-tier Root/observation test.
-        panic!("the observation fixture never grants or dispatches Work");
-    }
 }
 #[derive(Clone)]
 enum SeedMode {
@@ -240,8 +219,8 @@ impl TestActor for CurrentCore {
         self.trace.lock().unwrap().consumed.push(envelope.input);
         let now = MonotonicInstant::from_origin(Duration::from_nanos(at.0));
         let mut id = AttemptInputId(n(envelope.input.get()));
-        // A fixed, bounded fixture script; EVERY Core unit charges this SAME
-        // real ActorStep. No uncharged ProtocolUnits(64) loop is retained.
+        // Script passive publication receipts only. The actual root reply
+        // remains tied to this input's runtime ticket.
         for _ in 0..64 {
             let input_kind = match &input {
                 AttemptInput::Timer => "Timer",
@@ -286,7 +265,6 @@ impl TestActor for CurrentCore {
                         }),
                     },
                     input,
-                    &mut PaidUnits(step),
                 )
                 .unwrap();
             {
@@ -306,19 +284,16 @@ impl TestActor for CurrentCore {
             }
             assert!(result.diagnostic_failure.is_none());
             self.mode.check_round(&result);
-            assert!(result.abort_settlement.is_none());
+
             if result.stop_producing {
                 step.stop_producing();
             }
-            if result.root_control_processed.is_some() {
-                assert_eq!(
-                    result.root_control_processed,
-                    Some(AttemptInputId(n(envelope.input.get())))
-                );
+            if let Some((_, processed)) = result.root_control_processed {
+                assert_eq!(processed, AttemptInputId(n(envelope.input.get())));
                 self.trace.lock().unwrap().processed.push(envelope.input);
             }
             let mut applied = None;
-            if let Some(effect) = result.effect {
+            for effect in result.effects {
                 match &effect.body {
                     EffectBody::Port(port)
                         if matches!(
@@ -367,6 +342,9 @@ impl TestActor for CurrentCore {
                         }
                         return;
                     }
+                    EffectBody::Publish(Publication::Counter(_)) => {
+                        self.trace.lock().unwrap().effects.push_back(effect)
+                    }
                     EffectBody::Publish(Publication::ProtocolBatch(_)) => {
                         // Ordinary protocol publication is intentionally
                         // scripted; the Root output above never uses this ACK.
@@ -394,10 +372,12 @@ impl TestActor for CurrentCore {
                         self.trace.lock().unwrap().effects.push_back(effect);
                     }
                     EffectBody::ObserveProcess { .. }
-                    | EffectBody::AdmitQueuedInput { .. }
+                    | EffectBody::SendBatch { .. }
+                    | EffectBody::CloseObservations
                     | EffectBody::CloseSubscription { .. }
                     | EffectBody::PrepareLocalConvergence
                     | EffectBody::ReleaseCreationPayload { .. }
+                    | EffectBody::CollectParticipationInfo { .. }
                     | EffectBody::ConfirmReadState { .. } => {
                         self.trace.lock().unwrap().effects.push_back(effect);
                     }
@@ -562,7 +542,7 @@ impl Rig {
         Self::with_mode(SeedMode::Recovery)
     }
     fn with_mode(mode: SeedMode) -> Self {
-        let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
+        let graph = crate::task_execution::tests::unstarted_chain_graph();
         let root = graph.root_identity();
         let participation = graph.task(root.task_id()).unwrap().participation();
         let tasks = graph
@@ -593,35 +573,37 @@ impl Rig {
         )
         .unwrap();
         let mut payload = n(3);
-        let (frozen, _creations) = graph.into_attempt_graph(&mut payload).unwrap();
+        let (frozen, _creations) = graph
+            .into_attempt_graph(
+                &mut payload,
+                novarocks_execution_types::OperationWaitCaps::DEFAULT
+                    .for_kind(novarocks_execution_types::OperationKind::CreateTask),
+            )
+            .unwrap();
         let mut start = crate::task_execution::host::adapter::tests::start();
-        let epoch = *start.plan.admission_epochs.values().next().unwrap();
-        let material = *start.plan.establish_material.values().next().unwrap();
+        let mut material = *start.plan.headers.values().next().unwrap();
+        // Failure never puts the client in Finishing. An enabled lifecycle
+        // consumer still needs the original participation's final counters.
+        if mode.failure().is_some() {
+            start.observe_lifecycle_diagnostics = true;
+            material.has_runtime_filter = true;
+        }
         start.activation.identity =
             AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
-        start.plan.authorization_limits.activation = start.activation.identity;
         start.plan.graph = frozen;
-        start.plan.establish_material = [(participation, material)].into();
-        start.plan.admission_epochs = [(participation.worker_process_id(), epoch)].into();
+        start.plan.headers = [(participation, material)].into();
         // Physical LP source 2 is frozen independently from actual AP actor 1.
         start.sources.owner = AttemptSourceId(n(2));
-        start.sources.qa = AttemptSourceId(n(2));
         start.sources.publication = AttemptSourceId(n(3));
         start.sources.observation = AttemptSourceId(n(4));
         start.sources.subscription = AttemptSourceId(n(5));
         start.sources.backend_source = AttemptSourceId(n(6));
         start.sources.transport = AttemptSourceId(n(7));
-        start.sources.capacity = AttemptSourceId(n(8));
         start.sources.membership = AttemptSourceId(n(9));
         start.sources.process = AttemptSourceId(n(10));
         let activation = start.activation.identity;
         let sources = start.sources;
-        let max_step = start
-            .minimum_core_step_units()
-            .unwrap()
-            .checked_mul(64)
-            .unwrap()
-            + 2;
+        let max_step = 2;
         let (core, preissued) = preinstalled_protocol(start, &mode);
         let budget = ObservationBudget {
             queued_frames: 1,
@@ -659,7 +641,7 @@ impl Rig {
                     Default::default(),
                     OwnedSlotNeed {
                         work_headers: 1,
-                        inputs: 4,
+                        inputs: 3,
                         ..Default::default()
                     },
                 ),
@@ -1042,7 +1024,7 @@ impl Rig {
         for _ in 0..8 {
             if self
                 .runtime
-                .effect_inventory(self.lp.actor(), input, None, 1)
+                .committed_effects(self.lp.actor(), input)
                 .is_ok_and(|effects| !effects.is_empty())
             {
                 break;
@@ -1066,7 +1048,7 @@ impl Rig {
         };
         assert_eq!(
             self.runtime
-                .effect_inventory(self.lp.actor(), input, None, 1)
+                .committed_effects(self.lp.actor(), input)
                 .unwrap()[0]
                 .1,
             delivered_state
@@ -1074,7 +1056,7 @@ impl Rig {
         self.runtime.effect_completed(ticket).unwrap();
         assert_eq!(
             self.runtime
-                .effect_inventory(self.lp.actor(), input, None, 1)
+                .committed_effects(self.lp.actor(), input)
                 .unwrap()[0]
                 .1,
             EffectState::Completed
@@ -1151,7 +1133,7 @@ impl Rig {
                     .find(|phase| phase.current_input().unwrap() == Some(input));
                 for (descriptor, _) in self
                     .runtime
-                    .effect_inventory(self.ap.actor(), input, None, 4)
+                    .committed_effects(self.ap.actor(), input)
                     .unwrap()
                 {
                     let mut loan = self.original_lifecycle_loan();
@@ -1169,7 +1151,6 @@ impl Rig {
                     let projected = novarocks_attempt::port_projection::project_attempt_message(
                         port,
                         &mut |_| None,
-                        &mut |_, _| None,
                         &mut |_, _, _| None,
                     )
                     .unwrap();
@@ -1290,52 +1271,24 @@ impl Rig {
 }
 // Before ANY actual Actor/Scope/Backend job is bound, establish the original
 // declared pure-protocol prefix through public Core inputs and emitted actions.
-// These reservation/grant references are metadata stubs, like strict_tail's
-// pure fixture. None is ever presented to RPC IO, WC, CR or the later actor.
+// The initial creation payload references are passive. They never cross
+// into the original subscription transport or its runtime ownership.
 fn preinstalled_protocol(
     start: novarocks_attempt::start::AttemptStart,
     mode: &SeedMode,
 ) -> (Core, Vec<AttemptEffect>) {
     use novarocks_attempt::{
-        capacity::ReservationToken,
         effect::{OperationIntent, TaskDomainIntent},
         input::{
             AckPayload, OperationObservation, OperationReply, OperationReplyResult,
-            QueuedInputGrantRef, SendGeneration, SubscriptionPhaseSnapshot,
+            SubscriptionPhaseSnapshot,
         },
-        port_output::AttemptAuthorization,
     };
-    use novarocks_coordination_types::{AttemptAuthorizationDecision, AttemptAuthorizationRef};
+
     use novarocks_execution_types::{
-        AdmissionTicketId, CreateTaskReceipt, DomainProgression, LeaseReceipt, OperationKind,
-        OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationReceipt,
-        TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
+        CreateTaskReceipt, DomainProgression, OperationKind, OperationOutcome,
+        ParticipationReceipt, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
     };
-    struct ScriptUnits {
-        remaining: usize,
-        next: u64,
-    }
-    impl StepContext for ScriptUnits {
-        fn charge(&mut self, n: usize) -> bool {
-            if n > self.remaining {
-                return false;
-            }
-            self.remaining -= n;
-            true
-        }
-        fn reserve_queue_stage(
-            &mut self,
-            _: DispatchLane,
-            _: bool,
-            _: novarocks_cluster_types::WorkerProcessId,
-            records: usize,
-            _: usize,
-        ) -> QueueStage {
-            assert!(records > 0);
-            self.next += 1;
-            QueueStage::Granted(ReservationToken(n(self.next)))
-        }
-    }
     let sources = start.sources;
     let activation = start.activation.identity;
     let required = start.plan.graph.tasks.len();
@@ -1357,42 +1310,12 @@ fn preinstalled_protocol(
         .producers[0];
     let participation = start.plan.graph.tasks[&root.task_id()].participation;
     let mut core = Core::new(start).unwrap();
-    // Pure metadata from the same public Core output, before any actual
-    // Actor, Work or Backend source exists. This grants no physical capacity.
-    let establish_metadata = |operation: &OperationIntent| {
-        let OperationIntent::EstablishParticipation {
-            envelope,
-            participation,
-            ticket,
-            initial_lease_sequence,
-            initial_lease_valid_for,
-            material,
-            queued_bytes,
-        } = operation
-        else {
-            panic!("the original Establish authorization retains its exact operation");
-        };
-        (
-            *envelope,
-            *participation,
-            *ticket,
-            *initial_lease_sequence,
-            *initial_lease_valid_for,
-            *material,
-            *queued_bytes,
-        )
-    };
-    let mut original_establishes = BTreeMap::new();
-    let mut units = ScriptUnits {
-        remaining: 4096,
-        next: 100_000,
-    };
     let mut next = 1u64;
-    let mut grant = 200_000u64;
+
     let mut created = BTreeSet::new();
     let mut original_open = None;
     let mut next_open = None;
-    let mut generations = BTreeMap::new();
+
     let mut retained = Vec::new();
     let mut closing = None;
     let mut prefix = false;
@@ -1529,7 +1452,7 @@ fn preinstalled_protocol(
         }
         let id = AttemptInputId(n(next));
         next += 1;
-        units.remaining = 4096;
+
         let result = core
             .handle(
                 MonotonicInstant::ORIGIN,
@@ -1546,358 +1469,216 @@ fn preinstalled_protocol(
                     }),
                 },
                 input,
-                &mut units,
             )
             .unwrap();
         if mode.failure().is_none() {
             assert!(!result.stop_producing);
         }
         mode.check_round(&result);
-        if let Some(effect) = result.abort_settlement {
-            let Some((action, request)) = closing else {
-                panic!("no preinstalled actor Abort exists");
-            };
-            assert!(
-                matches!(&effect.body,EffectBody::Port(port) if matches!(&port.body,
+        selection = result.selection;
+        for effect in result.effects {
+            if matches!(&effect.body,EffectBody::Port(port) if matches!(port.body,AttemptToLogicalBody::AbortSettlement{..}))
+            {
+                let Some((action, request)) = closing else {
+                    panic!("no preinstalled actor Abort exists");
+                };
+                assert!(
+                    matches!(&effect.body,EffectBody::Port(port) if matches!(&port.body,
                 AttemptToLogicalBody::AbortSettlement {abort_action,operation_id,participation:exact,
                     receipt_generation:Some(_),settlement:novarocks_attempt::port_output::AbortIssueSettlement::Worker(OperationOutcome::Accepted),..}
                     if *abort_action==action&&*operation_id==request.envelope().operation_id()&&*exact==participation))
-            );
-            retained.push(effect);
-        }
-        selection = result.selection;
-        let Some(effect) = result.effect else {
-            continue;
-        };
-        let mut post = |source, input| pending.push_back((source, input));
-        match effect.body {
-            EffectBody::EstablishAuthorization { operation, request } => {
-                assert_eq!(request.activation, activation);
-                assert_eq!(request.action, effect.id);
-                let AttemptToLogicalBody::AuthorizationRequest {
-                    token,
-                    request:
-                        AttemptAuthorization::Establish {
-                            participation: exact,
-                            operation_id,
-                        },
-                } = request.body
-                else {
-                    panic!("same public Establish authorization request");
-                };
-                let original = establish_metadata(&operation);
-                assert_eq!(exact, participation);
-                assert_eq!(original.1, exact);
-                assert_eq!(operation.operation_id(), operation_id);
-                let authorization = AttemptAuthorizationRef::new(n(next + 300_000));
-                assert!(
-                    original_establishes
-                        .insert(operation_id, (original, authorization))
-                        .is_none(),
-                    "the first Establish has exactly one original authorization"
                 );
-                post(
-                    sources.qa,
-                    AttemptInput::Port(LogicalToAttempt {
-                        activation,
-                        body: LogicalToAttemptBody::AuthorizationReply {
-                            token,
-                            decision: Ok(AttemptAuthorizationDecision::EstablishAuthorized(
-                                authorization,
-                            )),
-                        },
-                    }),
-                );
+                retained.push(effect);
+                continue;
             }
-            EffectBody::Publish(Publication::ProtocolBatch(_)) => post(
-                sources.publication,
-                AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                    effect: effect.id,
-                    result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-                }),
-            ),
-            EffectBody::Port(port)
-                if mode.failure().is_some()
-                    && matches!(
-                        &port.body,
-                        AttemptToLogicalBody::AttemptTerminal(_)
-                            | AttemptToLogicalBody::ConvergenceProgress { .. }
-                    ) =>
-            {
-                retained.push(AttemptEffect {
-                    id: effect.id,
-                    class: effect.class,
-                    body: EffectBody::Port(port),
-                });
-            }
-            EffectBody::Port(port) => match port.body {
-                AttemptToLogicalBody::AuthorizationRequest { token, request } => {
-                    let decision = match request {
-                        AttemptAuthorization::BeginAdmission(_) => {
-                            AttemptAuthorizationDecision::AdmissionStarted(
-                                AttemptAuthorizationRef::new(n(next + 300_000)),
-                            )
-                        }
-                        AttemptAuthorization::SettleAdmission {
-                            outcome, receipt, ..
-                        } => {
-                            assert_eq!(outcome, Some(OperationOutcome::Accepted));
-                            assert!(receipt.is_some());
-                            AttemptAuthorizationDecision::AdmissionGranted
-                        }
-                        other => panic!("unexpected pristine preinstall authorization: {other:?}"),
-                    };
-                    post(
-                        sources.qa,
-                        AttemptInput::Port(LogicalToAttempt {
-                            activation,
-                            body: LogicalToAttemptBody::AuthorizationReply {
-                                token,
-                                decision: Ok(decision),
-                            },
-                        }),
-                    );
-                }
-                AttemptToLogicalBody::EstablishSettlement {
-                    token,
-                    authorization,
-                    participation: exact,
-                    operation_id,
-                    ..
-                } => {
-                    let original = original_establishes
-                        .get(&operation_id)
-                        .expect("settlement belongs to the original authorized Establish");
-                    assert_eq!(exact, original.0.1);
-                    assert_eq!(authorization, original.1);
-                    post(
-                        sources.qa,
-                        AttemptInput::Port(LogicalToAttempt {
-                            activation,
-                            body: LogicalToAttemptBody::EstablishSettlementReply {
-                                token,
-                                authorization,
-                                result: Ok(()),
-                            },
-                        }),
-                    );
-                }
-                AttemptToLogicalBody::RootStatus(_) => post(
+            let mut post = |source, input| pending.push_back((source, input));
+            match effect.body {
+                EffectBody::Publish(Publication::Counter(_)) => post(
                     sources.publication,
                     AttemptInput::Executor(ExecutorFact::PublicationApplied {
                         effect: effect.id,
-                        result: Ok(PublicationApplied::RootStatus),
+                        result: Ok(PublicationApplied::Counter),
                     }),
                 ),
-                other => panic!("unexpected pristine preinstallation port: {other:?}"),
-            },
-            EffectBody::AdmitQueuedInput {
-                operation,
-                generation,
-                ..
-            } => {
-                if matches!(&operation, OperationIntent::EstablishParticipation { .. }) {
-                    assert_eq!(
-                        establish_metadata(&operation),
-                        original_establishes
-                            .get(&operation.operation_id())
-                            .expect("WC metadata follows the same authorized Establish")
-                            .0
-                    );
-                }
-                grant += 1;
-                let original =
-                    QueuedInputGrantRef::new(n(grant), generation, operation.queued_bytes());
-                assert!(
-                    generations
-                        .insert(operation.operation_id(), generation)
-                        .is_none()
-                );
-                post(
-                    sources.transport,
-                    AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
-                        operation: operation.operation_id(),
-                        grant: original,
-                        queued_bytes: operation.queued_bytes(),
-                    }),
-                );
-            }
-            EffectBody::SendBatch { batch, .. } => {
-                post(
-                    sources.backend_source,
-                    AttemptInput::Executor(ExecutorFact::SendStarted {
+                EffectBody::Publish(Publication::ProtocolBatch(_)) => post(
+                    sources.publication,
+                    AttemptInput::Executor(ExecutorFact::PublicationApplied {
                         effect: effect.id,
-                        started_at: MonotonicInstant::ORIGIN,
+                        result: Ok(PublicationApplied::ProtocolBatch { published: true }),
                     }),
-                );
-                for operation in batch.operations.iter() {
-                    let payload = match operation {
-                        OperationIntent::AcquireParticipationAdmissionTicket(request) => {
-                            AckPayload::AdmissionTicket(ParticipationAdmissionTicketReceipt::new(
-                                AdmissionTicketId::try_from_bytes([0x63; 16]).unwrap(),
-                                request.participation(),
-                                request.valid_for(),
-                            ))
-                        }
-                        OperationIntent::EstablishParticipation {
-                            participation,
-                            initial_lease_sequence,
-                            initial_lease_valid_for,
-                            ..
-                        } => {
-                            assert_eq!(
-                                establish_metadata(operation),
-                                original_establishes
-                                    .get(&operation.operation_id())
-                                    .expect("dispatch retains the same authorized Establish")
-                                    .0
-                            );
-                            post(
-                                sources.backend_source,
-                                AttemptInput::Executor(ExecutorFact::EstablishRpcStarted {
-                                    effect: effect.id,
-                                    operation: operation.operation_id(),
-                                    participation: *participation,
-                                    started_at: MonotonicInstant::ORIGIN,
-                                }),
-                            );
-                            AckPayload::Participation(
-                                ParticipationReceipt::new(
+                ),
+                EffectBody::Port(port)
+                    if mode.failure().is_some()
+                        && matches!(
+                            &port.body,
+                            AttemptToLogicalBody::AttemptTerminal(_)
+                                | AttemptToLogicalBody::ConvergenceProgress { .. }
+                        ) =>
+                {
+                    retained.push(AttemptEffect {
+                        id: effect.id,
+                        class: effect.class,
+                        body: EffectBody::Port(port),
+                    });
+                }
+                EffectBody::Port(port) => match port.body {
+                    AttemptToLogicalBody::HeaderDispatch {
+                        participation: exact,
+                        ..
+                    } => assert_eq!(exact, participation),
+                    AttemptToLogicalBody::RootStatus(_) => post(
+                        sources.publication,
+                        AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                            effect: effect.id,
+                            result: Ok(PublicationApplied::RootStatus),
+                        }),
+                    ),
+                    other => panic!("unexpected pristine preinstallation port: {other:?}"),
+                },
+                EffectBody::SendBatch { batch, .. } => {
+                    post(
+                        sources.transport,
+                        AttemptInput::Executor(ExecutorFact::SendStarted {
+                            effect: effect.id,
+                            started_at: MonotonicInstant::ORIGIN,
+                        }),
+                    );
+                    for operation in batch.operations.iter() {
+                        let payload = match operation {
+                            OperationIntent::CreationHeader { participation, .. } => {
+                                AckPayload::Participation(ParticipationReceipt::new(
                                     *participation,
                                     ParticipationState::Active,
-                                )
-                                .with_lease(LeaseReceipt::new(
-                                    *initial_lease_sequence,
-                                    *initial_lease_valid_for,
-                                    initial_lease_valid_for.get(),
-                                )),
-                            )
-                        }
-                        OperationIntent::CreateTask { identity, .. } => {
-                            AckPayload::Create(Box::new(CreateTaskReceipt::new(
-                                *identity,
-                                Vec::new(),
-                                TaskStatus::created(*identity)
-                                    .with_installed()
-                                    .with_split_progress(chain_queues(&scans[identity], false)),
-                            )))
-                        }
-                        OperationIntent::UpdateTask {
-                            identity, domains, ..
-                        } => {
-                            let receipts=domains.iter().map(|domain|match domain {
+                                ))
+                            }
+                            OperationIntent::CreateTask { identity, .. } => {
+                                AckPayload::Create(Box::new(CreateTaskReceipt::new(
+                                    *identity,
+                                    Vec::new(),
+                                    TaskStatus::created(*identity)
+                                        .with_installed()
+                                        .with_split_progress(chain_queues(&scans[identity], false)),
+                                )))
+                            }
+                            OperationIntent::UpdateTask {
+                                identity, domains, ..
+                            } => {
+                                let receipts=domains.iter().map(|domain|match domain {
                                 TaskDomainIntent::OpenExchangeEdges {version,edges}=>TaskDomainReceipt::OpenExchangeEdges {
                                     accepted_version:*version,opened:edges.clone(),progression:DomainProgression::Apply},
                                 TaskDomainIntent::CloseExchangeDestination {version,..}=>TaskDomainReceipt::CloseExchangeDestination {
                                     accepted_version:*version,progression:DomainProgression::Apply},
                                 other=>panic!("no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"),
                             }).collect();
-                            AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
-                        }
-                        OperationIntent::CancelTask(request) => {
-                            assert!(mode.failure().is_none());
-                            assert!(created.contains(&request.identity()));
-                            assert_ne!(request.identity(), root);
-                            assert_eq!(request.reason(), CancelReason::UpstreamNoLongerNeeded);
-                            // Exact pure-protocol ACK only: the original
-                            // Task terminal still requires its observation.
-                            AckPayload::None
-                        }
-                        OperationIntent::AbortParticipation(request) => {
-                            let Some((_, original)) = closing else {
-                                panic!("no original logical Abort");
-                            };
-                            assert_eq!(request.envelope(), original.envelope());
-                            AckPayload::Participation(ParticipationReceipt::new(
-                                participation,
-                                ParticipationState::Aborting,
-                            ))
-                        }
-                        other => panic!("unexpected pristine RPC protocol operand: {other:?}"),
-                    };
-                    let generation: SendGeneration =
-                        *generations.get(&operation.operation_id()).unwrap();
-                    post(
-                        sources.backend_source,
-                        AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
-                            generation,
-                            reply: OperationReply {
-                                operation_id: operation.operation_id(),
-                                kind: operation.kind(),
-                                result: OperationReplyResult::Worker(OperationResult::Verdict {
-                                    outcome: OperationOutcome::Accepted,
-                                    detail: None,
-                                    acknowledgement: match payload {
-                                        AckPayload::None => None,
-                                        original => Some(original),
-                                    },
-                                }),
-                            },
-                        })),
-                    );
-                }
-            }
-            EffectBody::OpenSubscription(request) => {
-                if request.generation == n(1) {
-                    assert!(original_open.replace(effect.id).is_none());
-                    if mode.failure().is_some() {
-                        // Preserve the SAME original Open1 for the independently
-                        // paid actual Source. No physical phase/exit is scripted.
-                        retained.push(AttemptEffect {
-                            id: effect.id,
-                            class: effect.class,
-                            body: EffectBody::OpenSubscription(request),
-                        });
-                        continue;
+                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
+                            }
+                            OperationIntent::CancelTask(request) => {
+                                assert!(mode.failure().is_none());
+                                assert!(created.contains(&request.identity()));
+                                assert_ne!(request.identity(), root);
+                                assert_eq!(request.reason(), CancelReason::UpstreamNoLongerNeeded);
+                                // Exact pure-protocol ACK only: the original
+                                // Task terminal still requires its observation.
+                                AckPayload::None
+                            }
+                            OperationIntent::AbortParticipation(request) => {
+                                let Some((_, original)) = closing else {
+                                    panic!("no original logical Abort");
+                                };
+                                assert_eq!(request.envelope(), original.envelope());
+                                AckPayload::Participation(ParticipationReceipt::new(
+                                    participation,
+                                    ParticipationState::Aborting,
+                                ))
+                            }
+                            other => panic!("unexpected pristine RPC protocol operand: {other:?}"),
+                        };
+                        let generation = effect.id;
+                        post(
+                            sources.backend_source,
+                            AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+                                generation,
+                                reply_contract_violation: false,
+                                reply: OperationReply {
+                                    operation_id: operation.operation_id(),
+                                    kind: operation.kind(),
+                                    result: OperationReplyResult::Worker(
+                                        OperationResult::Verdict {
+                                            outcome: OperationOutcome::Accepted,
+                                            detail: None,
+                                            acknowledgement: match payload {
+                                                AckPayload::None => None,
+                                                original => Some(original),
+                                            },
+                                        },
+                                    ),
+                                },
+                            })),
+                        );
                     }
-                    post(
-                        sources.subscription,
-                        AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
-                            SubscriptionPhaseSnapshot {
-                                participation: request.participation,
-                                generation: request.generation,
-                                opening_started_at: MonotonicInstant::ORIGIN,
-                                opened_at: Some(MonotonicInstant::ORIGIN),
-                            },
-                        )),
-                    );
-                } else {
-                    assert_eq!(request.generation, n(2));
-                    assert!(
-                        next_open
-                            .replace(AttemptEffect {
+                }
+                EffectBody::OpenSubscription(request) => {
+                    if request.generation == n(1) {
+                        assert!(original_open.replace(effect.id).is_none());
+                        if mode.failure().is_some() {
+                            // Preserve the SAME original Open1 for the independently
+                            // paid actual Source. No physical phase/exit is scripted.
+                            retained.push(AttemptEffect {
                                 id: effect.id,
                                 class: effect.class,
-                                body: EffectBody::OpenSubscription(request)
-                            })
-                            .is_none()
+                                body: EffectBody::OpenSubscription(request),
+                            });
+                            continue;
+                        }
+                        post(
+                            sources.subscription,
+                            AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
+                                SubscriptionPhaseSnapshot {
+                                    participation: request.participation,
+                                    generation: request.generation,
+                                    opening_started_at: MonotonicInstant::ORIGIN,
+                                    opened_at: Some(MonotonicInstant::ORIGIN),
+                                },
+                            )),
+                        );
+                    } else {
+                        assert_eq!(request.generation, n(2));
+                        assert!(
+                            next_open
+                                .replace(AttemptEffect {
+                                    id: effect.id,
+                                    class: effect.class,
+                                    body: EffectBody::OpenSubscription(request)
+                                })
+                                .is_none()
+                        );
+                    }
+                }
+                EffectBody::CloseSubscription {
+                    participation: exact,
+                    generation,
+                } => {
+                    assert!(
+                        mode.failure().is_none(),
+                        "terminal Core requested Close before actual participation proof"
+                    );
+                    assert_eq!(exact, participation);
+                    assert_eq!(generation, n(1));
+                    // Pure virtual-prefix input only: there is no actual Backend
+                    // job, Work, Scope or Join to claim here, before any binding.
+                    post(
+                        sources.subscription,
+                        AttemptInput::Executor(ExecutorFact::SubscriptionExited {
+                            effect: original_open.unwrap(),
+                            participation,
+                            generation,
+                        }),
                     );
                 }
+                EffectBody::PrepareLocalConvergence if mode.failure().is_some() => {}
+                EffectBody::ReleaseCreationPayload { .. } => {}
+                other => panic!("unexpected pristine preinstalled effect: {other:?}"),
             }
-            EffectBody::CloseSubscription {
-                participation: exact,
-                generation,
-            } => {
-                assert!(
-                    mode.failure().is_none(),
-                    "terminal Core requested Close before actual participation proof"
-                );
-                assert_eq!(exact, participation);
-                assert_eq!(generation, n(1));
-                // Pure virtual-prefix input only: there is no actual Backend
-                // job, Work, Scope or Join to claim here, before any binding.
-                post(
-                    sources.subscription,
-                    AttemptInput::Executor(ExecutorFact::SubscriptionExited {
-                        effect: original_open.unwrap(),
-                        participation,
-                        generation,
-                    }),
-                );
-            }
-            EffectBody::PrepareLocalConvergence if mode.failure().is_some() => {}
-            EffectBody::ReleaseCreationPayload { .. } => {}
-            other => panic!("unexpected pristine preinstalled effect: {other:?}"),
         }
     }
     panic!("the original finite preinstalled public protocol prefix did not settle");
@@ -2150,14 +1931,13 @@ async fn settle_original(
     original: &mut Original,
 ) {
     let join = original_transport_join_id(&original.role).unwrap();
-    let failure = tokio::time::timeout(
+    tokio::time::timeout(
         Duration::from_secs(3),
         poll_fn(|cx| original.role.poll_shared_completion(cx)),
     )
     .await
     .unwrap()
     .unwrap();
-    assert!(failure.is_none());
     assert_eq!(original_transport_join_id(&original.role), Some(join));
     // Actual Join has stopped the only phase producer. Flush its original
     // final coalesced snapshot, then require that SAME occurrence to be
@@ -2274,7 +2054,7 @@ impl Drop for Retained {
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal() {
+async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
     let mut retained = Retained(Some(Box::new(Run {
         rig: Rig::new(),
         peer: None,
@@ -2430,49 +2210,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
                 && phase.opened_at.is_some()),
         "the SAME actual H2 opening phase reached the public AP Core"
     );
-    // The SAME real Open2 has now published and the AP consumed its actual
-    // opening phase. Start normal convergence through the current LP ticket;
-    // Unobserved process sampling grants no positive remote closure.
-    rig.command(LogicalToAttemptBody::BeginConvergence {
-        mode: AttemptConvergenceMode::Normal,
-        remote_deadline: MonotonicInstant::from_origin(Duration::from_secs(60)),
-        computation_ready: None,
-        retain_diagnostics: false,
-    });
-    rig.drain(&[&first.phase]);
-    let quiesce_issued = rig.trace.lock().unwrap().effects.iter().any(|effect| {
-        matches!(
-            &effect.body,
-            EffectBody::AdmitQueuedInput {
-                operation: novarocks_attempt::effect::OperationIntent::QuiesceParticipation(_),
-                ..
-            }
-        )
-    });
-    if !quiesce_issued {
-        {
-            let trace = rig.trace.lock().unwrap();
-            eprintln!(
-                "original Normal Quiesce absent: clock={:?}, indexed_deadline={:?}, original_turns={:?}, observations={:?}, effects={:?}",
-                rig.clock.now(),
-                trace.deadline,
-                trace.turns,
-                trace.observations,
-                trace.effects,
-            );
-        }
-        // Read original kernel metadata after releasing the fixture trace lock.
-        eprintln!(
-            "original Normal Quiesce runtime: lp={:?}, ap={:?}, unresolved_work={:?}",
-            rig.runtime.snapshot(rig.lp.actor()),
-            rig.runtime.snapshot(rig.ap.actor()),
-            rig.ledger.unresolved_work(),
-        );
-    }
-    assert!(
-        quiesce_issued,
-        "the same current-ticket normal drain issues its exact Quiesce intent"
-    );
+    // The original Root requests a seal after its opening phase. The
+    // consumer can begin normal convergence only after that exact seal.
     let seal = AttemptRequestToken::new(n(1));
     rig.command(LogicalToAttemptBody::SealRequest { token: seal });
     rig.drain(&[&first.phase]);
@@ -2570,33 +2309,19 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         ))
         .await;
     }
-    peer.publish_held_covered_event(frame(
-        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
-            rig.participation,
-            n(5),
-            rig.tasks.len() as u64,
-            ParticipationState::Quiescing,
-        )),
-        None,
-    ))
-    .await;
-    drive_until(rig, source, &[&second.phase], |rig| {
-        rig.trace.lock().unwrap().observations.iter().any(|row| {
-            row.generation == n(3)
-                && matches!(
-                    &row.event,
-                    ObservationEvent::Fact {
-                        fact: ObservationFact::Quiesce(_),
-                        ..
-                    }
-                )
-        })
-    })
-    .await;
+    let stopped = novarocks_execution_types::TaskFinalCounters::actual_stopped(
+        leaf,
+        novarocks_execution_types::TaskStopVersion::FIRST,
+        novarocks_execution_types::TaskExecutionCounters::no_work(),
+    );
+    peer.publish_held_covered_event(frame(CoveredStatusStreamFact::FinalCounters(stopped), None))
+        .await;
+    drive_until(rig,source,&[&second.phase],|rig|rig.trace.lock().unwrap().observations.iter().any(|row|
+        row.generation==n(3)&&matches!(&row.event,ObservationEvent::Fact{fact:ObservationFact::FinalCounters(value),..} if *value==stopped))).await;
     assert_eq!(
         rig.seal_count(),
         0,
-        "leaf terminal and Quiesce cannot supply exact root terminal status"
+        "leaf terminal and final counters cannot supply exact root terminal status"
     );
     assert_eq!(
         rig.roots.as_ref().unwrap().fixture_seal_state(),
@@ -2667,6 +2392,15 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
         }
     }
 
+    rig.command(LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Normal,
+        remote_deadline: MonotonicInstant::from_origin(Duration::from_secs(60)),
+        computation_ready: None,
+        retain_diagnostics: false,
+    });
+    rig.drain(&[&second.phase]);
+    assert!(rig.trace.lock().unwrap().effects.iter().any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
+        if batch.operations.iter().any(|op|matches!(op,novarocks_attempt::effect::OperationIntent::ReleaseParticipation(_))))));
     source.close_generation(n(3)).unwrap();
     settle_original(rig, source, second).await;
     assert_eq!(

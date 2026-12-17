@@ -61,8 +61,8 @@ fn fixture_cancellation_input(
 
 fn supervisor_config() -> LogicalExecutionSupervisorConfig {
     LogicalExecutionSupervisorConfig::new(
-        NonZeroUsize::new(2).unwrap(),
-        NonZeroUsize::new(2).unwrap(),
+        std::time::Duration::from_secs(5),
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::new(2).unwrap()),
     )
 }
@@ -90,7 +90,6 @@ fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRe
     .unwrap();
     QueryExecutionRequest::bind(description, attempts)
 }
-
 
 async fn wait_preparation_exit_fact(flag: &AtomicBool) -> Result<(), &'static str> {
     tokio::time::timeout(Duration::from_secs(1), async {

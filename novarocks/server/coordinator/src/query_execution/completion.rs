@@ -662,7 +662,7 @@ mod tests {
         use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
         use novarocks_execution_types::{
             AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, QueryExecutionId,
-            QueryId, SafeDetail, StageId, TaskConvergenceVersion, TaskId, TaskIdentity,
+            QueryId, SafeDetail, StageId, TaskId, TaskIdentity, TaskStopVersion,
         };
         use std::sync::Arc;
 
@@ -685,7 +685,7 @@ mod tests {
                 TaskId::new(id).unwrap(),
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
-            let key = FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST);
+            let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
             let info = FinalTaskInfo::try_new(key, rows, truncated).unwrap();
             apply_profile_task(
                 task,

@@ -34,6 +34,9 @@ fn unused_port() -> u16 {
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
     let control_grpc_port = unused_port();
     WorkerServerConfig {
+        wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        task_client_timeout: std::time::Duration::from_secs(30),
+        task_info_max_age: std::time::Duration::from_secs(60),
         exchange_flow_limits:
             novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         build_identity: "fixture-backend-build".to_owned(),

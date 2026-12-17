@@ -20,7 +20,7 @@ pub(crate) mod abort;
 pub(crate) mod control;
 pub(crate) mod facts;
 pub(crate) mod local_exit;
-pub(crate) mod requests;
+
 pub(crate) mod root_control;
 
 use crate::control_runtime::actor::{CoordinatorActor, CoordinatorEffect};
@@ -53,7 +53,7 @@ pub(crate) struct AttemptPortEndpoints {
     logical: ActorRegistration,
     attempt: ActorRegistration,
     activation: AttemptActivationIdentity,
-    pub(crate) requests: Arc<requests::AttemptRequests>,
+
     pub(crate) facts: Arc<facts::AttemptFactBank>,
     control: control::SourcePublishedSlot,
     abort: Arc<abort::AttemptAbortIngress>,
@@ -65,16 +65,13 @@ pub(crate) struct AttemptPortEndpoints {
 pub(crate) enum PortDeliveryError {
     ForeignPair,
     StartupPending,
-    Request(requests::RequestError),
+
     Control(control::PortControlError),
     Abort(abort::AbortPortError),
 }
 impl std::fmt::Display for PortDeliveryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Request(error) => {
-                write!(f, "original two-core request delivery failed: {error:?}")
-            }
             Self::Control(error) => write!(f, "original two-core control delivery failed: {error}"),
             Self::Abort(error) => write!(f, "original two-core Abort delivery failed: {error:?}"),
             original => write!(
@@ -105,14 +102,13 @@ impl AttemptPortEndpoints {
         attempt: ActorRegistration,
         activation: AttemptActivationIdentity,
         startup: super::startup::AttemptStartup,
-        requests: Arc<requests::AttemptRequests>,
+
         facts: Arc<facts::AttemptFactBank>,
         control: control::SourcePublishedSlot,
         abort: Arc<abort::AttemptAbortIngress>,
         roots: Arc<root_control::RootControlRequests>,
     ) -> Result<Arc<Self>, PortBindingRefusal> {
         let valid = startup.matches_registration(&attempt)
-            && requests.matches_pair(&logical, &attempt, activation)
             && facts.matches_pair(&logical, &attempt, activation)
             && control.matches_pair(&logical, &attempt, activation)
             && abort.matches_pair(&logical, &attempt, activation)
@@ -122,7 +118,7 @@ impl AttemptPortEndpoints {
             logical,
             attempt,
             activation,
-            requests,
+
             facts,
             control,
             abort,
@@ -222,12 +218,6 @@ impl AttemptPortEndpoints {
             return Err(PortDeliveryError::StartupPending);
         }
         match &original.body {
-            LogicalToAttemptBody::AuthorizationReply { .. }
-            | LogicalToAttemptBody::EstablishSettlementReply { .. } => self
-                .requests
-                .deliver_reply_now(runtime, ticket, original)
-                .map(|_| ())
-                .map_err(|refusal| PortDeliveryError::Request(refusal.error)),
             LogicalToAttemptBody::Abort { .. } => self
                 .abort
                 .deliver(runtime, ticket)
@@ -246,3 +236,6 @@ impl AttemptPortEndpoints {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_support;

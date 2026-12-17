@@ -24,7 +24,32 @@ use novarocks_control_runtime::{
     publication::PublishedReply,
     reply_notification::{ReplyNotificationError, ReplyNotificationJob, ReplyObserver},
 };
-use novarocks_worker_decisions::creation::RequestReplyTag;
+use novarocks_control_runtime_core::identity::{InputId, ScopedWorkRef};
+use novarocks_execution_types::TaskOperationId;
+use novarocks_worker_decisions::{creation::RequestReplyTag, retention::MonotonicInstant};
+use std::num::NonZeroU64;
+
+/// The original runtime registration stays in Worker, including its paid author.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RequestBinding {
+    pub author: ScopedWorkRef,
+    pub token: InputId,
+    pub operation: TaskOperationId,
+    pub deadline: MonotonicInstant,
+}
+impl RequestBinding {
+    pub fn decision_tag(self) -> RequestReplyTag {
+        RequestReplyTag {
+            token: NonZeroU64::new(self.token.get()).expect("registered input"),
+            operation: self.operation,
+            deadline: self.deadline,
+        }
+    }
+}
+pub(crate) fn input_id(token: NonZeroU64) -> InputId {
+    InputId::new(token.get()).expect("registered input")
+}
+
 use std::{
     future::Future,
     pin::Pin,
@@ -36,7 +61,7 @@ use std::{
 /// role exist. The PublishedReply belongs to that caller's actual Scope; this
 /// shared mechanical spine does not choose a Root or Context owner for it.
 /// H is the caller's frozen neutral header, not a factory for input identity.
-pub(super) struct RequestEndpoint<B, H: Copy = RequestReplyTag> {
+pub(super) struct RequestEndpoint<B, H: Copy = RequestBinding> {
     pub(super) request: H,
     pub(super) ready: ControlRequestReady,
     pub(super) reply: PublishedReply<B>,
@@ -54,7 +79,7 @@ impl<B, H: Copy> RequestEndpoint<B, H> {
 /// This handle cannot be cloned. Cancellation ends only the external wait;
 /// the original custodian keeps its actual work, publication and exit duties.
 #[must_use = "Take the original reply or end only this external wait"]
-pub(crate) struct RequestExternalWait<B, H: Copy = RequestReplyTag> {
+pub(crate) struct RequestExternalWait<B, H: Copy = RequestBinding> {
     pub(super) endpoint: Arc<RequestEndpoint<B, H>>,
     pub(super) active: bool,
     pub(super) observer: Option<ReplyObserver<WorkerActor>>,
@@ -89,7 +114,7 @@ impl<B, H: Copy> Drop for RequestExternalWait<B, H> {
 /// Taking the outbox moves the same endpoint's external exit obligation to
 /// this one delivery. It supplies no Core, source or physical Work exit fact.
 #[must_use = "The actual sender retains delivery custody until it really ends"]
-pub(crate) struct RequestDelivery<B, H: Copy = RequestReplyTag> {
+pub(crate) struct RequestDelivery<B, H: Copy = RequestBinding> {
     endpoint: Arc<RequestEndpoint<B, H>>,
     body: Option<Arc<B>>,
     observer: Option<ReplyObserver<WorkerActor>>,
@@ -203,4 +228,20 @@ pub(crate) fn notification_submit_busy(error: &super::host_executor::HostSubmitE
             FairQueueError::Full | FairQueueError::GroupFull | FairQueueError::DuplicateWork
         )
     )
+}
+
+pub(crate) fn runtime_generation(
+    id: NonZeroU64,
+) -> novarocks_control_runtime_core::identity::Generation {
+    novarocks_control_runtime_core::identity::Generation::new(id.get())
+        .expect("nonzero protocol generation")
+}
+pub(crate) fn runtime_reservation(
+    id: NonZeroU64,
+) -> novarocks_control_runtime_core::identity::ReservationId {
+    novarocks_control_runtime_core::identity::ReservationId::new(id.get())
+        .expect("nonzero registered reservation")
+}
+pub(crate) fn local_key(id: u64) -> NonZeroU64 {
+    NonZeroU64::new(id).expect("nonzero registered runtime identity")
 }

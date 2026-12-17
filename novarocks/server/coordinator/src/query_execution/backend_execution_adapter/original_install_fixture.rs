@@ -141,7 +141,7 @@ impl OriginalInstallRow {
             .lock()
             .unwrap()
             .map(|participation| OriginalSendHandoffFixture {
-                target: OriginalSendTarget::Establish(participation),
+                target: OriginalSendTarget::CreationHeader(participation),
                 observation: &self.establish_handoff,
             })
     }

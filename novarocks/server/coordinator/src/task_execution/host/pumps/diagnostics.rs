@@ -19,16 +19,23 @@
 //! terminal validation, window closure and the immutable diagnostic cut.
 
 use super::{OriginalJobRecord, PumpRecordError};
-use crate::rpc::task_result_transport::{FinalTaskInfoRead, TaskResultTransport};
+use crate::rpc::task_result_transport::{
+    FinalParticipationInfoRead, FinalTaskInfoRead, TaskResultTransport,
+};
+use crate::task_execution::host::publication::AttemptDiagnosticSources;
 use novarocks_attempt::{
     failure::HostFailureRef,
     input::{DiagnosticRead, ExecutorFact, FinalTaskInfoProjection, FinalTaskInfoRef},
 };
+use novarocks_attempt::{input::DiagnosticReadFailure, start::PayloadRef};
 use novarocks_control_runtime::exit_custody::ExitCustody;
 #[cfg(test)]
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::AttemptRequestToken;
+use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
+use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey, TaskIdentity};
+use std::sync::OnceLock;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -67,13 +74,23 @@ struct Records {
     reads: BTreeMap<AttemptRequestToken, DiagnosticRecord>,
     information: BTreeMap<AttemptRequestToken, InformationRecord>,
 }
+struct ReadBinding {
+    clock: Arc<dyn MonotonicClock>,
+    diagnostics: Arc<AttemptDiagnosticSources>,
+    references: BTreeMap<ParticipationRef, (usize, PayloadRef)>,
+}
+
 pub(crate) struct DiagnosticRecords {
+    binding: OnceLock<ReadBinding>,
+    failures: Mutex<BTreeMap<HostFailureRef, String>>,
     transport: Arc<dyn TaskResultTransport>,
     records: Mutex<Records>,
 }
 impl DiagnosticRecords {
     pub(crate) fn new(transport: Arc<dyn TaskResultTransport>) -> Arc<Self> {
         Arc::new(Self {
+            binding: OnceLock::new(),
+            failures: Mutex::default(),
             transport,
             records: Mutex::new(Records {
                 closing: false,
@@ -124,12 +141,104 @@ impl DiagnosticRecords {
         );
         Ok(())
     }
-    /// No diagnostic-deadline timeout is introduced here: expiry closes the
-    /// core's observation window while this same original RPC still exits.
+    pub(crate) fn bind(
+        &self,
+        clock: Arc<dyn MonotonicClock>,
+        diagnostics: Arc<AttemptDiagnosticSources>,
+        references: BTreeMap<ParticipationRef, PayloadRef>,
+    ) {
+        assert!(
+            self.binding
+                .set(ReadBinding {
+                    clock,
+                    diagnostics,
+                    references: references
+                        .into_iter()
+                        .enumerate()
+                        .map(|(lane, (key, reference))| (key, (lane, reference)))
+                        .collect()
+                })
+                .is_ok()
+        );
+    }
+
+    pub(super) fn participation_lanes(&self) -> usize {
+        self.binding
+            .get()
+            .map_or(0, |binding| binding.references.len())
+    }
+    pub(super) fn participation_lane(&self, participation: ParticipationRef) -> Option<usize> {
+        Some(self.binding.get()?.references.get(&participation)?.0)
+    }
+    fn deadline(&self, end: MonotonicInstant) -> tokio::time::Instant {
+        let remaining = end.saturating_duration_since(
+            self.binding
+                .get()
+                .expect("bound diagnostic clock")
+                .clock
+                .now(),
+        );
+        tokio::time::Instant::now() + remaining
+    }
+
+    pub(super) async fn run_participation_read(
+        &self,
+        request: AttemptRequestToken,
+        participation: ParticipationRef,
+        deadline: MonotonicInstant,
+        failure: HostFailureRef,
+    ) -> Result<ExecutorFact, PumpRecordError> {
+        let binding = self.binding.get().ok_or(PumpRecordError::MissingRecord)?;
+        let (_, reference) = *binding
+            .references
+            .get(&participation)
+            .ok_or(PumpRecordError::WrongIdentity)?;
+        let report = binding
+            .diagnostics
+            .participation_report(participation, reference)
+            .ok_or(PumpRecordError::WrongIdentity)?;
+        let deadline = self.deadline(deadline);
+        let result = if deadline <= tokio::time::Instant::now() {
+            Err("participation diagnostic deadline reached".into())
+        } else {
+            tokio::time::timeout_at(
+                deadline,
+                self.transport
+                    .final_participation_info(participation, deadline),
+            )
+            .await
+            .unwrap_or_else(|_| Err("participation diagnostic deadline reached".into()))
+        };
+        let result = match result {
+            Ok(FinalParticipationInfoRead::Available(info)) => {
+                if !report.record(&info) {
+                    return Err(PumpRecordError::DuplicateRecord);
+                }
+                Ok(reference)
+            }
+            Ok(FinalParticipationInfoRead::Unavailable(outcome)) => {
+                Err(DiagnosticReadFailure::Unavailable(outcome))
+            }
+            Err(error) => {
+                self.failures
+                    .lock()
+                    .expect("original participation read errors")
+                    .insert(failure, error);
+                Err(DiagnosticReadFailure::Failed(failure))
+            }
+        };
+        Ok(ExecutorFact::ParticipationInfoFinished {
+            request,
+            participation,
+            result,
+        })
+    }
+
     pub(crate) async fn run_admitted_read(
         &self,
         request: AttemptRequestToken,
         task: TaskIdentity,
+        deadline: Option<MonotonicInstant>,
     ) -> Result<ExecutorFact, PumpRecordError> {
         let key = {
             let mut records = self.records.lock().expect("diagnostic canonical records");
@@ -146,7 +255,15 @@ impl DiagnosticRecords {
             record.started = true;
             record.key
         };
-        let result = self.transport.final_task_info(key).await;
+        let result = match deadline.map(|end| self.deadline(end)) {
+            Some(end) if end <= tokio::time::Instant::now() => {
+                Err("task diagnostic deadline reached".into())
+            }
+            Some(end) => tokio::time::timeout_at(end, self.transport.final_task_info(key))
+                .await
+                .unwrap_or_else(|_| Err("task diagnostic deadline reached".into())),
+            None => self.transport.final_task_info(key).await,
+        };
         match &result {
             Ok(FinalTaskInfoRead::Available(_)) => {}
             Ok(FinalTaskInfoRead::Unavailable(outcome)) => {

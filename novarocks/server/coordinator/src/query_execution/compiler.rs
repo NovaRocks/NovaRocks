@@ -877,10 +877,6 @@ fn test_request_context_with_role(
                         ),
                     )
                     .expect("valid test descriptor"),
-                    novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes(
-                        [0x61; 16],
-                    )
-                    .expect("nonzero epoch"),
                 )],
             )
             .expect("non-empty test topology"),

@@ -1089,7 +1089,6 @@ fn observation_projection() -> crate::ObservationProjection {
 fn observation_fact_bytes(
     fact: &novarocks_worker_decisions::observation::CoveredObservationFact,
 ) -> Result<usize, crate::ObservationProjectionError> {
-    use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
     use novarocks_rpc_codec::operation::{
         CoveredStatusStreamEvent, CoveredStatusStreamFact as WireFact, encode_revision_status_event,
     };
@@ -1097,12 +1096,7 @@ fn observation_fact_bytes(
     use prost::Message;
     let value = match fact {
         Fact::Status(value) => WireFact::Status(value.clone()),
-        Fact::TaskConvergence(value) => WireFact::TaskConvergence(*value),
-        Fact::ParticipationConvergence(value) => WireFact::ParticipationConvergence(*value),
-        Fact::Quiesce(receipt) => {
-            return revision_quiesce_fact_size_bound(receipt)
-                .ok_or(crate::ObservationProjectionError::InvalidFact);
-        }
+        Fact::FinalCounters(value) => WireFact::FinalCounters(*value),
     };
     encode_revision_status_event(&CoveredStatusStreamEvent {
         fact: value,
@@ -1298,7 +1292,7 @@ type PreparingReadHeldHook = Box<
         ParticipationRef,
         &mut TaskResources,
         TaskIdentity,
-        novarocks_worker_decisions::creation::RequestReplyTag,
+        crate::control_runtime::request_endpoint::RequestBinding,
     ) -> Result<(), Failure>,
 >;
 fn compiled_root_task(participation: ParticipationRef) -> TaskIdentity {
@@ -1663,7 +1657,7 @@ fn exercise_root_with_preparing_read_hook(
                     MonotonicInstant::from_origin(Duration::from_secs(100)),
                     ParticipationCommand::GetFinalInfo {
                         task,
-                        stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
+                        stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
                     },
                 )
                 .map_err(|original| {
@@ -2181,7 +2175,7 @@ pub(super) fn compiled_task_geometry() -> ReservationResources {
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        max_batch_items: 1,
+
         root_read_holders: 1,
     })
     .unwrap();

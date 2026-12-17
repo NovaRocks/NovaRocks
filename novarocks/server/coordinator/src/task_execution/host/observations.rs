@@ -185,12 +185,12 @@ impl ObservationMetadataLayout {
             confirmation_waiter: Layout::new::<Notified<'static>>(),
             read_progress: Layout::new::<ReadProgressSnapshot>(),
             total_positions: budget.total_positions,
-            max_batch_items: ObservationBatch::MAX_ITEMS,
+            max_batch_items: budget.total_positions,
         })
     }
 
     fn writer_bytes(&self) -> Result<usize, ObservationError> {
-        // The three batch arrays grow to at most the power-of-two batch cap.
+        // The writer reserves the exact current contiguous prefix, bounded by paid positions.
         // The frame array may also shrink into its final boxed slice.
         let batch = backing::sum([
             backing::array::<ReceivedObservation>(self.max_batch_items)?,
@@ -1866,8 +1866,13 @@ impl<A: Actor> OrderedObservationInput<A> {
                     state.queue.front().map(|entry| &entry.value),
                     Some(EntryValue::Control(_))
                 );
-                let mut credits = Vec::new();
-                let mut streams = Vec::new();
+                let prefix = state
+                    .queue
+                    .iter()
+                    .take_while(|entry| matches!(&entry.value, EntryValue::Observation(_)))
+                    .count();
+                let mut credits = Vec::with_capacity(prefix.max(1));
+                let mut streams = Vec::with_capacity(prefix);
                 let input = if control {
                     let entry = state.queue.pop_front().expect("control at queue head");
                     credits.push(entry.credit.expect("accepted original input credit"));
@@ -1876,13 +1881,8 @@ impl<A: Actor> OrderedObservationInput<A> {
                     };
                     PreparedValue::Control(value)
                 } else {
-                    let mut frames = Vec::new();
-                    while frames.len() < ObservationBatch::MAX_ITEMS
-                        && matches!(
-                            state.queue.front().map(|entry| &entry.value),
-                            Some(EntryValue::Observation(_))
-                        )
-                    {
+                    let mut frames = Vec::with_capacity(prefix);
+                    for _ in 0..prefix {
                         let entry = state.queue.pop_front().expect("observation at queue head");
                         let EntryValue::Observation(value) = entry.value else {
                             unreachable!()
@@ -2378,20 +2378,10 @@ fn observation_charge(event: &ObservationEvent, encoded: usize) -> usize {
             }
             _ => 0,
         },
-        ObservationEvent::Fact {
-            fact: ObservationFact::Quiesce(_),
-            ..
-        } => {
-            let receipt_layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                std::alloc::Layout::new::<novarocks_execution_types::QuiesceParticipationReceipt>(),
-            );
-            receipt_layout.map_or(usize::MAX, |layout| layout.size())
-        }
         _ => 0,
     };
     std::mem::size_of::<ReceivedObservation>().saturating_add(encoded.max(dynamic))
 }
 
 #[cfg(test)]
-#[path = "subscription/observation_tests.rs"]
 pub(super) mod tests;

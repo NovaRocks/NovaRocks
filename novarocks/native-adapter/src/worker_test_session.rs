@@ -63,6 +63,7 @@ impl BackendTestSessionConfig {
         let scope = role.scope();
         let allowed = [
             "native",
+            "subscription-probe",
             "execution-observation",
             "iceberg-observation",
             "storage-authority",
@@ -72,6 +73,19 @@ impl BackendTestSessionConfig {
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported BE test-session domain".into());
         }
+        let probe = match scope.grants_for("subscription-probe").as_slice() {
+            [] => None,
+            [grant]
+                if grant.parameters() == &serde_json::json!({"action":"subscription-liveness"}) =>
+            {
+                let mut claim = grant
+                    .claim_once(scope.process())
+                    .map_err(|e| e.to_string())?;
+                claim.record_hit().map_err(|e| e.to_string())?;
+                Some(claim)
+            }
+            _ => return Err("Invalid worker subscription probe authorization".into()),
+        };
         let management_response = ManagementResponseObservation::from_scope(scope)?;
         let rpc_controls = Arc::new(crate::test_controls::RpcTestControls::from_grants(
             scope.grants_for("native"),
@@ -130,6 +144,7 @@ impl BackendTestSessionConfig {
         Ok(BackendTestSession {
             role,
             rpc_controls,
+            probe,
             observation,
             management_response,
             participation_output,
@@ -140,6 +155,7 @@ impl BackendTestSessionConfig {
 }
 pub(crate) struct BackendTestSession {
     role: RoleSessionOwner,
+    pub(crate) probe: Option<novarocks_dev_controls::scope::ActionClaim>,
     pub(crate) rpc_controls: Arc<crate::test_controls::RpcTestControls>,
     pub(crate) observation:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,

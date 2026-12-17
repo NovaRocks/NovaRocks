@@ -52,7 +52,41 @@ impl Core {
     pub(super) fn exhaustion(&mut self, ex: SubscriptionExhaustion) -> Result<(), Error> {
         let p = ex.participation;
         self.unavailable(p)?;
-        if !self.closed_business && self.execution.requires_task_observation(p) {
+        // A transport break and an authoritative Task failure can be
+        // delivered in either order within the same original receiver pass.
+        // Apply every accepted entity before choosing the terminal cause.
+        self.observation_losses.push(ex);
+        Ok(())
+    }
+
+    pub(super) fn settle_observation_losses(&mut self) -> Result<(), Error> {
+        use crate::root_control::{FailureReadiness, RootCompletion};
+        let losses = std::mem::take(&mut self.observation_losses);
+        if losses.is_empty()
+            || self.closed_business
+            || self.root.sealed()
+            || self.terminal.terminal().is_some()
+        {
+            return Ok(());
+        }
+        let root = self.execution.root_seal_facts(false);
+        for ex in losses {
+            let p = ex.participation;
+            let needs_control = self
+                .execution
+                .result_terminal_control_recovery_deadline()
+                .is_some()
+                && p.worker_process_id()
+                    == self.execution.graph().root_identity().worker_process_id();
+            if !needs_control
+                && root.failure == FailureReadiness::Empty
+                && ((!root.terminal_control_required
+                    && root.root == RootCompletion::ExactFinished
+                    && root.normal_drain_can_start)
+                    || !self.execution.requires_task_observation(p))
+            {
+                continue;
+            }
             return Err(Error::ParticipantUnobservable {
                 backend: p.worker_process_id(),
                 state: ex.state,
@@ -78,6 +112,11 @@ impl Core {
             }
             if let ObservationDisposition::ApplyEntity(accepted) = disposition {
                 self.execution.apply_covered_observation(accepted)?;
+                // Seal exactly this ordered prefix, including the demand
+                // withdrawn by the newly observed consumer state.
+                if !self.closed_business && self.root.pending() {
+                    self.execution.propagate_demand()?;
+                }
                 self.evaluate_root()?;
             }
         }
@@ -133,9 +172,39 @@ impl Core {
         for p in self.execution.take_status_reconciliations() {
             self.subscriptions.reconcile(self.now, p)?;
         }
+        // The statement counter window and the diagnostic windows have
+        // independent owners. Revisit pending streams when either diagnostic
+        // consumer leaves, even on a timer turn with no new Task facts.
+        let profile = self
+            .execution
+            .diagnostics()
+            .deadline()
+            .filter(|&end| end > self.now);
+        let lifecycle = self
+            .convergence
+            .end
+            .filter(|&end| self.lifecycle_diagnostics && end > self.now);
+        let demand = (profile, lifecycle);
+        if self.observation_windows != demand {
+            self.observation_windows = demand;
+            self.info_candidates.extend(self.headers.keys().copied());
+        }
         for p in std::mem::take(&mut self.info_candidates) {
             let row = self.execution.owner(p).ok_or(Error::UnknownOperation)?;
-            if self.closed_business && self.counters_closed && !row.counts.is_empty() {
+            let diagnostics =
+                profile.max(lifecycle.filter(|_| self.headers[&p].material.has_runtime_filter));
+            // Stop and counter closure can precede the logical owner's
+            // deadline. Keep an already requested RF observation alive
+            // until that original deadline arrives. It cannot start a read.
+            let awaiting_lifecycle_window = self.lifecycle_diagnostics
+                && self.headers[&p].material.has_runtime_filter
+                && self.convergence.end.is_none();
+            if self.closed_business
+                && self.counters_closed
+                && !awaiting_lifecycle_window
+                && diagnostics.is_none()
+                && !row.counts.is_empty()
+            {
                 self.unavailable(p)?;
                 continue;
             }
@@ -151,7 +220,7 @@ impl Core {
             {
                 continue;
             }
-            let Some(end) = self.diagnostic_deadline.filter(|end| *end > self.now) else {
+            let Some(end) = diagnostics else {
                 continue;
             };
             let (id, request) = self.issue()?;
@@ -314,11 +383,31 @@ impl Core {
             } else {
                 None
             };
+        // The local pump fence must not close status streams or a diagnostic
+        // reader that can still serve a consumer. Final handoff is separate
+        // from both the remote acknowledgement and the local exit report.
+        if self.convergence.local_requested
+            && !self.convergence.observations_closing
+            && !self.lifecycle_diagnostics
+            && self.execution.diagnostics().deadline().is_none()
+            && self.info_flights.is_empty()
+            && self.diagnostic_read.is_none()
+            && self.diagnostic_publication.is_none()
+            && self
+                .convergence
+                .exact
+                .iter()
+                .all(|p| self.execution.owner(*p).unwrap().counts.is_empty())
+        {
+            self.convergence.observations_closing = true;
+            self.emit(EffectClass::Cleanup, EffectBody::CloseObservations)?;
+        }
         // The snapshot freezes independently of the underlying read's actual exit.
         let local_exited = self.convergence.local_exited
             && !self.lifecycle_diagnostics
             && self.info_flights.is_empty()
-            && self.diagnostic_read.is_none();
+            && self.diagnostic_read.is_none()
+            && self.diagnostic_publication.is_none();
         if closure.is_some()
             || (local_exited && !self.convergence.local_reported)
             || lifecycle_runtime_filters.is_some()

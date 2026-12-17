@@ -36,13 +36,12 @@ use crate::{
 use novarocks_control_runtime::{actor_turn::InputPhase, publication::PublishedSnapshot};
 use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, EstablishParticipation, ParticipationState,
+    CredentialEpoch, CredentialUpdate, ParticipationCreationHeader, ParticipationState,
 };
 use novarocks_worker_decisions::{
-    control::EstablishSemanticFacts,
-    lease::LeaseBounds,
+    control::HeaderFacts,
     participation::{
-        EstablishReplayResult, ParticipationConfig, ParticipationCore, ParticipationEffect,
+        HeaderReplayResult, ParticipationConfig, ParticipationCore, ParticipationEffect,
     },
 };
 use std::{
@@ -82,8 +81,8 @@ fn at(nanos: u64) -> MonotonicInstant {
 fn participation_actor() -> ActorId {
     ActorId::new(4).unwrap()
 }
-fn semantics() -> EstablishSemanticFacts {
-    EstablishSemanticFacts {
+fn semantics() -> HeaderFacts {
+    HeaderFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([1; 16]),
@@ -93,7 +92,6 @@ fn semantics() -> EstablishSemanticFacts {
         query_options: ContentFingerprint::from_bytes([1; 16]),
         credential_domain_id: CredentialDomainId::new(1),
         credential_epoch: CredentialEpoch::FIRST,
-        initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
     }
 }
 struct DropGate {
@@ -188,7 +186,7 @@ impl crate::TaskExecutionMetrics for ConflictObservation {
 
 struct RouteFixture {
     f: Fixture,
-    ticket: AdmissionTicketId,
+
     creator: InputId,
     creator_handle: Option<ControlRequestHandle>,
     host_storage: StorageNeed,
@@ -211,7 +209,7 @@ impl RouteFixture {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: positions - 1,
             ordinary_waiting: 0,
-            max_batch_items: 1,
+
             root_read_holders: 1,
         })
         .unwrap();
@@ -227,7 +225,7 @@ impl RouteFixture {
         let host_storage = StorageNeed {
             inputs: 1,
             batches: 1,
-            effects: ControlCore::MAX_STEP_WORK,
+            effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
             work: 1,
             ..StorageNeed::default()
         };
@@ -259,7 +257,7 @@ impl RouteFixture {
         );
         let mut this = Self {
             f,
-            ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
+
             creator: InputId::new(1).unwrap(),
             creator_handle: None,
             host_storage,
@@ -267,37 +265,6 @@ impl RouteFixture {
             removed: None,
             pending_bootstrap: None,
         };
-        let (acquire, mut handle) = this
-            .f
-            .root
-            .admit_request(ActorId::new(2).unwrap(), op(10), at(100_000_000_000))
-            .unwrap();
-        this.f
-            .root
-            .submit_request(
-                acquire,
-                ControlInput::Acquire {
-                    request: AcquireParticipationAdmissionTicket::new(
-                        op(10),
-                        this.f.participation,
-                        LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                        this.f.capability,
-                    ),
-                    ticket: this.ticket,
-                },
-            )
-            .unwrap();
-        this.f.runtime.poll_one(Tick(0)).unwrap();
-        this.drain_root();
-        let delivery = handle
-            .try_take()
-            .expect("the actual granted admission reply");
-        assert!(
-            matches!(delivery.body(),ControlReplyBody::Admission(Ok(receipt)) if receipt.ticket_id()==this.ticket)
-        );
-        drop(delivery);
-        drop(handle);
-        assert_eq!(this.f.root.reap_ready_requests(32).unwrap(), 1);
         let (creator, handle) = this
             .f
             .root
@@ -309,20 +276,22 @@ impl RouteFixture {
             .root
             .submit_request(
                 creator,
-                ControlInput::Establish {
+                ControlInput::CreationHeader {
                     request: op(11),
                     participation: this.f.participation,
-                    ticket: this.ticket,
+
                     payload: PayloadId(100),
                     semantics: semantics(),
-                    generation: generation(),
+                    generation: crate::control_runtime::request_endpoint::local_key(
+                        generation().get(),
+                    ),
                 },
             )
             .unwrap();
         this.f.runtime.poll_one(Tick(1)).unwrap();
         this.f.root.index_control_effects(64).unwrap();
         let mut materialize = this.f.root.take_control_effect(64).unwrap().unwrap();
-        if matches!(&materialize.effect, WorkerAction::AdmissionEpoch(_)) {
+        if matches!(&materialize.effect, WorkerAction::ControlRetention(_)) {
             // The same committed directory inventory is published before the
             // original Materialize effect, just as the production driver does.
             this.complete_metadata(materialize);
@@ -330,25 +299,29 @@ impl RouteFixture {
         }
         let establishment = match &materialize.effect {
             WorkerAction::Control {
-                effect: ControlEffect::Materialize { establishment, .. },
+                effect:
+                    ControlEffect::Materialize {
+                        header: establishment,
+                        ..
+                    },
                 ..
             } => *establishment,
             _ => panic!("the original committed Materialize"),
         };
         let binding = ParticipationHostBinding {
+            info_max_age: std::time::Duration::from_secs(60),
             actor: participation_actor(),
             health: Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::new(),
             ),
             core: ParticipationCore::new(
                 this.f.participation,
-                generation(),
+                std::num::NonZeroU64::MIN,
                 establishment,
                 ParticipationConfig {
-                    step_budget: ParticipationCore::MAX_STEP_WORK,
-                    lease_bounds: LeaseBounds::DEFAULT,
+                    client_timeout: std::time::Duration::from_secs(30),
+                    info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
-                    request_horizon: crate::RequestHorizon::DEFAULT,
                 },
             )
             .unwrap(),
@@ -384,25 +357,10 @@ impl RouteFixture {
             self.f.root.index_control_effects(64).unwrap();
             while let Some(ticket) = self.f.root.take_control_effect(64).unwrap() {
                 match &ticket.effect {
-                    WorkerAction::Control {
-                        effect: ControlEffect::WakeInternal,
-                        admitted: None,
-                    } => self.f.root.handoff_internal_wake(ticket).unwrap(),
-                    WorkerAction::AdmissionEpoch(_) => self.complete_metadata(ticket),
+                    WorkerAction::ControlRetention(_) => self.complete_metadata(ticket),
                     WorkerAction::ControlReply(_) => {
                         self.f.root.publish_request_reply(ticket).unwrap()
                     }
-                    WorkerAction::Control {
-                        effect: ControlEffect::AdmissionReply { .. },
-                        ..
-                    } => {
-                        self.complete_metadata(ticket);
-                    }
-                    WorkerAction::Control {
-                        effect:
-                            ControlEffect::Reply { .. } | ControlEffect::DomainFailureReply { .. },
-                        ..
-                    } => self.complete_metadata(ticket),
                     WorkerAction::Control {
                         effect: ControlEffect::Route { state, .. },
                         ..
@@ -421,7 +379,7 @@ impl RouteFixture {
                         ..
                     } => {
                         if let Some(owner) = self.removed.as_mut() {
-                            assert_eq!(owner.admission(), *id);
+                            assert_eq!(owner.admission().get(), id.get());
                             owner.authorize_parent_retirement(&ticket).unwrap();
                         } else {
                             let address = self
@@ -431,7 +389,7 @@ impl RouteFixture {
                                 .participation(self.f.participation)
                                 .unwrap();
                             let mut owner = address.lock().unwrap();
-                            assert_eq!(owner.admission(), *id);
+                            assert_eq!(owner.admission().get(), id.get());
                             owner.authorize_parent_retirement(&ticket).unwrap();
                         }
                         self.complete_metadata(ticket);
@@ -503,10 +461,9 @@ impl RouteFixture {
                 gate,
             }) as Arc<dyn CodecOwnedContent>
         };
-        let request = EstablishParticipation::new(
+        let request = ParticipationCreationHeader::new(
             operation,
             self.f.participation,
-            self.ticket,
             content(gate),
             content(None),
             content(None),
@@ -515,7 +472,6 @@ impl RouteFixture {
                 CredentialEpoch::FIRST,
                 Arc::new(Credential(drops.clone())),
             ),
-            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
             novarocks_execution_types::OperationIdentity::Background,
         );
         let job = self
@@ -532,13 +488,15 @@ impl RouteFixture {
             .root
             .submit_request(
                 input,
-                ControlInput::Establish {
+                ControlInput::CreationHeader {
                     request: projection.operation,
                     participation: projection.participation,
-                    ticket: projection.ticket,
+
                     payload: projection.payload,
                     semantics: projection.semantics,
-                    generation: generation(),
+                    generation: crate::control_runtime::request_endpoint::local_key(
+                        generation().get(),
+                    ),
                 },
             )
             .unwrap();
@@ -546,7 +504,7 @@ impl RouteFixture {
         self.f.root.index_control_effects(64).unwrap();
         let route = self.f.root.take_control_effect(64).unwrap().unwrap();
         assert!(
-            matches!(&route.effect,WorkerAction::Control{effect:ControlEffect::RouteEstablish{request,..},..} if request.request.token==input)
+            matches!(&route.effect,WorkerAction::Control{effect:ControlEffect::RouteHeader{request,..},..} if request.request.token.get() == input.get())
         );
         self.f.root.handoff_establish_route(route).unwrap();
         let refusal = advance_route_bindings(&mut self.f.root, 1).err();
@@ -558,7 +516,7 @@ impl RouteFixture {
             refusal,
         }
     }
-    fn probe(&mut self, input: InputId) -> EstablishReplayResult {
+    fn probe(&mut self, input: InputId) -> HeaderReplayResult {
         self.f.runtime.poll_one(Tick(3)).unwrap();
         let runtime = self.f.runtime.clone();
         let host_address = self
@@ -571,11 +529,11 @@ impl RouteFixture {
         host.dispatch.index_committed(&runtime, 64).unwrap();
         let probe = host.dispatch.take_ready(&runtime, 64).unwrap().unwrap();
         let result = match &probe.effect {
-            WorkerAction::Participation(ParticipationEffect::EstablishProbed {
+            WorkerAction::Participation(ParticipationEffect::HeaderProbed {
                 request,
                 result,
                 ..
-            }) if request.token == input => result.clone(),
+            }) if request.token.get() == input.get() => result.clone(),
             _ => panic!("actual Participation owner probe"),
         };
         drop(host);
@@ -614,7 +572,7 @@ impl RouteFixture {
             .input_header_authors(
                 participation_actor(),
                 ticket.input,
-                2 * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS + 2,
+                2 * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS + 2,
             )
             .unwrap();
         assert!(
@@ -749,15 +707,14 @@ impl RouteFixture {
         assert!(self.f.root.resources().requests.contains_key(&self.creator));
         self.dispose_participation_metadata();
         let refusal = self.f.host_input(
-            ControlInput::EstablishmentDecided {
+            ControlInput::HeaderDecided {
                 participation: self.f.participation,
-                decision:
-                    novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
-                        state: ParticipationState::Aborting,
-                        outcome: Ok(OperationOutcome::OwnerFailed),
-                        acknowledgement: None,
-                        decided_at: MonotonicInstant::from_origin(Duration::from_nanos(100)),
-                    },
+                decision: novarocks_worker_decisions::participation::HeaderDecision {
+                    state: ParticipationState::Aborting,
+                    outcome: Ok(OperationOutcome::OwnerFailed),
+                    acknowledgement: None,
+                    decided_at: MonotonicInstant::from_origin(Duration::from_nanos(100)),
+                },
             },
             self.host_storage,
         );
@@ -768,7 +725,9 @@ impl RouteFixture {
         let delivery = handle.try_take().unwrap();
         assert!(matches!(
             delivery.body(),
-            ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
+            DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+                OperationOutcome::OwnerFailed
+            )))
         ));
         drop(delivery);
         drop(handle);
@@ -776,10 +735,7 @@ impl RouteFixture {
         let retained = self.f.host_input(
             ControlInput::ExecutionRetired {
                 participation: self.f.participation,
-                retirement:
-                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
-                        close_epoch: generation(),
-                    },
+                retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             self.host_storage,
         );
@@ -792,10 +748,7 @@ impl RouteFixture {
         let expired = self.f.host_input(
             ControlInput::ParticipationExpired {
                 participation: self.f.participation,
-                retirement:
-                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
-                        close_epoch: generation(),
-                    },
+                retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             self.host_storage,
         );
@@ -876,7 +829,7 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 100, None);
     assert!(matches!(
         f.probe(input),
-        EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
     ));
     assert!(
         f.f.root
@@ -938,14 +891,14 @@ fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanu
     let mut f = RouteFixture::new();
     let gate = DropGate::new();
     let (input, mut handle, getters, drops) = f.begin_route(op(11), 10, Some(gate.clone()));
-    assert_eq!(f.probe(input), EstablishReplayResult::AwaitMaterialization);
+    assert_eq!(f.probe(input), HeaderReplayResult::AwaitMaterialization);
     assert_eq!(f.f.runtime.advance_time(Tick(10), 2).unwrap(), 1);
     f.f.runtime.poll_one(Tick(10)).unwrap();
     f.f.root.index_control_effects(64).unwrap();
     let cancel = f.f.root.take_control_effect(64).unwrap().unwrap();
     let timer_input = cancel.input;
     assert!(
-        matches!(&cancel.effect,WorkerAction::Control{effect:ControlEffect::CancelEstablishRoute{request,..},..} if request.token==input)
+        matches!(&cancel.effect,WorkerAction::Control{effect:ControlEffect::CancelHeaderRoute{request,..},..} if request.token.get() == input.get())
     );
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let premature_disposal = f.f.root.take_retired_route_disposal(input);

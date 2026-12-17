@@ -47,7 +47,9 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             .is_some_and(|input| input.phase == InputPhase::Filled);
         // The real original producer declares Full and registers its waiter.
         let full_before_consume = bank.try_loan(FactRole::Lifecycle).is_none();
-        let life = bank.progress(1, false, false).unwrap();
+        // This family has one remaining role. Begin its pass with the visit budget
+        // consumed elsewhere, then let the actual index notification race the visit.
+        let life = bank.progress(0, false, false).unwrap();
         let old_frontier = {
             let state = bank.lock();
             (state.cursor, state.remaining, state.rescan_requested)
@@ -59,12 +61,12 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             .unwrap()
             .is_some_and(|input| input.phase == InputPhase::Committed)
             && f.runtime
-                .effect_inventory(f.logical.registration.actor(), input, None, 1)
+                .committed_effects(f.logical.registration.actor(), input)
                 .is_ok_and(|effects| effects.is_empty());
         let mut dispatch = EffectDispatch::new(
             f.logical.registration.actor(),
             32,
-            CoordinatorLanePolicy::logical(1),
+            CoordinatorLanePolicy::logical(),
         );
         let indexed = dispatch.index_committed(&f.runtime, 1).unwrap();
         let wake_before_hint = wake.0.load(Ordering::SeqCst);
@@ -74,7 +76,7 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             }
         }
         let hint_does_not_wake = wake.0.load(Ordering::SeqCst) == wake_before_hint;
-        // This visit is still the previous pass's Authorization, not Lifecycle.
+        // Finish the original lifecycle pass, preserving any newer index hint.
         let old_tail = bank.progress(1, false, false).unwrap();
         let tail_frontier = {
             let state = bank.lock();
@@ -120,9 +122,7 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
         };
         let actual_credit_wakes = wake.0.load(Ordering::SeqCst) - wake_before_hint;
 
-        // The no-hint branch intentionally parks. Original producer exit and
-        // explicit Source close below are separate cleanup events, never proof
-        // that the earlier captured credit frontier progressed by itself.
+        // Keep actual producer exit separate from the captured credit frontier.
         bank.close_admission();
         let closed = bank.progress(3, true, false).unwrap();
         let closed_wakes = wake.0.load(Ordering::SeqCst);
@@ -144,28 +144,25 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             indexed.units, 1,
             "the real empty batch still has its original index charge"
         );
-        assert_eq!(life.units, 1);
+        assert_eq!(life.units, 0);
         assert!(!life.progressed && life.more);
-        assert_eq!(old_frontier, (1, 1, false));
+        assert_eq!(old_frontier, (0, 1, false));
         assert!(hint_does_not_wake && same_inventory);
         assert_eq!(old_tail.units, 1);
-        assert!(!old_tail.progressed && still_original);
+        assert!(old_tail.progressed && !still_original);
         assert_eq!(old_tail.more, request_rescan);
-        assert_eq!(
-            tail_frontier,
-            (0, if request_rescan { 2 } else { 0 }, false)
-        );
+        assert_eq!(tail_frontier, (0, usize::from(request_rescan), false));
         assert_eq!(
             followup.len(),
-            if request_rescan { 2 } else { 0 },
-            "eight index hints coalesce into exactly one original two-role pass"
+            usize::from(request_rescan),
+            "eight index hints coalesce into exactly one original lifecycle pass"
         );
         assert!(!more);
         assert_eq!(final_frontier, (0, 0, false));
-        assert_eq!(actual_retired, request_rescan);
-        assert_eq!(reusable, request_rescan);
-        assert_eq!(same_role, request_rescan);
-        assert_eq!(actual_credit_wakes, usize::from(request_rescan));
+        assert!(actual_retired);
+        assert!(reusable);
+        assert!(same_role);
+        assert_eq!(actual_credit_wakes, 1);
         assert!(closed.complete && bank.is_closed());
         assert!(ignored_after_close && closed_hint_does_not_wake);
         assert!(closed_probe.complete && !closed_probe.more && closed_probe.units == 0);

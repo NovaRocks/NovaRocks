@@ -835,7 +835,14 @@ split_progress: Default::default(),
             .unwrap();
         assert_eq!(core.state(), ParticipationState::TerminalRetained);
         assert!(released.requests.is_empty());
-        assert!(released.effects.is_empty());
+        assert_eq!(
+            released.effects,
+            vec![ParticipationEffect::LocalHostReleased {
+                participation: participation(),
+                close_epoch: core.generation(),
+                abort_observation: None
+            }]
+        );
         // Visible terminal state is not the physical custody handoff. These model
         // facts do not claim that a real Worker/Scope has actually exited.
         assert!(!core.is_compact_retained());
@@ -2085,7 +2092,14 @@ mod terminal_observation {
             );
 
             let released = model.apply(ParticipationInput::HostReleased);
-            assert!(released.effects.is_empty());
+            assert_eq!(
+                released.effects,
+                vec![ParticipationEffect::LocalHostReleased {
+                    participation: participation(),
+                    close_epoch: model.core.generation(),
+                    abort_observation: Some(origin)
+                }]
+            );
             assert_eq!(model.core.close(), Some(ParticipationClose::Abort(origin)));
             let replay = model.request(
                 operation(31),

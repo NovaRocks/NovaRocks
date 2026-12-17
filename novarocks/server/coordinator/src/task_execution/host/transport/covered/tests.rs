@@ -377,7 +377,7 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
         generation_limit: 1,
         endpoints: None,
         calls: BTreeMap::from([(
-            participation,
+            result_slot(key),
             SubscriptionCall {
                 source,
                 exited: None,
@@ -479,7 +479,7 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
         assert!(
             subscriptions
                 .calls
-                .get_mut(&participation)
+                .get_mut(&result_slot(key))
                 .unwrap()
                 .source
                 .retire_result()
@@ -489,7 +489,7 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
     assert!(header.is_retired());
     assert!(runtime.input_custody(actor, exit).unwrap().is_none());
     assert_eq!(standing(), original_roles);
-    let mut call = subscriptions.calls.remove(&participation).unwrap();
+    let mut call = subscriptions.calls.remove(&result_slot(key)).unwrap();
     assert!(call.source.close_idle().unwrap());
     assert!(call.source.take_drained_owner().is_none() && call.source.is_drained());
     assert_eq!(releases.len(), 1);
@@ -523,23 +523,19 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         control_runtime::membership::{
             AttemptMembershipSource, MembershipRegistry, MembershipTarget, membership_input,
         },
-        rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
-        task_execution::host::{
-            adapter::AttemptCapacitySource, geometry::AttemptHostGeometry,
-            startup::AttemptStartupSource,
-        },
+        task_execution::host::{geometry::AttemptHostGeometry, startup::AttemptStartupSource},
     };
     use novarocks_attempt::{config::CoordinationBudgets, input::ObservationEvent};
     use novarocks_control_runtime::{
         actor_turn::InputPhase, coalescing_input::CoalescingInput, history::HistoryCapture,
-        obligation::WorkObligation, transaction::RuntimeError,
+        obligation::WorkObligation,
     };
     use novarocks_control_runtime_core::history::HistoryFact;
     use novarocks_execution_types::RuntimeEndpoint;
     use novarocks_query::api::{
         WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
     };
-    use std::{cell::Cell, num::NonZeroUsize, task::Waker};
+    use std::{cell::Cell, num::NonZeroUsize};
 
     struct CurrentProcess(FrozenMember);
     impl WorkerProcessObservationPort for CurrentProcess {
@@ -569,18 +565,9 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         .unwrap()
         .checked_add(quote.quota())
         .unwrap();
-    let transport_budget = novarocks_rpc_codec::TransportBudget::DEFAULT;
-    let layout = RpcTransportCapacity::from_transport(transport_budget).unwrap();
     let history = saturate_ordinary.then(|| HistoryCapture::new(4096));
     let ledger = if let Some(history) = &history {
-        RuntimeLedger::with_keyed_families_and_observation(
-            layout.process_limits().checked_add(&resources).unwrap(),
-            layout.keyed_families(),
-            [],
-            Some(history.clone()),
-            Default::default(),
-        )
-        .unwrap()
+        RuntimeLedger::with_history(resources.clone(), history.clone())
     } else {
         RuntimeLedger::new(resources.clone())
     };
@@ -682,15 +669,16 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         AttemptHostGeometry::derive(
             scope.id(),
             NonZeroUsize::MIN,
-            CoordinationBudgets::DEFAULT.dispatch,
-            &layout,
+            1,
+            CoordinationBudgets::DEFAULT.control_permits,
             &[],
             false,
+            0,
         )
         .unwrap()
         .sources
     });
-    let mailbox = sources.map_or([8; 4], |sources| sources.mailbox);
+    let mailbox = sources.map_or([10; 4], |sources| sources.mailbox);
     let config = ActorConfig {
         mailbox,
         max_batches: if saturate_ordinary {
@@ -824,7 +812,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         inbox.reserve_result(parent),
     );
     let membership_registry = Arc::new(MembershipRegistry::new());
-    let queue_parent = payer.id();
     let ordinary = sources.map(|sources| {
         let (startup, witness) = AttemptStartupSource::new(
             registration.clone(),
@@ -840,29 +827,17 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         );
         let membership =
             AttemptMembershipSource::new(membership_registry.clone(), member.target.clone());
-        let capacity_position = standing(source_id(sources.capacity), InputClass::Ordinary, parent);
-        let capacity_id = capacity_position.id();
-        let registrant = Arc::new(scope.capacity_registrant(Waker::noop().clone()).unwrap());
-        let capacity =
-            AttemptCapacitySource::new(registration.clone(), capacity_position, registrant.clone());
         let roles = [
             (progress_id, inbox.source()),
             (membership_id, source_id(sources.membership)),
-            (capacity_id, source_id(sources.capacity)),
         ];
-        (
-            (startup, capacity, membership),
-            (witness, member, registrant, roles),
-        )
+        ((startup, membership), (witness, member, roles))
     });
-    let (startup, capacity_source, membership, ordinary) = match ordinary {
-        Some(((startup, capacity, membership), ordinary)) => (
-            Some(startup),
-            Some(capacity),
-            Some(membership),
-            Some(ordinary),
-        ),
-        None => (None, None, None, None),
+    let (startup, membership, ordinary) = match ordinary {
+        Some(((startup, membership), ordinary)) => {
+            (Some(startup), Some(membership), Some(ordinary))
+        }
+        None => (None, None, None),
     };
     let host = HostRegistry::new(
         runtime.clone(),
@@ -880,7 +855,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 registration: registration.clone(),
                 kind: CoordinatorActorKind::Test,
                 config,
-                policy: CoordinatorLanePolicy::attempt(1),
+                policy: CoordinatorLanePolicy::attempt(),
                 source: Box::new(HostSource {
                     subscriptions,
                     control,
@@ -893,7 +868,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 executor: Arc::new(ActorTransportExecutor(handle.clone())),
                 transport: Some(transport),
                 startup,
-                capacity: capacity_source,
                 membership,
                 local_exit: None,
                 ordered_observations: Some(
@@ -910,7 +884,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             host.drive(Tick(1), turn);
         }
     };
-    if let Some((witness, _, _, _)) = &ordinary {
+    if let Some((witness, _, _)) = &ordinary {
         witness.release_legacy_run(runtime);
         drive();
         for _ in 0..2 {
@@ -1006,9 +980,9 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             .collect::<Vec<_>>()
     };
     let filled_ordinary = || {
-        let (_, _, _, roles) = ordinary.as_ref().unwrap();
+        let (_, _, roles) = ordinary.as_ref().unwrap();
         let rows = ordinary_inventory();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 2);
         assert_eq!(rows.len(), mailbox[InputClass::Ordinary.index()]);
         for &(id, source) in roles {
             let row = rows.iter().find(|row| row.standing_input_id == id).unwrap();
@@ -1033,35 +1007,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         }
         rows
     };
-    let mut wait_target = None;
-    let ordinary_cut = if let Some((_, _, registrant, _)) = &ordinary {
+    let ordinary_cut = if ordinary.is_some() {
         membership_registry.publish_for_test(1, &CurrentProcess(roster[0].clone()));
-        let resources = |items| layout.queue_resources(backend, items, 1).unwrap();
-        let blocker = scope
-            .reserve_next(
-                generation,
-                resources(layout.capacity_sources().target_items),
-                WorkKind::Business,
-                WorkAdmission::External,
-            )
-            .unwrap();
-        let denial = match scope.reserve_child_next_or_wait(
-            generation,
-            queue_parent,
-            resources(1),
-            WorkKind::Business,
-            registrant,
-        ) {
-            Err(RuntimeError::CapacityDenied(denial)) => denial,
-            _ => panic!("the original Ordinary queue wait must be denied"),
-        };
-        assert!(
-            matches!(RpcTransportCapacity::classify_denial(denial).unwrap(),
-            TransportCapacityRefusal::TargetFull(target) if target == backend)
-        );
-        wait_target = Some((registrant.id(), denial.wait_target()));
-        drop(blocker);
-        assert_eq!(ledger.capacity_waiter_count(), 0);
         // The actual stream takes its first original credit before the backend
         // opening poll. Leave its genuine resume hint in the paid role.
         tokio::time::timeout(wait, async {
@@ -1341,14 +1288,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 );
             }
         }
-        let (registrant, wait) = wait_target.unwrap();
-        let registered = once(
-            &|fact| matches!(fact, HistoryFact::CapacityWaitRegistered { registrant: id, target } if (*id, *target) == (registrant, wait)),
-        );
-        let notified = once(
-            &|fact| matches!(fact, HistoryFact::CapacityWaitNotified { registrant: id, target } if (*id, *target) == (registrant, wait)),
-        );
-        assert!(registered < notified && notified < exit);
     }
     launcher.body_exited().unwrap();
     launcher.captures_exited().unwrap();

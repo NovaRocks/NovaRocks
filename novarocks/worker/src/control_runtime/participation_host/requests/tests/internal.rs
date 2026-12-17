@@ -25,51 +25,6 @@ use crate::control_runtime::{
 };
 use novarocks_control_runtime::actor_turn::InputPhase;
 
-fn take_wake(f: &mut Harness, input: InputId) -> EffectTicket<WorkerAction> {
-    let mut wake = None;
-    for action in f
-        .runtime
-        .ready_effects(
-            participation_actor(),
-            input,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-        )
-        .unwrap()
-    {
-        let ticket = f
-            .runtime
-            .take_effect(participation_actor(), input, action)
-            .unwrap();
-        if matches!(
-            ticket.effect,
-            WorkerAction::Participation(ParticipationEffect::WakeInternal)
-        ) {
-            assert!(
-                wake.replace(ticket).is_none(),
-                "one coalesced wake per real batch"
-            );
-        } else {
-            assert!(matches!(
-                ticket.effect,
-                WorkerAction::Participation(
-                    ParticipationEffect::CloseExternalAdmission { .. }
-                        | ParticipationEffect::SealRoot { .. }
-                )
-            ));
-            f.runtime.effect_completed(ticket).unwrap();
-        }
-    }
-    wake.expect("original Core has a bounded close scan to resume")
-}
-fn handoff(f: &Harness, wake: EffectTicket<WorkerAction>) {
-    f.service
-        .participation(f.identity)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .handoff_internal_wake(wake)
-        .unwrap();
-}
 fn next(f: &Harness) -> ParticipationInternalAdvance {
     f.service
         .participation(f.identity)
@@ -79,9 +34,15 @@ fn next(f: &Harness) -> ParticipationInternalAdvance {
         .advance_internal()
         .unwrap()
 }
-fn seed(f: &mut Harness) -> EffectTicket<WorkerAction> {
-    let input = model_fact(f, ParticipationInput::OwnerFenced, 2);
-    take_wake(f, input)
+fn note_work_failure(f: &Harness) {
+    f.service
+        .participation(f.identity)
+        .unwrap()
+        .lock()
+        .unwrap()
+        .resources
+        .internal
+        .note_work_failure();
 }
 fn begin_failure(f: &Harness, input: InputId) -> InputId {
     let failure = super::failure_publications::take_actual_failure(f, input);
@@ -144,23 +105,13 @@ fn fault_input(f: &Harness) -> InputId {
 }
 
 #[test]
-fn coalesced_participation_hint_uses_original_prepaid_role_and_waits_for_its_real_old_batch() {
+fn coalesced_work_failure_uses_original_prepaid_role_and_waits_for_its_real_old_batch() {
     let mut f = original_participation(1);
     let work_before = actual_component_inventory(&f);
     let inputs_before = actual_component_inventory(&f);
     let effects_before = actual_component_inventory(&f);
-    let wake1 = seed(&mut f);
-    let first_seed = wake1.input;
-    let wake2 = seed(&mut f);
-    let second_seed = wake2.input;
-    handoff(&f, wake1);
-    handoff(&f, wake2);
-    f.runtime
-        .retire_input(participation_actor(), first_seed)
-        .unwrap();
-    f.runtime
-        .retire_input(participation_actor(), second_seed)
-        .unwrap();
+    note_work_failure(&f);
+    note_work_failure(&f);
     let first = match next(&f) {
         ParticipationInternalAdvance::Submitted(input) => input,
         other => panic!("original paid hint: {other:?}"),
@@ -188,14 +139,9 @@ fn coalesced_participation_hint_uses_original_prepaid_role_and_waits_for_its_rea
 }
 
 #[test]
-fn pending_only_participation_hint_is_withdrawn_by_real_failure_stage_without_an_input_or_exit() {
-    let mut f = original_participation(1);
-    let wake = seed(&mut f);
-    let input = wake.input;
-    handoff(&f, wake);
-    f.runtime
-        .retire_input(participation_actor(), input)
-        .unwrap();
+fn pending_work_failure_is_withdrawn_by_real_failure_stage_without_an_input_or_exit() {
+    let f = original_participation(1);
+    note_work_failure(&f);
     let before = actual_component_inventory(&f);
     let bad = fault_input(&f);
     assert!(f.runtime.poll_one(Tick(9)).unwrap());
@@ -215,13 +161,8 @@ fn pending_only_participation_hint_is_withdrawn_by_real_failure_stage_without_an
 
 #[test]
 fn queued_internal_input_needs_actual_failed_abandonment_before_role_reuse_or_close() {
-    let mut f = original_participation(1);
-    let wake = seed(&mut f);
-    let seed_input = wake.input;
-    handoff(&f, wake);
-    f.runtime
-        .retire_input(participation_actor(), seed_input)
-        .unwrap();
+    let f = original_participation(1);
+    note_work_failure(&f);
     let bad = fault_input(&f);
     let queued = match next(&f) {
         ParticipationInternalAdvance::Submitted(input) => input,
@@ -270,11 +211,10 @@ fn queued_internal_input_needs_actual_failed_abandonment_before_role_reuse_or_cl
 }
 
 #[test]
-fn source_close_waits_for_an_unhanded_original_wake_even_after_other_metadata_sources_end() {
+fn source_close_waits_for_a_pending_work_failure_even_after_other_metadata_sources_end() {
     let mut f = original_participation(1);
     let before = actual_component_inventory(&f);
-    let wake = seed(&mut f);
-    let seed_input = wake.input;
+    note_work_failure(&f);
     {
         let address = f.service.participation(f.identity).unwrap();
         let mut host = address.lock().unwrap();
@@ -283,14 +223,9 @@ fn source_close_waits_for_an_unhanded_original_wake_even_after_other_metadata_so
         assert!(host.resources.owner_control.close_for_teardown().unwrap());
         assert!(
             !host.resources.internal.close_for_teardown().unwrap(),
-            "the real unhanded Wake batch prevents an early last-role close"
+            "the real pending work failure prevents an early last-role close"
         );
     }
-    // The old original hint still transfers after future timer production ends.
-    handoff(&f, wake);
-    f.runtime
-        .retire_input(participation_actor(), seed_input)
-        .unwrap();
     let continuation = match next(&f) {
         ParticipationInternalAdvance::Submitted(input) => input,
         other => panic!("drain the actual prior hint: {other:?}"),

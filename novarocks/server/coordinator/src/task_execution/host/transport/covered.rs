@@ -322,8 +322,12 @@ struct Active {
     stop_requested: bool,
 }
 
-/// One participant owns exactly one paid open-result lane. Its actual result
-/// waits here until the same generation's complete phase input has retired.
+/// The original exit input can itself request the next generation. Alternate
+/// its paid result positions without allowing a second live physical reader.
+fn result_slot(key: StreamKey) -> (ParticipationRef, bool) {
+    (key.participation, key.generation.get() % 2 == 1)
+}
+
 struct SubscriptionCall {
     source: AttemptCallSource,
     exited: Option<ReturnedActorTransportResult>,
@@ -336,9 +340,9 @@ pub(crate) struct AttemptSubscriptions {
     source: ActorId,
     generation_limit: usize,
     endpoints: Option<Arc<SubscriptionEndpoints>>,
-    calls: BTreeMap<ParticipationRef, SubscriptionCall>,
+    calls: BTreeMap<(ParticipationRef, bool), SubscriptionCall>,
     // Index only: the original refusal remains in its participant's paid row.
-    publication_refusal: Option<ParticipationRef>,
+    publication_refusal: Option<(ParticipationRef, bool)>,
     pending: Option<Pending>,
     active: BTreeMap<AttemptActionId, Active>,
     phase_roles: BTreeMap<StandingInputId, AttemptActionId>,
@@ -370,40 +374,42 @@ impl AttemptSubscriptions {
         }
         let mut calls = BTreeMap::<_, SubscriptionCall>::new();
         for &participation in endpoints.keys() {
-            let position = match Position::reserve_admitted(
-                &runtime,
-                &registration,
-                source,
-                InputClass::Lifecycle,
-                parent,
-            ) {
-                Ok(position) => position,
-                Err(error) => {
-                    for call in calls.values_mut() {
-                        assert!(
-                            call.source
-                                .close_idle()
-                                .expect("original unused subscription position")
-                        );
+            for odd in [false, true] {
+                let position = match Position::reserve_admitted(
+                    &runtime,
+                    &registration,
+                    source,
+                    InputClass::Lifecycle,
+                    parent,
+                ) {
+                    Ok(position) => position,
+                    Err(error) => {
+                        for call in calls.values_mut() {
+                            assert!(
+                                call.source
+                                    .close_idle()
+                                    .expect("original unused subscription position")
+                            );
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
-                }
-            };
-            calls.insert(
-                participation,
-                SubscriptionCall {
-                    source: AttemptCallSource::new(
-                        parent,
-                        payer,
-                        registration.initial_epoch(),
-                        observer,
-                        AttemptCallOwner::SubscriptionOpen,
-                        position,
-                    ),
-                    exited: None,
-                    refused: None,
-                },
-            );
+                };
+                calls.insert(
+                    (participation, odd),
+                    SubscriptionCall {
+                        source: AttemptCallSource::new(
+                            parent,
+                            payer,
+                            registration.initial_epoch(),
+                            observer,
+                            AttemptCallOwner::SubscriptionOpen,
+                            position,
+                        ),
+                        exited: None,
+                        refused: None,
+                    },
+                );
+            }
         }
         let generation_limit = endpoints
             .values()
@@ -450,7 +456,7 @@ impl AttemptSubscriptions {
             backing::tree::<ParticipationRef, SubscriptionEndpoint>(participants)?,
             backing::tree::<WorkerProcessId, usize>(participants)?,
             backing::array::<StagedSubscriptionEndpoint>(participants)?,
-            backing::tree::<ParticipationRef, SubscriptionCall>(participants)?,
+            backing::tree::<(ParticipationRef, bool), SubscriptionCall>(sized(participants, 2)?)?,
             sized(
                 backing::arc::<SubscriptionSource<CoordinatorActor>>()?.size(),
                 participants,
@@ -483,7 +489,7 @@ impl AttemptSubscriptions {
         self.registration.same_registration(registration) && self.source == source
     }
 
-    pub(crate) fn participants(&self) -> usize {
+    pub(crate) fn result_positions(&self) -> usize {
         self.calls.len()
     }
 
@@ -500,12 +506,15 @@ impl AttemptSubscriptions {
             .endpoints
             .as_ref()
             .expect("original subscription endpoints")[&key.participation];
-        if !endpoint.source.can_register_generation() {
+        let (p, odd) = result_slot(key);
+        if self.calls[&(p, !odd)].source.awaiting_result()
+            || !endpoint.source.can_register_generation()
+        {
             return None;
         }
         let call = self
             .calls
-            .get_mut(&key.participation)
+            .get_mut(&result_slot(key))
             .expect("original subscription call");
         let call = &mut call.source;
         let result = call
@@ -558,7 +567,7 @@ impl AttemptSubscriptions {
             .close_after_exit()
             .expect("original unused phase publisher");
         self.calls
-            .get_mut(&key.participation)
+            .get_mut(&result_slot(key))
             .unwrap()
             .source
             .return_unclaimed(result);
@@ -586,7 +595,7 @@ impl AttemptSubscriptions {
         let mut registered = false;
         let job = self
             .calls
-            .get_mut(&key.participation)
+            .get_mut(&result_slot(key))
             .unwrap()
             .source
             .bind_subscription(ticket, result, || {
@@ -685,7 +694,7 @@ impl AttemptSubscriptions {
         let Some(row) = self.active.get_mut(&effect) else {
             return Err(Box::new(original));
         };
-        let call = self.calls.get_mut(&row.key.participation).unwrap();
+        let call = self.calls.get_mut(&result_slot(row.key)).unwrap();
         if !call.source.matches_original_result(&original)
             || original.effect.protocol.id != effect
             || call.exited.is_some()
@@ -741,7 +750,7 @@ impl AttemptSubscriptions {
         self.active_scan.request();
         let row = &self.active[&effect];
         self.calls
-            .get_mut(&row.key.participation)
+            .get_mut(&result_slot(row.key))
             .unwrap()
             .source
             .transport_retired(effect);
@@ -813,12 +822,13 @@ impl AttemptSubscriptions {
         units += visited;
         if self.closing && self.close_order.is_empty() && self.active.is_empty() {
             while units < budget
-                && let Some((participation, mut call)) = self.calls.pop_first()
+                && let Some(((participation, odd), mut call)) = self.calls.pop_first()
             {
-                if let Some(owner) = self.endpoints.as_ref().unwrap()[&participation]
-                    .source
-                    .take_owner_after_jobs()
-                    .expect("all original subscription generations reaped")
+                if odd
+                    && let Some(owner) = self.endpoints.as_ref().unwrap()[&participation]
+                        .source
+                        .take_owner_after_jobs()
+                        .expect("all original subscription generations reaped")
                 {
                     dispose(ReleaseCapture::Subscription(owner));
                 }
@@ -912,7 +922,7 @@ impl AttemptSubscriptions {
             }
         }
         if row.phase_closed && !row.call_retired {
-            let call = self.calls.get_mut(&row.key.participation).unwrap();
+            let call = self.calls.get_mut(&result_slot(row.key)).unwrap();
             if let Some(original) = call.exited.take() {
                 match call.source.accept(original) {
                     Ok(()) => progressed = true,
@@ -921,7 +931,7 @@ impl AttemptSubscriptions {
                         // its existing transport-failure custodian after this
                         // scan; it is never sent to a disposal capture.
                         call.refused = Some(refused);
-                        self.publication_refusal = Some(row.key.participation);
+                        self.publication_refusal = Some(result_slot(row.key));
                         return (progressed, false);
                     }
                 }

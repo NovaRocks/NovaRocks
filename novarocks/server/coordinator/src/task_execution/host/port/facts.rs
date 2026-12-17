@@ -47,14 +47,12 @@ use tokio::sync::Notify;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FactRole {
     Lifecycle,
-    Authorization,
 }
 impl FactRole {
-    pub(crate) const ALL: [Self; 2] = [Self::Lifecycle, Self::Authorization];
+    pub(crate) const ALL: [Self; 1] = [Self::Lifecycle];
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Lifecycle => 0,
-            Self::Authorization => 1,
         }
     }
 
@@ -62,15 +60,8 @@ impl FactRole {
         body: &novarocks_attempt::effect::EffectBody,
     ) -> Option<Self> {
         use novarocks_attempt::effect::EffectBody;
-        use novarocks_attempt::port_output::AttemptToLogicalBody as Body;
         match body {
-            EffectBody::EstablishAuthorization { .. } => Some(Self::Authorization),
-            EffectBody::Port(message) => Some(match &message.body {
-                Body::AuthorizationRequest { .. } | Body::EstablishSettlement { .. } => {
-                    Self::Authorization
-                }
-                _ => Self::Lifecycle,
-            }),
+            EffectBody::Port(_) => Some(Self::Lifecycle),
             _ => None,
         }
     }
@@ -405,23 +396,27 @@ impl AttemptFactBank {
         logical_wake: Waker,
     ) -> Result<Arc<Self>, FactBindRefusal> {
         let mut positions = Vec::with_capacity(FactRole::ALL.len());
-        for class in [InputClass::Lifecycle, InputClass::Ordinary] {
-            let reserved =
-                match runtime.reserve_admitted_input_for(logical, attempt.actor(), class, author) {
-                    Ok(value) => value,
-                    Err(ActorTurnError::ActorFailed) => {
-                        return Self::bind_failed_receiver(
-                            runtime,
-                            logical,
-                            attempt,
-                            activation,
-                            author,
-                            (attempt_wake, logical_wake),
-                            positions,
-                        );
-                    }
-                    Err(error) => return Err(FactBindRefusal { error, positions }),
-                };
+        for _ in FactRole::ALL {
+            let reserved = match runtime.reserve_admitted_input_for(
+                logical,
+                attempt.actor(),
+                InputClass::Lifecycle,
+                author,
+            ) {
+                Ok(value) => value,
+                Err(ActorTurnError::ActorFailed) => {
+                    return Self::bind_failed_receiver(
+                        runtime,
+                        logical,
+                        attempt,
+                        activation,
+                        author,
+                        (attempt_wake, logical_wake),
+                        positions,
+                    );
+                }
+                Err(error) => return Err(FactBindRefusal { error, positions }),
+            };
             match reserved.into_standing_input() {
                 Ok(value) => positions.push(value),
                 Err((error, unused)) => {
@@ -1205,10 +1200,7 @@ fn checked_original_message<'a>(
         return Err(FactError::WrongMessage);
     }
     let original = match &effect.protocol.body {
-        EffectBody::Port(original)
-        | EffectBody::EstablishAuthorization {
-            request: original, ..
-        } => original,
+        EffectBody::Port(original) => original,
         _ => return Err(FactError::WrongMessage),
     };
     if let novarocks_attempt::port_output::AttemptToLogicalBody::RootStatus(root) = &original.body
@@ -1230,12 +1222,8 @@ fn checked_original_message<'a>(
     Ok(original)
 }
 
-pub(crate) fn role_for(body: &AttemptToLogicalBody) -> FactRole {
-    match body {
-        AttemptToLogicalBody::AuthorizationRequest { .. }
-        | AttemptToLogicalBody::EstablishSettlement { .. } => FactRole::Authorization,
-        _ => FactRole::Lifecycle,
-    }
+pub(crate) fn role_for(_: &AttemptToLogicalBody) -> FactRole {
+    FactRole::Lifecycle
 }
 
 #[cfg(test)]

@@ -62,6 +62,9 @@ impl Actor for TestActor {
         let TestInput::Effects(effects) = input else {
             panic!("the original test actor fails for controlled cleanup");
         };
+        if effects.len() > 2 {
+            step.reserve_effect_batch(effects.len());
+        }
         for (ordinal, effect) in effects.into_iter().enumerate() {
             step.effect(
                 EffectDescriptor {
@@ -95,9 +98,6 @@ impl EffectLanePolicy<TestActor> for Policy {
     type LaneKey = u8;
     fn classify(&self, effect: &TestEffect) -> Option<(u8, EffectRelease)> {
         Some((effect.lane, effect.release))
-    }
-    fn effect_inventory_limit(&self) -> usize {
-        2
     }
 }
 fn actor() -> ActorId {
@@ -746,5 +746,38 @@ fn stopped_business_only_transfers_a_withdrawn_carrier_for_teardown() {
     ));
     f.runtime.effect_completed(ticket).unwrap();
     host.release(false).unwrap();
+    f.finish();
+}
+
+// Private dispatch metadata must retain every original and release the
+// actual dependent even when it lies beyond the fixed step geometry.
+#[test]
+fn runtime_owned_batch_indexes_all_outputs_and_releases_the_last_dependency() {
+    let mut f = Fixture::new();
+    let mut last = effect(3, EffectRelease::Started, 3);
+    last.dependencies = vec![ActionId::new(1).unwrap(), ActionId::new(2).unwrap()];
+    let input = f.send(vec![
+        effect(1, EffectRelease::Completed, 1),
+        effect(2, EffectRelease::Completed, 2),
+        last,
+    ]);
+    let mut dispatch = EffectDispatch::with_runtime_owned_index(f.runtime.clone(), actor(), Policy);
+    let indexed = dispatch.index_committed(&f.runtime, 1).unwrap();
+    assert_eq!(indexed.inputs, vec![input]);
+    assert_eq!(indexed.units, 1);
+    for lane in 1..=2 {
+        let ticket = dispatch.take_ready(&f.runtime, 8).unwrap().unwrap();
+        assert_eq!(ticket.effect.lane, lane);
+        let reference = EffectRef {
+            input,
+            action: ticket.descriptor.id,
+        };
+        f.runtime.effect_completed(ticket).unwrap();
+        dispatch.completion_observed(lane, reference).unwrap();
+    }
+    let ticket = dispatch.take_ready(&f.runtime, 8).unwrap().unwrap();
+    assert_eq!(ticket.effect.value, 3);
+    f.runtime.effect_completed(ticket).unwrap();
+    assert!(dispatch.is_empty());
     f.finish();
 }

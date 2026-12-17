@@ -42,20 +42,17 @@ use crate::control_runtime::{
     request_endpoint::{RequestDelivery, RequestExternalWait},
 };
 use novarocks_control_runtime::actor_turn::{Clock, PollerPool};
-use novarocks_worker_decisions::{
-    creation::RequestReplyTag,
-    participation::{ParticipationCommand, ParticipationReplyBody},
-};
+use novarocks_worker_decisions::participation::{ParticipationCommand, ParticipationReplyBody};
 
 pub(super) type HeldTaskDelivery = (
     RequestDelivery<ParticipationReplyBody, crate::task_proposal_ingress::RequestMetadata>,
-    RequestReplyTag,
+    RequestBinding,
 );
 use std::{mem::ManuallyDrop, num::NonZeroU64, sync::atomic::AtomicU64, time::Duration};
 
 #[derive(Debug, Default)]
 struct ScenarioClock(AtomicU64);
-const INITIAL_LEASE_DEADLINE: Tick = Tick(30_000_000_000);
+const CLIENT_TIMEOUT_AT: Tick = Tick(30_000_000_000);
 impl Clock for ScenarioClock {
     fn now(&self) -> Tick {
         Tick(self.0.load(Ordering::SeqCst))
@@ -124,10 +121,10 @@ impl ParticipationHostInstance for Instance {
         self.calls.materializations.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
+    fn release(&self) -> FinalParticipationEvidence {
         self.calls.observe_host();
         self.calls.releases.fetch_add(1, Ordering::SeqCst);
-        ReleasedParticipationEvidence::none()
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,
@@ -157,11 +154,9 @@ pub(super) struct Scenario<T = ()> {
         Mutex<Option<(ParticipationRef, novarocks_execution_types::TaskIdentity)>>,
 }
 impl<T: Send + 'static> Scenario<T> {
-    pub(super) fn advance_to_initial_lease_deadline(&self) {
+    pub(super) fn advance_to_client_timeout(&self) {
         assert_eq!(self.clock.now(), Tick(0));
-        self.clock
-            .0
-            .store(INITIAL_LEASE_DEADLINE.0, Ordering::SeqCst);
+        self.clock.0.store(CLIENT_TIMEOUT_AT.0, Ordering::SeqCst);
         self.runtime.notify_pollers();
     }
 
@@ -250,9 +245,10 @@ pub(super) fn wait_delivery<B, H: Copy>(
 
 pub(super) enum NodeClose {
     Release,
+    AlreadyReleased,
     Abort,
-    AbortWithLeaseExpiredCause,
-    LeaseExpiry,
+    AbortWithAbandonedCause,
+    ClientTimeout,
 }
 fn start_scenario<T: Send + 'static>(
     workers: usize,
@@ -266,7 +262,7 @@ fn start_scenario<T: Send + 'static>(
     let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        max_batch_items: 1,
+
         root_read_holders: 1,
     })
     .unwrap();
@@ -348,7 +344,7 @@ fn start_scenario<T: Send + 'static>(
         root,
         runtime,
         ledger,
-        capability,
+
         participation,
         requests,
     } = f;
@@ -360,7 +356,7 @@ fn start_scenario<T: Send + 'static>(
     }
     let calls = Arc::new(Calls::default());
     let clock = Arc::new(ScenarioClock::default());
-    let request_horizon = crate::RequestHorizon::DEFAULT;
+    let info_max_age = Duration::from_secs(60);
     let node = match WorkerNodeHost::from_started(
         root,
         participation_handles,
@@ -369,10 +365,9 @@ fn start_scenario<T: Send + 'static>(
         make_factory(calls.clone()),
         NodeParticipationConfig {
             core: ParticipationConfig {
-                step_budget: ParticipationCore::MAX_STEP_WORK,
-                lease_bounds: LeaseBounds::DEFAULT,
+                client_timeout: std::time::Duration::from_secs(30),
+                info_max_age,
                 metric_publish_interval: Duration::from_millis(100),
-                request_horizon,
             },
             policy,
             storage,
@@ -412,17 +407,15 @@ fn start_scenario<T: Send + 'static>(
         getters,
         source_drops,
         participation,
-        capability,
     }
 }
 
 struct StartedScenario<T> {
     scene: Scenario<T>,
-    raw: EstablishParticipation,
+    raw: ParticipationCreationHeader,
     getters: Arc<AtomicUsize>,
     source_drops: Arc<AtomicUsize>,
     participation: ParticipationRef,
-    capability: AdmissionEpochCapability,
 }
 
 pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
@@ -440,10 +433,11 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     shutdown_task_ports: impl FnOnce(T) -> Result<(), Box<dyn std::any::Any + Send>>,
 ) {
     let close_kind = match &close {
-        NodeClose::Release => "QuiesceRelease",
+        NodeClose::Release => "Release",
+        NodeClose::AlreadyReleased => "AlreadyReleased",
         NodeClose::Abort => "AbortQueryFailed",
-        NodeClose::AbortWithLeaseExpiredCause => "AbortLeaseExpired",
-        NodeClose::LeaseExpiry => "LocalLeaseExpiry",
+        NodeClose::AbortWithAbandonedCause => "AbortAbandoned",
+        NodeClose::ClientTimeout => "LocalAbandonment",
     };
     eprintln!(
         "actual Node branch begin: workers={workers}, close={close_kind}, task_enabled={}",
@@ -456,41 +450,11 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
         getters,
         source_drops,
         participation,
-        capability,
     } = start_scenario(workers, 2, task_geometry, start_task_ports, |calls| {
         Arc::new(Factory(calls))
     });
-    let request_horizon = crate::RequestHorizon::DEFAULT;
+    let info_max_age = Duration::from_secs(60);
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
-    let acquisition = operation_number(12);
-    let mut acquire = match scene.node.submit_control(
-        ActorId::new(3).unwrap(),
-        acquisition,
-        deadline,
-        ControlInput::Acquire {
-            request: AcquireParticipationAdmissionTicket::new(
-                acquisition,
-                participation,
-                LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                capability,
-            ),
-            ticket: AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-        },
-    ) {
-        Ok(handle) => handle,
-        Err(original) => scene.fail("Acquire submission", (raw, original)),
-    };
-    let Some(delivery) = wait_delivery(&mut acquire) else {
-        scene.fail("Acquire delivery timeout", (raw, acquire));
-    };
-    if !matches!(delivery.body(), ControlReplyBody::Admission(Ok(_)))
-        || delivery.request() != acquire.request()
-    {
-        scene.fail("Acquire original reply", (raw, delivery, acquire));
-    }
-    drop(delivery);
-    drop(acquire);
-
     let mut establish = match scene.node.submit_establish(
         ActorId::new(2).unwrap(),
         operation(),
@@ -506,10 +470,10 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     };
     if !matches!(
         delivery.body(),
-        ControlReplyBody::Participation(ack)
+        DirectoryDecision::Reply(ControlReplyBody::Participation(ack))
             if ack.outcome == OperationOutcome::Accepted
                 && ack.receipt.participation() == participation
-                && ack.receipt.lease().is_some()
+
     ) || delivery.request() != establish.request()
     {
         scene.fail("Establish original accepted reply", (delivery, establish));
@@ -543,36 +507,8 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     }
     scene.task_resources = Some(task_resources);
     match close {
+        NodeClose::AlreadyReleased => {}
         NodeClose::Release => {
-            let quiesce_operation = operation_number(13);
-            let mut quiesce = match scene.node.submit_participation(
-                participation,
-                ActorId::new(3).unwrap(),
-                quiesce_operation,
-                deadline,
-                ParticipationCommand::Quiesce,
-            ) {
-                Ok(handle) => handle,
-                Err(original) => scene.fail("Quiesce submission", original),
-            };
-            let Some(delivery) = wait_delivery(&mut quiesce) else {
-                scene.fail("Quiesce delivery timeout", quiesce);
-            };
-            if !matches!(
-                delivery.body(),
-                ParticipationReplyBody::Quiesce {
-                    outcome: OperationOutcome::Accepted,
-                    ..
-                }
-            ) || delivery.request() != quiesce.request()
-            {
-                scene.fail("actual empty-Task Quiesce receipt", (delivery, quiesce));
-            }
-            drop(delivery);
-            drop(quiesce);
-            if !wait_until(|| scene.node.registered_requests_for_test() as u64 == held_requests) {
-                scene.fail("Quiesce external/physical retirement timeout", ());
-            }
             if empty {
                 // The FE may still wait for a different BE. A local
                 // termination deadline starts only when Release is accepted.
@@ -587,93 +523,44 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                     0
                 );
             }
-            // FE retries only the ordinary ReleaseNotReady verdict. Every attempt
-            // uses the same wire operation and a new independently admitted R; the
-            // preceding external delivery and original R must really retire first.
             let release_operation = operation_number(14);
-            let release_expires = Instant::now() + Duration::from_secs(5);
-            let mut attempts = 0usize;
-            let mut last_not_ready = false;
-            let mut retry_backoff = Duration::from_millis(50);
-            loop {
-                if Instant::now() >= release_expires {
-                    eprintln!(
-                        "actual Release timeout: attempts={attempts}, last={:?}",
-                        last_not_ready.then_some(OperationOutcome::ReleaseNotReady)
-                    );
-                    scene.fail("Release retry deadline", ());
+            let mut release = match scene.node.submit_participation(
+                participation,
+                ActorId::new(3).unwrap(),
+                release_operation,
+                deadline,
+                ParticipationCommand::Release,
+            ) {
+                Ok(handle) => handle,
+                Err(original) => scene.fail("Release submission", original),
+            };
+            let Some(delivery) = wait_delivery(&mut release) else {
+                scene.fail("Release delivery timeout", release)
+            };
+            if delivery.request() != release.request() {
+                scene.fail("Release original request identity", (delivery, release));
+            }
+            match delivery.body() {
+                ParticipationReplyBody::Release {
+                    release: novarocks_execution_types::ReleaseOutcome::Released,
+                    ..
+                } => (),
+                _ => {
+                    eprintln!("actual Release refusal: {:?}", delivery.body());
+                    scene.fail("actual released reply", (delivery, release));
                 }
-                let mut release = match scene.node.submit_participation(
-                    participation,
-                    ActorId::new(3).unwrap(),
-                    release_operation,
-                    deadline,
-                    ParticipationCommand::Release,
-                ) {
-                    Ok(handle) => handle,
-                    Err(original) => scene.fail("Release submission", original),
-                };
-                attempts += 1;
-                let mut original = None;
-                if !wait_until_deadline(release_expires, || {
-                    original = release.try_take();
-                    original.is_some()
-                }) {
-                    eprintln!(
-                        "actual Release delivery timeout: attempts={attempts}, last={:?}",
-                        last_not_ready.then_some(OperationOutcome::ReleaseNotReady)
-                    );
-                    scene.fail("Release delivery timeout", release);
-                }
-                let delivery = original.expect("the observed original Release delivery");
-                if delivery.request() != release.request() {
-                    scene.fail("Release original request identity", (delivery, release));
-                }
-                let retry = match delivery.body() {
-                    ParticipationReplyBody::Release {
-                        release: novarocks_execution_types::ReleaseOutcome::Released,
-                        ..
-                    } => false,
-                    ParticipationReplyBody::Release {
-                        release: novarocks_execution_types::ReleaseOutcome::NotReady,
-                        ..
-                    } => true,
-                    _ => {
-                        eprintln!("actual Release refusal: {:?}", delivery.body());
-                        scene.fail("actual released reply", (delivery, release));
-                    }
-                };
-                drop(delivery);
-                drop(release);
-                if !retry {
-                    break;
-                }
-                last_not_ready = true;
-                if !wait_until_deadline(release_expires, || {
-                    scene.node.registered_requests_for_test() as u64 == held_requests
-                }) {
-                    eprintln!(
-                        "actual Release retry retirement timeout: attempts={attempts}, last={:?}",
-                        OperationOutcome::ReleaseNotReady
-                    );
-                    scene.fail("Release original R retirement timeout", ());
-                }
-                // Match the actual FE caller's bounded retry cadence. This
-                // external test thread may wait; no poller sleeps, no elapsed
-                // time proves cleanup, and the original deadline never moves.
-                let wait =
-                    retry_backoff.min(release_expires.saturating_duration_since(Instant::now()));
-                if !wait.is_zero() {
-                    std::thread::sleep(wait);
-                }
-                retry_backoff = retry_backoff.saturating_mul(2).min(Duration::from_secs(1));
+            };
+            drop(delivery);
+            drop(release);
+            if !wait_until(|| scene.node.registered_requests_for_test() as u64 == held_requests) {
+                scene.fail("Release original R retirement timeout", ());
             }
         }
-        NodeClose::Abort | NodeClose::AbortWithLeaseExpiredCause => {
+        NodeClose::Abort | NodeClose::AbortWithAbandonedCause => {
             // An unread Root cannot be released as if it were acknowledged.
             // The client explicitly cancels this Participation through its real RPC.
-            let cause = if matches!(close, NodeClose::AbortWithLeaseExpiredCause) {
-                novarocks_execution_types::AbortCause::LeaseExpired
+            let cause = if matches!(close, NodeClose::AbortWithAbandonedCause) {
+                novarocks_execution_types::AbortCause::Abandoned
             } else {
                 novarocks_execution_types::AbortCause::QueryFailed
             };
@@ -704,17 +591,16 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 scene.fail("Abort original R retirement timeout", ());
             }
         }
-        NodeClose::LeaseExpiry => {
+        NodeClose::ClientTimeout => {
             let timeout = scene.node.local_activity().termination().timeout();
             assert_eq!(
                 scene.clock.now(),
-                Tick(INITIAL_LEASE_DEADLINE.0 + u64::try_from(timeout.as_nanos()).unwrap() + 1)
+                Tick(CLIENT_TIMEOUT_AT.0 + u64::try_from(timeout.as_nanos()).unwrap() + 1)
             );
         }
     }
     let retirement_tick = scene.clock.now();
-    // Root must consume Retained before advancing beyond the closing tick,
-    // otherwise its later receipt would start a later retention horizon.
+    // Observe the retained route independently from the first-close horizon.
     if !wait_until(|| {
         scene
             .node
@@ -819,7 +705,7 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
     // Production captured retired_at while the deterministic clock held the
     // closing tick, after actual Scope and parent-link removal.
     assert_eq!(scene.clock.now(), retirement_tick);
-    let horizon_nanos = u64::try_from(request_horizon.total().as_nanos())
+    let horizon_nanos = u64::try_from(info_max_age.as_nanos())
         .expect("the frozen original request horizon fits the clock");
     let expiry = retirement_tick
         .0
@@ -955,3 +841,5 @@ fn real_node_participation_lifecycle_runs_on_one_and_two_common_pollers() {
         );
     }
 }
+
+use crate::control_runtime::request_endpoint::RequestBinding;

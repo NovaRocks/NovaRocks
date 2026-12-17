@@ -37,9 +37,9 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     f.assert_original_probe_author(&probe, input);
     let decided_conflict = matches!(
         &probe.effect,
-        WorkerAction::Participation(ParticipationEffect::EstablishProbed { request, result, .. })
-            if request.token == input
-                && matches!(result, EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        WorkerAction::Participation(ParticipationEffect::HeaderProbed { request, result, .. })
+            if request.token.get() == input.get()
+                && matches!(result, HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     let timer_selected = runtime.advance_time(Tick(10), 2).unwrap();
     runtime.poll_one(Tick(10)).unwrap();
@@ -48,8 +48,8 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     let timer_input = cancel.input;
     let cancelled_original = matches!(
         &cancel.effect,
-        WorkerAction::Control { effect: ControlEffect::CancelEstablishRoute { request, .. }, .. }
-            if request.token == input
+        WorkerAction::Control { effect: ControlEffect::CancelHeaderRoute { request, .. }, .. }
+            if request.token.get() == input.get()
     );
 
     // The already admitted author fills a different real Root input. Its
@@ -85,7 +85,9 @@ fn a_late_participation_return_reawakens_the_original_timed_out_request_without_
     let delivery = handle.try_take().unwrap();
     let timeout_delivered = matches!(
         delivery.body(),
-        ControlReplyBody::Verdict(RequestResult::TimeoutWhileAccepted)
+        DirectoryDecision::Reply(ControlReplyBody::Verdict(
+            RequestResult::TimeoutWhileAccepted
+        ))
     );
     drop(delivery);
     drop(handle);

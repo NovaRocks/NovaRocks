@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Composition of the original admission and SendBatch Sources.
+//! Transfer each committed send with the exact payload and report positions.
 
 use super::{
-    ActorSendReports, ActorTransportExecutor, AdmissionSource, AttemptCallSource,
-    AttemptSubscriptions, BackendProgressInput, BackendReceiptInput, BodyOutcome,
-    FrozenSendRequests, PreparedActorSend, SendContext, SendKey, SendMemberReport, SendReportRows,
+    ActorSendReports, ActorTransportExecutor, AttemptCallSource, AttemptSubscriptions,
+    BackendProgressInput, BackendReceiptInput, BodyOutcome, FrozenSendRequests, PreparedActorSend,
+    SendContext, SendKey, SendMemberReport, SendPayloads, SendReportRows,
     call_source::TransportRelease,
     port_jobs::{OriginalPortJobs, PortFactLoanObligation},
     releases::{ReleaseCapture, TransportReleases},
@@ -48,11 +48,7 @@ use crate::{
     task_execution::host::publication::AttemptDiagnosticSources,
     task_execution::host::pumps::AttemptPumpSource,
 };
-use novarocks_attempt::{
-    effect::{EffectBody, OperationIntent},
-    input::SendGeneration,
-    start::PayloadRef,
-};
+use novarocks_attempt::effect::{EffectBody, OperationIntent};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor_turn::{ActorHostTurn, ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
@@ -77,10 +73,12 @@ use std::{
     task::{Poll, Waker},
 };
 
+use super::super::geometry::CALL_SOURCES;
+
 const PORT_CALLS: usize = super::super::port::facts::FactRole::ALL.len();
-const CALL_SOURCES: usize = PORT_CALLS + 5;
+
 const PUBLICATION_CALL: usize = PORT_CALLS + 1;
-const RELEASE_CALL: usize = PORT_CALLS + 2;
+const RELEASE_CALL: usize = PUBLICATION_CALL + 2;
 
 type Position = CausalInputObligation<CoordinatorActor>;
 
@@ -96,7 +94,6 @@ pub(crate) struct AttemptSendSource {
     reason = "the original prepaid fact loan stays inline and keeps its exact return obligation without another allocation"
 )]
 enum Prepaid {
-    Admission,
     Call(usize),
     Port(usize, PortFactLoanObligation),
     OpenSubscription,
@@ -110,7 +107,7 @@ struct SendInFlight {
     header: WorkRetirementObserver,
     result: Option<ReturnedActorTransportResult>,
     retired: bool,
-    abort_keys: Vec<(TaskOperationId, SendGeneration)>,
+    abort_keys: Vec<(TaskOperationId, AttemptActionId)>,
 }
 
 pub(crate) struct AttemptFailureBinding {
@@ -137,27 +134,29 @@ pub(crate) struct AttemptTransportSource {
     runtime: ActorRuntime<CoordinatorActor>,
     registration: ActorRegistration,
     backend_source: ActorId,
+    transport_source: ActorId,
     scope: ScopeHandle,
-    admission: AdmissionSource,
+    payloads: SendPayloads,
     calls: [Option<AttemptCallSource>; CALL_SOURCES],
     subscriptions: Option<AttemptSubscriptions>,
     pumps: Option<AttemptPumpSource>,
     diagnostics: Option<Arc<AttemptDiagnosticSources>>,
     next_payload: Option<NonZeroU64>,
     split_next: bool,
+    counter: Option<super::CounterWindow>,
+    observations_closing: bool,
     local_pumps_closing: bool,
     requests: FrozenSendRequests,
     contexts: Arc<BTreeMap<WorkerProcessId, SendContext>>,
     report_author: Option<ReportedWork>,
     send_idle: [VecDeque<Position>; 2],
     send_live: BTreeMap<AttemptActionId, SendInFlight>,
-    abort_receipts: BTreeMap<(TaskOperationId, SendGeneration), Weak<AbortReceiptSlot>>,
+    abort_receipts: BTreeMap<(TaskOperationId, AttemptActionId), Weak<AbortReceiptSlot>>,
     abort_receipt_scan: RetirementScan,
-    abort_receipt_after: Option<(TaskOperationId, SendGeneration)>,
-    failed_sends: BTreeMap<AttemptActionId, Vec<(TaskOperationId, SendGeneration)>>,
+    abort_receipt_after: Option<(TaskOperationId, AttemptActionId)>,
+    failed_sends: BTreeMap<AttemptActionId, Vec<(TaskOperationId, AttemptActionId)>>,
     send_ready: VecDeque<AttemptActionId>,
     send_scan: RetirementScan,
-    admission_scan: RetirementScan,
     call_scan: usize,
     pending: Option<Prepaid>,
     ports: Option<OriginalPortJobs>,
@@ -188,15 +187,16 @@ impl AttemptTransportSource {
         runtime: ActorRuntime<CoordinatorActor>,
         registration: ActorRegistration,
         backend_source: ActorId,
+        transport_source: ActorId,
         scope: ScopeHandle,
-        admission: AdmissionSource,
+        payloads: SendPayloads,
         calls: [Option<AttemptCallSource>; CALL_SOURCES],
         subscriptions: Option<AttemptSubscriptions>,
         send: AttemptSendSource,
         failure: (FailureContext, AttemptFailureBinding),
         other: Box<dyn EffectSource>,
     ) -> Self {
-        assert!(registration.matches_scope(&scope) && admission.matches_scope(&scope));
+        assert!(registration.matches_scope(&scope));
         assert!(
             calls
                 .iter()
@@ -209,14 +209,17 @@ impl AttemptTransportSource {
             runtime,
             registration,
             backend_source,
+            transport_source,
             scope,
-            admission,
+            payloads,
             calls,
             subscriptions,
             pumps: None,
             diagnostics: None,
             next_payload: None,
             split_next: false,
+            counter: None,
+            observations_closing: false,
             local_pumps_closing: false,
             requests: send.requests,
             contexts: send.contexts,
@@ -229,7 +232,6 @@ impl AttemptTransportSource {
             failed_sends: BTreeMap::new(),
             send_ready: VecDeque::with_capacity(capacity),
             send_scan: RetirementScan::default(),
-            admission_scan: RetirementScan::default(),
             call_scan: 0,
             pending: None,
             ports: None,
@@ -334,6 +336,11 @@ impl AttemptTransportSource {
         self
     }
 
+    pub(crate) fn with_counter(mut self, counter: super::CounterWindow) -> Self {
+        self.counter = Some(counter);
+        self
+    }
+
     pub(crate) fn with_pumps(
         mut self,
         pumps: AttemptPumpSource,
@@ -357,9 +364,6 @@ impl AttemptTransportSource {
         {
             return None;
         }
-        if let Some(original) = self.admission.take_unclaimed_grant() {
-            return Some(TransportRelease::QueuedInput(original));
-        }
         if self
             .pumps
             .as_ref()
@@ -367,18 +371,13 @@ impl AttemptTransportSource {
         {
             return None;
         }
-        let (task, payload, seed) = self.admission.take_unclaimed_creation()?;
-        Some(TransportRelease::Creation {
-            request: self.requests.retire_creation(task, payload),
-            seed,
-        })
+        self.payloads.take_unclaimed().map(TransportRelease)
     }
 
     fn backend_jobs_quiescent(&self) -> bool {
         self.in_flight.is_empty()
             && self.send_live.is_empty()
             && self.failed_sends.is_empty()
-            && self.admission.awaiting_result_retirement() == 0
             && self
                 .calls
                 .iter()
@@ -394,14 +393,9 @@ impl AttemptTransportSource {
                 .is_none_or(AttemptPumpSource::local_exited)
     }
 
-    fn backend_admissions_quiescent(&self) -> bool {
-        // A retired admission result can leave its original queued input here
-        // until the Core dispatches it or asks this Source to release it.
-        self.admission.is_quiescent() && self.admission.grants().is_empty()
-    }
-
     fn transport_drained(&self) -> bool {
-        self.backend_originals.is_none()
+        self.counter.is_none()
+            && self.backend_originals.is_none()
             && self.ports.as_ref().is_none_or(OriginalPortJobs::is_empty)
             && self
                 .subscriptions
@@ -421,7 +415,7 @@ impl AttemptTransportSource {
             && self.send_live.is_empty()
             && self.failed_sends.is_empty()
             && self.requests.is_empty()
-            && self.admission.is_drained()
+            && self.payloads.is_drained()
             && self
                 .releases
                 .as_ref()
@@ -503,12 +497,10 @@ impl AttemptTransportSource {
             .as_ref()
             .expect("original live report author")
             .work();
-        let next_payload = &mut self.next_payload;
-        let diagnostics = self.diagnostics.as_ref();
-        let reserve = || {
+        let reserve = |source| {
             let position = self.runtime.reserve_admitted_input_for(
                 &self.registration,
-                self.backend_source,
+                source,
                 InputClass::Lifecycle,
                 work,
             )?;
@@ -519,66 +511,21 @@ impl AttemptTransportSource {
                 error
             })
         };
-        let started = BackendProgressInput::new(reserve()?);
+        let started = BackendProgressInput::new(reserve(self.transport_source)?);
         let mut members = Vec::with_capacity(batch.operations.len());
-        for (operation, grant) in batch.operations.iter().zip(&batch.queued_inputs) {
+        for operation in &batch.operations {
             let key = SendKey {
                 operation: operation.operation_id(),
-                generation: grant.generation(),
+                generation: effect.protocol.id,
             };
-            let member = (|| {
-                let mut receipt = BackendReceiptInput::new(key, operation.kind(), reserve()?);
-                let first_poll = match operation {
-                    OperationIntent::EstablishParticipation { participation, .. } => {
-                        match reserve() {
-                            Ok(position) => {
-                                Some((*participation, BackendProgressInput::new(position)))
-                            }
-                            Err(error) => {
-                                assert!(matches!(
-                                    receipt.retire_ready_after_exit(),
-                                    Ok(std::task::Poll::Ready(None))
-                                ));
-                                return Err(error);
-                            }
-                        }
-                    }
-                    _ => None,
-                };
-                let mut filter = None;
-                let diagnostic = if let Some(diagnostics) = diagnostics
-                    && let OperationIntent::ReleaseParticipation(request) = operation
-                {
-                    let next = next_payload
-                        .as_mut()
-                        .expect("original backend payload namespace");
-                    let reference = PayloadRef(*next);
-                    *next = next
-                        .checked_add(1)
-                        .expect("backend payload identities exhausted");
-                    filter = Some(reference);
-                    Some(
-                        diagnostics
-                            .release_report(request.participation(), reference)
-                            .expect("original release participation"),
-                    )
-                } else {
-                    None
-                };
-                let mut member = SendMemberReport::new(
-                    receipt,
-                    filter,
-                    self.admission.failure_records(),
-                    first_poll,
-                );
+            let member = reserve(self.backend_source).map(|position| {
+                let receipt = BackendReceiptInput::new(key, operation.kind(), position);
+                let mut member = SendMemberReport::new(receipt, self.payloads.failure_records());
                 if let OperationIntent::AbortParticipation(request) = operation {
                     member.retain_abort_receipt(request.participation());
                 }
-                if let Some(report) = diagnostic {
-                    member.bind_release_diagnostic(report);
-                }
-                Ok(member)
-            })();
+                member
+            });
             match member {
                 Ok(member) => members.push(member),
                 Err(error) => {
@@ -625,7 +572,7 @@ impl AttemptTransportSource {
         let prepared = PreparedActorSend::prepare(
             effect.clone(),
             &self.requests,
-            &self.admission,
+            &self.payloads,
             context,
             reports,
         )
@@ -712,16 +659,30 @@ impl EffectSource for AttemptTransportSource {
                 self.pending = Some(Prepaid::Pump);
                 return Some(result);
             }
-            if let EffectBody::ReleaseCreationPayload { payload, .. } = original.protocol.body
-                && !self.admission.can_release_creation(payload)
-            {
-                return None;
-            }
-            let call_lane = self.calls.iter().position(|source| {
-                source
-                    .as_ref()
-                    .is_some_and(|source| source.handles(original))
-            });
+            let call_lane = if original.is_publication_call() {
+                // The original receipt can itself commit the successor. Its
+                // input remains pinned until that successor is handed off.
+                // Alternate the two original positions only after the first
+                // call has returned so physical publication stays serial.
+                let publication = &self.calls[PUBLICATION_CALL..RELEASE_CALL];
+                if publication
+                    .iter()
+                    .flatten()
+                    .any(AttemptCallSource::awaiting_result)
+                {
+                    return None;
+                }
+                let available = publication.iter().position(|source| {
+                    source.as_ref().is_some_and(AttemptCallSource::is_quiescent)
+                })?;
+                Some(PUBLICATION_CALL + available)
+            } else {
+                self.calls.iter().position(|source| {
+                    source
+                        .as_ref()
+                        .is_some_and(|source| source.handles(original))
+                })
+            };
             if original.is_attempt_port()
                 || original.is_process_call()
                 || original.is_publication_call()
@@ -736,12 +697,10 @@ impl EffectSource for AttemptTransportSource {
             }
             if let Some(lane) = call_lane {
                 let port_loan = self.ports.as_ref().and_then(|ports| {
-                    let role = super::super::port::facts::FactRole::for_protocol_effect(&original.protocol.body)?;
-                    let request = matches!(&original.protocol.body,
-                        EffectBody::EstablishAuthorization { .. } | EffectBody::Port(novarocks_attempt::port_output::AttemptToLogical {
-                            body: novarocks_attempt::port_output::AttemptToLogicalBody::AuthorizationRequest { .. }
-                                | novarocks_attempt::port_output::AttemptToLogicalBody::EstablishSettlement { .. }, .. }));
-                    Some(ports.prepay(&self.runtime, role, request))
+                    let role = super::super::port::facts::FactRole::for_protocol_effect(
+                        &original.protocol.body,
+                    )?;
+                    Some(ports.prepay(&self.runtime, role))
                 });
                 let port_loan = match port_loan {
                     Some(None) => {
@@ -783,19 +742,6 @@ impl EffectSource for AttemptTransportSource {
                 return Some(result);
             }
             match original.protocol.body {
-                EffectBody::AdmitQueuedInput { ref operation, .. } => {
-                    let transport = self
-                        .contexts
-                        .get(&operation.worker_process_id())
-                        .expect("original Backend transport context")
-                        .transport;
-                    let result = self
-                        .admission
-                        .prepay(original, &self.requests, transport)
-                        .expect("original admission prepayment")?;
-                    self.pending = Some(Prepaid::Admission);
-                    return Some(result);
-                }
                 EffectBody::SendBatch { .. } => return self.prepare_send(original),
                 EffectBody::OpenSubscription(_) => {
                     let result = self
@@ -844,7 +790,7 @@ impl EffectSource for AttemptTransportSource {
             unreachable!("same original AP ticket")
         };
         let projected = self.ports.as_ref().unwrap().project(effect, |reference| {
-            self.admission
+            self.payloads
                 .project_failure(reference)
                 .or_else(|| self.subscriptions.as_ref()?.project_failure(reference))
                 .or_else(|| self.pumps.as_ref()?.project_failure(reference))
@@ -892,17 +838,9 @@ impl EffectSource for AttemptTransportSource {
                 assert!(self.in_flight.insert(effect.protocol.id));
                 if effect.is_transport_release() {
                     let release = || match effect.protocol.body {
-                        EffectBody::ReleaseQueuedInput { grant } => self
-                            .admission
-                            .release_grant(grant)
-                            .map(TransportRelease::QueuedInput),
-                        EffectBody::ReleaseCreationPayload { task, payload } => self
-                            .admission
-                            .take_creation(task, payload)
-                            .map(|seed| TransportRelease::Creation {
-                                request: self.requests.retire_creation(task, payload),
-                                seed,
-                            }),
+                        EffectBody::ReleaseCreationPayload { task, payload } => {
+                            self.payloads.take(task, payload).map(TransportRelease)
+                        }
                         _ => unreachable!("original transport release"),
                     };
                     return Ok(self.calls[lane]
@@ -923,13 +861,6 @@ impl EffectSource for AttemptTransportSource {
                     .unwrap()
                     .bind_job(ticket, result))
             }
-            Prepaid::Admission => {
-                let CoordinatorEffect::Attempt(effect) = &ticket.effect else {
-                    unreachable!()
-                };
-                assert!(self.in_flight.insert(effect.protocol.id));
-                Ok(self.admission.bind(ticket, result))
-            }
             Prepaid::Pump => Ok(self.pumps.as_mut().unwrap().bind_job(ticket, result)),
             Prepaid::Other => self.other.try_bind_job(runtime, turn, ticket, result),
             Prepaid::Send(lane, prepared) => {
@@ -939,7 +870,13 @@ impl EffectSource for AttemptTransportSource {
                 assert!(self.in_flight.insert(effect.protocol.id));
                 let abort_receipts = prepared.abort_receipts();
                 let (job, header) = prepared
-                    .bind_tracked(runtime, ticket, result, &mut self.admission)
+                    .bind_tracked(
+                        runtime,
+                        ticket,
+                        result,
+                        #[cfg(test)]
+                        &self.payloads,
+                    )
                     .map_err(|original| EffectBindRefusal {
                         error: original.error,
                         original: Box::new(original),
@@ -984,7 +921,6 @@ impl EffectSource for AttemptTransportSource {
             Prepaid::Call(lane) | Prepaid::Port(lane, _) => {
                 self.calls[lane].as_mut().unwrap().return_unclaimed(result)
             }
-            Prepaid::Admission => self.admission.return_unclaimed(result),
             Prepaid::Pump => self.pumps.as_mut().unwrap().return_unclaimed(result),
             Prepaid::OpenSubscription => self
                 .subscriptions
@@ -1153,12 +1089,8 @@ impl EffectSource for AttemptTransportSource {
                             };
                             let outcome = match &result.outcome {
                                 None => "None",
-                                Some(BodyOutcome::InputAdmitted { .. }) => "InputAdmitted",
-                                Some(BodyOutcome::ControlPrepared) => "ControlPrepared",
                                 Some(BodyOutcome::ReceiptsRecorded) => "ReceiptsRecorded",
                                 Some(BodyOutcome::Unused(_)) => "Unused",
-                                Some(BodyOutcome::LocalFailure(_)) => "LocalFailure",
-                                Some(BodyOutcome::CreationFailed(_)) => "CreationFailed",
                                 Some(BodyOutcome::Call(_)) => "Call",
                                 Some(BodyOutcome::CallNotStarted(_)) => "CallNotStarted",
                                 Some(BodyOutcome::Pump(_)) => "Pump",
@@ -1196,9 +1128,6 @@ impl EffectSource for AttemptTransportSource {
                                 Some(BodyOutcome::Unused(original)) => {
                                     eprintln!("original AP unused send reason: {original:?}")
                                 }
-                                Some(BodyOutcome::LocalFailure(original)) => {
-                                    eprintln!("original AP local send refusal: {original:?}")
-                                }
                                 Some(BodyOutcome::CallNotStarted(original)) => {
                                     eprintln!("original AP unstarted send call: {original:?}")
                                 }
@@ -1220,10 +1149,7 @@ impl EffectSource for AttemptTransportSource {
                             }));
                     }
                 } else {
-                    self.admission_scan.request();
-                    if let Err(refused) = self.admission.accept(result, &mut self.requests) {
-                        self.other.retain_transport_failure(Box::new(refused));
-                    }
+                    self.other.retain_transport_failure(Box::new(result));
                 }
             }
             TransportSourceEvent::Retired => {
@@ -1238,8 +1164,8 @@ impl EffectSource for AttemptTransportSource {
                     self.other
                         .transport_event(effect, TransportSourceEvent::Retired);
                 } else {
-                    assert!(self.admission.transport_retired(effect));
-                    self.admission_scan.request();
+                    self.other
+                        .transport_event(effect, TransportSourceEvent::Retired);
                 }
             }
             original => self.other.transport_event(effect, original),
@@ -1363,10 +1289,14 @@ impl EffectSource for AttemptTransportSource {
         self.local_pumps_closing = true;
     }
 
+    fn close_observations(&mut self) {
+        self.observations_closing = true;
+    }
+
     fn local_convergence_exited(&self) -> bool {
         self.local_pumps_closing
+            && self.observations_closing
             && self.backend_jobs_quiescent()
-            && self.backend_admissions_quiescent()
             && self.backend_originals.is_none()
             && self
                 .releases
@@ -1422,11 +1352,24 @@ impl EffectSource for AttemptTransportSource {
             .snapshot(self.registration.actor())
             .expect("original attempt transport host")
             .failed;
+        let counter_more = units == budget && self.counter.is_some();
+        if units < budget
+            && let Some(counter) = &mut self.counter
+        {
+            let (changed, exited) =
+                counter.progress(failed || closing || self.observations_closing);
+            units += usize::from(changed);
+            progressed |= changed;
+            if exited {
+                self.counter = None;
+            }
+        }
         if (failed || closing)
             && units < budget
-            && self.calls[PUBLICATION_CALL]
-                .as_ref()
-                .is_none_or(AttemptCallSource::is_quiescent)
+            && self.calls[PUBLICATION_CALL..RELEASE_CALL]
+                .iter()
+                .flatten()
+                .all(AttemptCallSource::is_quiescent)
             && let Some(releases) = self
                 .releases
                 .as_mut()
@@ -1434,7 +1377,7 @@ impl EffectSource for AttemptTransportSource {
             && let Some(original) = self
                 .diagnostics
                 .as_ref()
-                .and_then(|records| records.take_release_records())
+                .and_then(|records| records.take_participation_records())
         {
             releases.retain(ReleaseCapture::Original(Box::new(original)));
             units += 1;
@@ -1518,7 +1461,6 @@ impl EffectSource for AttemptTransportSource {
             .is_none_or(TransportReleases::accepts_batch);
         if turn.was_notified() || release_advanced {
             self.abort_receipt_scan.request();
-            self.admission_scan.request();
             self.send_scan.request();
             if let Some(subscriptions) = &mut self.subscriptions {
                 subscriptions.request_retirement_scan();
@@ -1535,7 +1477,7 @@ impl EffectSource for AttemptTransportSource {
             };
             subscriptions.progress(
                 failed,
-                closing || self.external_closed || self.local_pumps_closing,
+                closing || self.observations_closing,
                 retire_failures,
                 allowance,
                 |original| {
@@ -1556,8 +1498,17 @@ impl EffectSource for AttemptTransportSource {
         }
         let mut pump_more = false;
         let mut split_changed = false;
-        let pumps_closing = closing || self.local_pumps_closing;
+        let split_closing = closing || self.local_pumps_closing;
+        let pumps_closing = closing || self.observations_closing;
         if let Some(pumps) = &mut self.pumps {
+            // Local closure follows the original publication handoffs. A
+            // reader can still be running even after the pump itself exited.
+            pumps.set_publication_pending(
+                self.calls[PUBLICATION_CALL..RELEASE_CALL]
+                    .iter()
+                    .flatten()
+                    .any(AttemptCallSource::awaiting_result),
+            );
             let releases = self
                 .releases
                 .as_mut()
@@ -1577,7 +1528,6 @@ impl EffectSource for AttemptTransportSource {
                     }
                     let mut payloads = BackendSplitPayloadStore {
                         requests: &mut self.requests,
-                        admission: &mut self.admission,
                         next: self
                             .next_payload
                             .as_mut()
@@ -1588,8 +1538,8 @@ impl EffectSource for AttemptTransportSource {
                     units += 1;
                     match pumps.progress_split(
                         failed,
-                        pumps_closing,
-                        pumps_closing || failed && self.supervisor.is_none(),
+                        split_closing,
+                        split_closing || failed && self.supervisor.is_none(),
                         releases.accepts_batch(),
                         &mut payloads,
                         &executor,
@@ -1660,9 +1610,8 @@ impl EffectSource for AttemptTransportSource {
         // closure/seal, which consumes LocalConvergenceExited. Failed cleanup
         // additionally retains them until the original residual actually exits.
         let originals_runnable = self.backend_originals.is_some()
-            && (failed || closing || self.local_pumps_closing)
+            && (failed || closing || self.local_pumps_closing && self.observations_closing)
             && self.backend_jobs_quiescent()
-            && (failed || closing || self.backend_admissions_quiescent())
             && (!failed || self.supervisor.is_none() && self.residual_retired())
             && self
                 .releases
@@ -1734,21 +1683,6 @@ impl EffectSource for AttemptTransportSource {
                 }
             }
         }
-        if self.admission_scan.take_visits(
-            self.admission.awaiting_result_retirement(),
-            (budget - units).min(1),
-        ) != 0
-        {
-            units += 1;
-            let retired = self
-                .admission
-                .retire_result()
-                .expect("original admission result");
-            if retired {
-                self.admission_scan.request();
-                progressed = true;
-            }
-        }
         if self
             .send_scan
             .take_visits(self.send_ready.len(), (budget - units).min(1))
@@ -1764,12 +1698,11 @@ impl EffectSource for AttemptTransportSource {
             && units < budget
             && self.send_live.is_empty()
             && self.failed_sends.is_empty()
-            && self.admission.is_quiescent()
             && self
                 .releases
                 .as_ref()
                 .is_none_or(TransportReleases::accepts_batch)
-            && let Some(original) = self.admission.take_unselected_failure()
+            && let Some(original) = self.payloads.take_unselected_failure()
         {
             retain_release(
                 &mut self.releases,
@@ -1795,14 +1728,7 @@ impl EffectSource for AttemptTransportSource {
             progressed = true;
         }
         if self.result_admission_closed() && units < budget {
-            if self
-                .admission
-                .close_one_idle()
-                .expect("original idle admission position")
-            {
-                units += 1;
-                progressed = true;
-            } else if let Some(positions) = self
+            if let Some(positions) = self
                 .send_idle
                 .iter_mut()
                 .find(|positions| !positions.is_empty())
@@ -1837,7 +1763,7 @@ impl EffectSource for AttemptTransportSource {
                 progressed = true;
             } else if self.send_live.is_empty()
                 && self.failed_sends.is_empty()
-                && self.admission.is_drained()
+                && self.payloads.is_drained()
                 && !self.requests.is_empty()
                 && self
                     .releases
@@ -1898,7 +1824,8 @@ impl EffectSource for AttemptTransportSource {
             .progress_retirement(runtime, turn, now, budget - units);
         progress.units += units;
         progress.progressed |= progressed || supervisor_advanced || release_advanced;
-        progress.more |= lifecycle_more
+        progress.more |= counter_more
+            || lifecycle_more
             || originals_more
             || port_more
             || residual_more
@@ -1909,9 +1836,6 @@ impl EffectSource for AttemptTransportSource {
             || split_changed
             || supervisor_advanced
             || self.abort_receipt_scan.has_work(self.abort_receipts.len())
-            || self
-                .admission_scan
-                .has_work(self.admission.awaiting_result_retirement())
             || self.send_scan.has_work(self.send_ready.len())
             || release_advanced
             || (budget == 0 || progressed)

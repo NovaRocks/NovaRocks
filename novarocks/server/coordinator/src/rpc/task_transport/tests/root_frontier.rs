@@ -43,7 +43,7 @@ use novarocks_query::api::{BoundedRootReadPort, RetainedRootReply};
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 
 struct RootWireFixture {
-    original: SinkFixture,
+    original: WireFixture,
     port: RpcBoundedRootReadPort,
     root: TaskIdentity,
     kind: RootOutputKind,
@@ -76,38 +76,21 @@ impl RootWireFixture {
         if hold_first_reply {
             peer.defer_single_root_first_reply().unwrap();
         }
-        let original = sink_fixture(peer, backend);
-        let admission = AcquireParticipationAdmissionTicket::new(
+        let original = wire_fixture(peer, backend);
+        let establish = ParticipationCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
             participation,
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x58; 16])
-                .unwrap(),
-        );
-        let receipt = Self::send(
-            &original,
-            OperationIntent::AcquireParticipationAdmissionTicket(admission),
-        )
-        .await;
-        let AckPayload::AdmissionTicket(ticket) = receipt.payload() else {
-            panic!("the original paid admission RPC must return its exact ticket")
-        };
-        assert_eq!(ticket.participation(), participation);
-        let establish = EstablishParticipation::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            ticket.ticket_id(),
             Arc::new(WireContent::new(
                 novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
                 novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
                     .into_proto(),
             )),
             Arc::new(WireContent::new(
-                ESTABLISH_FILTER_DOMAIN_TAG,
+                CREATION_HEADER_FILTER_DOMAIN_TAG,
                 proto::RuntimeFilterContribution::default(),
             )),
             Arc::new(WireContent::new(
-                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
                 proto::QueryOptions::default(),
             )),
             CredentialUpdate::new(
@@ -118,14 +101,8 @@ impl RootWireFixture {
                         .unwrap(),
                 ),
             ),
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         );
-        Self::send(
-            &original,
-            OperationIntent::EstablishParticipation(Arc::new(establish)),
-        )
-        .await;
         let lengths = seed.lengths().unwrap();
         let parts = seed.freeze(lengths).unwrap();
         let create = crate::task_execution::creation::CreateTaskIntent::new(
@@ -136,14 +113,27 @@ impl RootWireFixture {
             root,
             parts,
         );
-        let created = Self::send(&original, OperationIntent::CreateTask(create)).await;
-        assert!(matches!(created.payload(), AckPayload::Create(receipt)
-            if receipt.identity() == root));
-        assert_eq!(
-            original.loopback.applied_requests().len(),
-            3,
-            "admission, Establish and Create are actual paid RPCs, not peer state edits"
+        let replies = projected(
+            &original,
+            vec![
+                OperationIntent::CreationHeader(Arc::new(establish)),
+                OperationIntent::CreateTask(create),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2);
+        assert!(
+            replies
+                .iter()
+                .all(|p| p.acknowledgement.is_applied() && !p.reply_contract_violation)
         );
+        assert!(
+            matches!(replies[0].acknowledgement.payload(),AckPayload::Participation(p) if p.participation()==participation)
+        );
+        assert!(
+            matches!(replies[1].acknowledgement.payload(),AckPayload::Create(r) if r.identity()==root)
+        );
+        assert_eq!(original.loopback.applied_requests().len(), 1);
         let transport = RpcTaskResultTransport::new(
             Arc::from([original.loopback.descriptor(backend)]),
             original.runtime.clone(),
@@ -156,22 +146,6 @@ impl RootWireFixture {
             root,
             kind,
         }
-    }
-
-    async fn send(original: &SinkFixture, intent: OperationIntent) -> OperationAcknowledgement {
-        let id = intent.operation_id();
-        let kind = intent.kind();
-        submit_batch(
-            original,
-            released_batch(intent.worker_process_id(), vec![intent]),
-        );
-        let mut receipts = settled(&original.acks, 1).await;
-        assert_eq!(receipts.len(), 1);
-        let receipt = receipts.pop().unwrap();
-        assert_eq!(receipt.operation_id(), id);
-        assert_eq!(receipt.kind(), kind);
-        assert_eq!(receipt.worker_outcome(), Some(OperationOutcome::Accepted));
-        receipt
     }
 
     async fn read(
@@ -198,14 +172,13 @@ impl RootWireFixture {
     async fn finish(self) {
         let Self { original, port, .. } = self;
         drop(port);
-        let SinkFixture {
+        let WireFixture {
             mut loopback,
-            sink,
-            acks,
+            client,
             mut runtime,
             governed,
         } = original;
-        drop((sink, acks));
+        drop(client);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let apply = runtime.drain_original_apply_until(deadline).await;
         let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;

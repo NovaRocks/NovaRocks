@@ -125,7 +125,6 @@ pub mod generated {
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_cluster_types::RpcEndpoint;
 use novarocks_rpc_codec::TransportBudget;
@@ -175,62 +174,11 @@ pub struct CoordinatorTaskTransportBudget(TransportBudget);
 
 impl CoordinatorTaskTransportBudget {
     pub const DEFAULT: Self = Self(TransportBudget::DEFAULT);
-    pub const MAX_BATCH_ITEMS: usize = novarocks_rpc_codec::operation::MAX_APPLY_BATCH_ITEMS;
-
-    pub fn try_new(
-        max_batch_items: usize,
-        batch_target_encoded_bytes: usize,
-        message_limits: TransportMessageLimits,
-        max_query_backend_queued_operations: usize,
-        max_query_backend_queued_bytes: usize,
-        max_backend_queued_operations: usize,
-        max_backend_queued_bytes: usize,
-
-        coordinator_queue_residence: Duration,
-    ) -> Option<Self> {
-        TransportBudget::new(
-            max_batch_items,
-            batch_target_encoded_bytes,
-            message_limits,
-            max_query_backend_queued_operations,
-            max_query_backend_queued_bytes,
-            max_backend_queued_operations,
-            max_backend_queued_bytes,
-            coordinator_queue_residence,
-        )
-        .map(Self)
+    pub fn try_new(message_limits: TransportMessageLimits) -> Option<Self> {
+        TransportBudget::new(message_limits).map(Self)
     }
-
-    pub const fn max_batch_items(self) -> usize {
-        self.0.max_batch_items()
-    }
-
-    pub const fn batch_target_encoded_bytes(self) -> usize {
-        self.0.batch_target_encoded_bytes()
-    }
-
     pub const fn message_limits(self) -> TransportMessageLimits {
         self.0.message_limits()
-    }
-
-    pub const fn max_query_backend_queued_operations(self) -> usize {
-        self.0.max_query_backend_queued_operations()
-    }
-
-    pub const fn max_query_backend_queued_bytes(self) -> usize {
-        self.0.max_query_backend_queued_bytes()
-    }
-
-    pub const fn max_backend_queued_operations(self) -> usize {
-        self.0.max_backend_queued_operations()
-    }
-
-    pub const fn max_backend_queued_bytes(self) -> usize {
-        self.0.max_backend_queued_bytes()
-    }
-
-    pub const fn coordinator_queue_residence(self) -> Duration {
-        self.0.coordinator_queue_residence()
     }
 
     pub const fn into_codec(self) -> TransportBudget {
@@ -376,36 +324,16 @@ impl<F: Future> Future for ParticipationExitWakeFuture<F> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use super::CoordinatorTaskTransportBudget;
 
     #[test]
     fn coordinator_task_transport_budget_preserves_the_validated_codec_limits() {
-        let budget = CoordinatorTaskTransportBudget::try_new(
-            2,
-            1024,
-            super::TransportMessageLimits::DEFAULT,
-            4,
-            4096,
-            4,
-            4096,
-            Duration::from_secs(1),
-        )
-        .expect("valid RPC transport budget");
-
-        assert_eq!(budget.max_batch_items(), 2);
-        assert_eq!(budget.batch_target_encoded_bytes(), 1024);
-        assert_eq!(
-            budget.message_limits(),
-            super::TransportMessageLimits::DEFAULT
-        );
-        assert_eq!(budget.max_query_backend_queued_operations(), 4);
-        assert_eq!(budget.max_query_backend_queued_bytes(), 4096);
-        assert_eq!(budget.max_backend_queued_operations(), 4);
-        assert_eq!(budget.max_backend_queued_bytes(), 4096);
-        assert_eq!(budget.coordinator_queue_residence(), Duration::from_secs(1));
-        assert_eq!(budget.into_codec().max_batch_items(), 2);
+        let limits = super::TransportMessageLimits::DEFAULT;
+        let budget =
+            CoordinatorTaskTransportBudget::try_new(limits).expect("valid transport limits");
+        assert_eq!(budget.message_limits(), limits);
+        assert_eq!(budget.into_codec().message_limits(), limits);
     }
 
     #[test]

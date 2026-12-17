@@ -24,14 +24,11 @@ use novarocks_proto::catalog::ParticipationCatalogAssignment;
 ///
 /// Nothing is handed in from outside: an intent carries its payloads behind a
 /// fingerprint, and the codec that produced them is the only thing that can
-/// recover them. Query options come from the immutable establish intent.
+/// recover them. Query options come from the immutable creation header.
 pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation, String> {
     match intent {
-        OperationIntent::AcquireParticipationAdmissionTicket(request) => {
-            Ok(encode_acquire_participation_admission_ticket(*request))
-        }
-        OperationIntent::EstablishParticipation(request) => {
-            encode_establish_participation_operation(request)
+        OperationIntent::CreationHeader(_) => {
+            Err("creation header belongs to the Apply envelope".into())
         }
         // The two carriers were frozen once; a send only wraps them in this
         // operation's envelope.
@@ -44,12 +41,10 @@ pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation
             let domains = encode_task_domains(request.domains())?;
             Ok(encode_update_task(request, domains))
         }
-        OperationIntent::UpdateParticipation(request) => encode_participation_operation(request),
-        OperationIntent::RenewParticipationLease(request) => Ok(encode_renew_lease(request)),
-        OperationIntent::CancelTask(request) => Ok(encode_cancel_task(*request)),
-        OperationIntent::QuiesceParticipation(request) => {
-            Ok(codec::encode_quiesce_participation(*request))
+        OperationIntent::AdvanceParticipationDomain(request) => {
+            encode_participation_operation(request)
         }
+        OperationIntent::CancelTask(request) => Ok(encode_cancel_task(*request)),
         OperationIntent::AbortParticipation(request) => Ok(encode_abort_participation(*request)),
         OperationIntent::ReleaseParticipation(request) => {
             Ok(encode_release_participation(*request))
@@ -77,45 +72,37 @@ pub fn encode_task_domains(
 }
 
 pub fn encode_participation_operation(
-    request: &UpdateParticipation,
+    advance: &AdvanceParticipationDomain,
 ) -> Result<proto::TaskOperation, String> {
-    match request {
-        UpdateParticipation::Establish(establish) => {
-            encode_establish_participation_operation(establish)
-        }
-        UpdateParticipation::AdvanceDomain(advance) => {
-            let domain = codec_domain::encode_neutral_participation_domain(
-                advance.domain(),
-                FieldPath::root("advance_domain"),
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(encode_advance_participation_domain(advance, domain))
-        }
-        UpdateParticipation::RenewLease(renew) => Ok(encode_renew_lease(renew)),
-    }
+    let domain = codec_domain::encode_neutral_participation_domain(
+        advance.domain(),
+        FieldPath::root("advance_domain"),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(encode_advance_participation_domain(advance, domain))
 }
 
-pub fn encode_establish_participation_operation(
-    establish: &novarocks_execution::task_execution::EstablishParticipation,
-) -> Result<proto::TaskOperation, String> {
+pub fn encode_header(
+    header: &ParticipationCreationHeader,
+) -> Result<proto::ParticipationCreationHeader, String> {
     let assignment =
-        stored_message::<ParticipationCatalogAssignment>(establish.catalog_binding().as_ref())
-            .ok_or("establish catalog assignment is not codec-produced")?;
+        stored_message::<ParticipationCatalogAssignment>(header.catalog_binding().as_ref())
+            .ok_or("header catalog assignment is not codec-produced")?;
     let filter = stored_message::<proto::RuntimeFilterContribution>(
-        establish.initial_runtime_filter().as_ref(),
+        header.initial_runtime_filter().as_ref(),
     )
-    .ok_or("establish runtime filter is not a codec-produced contribution")?;
-    let query_options = stored_message::<proto::QueryOptions>(establish.query_options().as_ref())
-        .ok_or("establish query options are not codec-produced")?;
-    let credential = stored_credential(establish.initial_credential().material().as_ref())
-        .ok_or("establish credential is not codec-produced material")?;
-    Ok(encode_establish_participation(
-        establish,
+    .ok_or("header runtime filter is not a codec-produced contribution")?;
+    let query_options = stored_message::<proto::QueryOptions>(header.query_options().as_ref())
+        .ok_or("header query options are not codec-produced")?;
+    let credential = stored_credential(header.initial_credential().material().as_ref())
+        .ok_or("header credential is not codec-produced material")?;
+    Ok(codec::encode_creation_header(
+        header,
         assignment,
         filter.clone(),
         proto::ParticipationCredentialDomain {
-            credential_domain_id: establish.initial_credential().credential_domain_id().get(),
-            epoch: establish.initial_credential().epoch().get(),
+            credential_domain_id: header.initial_credential().credential_domain_id().get(),
+            epoch: header.initial_credential().epoch().get(),
             descriptors: credential.descriptors().to_vec(),
         },
         *query_options,
@@ -133,11 +120,10 @@ pub fn encode_establish_participation_operation(
 pub(super) const fn consumes_ack_body(kind: OperationKind) -> bool {
     matches!(
         kind,
-        OperationKind::AcquireParticipationAdmissionTicket
+        OperationKind::CreationHeader
             | OperationKind::CreateTask
             | OperationKind::UpdateTask
             | OperationKind::UpdateParticipation
-            | OperationKind::QuiesceParticipation
             | OperationKind::AbortParticipation
             | OperationKind::ReleaseParticipation
     )
@@ -166,21 +152,10 @@ pub(super) const fn consumes_ack_body_for_outcome(
             OperationOutcome::Accepted
                 | OperationOutcome::Idempotent
                 | OperationOutcome::ParticipationTerminalReceipt
-                | OperationOutcome::LeaseExpired
                 | OperationOutcome::Gone
         );
     }
     is_applied(outcome) && consumes_ack_body(kind)
-}
-
-/// Whether this intent is a lease renewal, decided from the neutral command
-/// rather than from its kind, which an establish shares.
-pub(crate) fn is_lease_renewal(intent: &OperationIntent) -> bool {
-    matches!(
-        intent,
-        OperationIntent::UpdateParticipation(request)
-            if matches!(request.as_ref(), UpdateParticipation::RenewLease(_))
-    ) || matches!(intent, OperationIntent::RenewParticipationLease(_))
 }
 
 /// One item this transport actually put on the wire.
@@ -188,8 +163,6 @@ pub(crate) fn is_lease_renewal(intent: &OperationIntent) -> bool {
 pub struct SentOperation {
     pub operation_id: TaskOperationId,
     pub kind: OperationKind,
-    pub establish_participation: Option<ParticipationRef>,
-    pub lease_renewal: bool,
     pub address: AckAddress,
 }
 
@@ -200,7 +173,6 @@ pub struct SentOperation {
 /// refused rather than read as this request's proof.
 #[derive(Clone, Copy, Debug)]
 pub enum AckAddress {
-    Admission(AcquireParticipationAdmissionTicket),
     Task(TaskIdentity),
     Participation(ParticipationRef),
     /// The kind carries no acknowledgement body.
@@ -210,22 +182,13 @@ pub enum AckAddress {
 impl AckAddress {
     pub fn of(intent: &OperationIntent) -> Self {
         match intent {
-            OperationIntent::AcquireParticipationAdmissionTicket(request) => {
-                Self::Admission(*request)
-            }
-            OperationIntent::EstablishParticipation(request) => {
+            OperationIntent::CreationHeader(request) => {
                 Self::Participation(request.participation())
             }
             OperationIntent::CreateTask(request) => Self::Task(request.identity()),
             OperationIntent::UpdateTask(request) => Self::Task(request.identity()),
             OperationIntent::CancelTask(request) => Self::Task(request.identity()),
-            OperationIntent::QuiesceParticipation(request) => {
-                Self::Participation(request.participation())
-            }
-            OperationIntent::UpdateParticipation(request) => {
-                Self::Participation(request.participation())
-            }
-            OperationIntent::RenewParticipationLease(request) => {
+            OperationIntent::AdvanceParticipationDomain(request) => {
                 Self::Participation(request.participation())
             }
             OperationIntent::AbortParticipation(request) => {
@@ -265,13 +228,6 @@ pub fn project_ack_payload(
     let mut termination = None;
     let payload = match (kind, body, address) {
         (
-            OperationKind::AcquireParticipationAdmissionTicket,
-            proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(ack),
-            AckAddress::Admission(expected),
-        ) => codec::decode_participation_admission_ticket_ack(ack, expected, path())
-            .map(AckPayload::AdmissionTicket)
-            .map_err(|error| error.to_string()),
-        (
             OperationKind::CreateTask,
             proto::task_operation_verdict::Ack::CreateTask(ack),
             AckAddress::Task(identity),
@@ -286,7 +242,9 @@ pub fn project_ack_payload(
             .map(AckPayload::Update)
             .map_err(|error| error.to_string()),
         (
-            OperationKind::UpdateParticipation | OperationKind::AbortParticipation,
+            OperationKind::CreationHeader
+            | OperationKind::UpdateParticipation
+            | OperationKind::AbortParticipation,
             proto::task_operation_verdict::Ack::Participation(ack),
             AckAddress::Participation(participation),
         ) => codec::decode_participation_ack(ack, participation, path())
@@ -299,18 +257,6 @@ pub fn project_ack_payload(
                 AckPayload::Participation(receipt)
             })
             .map_err(|error| error.to_string()),
-        (
-            OperationKind::QuiesceParticipation,
-            proto::task_operation_verdict::Ack::QuiesceParticipation(ack),
-            AckAddress::Participation(participation),
-        ) => {
-            let decoded = codec::decode_revision_quiesce_ack(ack, path())
-                .map_err(|error| error.to_string())?;
-            if decoded.participation() != participation {
-                return Err("a quiesce acknowledgement names a different participation".to_owned());
-            }
-            Ok(AckPayload::Quiesce(decoded))
-        }
         (
             OperationKind::ReleaseParticipation,
             proto::task_operation_verdict::Ack::ReleaseParticipation(ack),
@@ -350,54 +296,23 @@ pub(super) fn release_payload(
     Ok(AckPayload::Release {
         receipt: ParticipationReceipt::new(decoded.participation, decoded.state),
         outcome: decoded.outcome,
-        runtime_filter: decoded.runtime_filter,
     })
 }
-pub fn project_ack_payload_owned(
-    kind: OperationKind,
-    address: AckAddress,
-    receipt: proto::TaskOperationReceipt,
-) -> Result<AckPayloadProjection, String> {
-    if let (OperationKind::ReleaseParticipation, AckAddress::Participation(participation)) =
-        (kind, address)
-    {
-        let Some(proto::task_operation_receipt::Result::Verdict(verdict)) = receipt.result else {
-            return Err(format!(
-                "{kind} requires a protocol verdict acknowledgement"
-            ));
-        };
-        let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) = verdict.ack
-        else {
-            return Err(format!(
-                "an applied {kind} carries an acknowledgement body of another kind"
-            ));
-        };
-        let decoded = codec::decode_release_ack_owned(
-            ack,
-            FieldPath::root("apply_task_operations").field("receipts"),
-        )
-        .map_err(|error| error.to_string())?;
-        let termination = decoded
-            .termination_cause
-            .map(|cause| AckTerminationDiagnostic {
-                participation,
-                cause,
-                release: true,
-            });
-        return release_payload(decoded, participation).map(|payload| AckPayloadProjection {
-            payload,
-            termination,
-        });
+impl SentOperation {
+    pub fn of(intent: &OperationIntent) -> Self {
+        Self {
+            operation_id: intent.operation_id(),
+            kind: intent.kind(),
+            address: AckAddress::of(intent),
+        }
     }
-    project_ack_payload(kind, address, &receipt)
 }
-
 pub fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
     if novarocks_native_adapter::rpc_codec::is_operation_reply_preflight_failure(status) {
         // A reply arrived but its generated tree exceeded the original reply
         // grammar. This is a local refusal, never a Worker verdict or proof
         // of no remote effect. It must not authorize another dispatch.
-        return OperationDispatchResult::NonWorkerRejected;
+        return OperationDispatchResult::ApplyReplyContractViolation;
     }
     // Remote NO_ERROR GOAWAY leaves this immutable operation's outcome unknown.
     if status.code() == tonic::Code::Internal
@@ -483,30 +398,6 @@ pub(super) fn task_operation_h2_source(status: &tonic::Status) -> Option<TaskOpe
     None
 }
 
-/// Classifies a channel acquisition failure by type.
-///
-/// URI and connector construction are deterministic local failures that
-/// resending cannot repair. A completed connector that then cannot dial or
-/// establish its HTTP/2 stream leaves the remote outcome unknown.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ChannelFailureClass {
-    Fatal,
-    RetryableNetwork,
-}
-pub fn classify_channel_failure(error: ChannelFailureClass) -> OperationDispatchResult {
-    match error {
-        ChannelFailureClass::Fatal => OperationDispatchResult::NonWorkerRejected,
-        ChannelFailureClass::RetryableNetwork => OperationDispatchResult::TransportUnknown,
-    }
-}
-#[cfg(test)]
-pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> OperationDispatchResult {
-    classify_channel_failure(match error {
-        ChannelAcquisitionError::Fatal(_) => ChannelFailureClass::Fatal,
-        ChannelAcquisitionError::RetryableNetwork(_) => ChannelFailureClass::RetryableNetwork,
-    })
-}
-
 /// Whether a status stream rejection is fatal to the attempt.
 ///
 /// A subscription is an observation channel: a lost stream is recovered by
@@ -546,14 +437,6 @@ impl EncodedMethodRequest {
             Self::Control(value) => value.response_max_bytes,
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn encoded_len(&self) -> usize {
-        match self {
-            Self::Ordinary(value) => prost::Message::encoded_len(value),
-            Self::Control(value) => prost::Message::encoded_len(value),
-        }
-    }
 }
 
 pub struct EncodedMethodBatch {
@@ -563,111 +446,64 @@ pub struct EncodedMethodBatch {
 }
 
 impl EncodedMethodBatch {
-    pub(super) fn encoded_len(&self) -> usize {
-        match &self.request {
-            EncodedMethodRequest::Ordinary(request) => prost::Message::encoded_len(request),
-            EncodedMethodRequest::Control(request) => prost::Message::encoded_len(request),
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn expires_at(&self, submitted_at: tokio::time::Instant) -> tokio::time::Instant {
         submitted_at + self.deadline
     }
 }
 
-/// Preserve dispatcher order while directing each contiguous run to the
-/// method whose closed input grammar accepts it. A run also shares one
-/// absolute submit deadline: a longer item must not renew a shorter item.
-pub fn encode_method_batches(
-    operations: Vec<(bool, proto::TaskOperation)>,
+/// A dispatch batch is a single physical request. A creation header has
+/// its own budget and reply slot, even when no Task can share the request.
+pub fn encode_apply_batch(
+    intents: &[OperationIntent],
     budget: TransportBudget,
-) -> Result<Vec<EncodedMethodBatch>, novarocks_rpc_codec::ProtocolError> {
-    // This is also a direct internal test seam: apply the same source bound
-    // before allocating any method-run carrier, even without a dispatcher.
-    if operations.is_empty() || operations.len() > budget.max_batch_items() {
-        return Err(novarocks_rpc_codec::ProtocolError::new(
-            FieldPath::root("task_operation_method_batches"),
-            novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
-            "operation method batches exceed the original item bound",
-        ));
+) -> Result<EncodedMethodBatch, String> {
+    let first = intents.first().ok_or("empty Apply request")?;
+    let method = first.method();
+    let control = method == RpcMethod::ApplyTaskControlOperations;
+    if method != apply_method(control) || intents.iter().any(|i| i.method() != method) {
+        return Err("Apply batch crosses RPC methods".into());
     }
-    fn key(item: &(bool, proto::TaskOperation)) -> (bool, Option<u64>) {
-        (
-            item.0,
-            item.1
-                .envelope
-                .as_ref()
-                .map(|envelope| envelope.max_wait_millis),
-        )
+    let (header, items) = match first {
+        OperationIntent::CreationHeader(header) => (Some(encode_header(header)?), &intents[1..]),
+        _ => (None, intents),
+    };
+    let operations = items
+        .iter()
+        .map(encode_operation)
+        .collect::<Result<Vec<_>, _>>()?;
+    let wait = header
+        .iter()
+        .map(|h| h.envelope.as_ref())
+        .chain(operations.iter().map(|op| op.envelope.as_ref()))
+        .try_fold(u64::MAX, |n, envelope| {
+            Ok::<_, String>(n.min(envelope.ok_or("missing Apply envelope")?.max_wait_millis))
+        })?;
+    if wait == 0 {
+        return Err("expired Apply budget".into());
     }
-    let runs = 1 + operations
-        .windows(2)
-        .filter(|pair| key(&pair[0]) != key(&pair[1]))
-        .count();
-    let mut batches = Vec::with_capacity(runs);
-    let mut iter = operations.into_iter();
-    while let Some((control, first)) = iter.next() {
-        let wait_millis = first
-            .envelope
-            .as_ref()
-            .map(|envelope| envelope.max_wait_millis);
-        let run_items = 1 + iter
-            .as_slice()
-            .iter()
-            .take_while(|item| key(item) == (control, wait_millis))
-            .count();
-        let mut run = Vec::with_capacity(run_items);
-        run.push(first);
-        for (_, operation) in iter.by_ref().take(run_items - 1) {
-            run.push(operation);
-        }
-        let deadline = Duration::from_millis(wait_millis.unwrap_or_default());
-        let items = run.len();
-        let method = apply_method(control);
-        let limits = budget.message_limits();
-        let response_max = crate::rpc::transport::apply_response_limit(limits, method);
-        let request = if control {
-            EncodedMethodRequest::Control(encode_control_operation_batch_with_response_limit(
-                run,
-                budget,
-                response_max,
-            )?)
-        } else {
-            EncodedMethodRequest::Ordinary(encode_operation_batch_with_response_limit(
-                run,
-                budget,
-                response_max,
-            )?)
-        };
-        let batch = EncodedMethodBatch {
-            request,
-            items,
-            deadline,
-        };
-        if batch.encoded_len() > limits.request_max_bytes(control) {
-            return Err(novarocks_rpc_codec::ProtocolError::new(
-                FieldPath::root("task_operation_method_batches"),
-                novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
-                "Apply request exceeds its original method message limit",
-            ));
-        }
-        batches.push(batch);
-    }
-    let item_count = batches.iter().map(|batch| batch.items).sum();
-    let encoded_bytes = batches.iter().fold(0usize, |total, batch| {
-        total.saturating_add(batch.encoded_len())
-    });
-    if !budget.batch_fits(item_count, encoded_bytes) {
-        return Err(novarocks_rpc_codec::ProtocolError::new(
-            FieldPath::root("task_operation_method_batches"),
-            novarocks_rpc_codec::ProtocolErrorKind::OutOfRange,
-            "combined operation methods exceed the original batch budget",
-        ));
-    }
-    Ok(batches)
+    let response = crate::rpc::transport::apply_response_limit(budget.message_limits(), method);
+    let request = match (control, header) {
+        (true, None) => EncodedMethodRequest::Control(
+            encode_control_operation_batch_with_response_limit(operations, budget, response)
+                .map_err(|e| e.to_string())?,
+        ),
+        (false, None) => EncodedMethodRequest::Ordinary(
+            encode_operation_batch_with_response_limit(operations, budget, response)
+                .map_err(|e| e.to_string())?,
+        ),
+        (false, Some(header)) => EncodedMethodRequest::Ordinary(
+            codec::encode_creation_batch(header, operations, budget, response)
+                .map_err(|e| e.to_string())?,
+        ),
+        (true, Some(_)) => return Err("creation header cannot use the control method".into()),
+    };
+    Ok(EncodedMethodBatch {
+        request,
+        items: intents.len(),
+        deadline: Duration::from_millis(wait),
+    })
 }
-
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum CoveredEventValidationError {
     ProcessMismatch,
@@ -702,21 +538,6 @@ pub(super) fn validate_covered_task_participation(
     Ok(())
 }
 
-pub(super) fn validate_covered_receipt_participation(
-    observed: ParticipationRef,
-    expected: ParticipationRef,
-) -> Result<(), CoveredEventValidationError> {
-    if observed.query_execution_id() != expected.query_execution_id()
-        || observed.coordinator_process_id() != expected.coordinator_process_id()
-    {
-        return Err(CoveredEventValidationError::QueryMismatch);
-    }
-    if observed.worker_process_id() != expected.worker_process_id() {
-        return Err(CoveredEventValidationError::ProcessMismatch);
-    }
-    Ok(())
-}
-
 pub fn validate_covered_event_participation(
     request: &RevisionStatusSubscription,
     event: &CoveredStatusStreamEvent,
@@ -726,14 +547,8 @@ pub fn validate_covered_event_participation(
         CoveredStatusStreamFact::Status(status) => {
             validate_covered_task_participation(status.identity(), participation)?
         }
-        CoveredStatusStreamFact::TaskConvergence(receipt) => {
+        CoveredStatusStreamFact::FinalCounters(receipt) => {
             validate_covered_task_participation(receipt.identity(), participation)?
-        }
-        CoveredStatusStreamFact::ParticipationConvergence(receipt) => {
-            validate_covered_receipt_participation(receipt.participation(), participation)?
-        }
-        CoveredStatusStreamFact::Quiesce(receipt) => {
-            validate_covered_receipt_participation(receipt.participation(), participation)?;
         }
         CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_) => {}
     }
@@ -768,37 +583,103 @@ pub struct AckPayloadProjection {
     pub payload: AckPayload,
     pub termination: Option<AckTerminationDiagnostic>,
 }
-pub fn decode_ack(
-    kind: OperationKind,
-    address: AckAddress,
-    receipt: &proto::TaskOperationReceipt,
-) -> Result<AckPayload, String> {
-    project_ack_payload(kind, address, receipt).map(|projection| projection.payload)
-}
-pub fn decode_ack_owned(
-    kind: OperationKind,
-    address: AckAddress,
-    receipt: proto::TaskOperationReceipt,
-) -> Result<AckPayload, String> {
-    project_ack_payload_owned(kind, address, receipt).map(|projection| projection.payload)
-}
 /// Decode one covered frame with the same strict shared codec as production.
 pub use novarocks_rpc_codec::operation::decode_revision_status_event as decode_covered_status_event;
-/// Preserve request attribution and exact receipt order with the original codec.
-pub fn decode_operation_receipts(
+/// Return exactly one settlement per original position. The strict codec
+/// validates order and multiplicity. On a malformed batch, keep independently
+/// provable effects by their original IDs, without accepting the batch.
+pub fn project_apply_response(
+    sent: &[SentOperation],
     response: &proto::ApplyTaskOperationsResponse,
-    ids: &[TaskOperationId],
-) -> Result<Vec<ReceiptHeader>, novarocks_rpc_codec::ProtocolError> {
-    decode_receipt_batch(
-        response,
-        ids,
-        FieldPath::root("apply_task_operations_response"),
-    )
+) -> Vec<AcknowledgementProjection> {
+    let header = sent
+        .first()
+        .filter(|s| s.kind == OperationKind::CreationHeader);
+    let items = &sent[usize::from(header.is_some())..];
+    let ids = items.iter().map(|s| s.operation_id).collect::<Vec<_>>();
+    let path = FieldPath::root("apply_task_operations_response");
+    let mut projected = Vec::with_capacity(sent.len());
+    let mut violation = false;
+    match decode_receipt_batch(response, &ids, header.map(|s| s.operation_id), path.clone()) {
+        Ok(decoded) => {
+            if let (Some(s), Some(h), Some(r)) = (
+                header,
+                decoded.header_receipt.as_ref(),
+                response.header_receipt.as_ref(),
+            ) {
+                projected.push(project_acknowledgement(s, h, r));
+            }
+            for ((s, h), r) in items.iter().zip(&decoded.receipts).zip(&response.receipts) {
+                projected.push(project_acknowledgement(s, h, r));
+            }
+        }
+        Err(_) => {
+            violation = true;
+            if let Some(s) = header {
+                let exact = response.header_receipt.as_ref().and_then(|r| {
+                    let h = codec::decode_receipt_header(r, path.clone().field("header_receipt"))
+                        .ok()?;
+                    (h.operation_id() == s.operation_id).then(|| project_acknowledgement(s, &h, r))
+                });
+                projected
+                    .push(exact.unwrap_or_else(|| invalid(s, "unusable creation header receipt")));
+            }
+            let mut by_id = std::collections::HashMap::new();
+            for (index, r) in response.receipts.iter().enumerate() {
+                if let Ok(h) =
+                    codec::decode_receipt_header(r, path.clone().field("receipts").index(index))
+                {
+                    by_id
+                        .entry(h.operation_id())
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some((h, r)));
+                }
+            }
+            for s in items {
+                projected.push(match by_id.remove(&s.operation_id).flatten() {
+                    Some((h, r)) => project_acknowledgement(s, &h, r),
+                    None => invalid(s, "missing or ambiguous Apply receipt"),
+                });
+            }
+        }
+    }
+    if let Some(h) = header
+        && projected[0]
+            .acknowledgement
+            .worker_outcome()
+            .is_some_and(|v| !is_applied(v))
+        && projected[1..]
+            .iter()
+            .any(|p| p.acknowledgement.is_applied())
+    {
+        // A positive Task receipt contradicts a rejected header. A rejection
+        // cannot clear the caller's responsibility for this participation.
+        projected[0] = invalid(h, "rejected creation header with an admitted Task");
+    }
+    if violation || projected.iter().any(|p| p.unreadable_ack.is_some()) {
+        for p in &mut projected {
+            p.reply_contract_violation = true;
+        }
+    }
+    projected
 }
-
+fn invalid(item: &SentOperation, detail: &str) -> AcknowledgementProjection {
+    AcknowledgementProjection {
+        acknowledgement: OperationAcknowledgement::from_dispatch_result(
+            item.operation_id,
+            item.kind,
+            OperationDispatchResult::ApplyReplyContractViolation,
+            AckPayload::None,
+        ),
+        termination: None,
+        unreadable_ack: Some(detail.to_owned()),
+        reply_contract_violation: true,
+    }
+}
 pub struct AcknowledgementProjection {
     pub acknowledgement: OperationAcknowledgement,
     pub termination: Option<AckTerminationDiagnostic>,
+    pub reply_contract_violation: bool,
     pub unreadable_ack: Option<String>,
 }
 impl AcknowledgementProjection {
@@ -806,6 +687,7 @@ impl AcknowledgementProjection {
         Self {
             acknowledgement,
             termination: None,
+            reply_contract_violation: false,
             unreadable_ack: None,
         }
     }
@@ -818,15 +700,6 @@ pub fn project_acknowledgement(
 ) -> AcknowledgementProjection {
     project_acknowledgement_with(item, header, || {
         project_ack_payload(item.kind, item.address, receipt)
-    })
-}
-pub fn project_acknowledgement_owned(
-    item: &SentOperation,
-    header: &ReceiptHeader,
-    receipt: proto::TaskOperationReceipt,
-) -> AcknowledgementProjection {
-    project_acknowledgement_with(item, header, || {
-        project_ack_payload_owned(item.kind, item.address, receipt)
     })
 }
 fn project_acknowledgement_with(
@@ -868,16 +741,18 @@ fn project_acknowledgement_with(
             )
             .with_detail(header.detail().cloned()),
             termination: projected.termination,
+            reply_contract_violation: false,
             unreadable_ack: None,
         },
         Err(detail) => AcknowledgementProjection {
             acknowledgement: OperationAcknowledgement::from_dispatch_result(
                 item.operation_id,
                 item.kind,
-                OperationDispatchResult::NonWorkerRejected,
+                OperationDispatchResult::ApplyReplyContractViolation,
                 AckPayload::None,
             ),
             termination: None,
+            reply_contract_violation: true,
             unreadable_ack: Some(detail),
         },
     }

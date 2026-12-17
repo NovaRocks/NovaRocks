@@ -82,6 +82,11 @@ impl ControlRequestCustody {
         &mut self,
         ticket: &EffectTicket<WorkerAction>,
     ) -> Result<(), ControlRequestError> {
+        // Forwarding a hosted Abort has no creation payload to dispose.
+        // The original request binding is checked by publish_with_receipt.
+        if matches!(&ticket.effect, WorkerAction::ForwardAbort(_)) && !self.ingress_issued {
+            return Ok(());
+        }
         let WorkerAction::ControlReply(reply) = &ticket.effect else {
             return Err(ControlRequestError::WrongEffect);
         };
@@ -246,13 +251,13 @@ impl ControlRequestCustody {
             if !self.submitted {
                 match self.ingress_outcome {
                     Some(EstablishIngressOutcome::Projected(projection)) => {
-                        self.submit(ControlInput::Establish {
+                        self.submit(ControlInput::CreationHeader {
                             request: projection.operation,
                             participation: projection.participation,
-                            ticket: projection.ticket,
+
                             payload: projection.payload,
                             semantics: projection.semantics,
-                            generation,
+                            generation: local_key(generation.get()),
                         })
                         .map_err(|refusal| RequestIoError::Control(refusal.error))?;
                         progress.submitted += 1;
@@ -302,3 +307,5 @@ impl ControlRequestCustody {
         Ok(progress)
     }
 }
+
+use crate::control_runtime::request_endpoint::local_key;

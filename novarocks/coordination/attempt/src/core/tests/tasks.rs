@@ -23,6 +23,7 @@ fn dispatch_continuation_preserves_original_effects_and_settlement_order() {
     let (core, step) = boot(start());
     let mut headers = BTreeSet::new();
     let mut sent = BTreeSet::new();
+    assert!(step.effects.windows(2).all(|pair| pair[0].id < pair[1].id));
     for effect in step.effects {
         match effect.body {
             EffectBody::Port(message) => {
@@ -203,4 +204,169 @@ fn current_unsent_retracts_a_contributor_only_without_prior_unknown() {
         core.receive(send, item.operation_id(), None).unwrap();
         assert_eq!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Publish(Publication::Counter(CounterObservation::NotTaken(id))) if *id==task)),!unknown);
     }
+}
+
+#[test]
+fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
+    use novarocks_execution_types::{ParticipationReceipt, ParticipationState, ReleaseOutcome};
+    let (mut core, initial) = boot(start());
+    for (send, batch) in batches(&initial) {
+        submit(&mut core, send, confirmed(batch.header().unwrap()));
+    }
+    let (send, batch) = batches(&initial).nth(2).unwrap();
+    let p = core
+        .execution
+        .graph()
+        .participation_on_backend(batch.backend)
+        .unwrap();
+    let item = &batch.items()[0];
+    let OperationIntent::CreateTask { identity: task, .. } = *item else {
+        unreachable!()
+    };
+    core.stop_business(true).unwrap();
+    core.counters().unwrap();
+    assert!(
+        !core
+            .effects
+            .iter()
+            .any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
+        if batch.items().iter().any(|op|op.kind()==Kind::ReleaseParticipation)))
+    );
+    core.allow_normal_release();
+    let (release, op) = core
+        .effects
+        .iter()
+        .find_map(|e| match &e.body {
+            EffectBody::SendBatch { batch }
+                if batch.backend == p.worker_process_id()
+                    && batch.items()[0].kind() == Kind::ReleaseParticipation =>
+            {
+                Some((e.id, batch.items()[0].clone()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(op.requires_control_progress());
+    let reply = worker(
+        &op,
+        OperationOutcome::Accepted,
+        AckPayload::Release {
+            receipt: ParticipationReceipt::new(p, ParticipationState::Releasing),
+            outcome: ReleaseOutcome::Released,
+        },
+    );
+    core.receive(release, op.operation_id(), Some(reply))
+        .unwrap();
+    assert!(core.execution.owner(p).unwrap().closed());
+    core.receive(send, item.operation_id(), Some(lost(item)))
+        .unwrap();
+    core.counters().unwrap();
+    assert!(core.execution.owner(p).unwrap().counts.contains(&task));
+    assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Publish(Publication::Counter(CounterObservation::Expected(tasks))) if tasks.contains(&task))));
+    assert!(!core.effects.iter().any(|e| {
+        match &e.body {
+            EffectBody::Publish(Publication::Counter(CounterObservation::Stopped(c))) => {
+                c.identity() == task
+            }
+            EffectBody::Publish(Publication::Counter(CounterObservation::NotTaken(t))) => {
+                *t == task
+            }
+            EffectBody::SendBatch { batch } => batch
+                .items()
+                .iter()
+                .any(|i| i.operation_id() == item.operation_id()),
+            _ => false,
+        }
+    }));
+}
+#[test]
+fn unused_first_batch_replays_the_same_header_and_creates_together() {
+    let (mut core, initial) = boot(start());
+    let (first, batch) = batches(&initial).next().unwrap();
+    let p = core
+        .execution
+        .graph()
+        .participation_on_backend(batch.backend)
+        .unwrap();
+    let step = core
+        .handle(
+            core.now,
+            claim(core.sources.transport),
+            AttemptInput::Executor(ExecutorFact::Withdrawn {
+                effect: first,
+                outcome: WithdrawalOutcome::DefinitelyUnsent,
+            }),
+        )
+        .unwrap();
+    assert!(!core.execution.owner(p).unwrap().may_have_started());
+    assert!(batches(&step).next().is_none());
+    let retry = core
+        .handle(
+            core.next_deadline().unwrap(),
+            claim(core.sources.actor),
+            AttemptInput::Timer,
+        )
+        .unwrap();
+    let (second, replay) = batches(&retry).next().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        replay.header().unwrap().operation_id(),
+        batch.header().unwrap().operation_id()
+    );
+    assert!(!batch.items().is_empty());
+    assert!(
+        replay
+            .items()
+            .iter()
+            .map(OperationIntent::operation_id)
+            .eq(batch.items().iter().map(OperationIntent::operation_id))
+    );
+    assert_eq!(replay.deadline, batch.deadline);
+}
+
+#[test]
+fn unused_cancel_retries_the_original_request_without_overtaking() {
+    use novarocks_execution_types::{CreateTaskReceipt, TaskStatus};
+    let (mut core, initial) = boot(start());
+    let root = core.execution.graph().root_identity();
+    let (first, batch) = batches(&initial)
+        .find(|(_, batch)| batch.backend == root.worker_process_id())
+        .unwrap();
+    submit(&mut core, first, confirmed(batch.header().unwrap()));
+    let item = &batch.items()[0];
+    let ack = worker(
+        item,
+        OperationOutcome::Accepted,
+        AckPayload::Create(Box::new(CreateTaskReceipt::new(
+            root,
+            vec![],
+            TaskStatus::created(root),
+        ))),
+    );
+    core.receive(first, item.operation_id(), Some(ack)).unwrap();
+    core.execution.stand_down_task_normally(root).unwrap();
+    core.drive_dirty().unwrap();
+    let (send, op) = core
+        .effects
+        .iter()
+        .find_map(|e| match &e.body {
+            EffectBody::SendBatch { batch } if batch.items()[0].kind() == Kind::CancelTask => {
+                Some((e.id, batch.items()[0].operation_id()))
+            }
+            _ => None,
+        })
+        .unwrap();
+    core.effects.clear();
+    core.receive(send, op, None).unwrap();
+    core.drive_dirty().unwrap();
+    assert!(core.retries.contains_key(&op));
+    assert!(
+        !core
+            .effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+    );
+    core.now = core.next_deadline().unwrap();
+    core.tick_sends().unwrap();
+    assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::SendBatch{batch} if e.id!=send && batch.items()[0].operation_id()==op)));
 }

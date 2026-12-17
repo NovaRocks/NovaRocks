@@ -37,7 +37,6 @@ enum LaneKey {
     Route(ParticipationRef),
     ControlMetadata,
     ParticipationMetadata,
-    QuiesceReply,
 }
 
 struct WorkerLanePolicy {
@@ -54,17 +53,14 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                 } => EffectRelease::Published,
                 WorkerAction::Control {
                     effect:
-                        ControlEffect::AdmissionReply { .. }
-                        | ControlEffect::DomainFailureReply { .. }
-                        | ControlEffect::Reply { .. }
-                        | ControlEffect::WakeInternal
-                        | ControlEffect::RouteEstablish { .. }
-                        | ControlEffect::CancelEstablishRoute { .. }
+                        ControlEffect::RouteHeader { .. }
+                        | ControlEffect::CancelHeaderRoute { .. }
                         | ControlEffect::RetireReservation(_),
                     ..
                 }
                 | WorkerAction::ControlReply(_)
-                | WorkerAction::AdmissionEpoch(_) => EffectRelease::Completed,
+                | WorkerAction::ForwardAbort(_)
+                | WorkerAction::ControlRetention(_) => EffectRelease::Completed,
                 WorkerAction::Control { .. } => EffectRelease::Started,
                 _ => return None,
             };
@@ -72,14 +68,17 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
         }
         match action {
             WorkerAction::Participation(
-                ParticipationEffect::EstablishProbed { .. }
-                | ParticipationEffect::EstablishmentDecided { .. }
+                ParticipationEffect::HeaderProbed { .. }
+                | ParticipationEffect::HeaderDecided { .. }
                 | ParticipationEffect::RetainParticipation { .. },
             ) => Some((LaneKey::ParticipationMetadata, EffectRelease::Completed)),
+            WorkerAction::Participation(ParticipationEffect::PublishFinalCounters(counters)) => {
+                Some((LaneKey::Task(counters.identity()), EffectRelease::Completed))
+            }
             WorkerAction::Participation(
                 ParticipationEffect::PublishTask { task, .. }
                 | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::PublishTaskConvergence { task, .. }
+                | ParticipationEffect::LocalTaskProgress { task, .. }
                 | ParticipationEffect::SummaryConsumed { task, .. }
                 | ParticipationEffect::PublishConclusion { task, .. }
                 | ParticipationEffect::RetireTask { task, .. }
@@ -99,14 +98,6 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                 | ParticipationEffect::InitialPreparationReady { task, .. }
                 | ParticipationEffect::ApplyTaskClose { task, .. },
             ) => Some((LaneKey::Task(*task), EffectRelease::Started)),
-            WorkerAction::Reply(reply)
-                if matches!(
-                    &*reply.body,
-                    novarocks_worker_decisions::participation::ParticipationReplyBody::Quiesce { .. }
-                ) =>
-            {
-                Some((LaneKey::QuiesceReply, EffectRelease::Completed))
-            }
             // A later RPC reply observes the same Task publication order.
             // Starting its original delivery releases only this ordering
             // position; the actual reply body and wire holder exit separately.
@@ -119,10 +110,6 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
             } => Some((LaneKey::Route(*participation), EffectRelease::Published)),
             _ => None,
         }
-    }
-
-    fn effect_inventory_limit(&self) -> usize {
-        super::actors::ParticipationActor::MAX_STEP_ACTIONS
     }
 }
 #[derive(Debug)]
@@ -279,15 +266,8 @@ impl EffectDispatch {
             .completion_observed_with_receipt(self.completion_lane(), completed)
             .map_err(Into::into)
     }
-    pub(crate) fn quiesce_reply_completed(
-        &mut self,
-        completed: &CompletedEffect<WorkerActor>,
-    ) -> Result<(), DispatchError> {
-        self.shared
-            .completion_observed_with_receipt(LaneKey::QuiesceReply, completed)
-            .map_err(Into::into)
-    }
-    pub(crate) fn task_preparation_completed(
+
+    pub(crate) fn task_effect_completed(
         &mut self,
         task: TaskIdentity,
         effect: EffectRef,

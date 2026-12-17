@@ -49,7 +49,6 @@ use novarocks_logical_execution::start::{
 use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact, LogicalSourceKind};
 use std::{
     future::Future,
-    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, Wake},
@@ -107,9 +106,7 @@ fn start() -> LogicalStart {
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
-            admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
-            establish_per_participation: NonZeroUsize::new(2).unwrap(),
-            abort_per_participation: NonZeroUsize::new(2).unwrap(),
+            operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
             observation: ObservationBudgets {
                 diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
@@ -192,7 +189,8 @@ impl Fixture {
         let author = inputs.ap_author(0).unwrap();
         let original_ap = author.reference();
         let mut roles = Vec::new();
-        for class in [InputClass::Lifecycle, InputClass::Ordinary] {
+        {
+            let class = InputClass::Lifecycle;
             roles.push(
                 runtime
                     .reserve_admitted_input_for(
@@ -416,7 +414,7 @@ async fn external_close_preserves_loans_until_all_original_input_authors_actuall
                 .progress(&f.runtime, true, false, usize::MAX)
                 .unwrap()
                 .complete,
-            "exposed AP Work remains live while its original two roles remain"
+            "exposed AP Work remains live while its original role remains"
         );
         assert!(!original.is_retired());
         assert!(

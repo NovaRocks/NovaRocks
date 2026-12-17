@@ -213,13 +213,36 @@ fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnost
     Ok(millis.round() as u64)
 }
 
-pub(crate) fn apply_runtime_and_state(
+fn task_duration_ms(text: &str) -> Option<u64> {
+    let parsed = parse_duration(text).ok()?;
+    // Compare in the original unit: rounding 0.9ms first would accept it.
+    let minimum = match parsed.unit() {
+        "ns" => 1_000_000.0,
+        "us" => 1_000.0,
+        "ms" => 1.0,
+        "s" => 1.0 / 1_000.0,
+        "m" => 1.0 / 60_000.0,
+        "h" => 1.0 / 3_600_000.0,
+        "d" => 1.0 / 86_400_000.0,
+        _ => unreachable!("frozen duration parser units"),
+    };
+    if parsed.value() < minimum {
+        return None;
+    }
+    let millis = parsed.round_millis().ok()?;
+    std::time::Instant::now().checked_add(std::time::Duration::from_millis(millis))?;
+    Some(millis)
+}
+
+fn apply_task_duration(
     input: &mut RoleDirectory,
-    config: &mut NovaRocksConfig,
+    key: &'static str,
+    target: &mut u64,
 ) -> Result<()> {
-    let runtime = &mut config.runtime;
-    let key = "task.termination-timeout";
     let declaration = public_declaration(key);
+    if !crate::deployment_config::roles_include(declaration.roles, input.role()) {
+        return Ok(());
+    }
     if let Some(value) = input.take_public(declaration)? {
         let error = || {
             invalid(
@@ -228,26 +251,8 @@ pub(crate) fn apply_runtime_and_state(
                 "Expected a representable duration of at least 1ms",
             )
         };
-        let parsed = parse_duration(value.as_str()).map_err(|_| error())?;
-        // Compare in the original unit: rounding 0.9ms first would accept it.
-        let minimum = match parsed.unit() {
-            "ns" => 1_000_000.0,
-            "us" => 1_000.0,
-            "ms" => 1.0,
-            "s" => 1.0 / 1_000.0,
-            "m" => 1.0 / 60_000.0,
-            "h" => 1.0 / 3_600_000.0,
-            "d" => 1.0 / 86_400_000.0,
-            _ => unreachable!("frozen duration parser units"),
-        };
-        if parsed.value() < minimum {
-            return Err(error().into());
-        }
-        let millis = parsed.round_millis().map_err(|_| error())?;
-        std::time::Instant::now()
-            .checked_add(std::time::Duration::from_millis(millis))
-            .ok_or_else(error)?;
-        runtime.task_termination_timeout_ms = millis;
+        let millis = task_duration_ms(value.as_str()).ok_or_else(error)?;
+        *target = millis;
         public_record(
             input,
             key,
@@ -256,8 +261,36 @@ pub(crate) fn apply_runtime_and_state(
             declaration.description,
         );
     } else {
-        public_default(input, key, "1m", declaration.description);
+        let default = format!("{}m", *target / 60_000);
+        public_default(input, key, &default, declaration.description);
     }
+    Ok(())
+}
+pub(crate) fn apply_runtime_and_state(
+    input: &mut RoleDirectory,
+    config: &mut NovaRocksConfig,
+) -> Result<()> {
+    let runtime = &mut config.runtime;
+    apply_task_duration(
+        input,
+        "task.termination-timeout",
+        &mut runtime.task_termination_timeout_ms,
+    )?;
+    apply_task_duration(
+        input,
+        "query.remote-task.max-error-duration",
+        &mut runtime.remote_task_max_error_duration_ms,
+    )?;
+    apply_task_duration(
+        input,
+        "task.client.timeout",
+        &mut runtime.task_client_timeout_ms,
+    )?;
+    apply_task_duration(
+        input,
+        "task.info.max-age",
+        &mut runtime.task_info_max_age_ms,
+    )?;
     runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",
@@ -310,21 +343,9 @@ pub(crate) fn apply_runtime_and_state(
         "query-control-task-update-retry-error-duration-ms" => query_control_task_update_retry_error_duration_ms: "Milliseconds",
         "query-control-task-update-retry-initial-backoff-ms" => query_control_task_update_retry_initial_backoff_ms: "Milliseconds",
         "query-control-task-update-retry-max-backoff-ms" => query_control_task_update_retry_max_backoff_ms: "Milliseconds",
-        "task-dispatch-create-permits" => task_dispatch_create_permits: "Count",
-        "task-dispatch-update-permits" => task_dispatch_update_permits: "Count",
-        "task-dispatch-lifecycle-permits" => task_dispatch_lifecycle_permits: "Count",
         "task-dispatch-control-permits" => task_dispatch_control_permits: "Count",
-        "task-operation-max-batch-items" => task_operation_max_batch_items: "Count",
-        "task-operation-batch-target-encoded-bytes" => task_operation_batch_target_encoded_bytes: "Bytes",
-        "task-query-worker-max-queued-operations" => task_query_backend_max_queued_operations: "Count",
-        "task-query-worker-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
-        "task-worker-max-queued-operations" => task_backend_max_queued_operations: "Count",
-        "task-worker-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
-        "task-operation-queue-residence-ms" => task_operation_queue_residence_ms: "Milliseconds",
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
-        "participation-lease-min-ms" => participation_lease_min_ms: "Milliseconds",
-        "participation-lease-max-ms" => participation_lease_max_ms: "Milliseconds",
         "task-status-subscription-error-budget" => task_status_subscription_error_budget: "Count",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
@@ -375,10 +396,7 @@ pub(crate) fn apply_runtime_and_state(
         "control-worker-threads" => control_worker_threads: "Count",
     });
     settings!("novarocks.runtime.coordinator-workload.", runtime.coordinator_workload, Coordinator, {
-        "logical-participation-admission-issue-capacity" => logical_participation_admission_issue_capacity: "Count",
-        "logical-participation-establish-capacity" => logical_participation_establish_capacity: "Count",
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
-        "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.execution-services.", runtime.execution_services, Worker, {
         "sink-io-worker-threads" => sink_io_worker_threads: "Count",
@@ -1088,3 +1106,6 @@ pub(crate) fn apply_query_settings(
             ),
     )
 }
+
+#[cfg(test)]
+mod tests;

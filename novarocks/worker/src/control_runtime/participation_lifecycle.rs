@@ -44,15 +44,14 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
     control::ControlInput,
-    lease::{MonotonicInstant, RequestHorizon},
     participation::{ParticipationEffect, ParticipationInput},
-    retention::{ParticipationRetirementIdentity, RetentionOrigin},
+    retention::{MonotonicInstant, RetentionOrigin},
 };
 
 pub(crate) const PARTICIPATION_LIFECYCLE_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ParticipationActor::MAX_STEP_ACTIONS,
+    effects: ParticipationActor::BATCH_SLOTS,
     work: 0,
     completions: 0,
     captures: 0,
@@ -71,7 +70,7 @@ pub(crate) struct ParticipationLifecycle {
     work: ScopedWorkRef,
     permit: Option<ReservedInputObligation<WorkerActor>>,
     callback: Option<StandingInputObligation<WorkerActor>>,
-    horizon: RequestHorizon,
+    horizon: std::time::Duration,
     retirement: Option<(ParticipationRetirementIdentity, RetentionOrigin)>,
     callback_published: bool,
     callback_closed: bool,
@@ -128,7 +127,7 @@ impl ParticipationLifecycle {
         participation: ParticipationRef,
         child: ScopeHandle,
         author: &WorkObligation,
-        horizon: RequestHorizon,
+        horizon: std::time::Duration,
     ) -> Self {
         Self {
             runtime,
@@ -227,8 +226,8 @@ impl ParticipationLifecycle {
                     request: None,
                     command: ParticipationInput::ExecutionCustodyRetired {
                         participation: self.participation,
-                        close_epoch,
-                        origin,
+                        close_epoch: std::num::NonZeroU64::new(close_epoch.get())
+                            .expect("original close generation"),
                     },
                 },
             ))
@@ -296,9 +295,7 @@ impl ParticipationLifecycle {
                     self.compact_inventory.get_or_insert(*inventory);
                     ControlInput::ExecutionRetired {
                         participation: *participation,
-                        retirement: ParticipationRetirementIdentity::Protocol {
-                            close_epoch: *close_epoch,
-                        },
+                        retirement: *close_epoch,
                     }
                 }
                 WorkerAction::Participation(ParticipationEffect::Expired {
@@ -306,9 +303,7 @@ impl ParticipationLifecycle {
                     close_epoch,
                 }) if *participation == self.participation => ControlInput::ParticipationExpired {
                     participation: *participation,
-                    retirement: ParticipationRetirementIdentity::Protocol {
-                        close_epoch: *close_epoch,
-                    },
+                    retirement: *close_epoch,
                 },
                 _ => return Err(ParticipationHostJobError::WrongOwner),
             };
@@ -411,5 +406,43 @@ impl ParticipationLifecycle {
         self.callback = None;
         self.callback_closed = true;
         Ok(())
+    }
+}
+
+/// Provenance of the original Participation retirement, independent of its time.
+/// These plain identities grant no Work, failure, input or publication right.
+/// Worker constructs OwnerFailure only from the actual ActorFailureProof.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ParticipationRetirementIdentity {
+    Protocol {
+        close_epoch: novarocks_control_runtime_core::identity::Generation,
+    },
+    OwnerFailure {
+        actor: novarocks_control_runtime_core::identity::ActorId,
+        initial_epoch: novarocks_control_runtime_core::identity::Generation,
+        failed_epoch: novarocks_control_runtime_core::identity::Generation,
+    },
+}
+impl ParticipationRetirementIdentity {
+    /// This checks neutral chronology only; it does not authenticate a runtime.
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Protocol { .. } => true,
+            Self::OwnerFailure {
+                initial_epoch,
+                failed_epoch,
+                ..
+            } => failed_epoch.get() > initial_epoch.get(),
+        }
+    }
+}
+
+impl ParticipationRetirementIdentity {
+    pub(super) fn local(self) -> std::num::NonZeroU64 {
+        let epoch = match self {
+            Self::Protocol { close_epoch } => close_epoch,
+            Self::OwnerFailure { failed_epoch, .. } => failed_epoch,
+        };
+        std::num::NonZeroU64::new(epoch.get()).expect("live retirement identity")
     }
 }

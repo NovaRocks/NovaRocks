@@ -62,13 +62,8 @@
 //! claim, so the replay that follows reaches an untouched boundary and settles
 //! on the owner's idempotent verdict.
 //!
-//! Two deliberately do not, and both are cases where the coordinator's *own*
-//! replay is what the fault has to survive. [`lease_renewal_stopped`] must
-//! refuse every renewal or the lease never expires, and
-//! [`restart_after_establish_participation`] must withhold every establish of its
-//! attempt or the replay's idempotent answer closes the pre-ready window the
-//! case exists to observe. Both therefore match the arming without consuming
-//! it, and both are scoped to one exact attempt and one exact backend process,
+//! [`restart_after_establish_participation`] retains the same binding
+//! across header replays on this exact attempt and backend process,
 //! so a separately submitted statement is untouched.
 #![expect(
     clippy::result_large_err,
@@ -88,6 +83,159 @@ use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_proto::novarocks as proto;
+
+// The connection is identified by the accepting transport, never by a
+// caller-supplied header or by an unauthenticated socket count.
+pub(crate) struct SubscriptionWitness {
+    connection: crate::rpc_server::SubscriptionConnection,
+    participation: ParticipationRef,
+    generation: u64,
+}
+
+impl SubscriptionWitness {
+    pub(crate) fn new(
+        connection: crate::rpc_server::SubscriptionConnection,
+        request: &proto::SubscribeTaskStatusRequest,
+    ) -> Result<Self, tonic::Status> {
+        let decoded = novarocks_rpc_codec::operation::decode_revision_status_subscription(
+            request,
+            novarocks_rpc_codec::FieldPath::root("subscription_probe"),
+        )
+        .map_err(|e| tonic::Status::invalid_argument(e.to_string()))?;
+        Ok(Self {
+            connection,
+            participation: decoded.participation,
+            generation: decoded.generation.get(),
+        })
+    }
+
+    fn record(&self, event: &str) {
+        if !self.connection.scope.is_active() {
+            return;
+        }
+        let execution = self.participation.query_execution_id();
+        eprintln!(
+            "{} backend={} execution_id={}:{}:{} generation={} connection_id={} peer={} event={event}",
+            novarocks_observation_markers::PARTICIPATION_SUBSCRIPTION,
+            self.participation.worker_process_id(),
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            self.generation,
+            self.connection.id,
+            self.connection.peer
+        );
+    }
+    pub(crate) fn observe(&self, result: &Result<proto::TaskStatusStreamEvent, tonic::Status>) {
+        use proto::task_status_stream_event::Event;
+        if let Ok(frame) = result {
+            match frame.event.as_ref() {
+                Some(Event::CatchUpComplete(_)) => self.record("caught_up"),
+                Some(Event::FinalCounters(_)) => self.record("final_counters"),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Drop for SubscriptionWitness {
+    fn drop(&mut self) {
+        self.record("exited");
+    }
+}
+
+pub(crate) fn participation_fault(
+    controls: &RpcTestControls,
+    participation: ParticipationRef,
+    kind: QueryLifecycleFaultKind,
+    marker: &str,
+) -> Result<Option<RpcFaultClaim>, tonic::Status> {
+    let execution = participation.query_execution_id();
+    let Some(scope) =
+        match_persistent(controls, kind, execution, participation.worker_process_id())?
+    else {
+        return Ok(None);
+    };
+    scope
+        .record_hit()
+        .map_err(tonic::Status::failed_precondition)?;
+    eprintln!(
+        "{marker} execution_id={}:{}:{} backend_index={} token={}",
+        execution.query_id().high(),
+        execution.query_id().low(),
+        execution.attempt_id().get(),
+        scope.backend_index,
+        scope.token
+    );
+    Ok(Some(scope))
+}
+
+pub(crate) async fn hold_participation(
+    controls: &RpcTestControls,
+    participation: ParticipationRef,
+    kind: QueryLifecycleFaultKind,
+    marker: &str,
+) -> Result<(), tonic::Status> {
+    if let Some(scope) = participation_fault(controls, participation, kind, marker)? {
+        scope
+            .wait_for_action_end()
+            .await
+            .map_err(tonic::Status::failed_precondition)?;
+    }
+    Ok(())
+}
+
+/// Runs on the original blocking seal job without a registry or transport lock.
+pub(crate) fn hold_seal(
+    controls: &RpcTestControls,
+    participation: ParticipationRef,
+) -> Result<(), String> {
+    let Some(scope) = participation_fault(
+        controls,
+        participation,
+        QueryLifecycleFaultKind::RuntimeFilterSealHold,
+        novarocks_observation_markers::PARTICIPATION_RUNTIME_FILTER_SEAL_HELD,
+    )
+    .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    let cancellation = scope.cancellation();
+    while cancellation.is_active() && !scope.action_ended()? {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Ok(())
+}
+
+/// Drop a reply only once the entire first batch has reached its per-item decisions.
+pub(crate) fn completed_first_batch(
+    controls: &RpcTestControls,
+    participation: ParticipationRef,
+    response: &proto::ApplyTaskOperationsResponse,
+) -> Result<(), tonic::Status> {
+    let receipt = response
+        .header_receipt
+        .as_ref()
+        .ok_or_else(|| tonic::Status::internal("missing header receipt"))?;
+    let outcome = novarocks_rpc_codec::operation::decode_receipt_header(
+        receipt,
+        novarocks_rpc_codec::FieldPath::root("header_receipt"),
+    )
+    .map_err(|e| tonic::Status::internal(e.to_string()))?
+    .outcome();
+    let accepted=response.receipts.iter().filter(|r|matches!(r.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v)) if v.outcome==proto::TaskOperationOutcome::Accepted as i32)).count();
+    let execution = participation.query_execution_id();
+    eprintln!(
+        "{} backend={} execution_id={}:{}:{} tasks={} accepted={accepted} outcome={outcome:?}",
+        novarocks_observation_markers::PARTICIPATION_FIRST_BATCH,
+        participation.worker_process_id(),
+        execution.query_id().high(),
+        execution.query_id().low(),
+        execution.attempt_id().get(),
+        response.receipts.len()
+    );
+    establish_participation_ack_dropped(controls, participation, outcome)
+}
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
 pub fn claim_rpc_ingress_hold(
@@ -121,16 +269,10 @@ fn claim_batch_hold(
         std::time::Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-    for operation in operations {
-        if let novarocks_rpc_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(
-            request,
-        ) = operation
-            && let Some(claim) = controls
-                .claim_participation_hold(action, request.participation(), token)
-                .map_err(tonic::Status::failed_precondition)?
-        {
-            return Ok(Some(claim));
-        }
+    if let Some(header) = operations.creation_header {
+        return controls
+            .claim_participation_hold(action, header.participation(), token)
+            .map_err(tonic::Status::failed_precondition);
     }
     Ok(None)
 }
@@ -290,7 +432,7 @@ fn read_release_with_end(
     Err("Hold session closed or original deadline elapsed".into())
 }
 
-/// Drops the acknowledgement of one applied `EstablishParticipation`.
+/// Drops the acknowledgement of one applied `ParticipationCreationHeader`.
 pub fn establish_participation_ack_dropped(
     controls: &RpcTestControls,
     participation: ParticipationRef,
@@ -301,9 +443,9 @@ pub fn establish_participation_ack_dropped(
     }
     drop_participation_ack(
         controls,
-        QueryLifecycleFaultKind::EstablishParticipationAckDrop,
-        novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED,
-        "runner-owned EstablishParticipation acknowledgement dropped after the participation was installed",
+        QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop,
+        novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED,
+        "runner-owned ParticipationCreationHeader acknowledgement dropped after the participation was installed",
         participation,
     )
 }
@@ -432,7 +574,7 @@ pub fn record_task_execution_failure(
     Ok(())
 }
 
-/// Holds one applied `EstablishParticipation` open until this process is gone.
+/// Holds one applied `ParticipationCreationHeader` open until this process is gone.
 ///
 /// The participation is installed before the wait begins, so the process the harness
 /// replaces is one that really did admit this attempt. Without the wait a
@@ -479,7 +621,7 @@ pub fn arm_restart_after_establish_participation(
     let execution = participation.query_execution_id();
     let Some(scope) = match_persistent(
         controls,
-        QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
         execution,
         participation.worker_process_id(),
     )?
@@ -512,7 +654,7 @@ pub fn restart_after_establish_participation(
     if outcome == OperationOutcome::Accepted {
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
+            novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -561,7 +703,7 @@ pub async fn restart_after_establish_participation_async(
         let execution = participation.query_execution_id();
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
+            novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -600,7 +742,7 @@ pub async fn wait_for_restart_after_establish_participation_async(
     let release = novarocks_dev_controls::trigger_path(
         scope.root(),
         scope.backend_index,
-        QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
     )
     .with_extension("release");
     while cancellation.is_active() && std::time::Instant::now() < deadline {
@@ -742,7 +884,7 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     let release = novarocks_dev_controls::trigger_path(
         root,
         scope.backend_index,
-        QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+        QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
     )
     .with_extension("release");
     let deadline = std::time::Instant::now() + RESTART_WAIT;
@@ -814,67 +956,6 @@ fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(),
         .map_err(tonic::Status::failed_precondition)
 }
 
-/// Drops the acknowledgement of one applied lease renewal.
-pub fn lease_renewal_ack_dropped(
-    controls: &RpcTestControls,
-    participation: ParticipationRef,
-    outcome: OperationOutcome,
-) -> Result<(), tonic::Status> {
-    if outcome != OperationOutcome::Accepted {
-        return Ok(());
-    }
-    drop_participation_ack(
-        controls,
-        QueryLifecycleFaultKind::LeaseRenewalAckDrop,
-        novarocks_observation_markers::PARTICIPATION_LEASE_RENEWAL_ACK_DROPPED,
-        "runner-owned lease renewal acknowledgement dropped after the lease was extended",
-        participation,
-    )
-}
-
-/// Refuses every lease renewal of this attempt for as long as the fault stays
-/// armed, so the lease genuinely expires.
-///
-/// This is the failure path a single dropped acknowledgement cannot reach: the
-/// coordinator resends a lost renewal and the lease survives, which is exactly
-/// what `lease-renewal-ack-drop` asserts. Letting the lease run out instead is
-/// what makes the backend stand its tasks down, and the arming is therefore
-/// matched without being consumed -- consuming it would let the second renewal
-/// through and keep the lease alive.
-pub fn lease_renewal_stopped(
-    controls: &RpcTestControls,
-    participation: ParticipationRef,
-) -> Result<bool, tonic::Status> {
-    let Some(scope) = match_persistent(
-        controls,
-        QueryLifecycleFaultKind::LeaseRenewalStop,
-        participation.query_execution_id(),
-        participation.worker_process_id(),
-    )?
-    else {
-        return Ok(false);
-    };
-    let execution = participation.query_execution_id();
-    scope
-        .record_hit()
-        .map_err(tonic::Status::failed_precondition)?;
-    eprintln!(
-        "{} execution_id={}:{}:{} backend_index={} token={}",
-        novarocks_observation_markers::PARTICIPATION_LEASE_RENEWAL_STOPPED,
-        execution.query_id().high(),
-        execution.query_id().low(),
-        execution.attempt_id().get(),
-        scope.backend_index,
-        scope.token,
-    );
-    Ok(true)
-}
-
-/// Drops the acknowledgement of one admitted `CreateTask`.
-///
-/// It claims only on an accepted create, so a converging duplicate or a
-/// refused descriptor leaves the arming for the create that really admitted a
-/// task.
 /// Drops the acknowledgement of a task update that both carried splits and
 /// closed its plan node.
 ///
@@ -1401,12 +1482,10 @@ fn wire_status_identity(
 ) -> Option<&mut proto::TaskIdentity> {
     match encoded.event.as_mut()? {
         proto::task_status_stream_event::Event::TaskStatus(status) => status.identity.as_mut(),
-        proto::task_status_stream_event::Event::TaskConvergence(receipt) => {
-            receipt.identity.as_mut()
+        proto::task_status_stream_event::Event::FinalCounters(counters) => {
+            counters.identity.as_mut()
         }
-        proto::task_status_stream_event::Event::ParticipationConvergence(_)
-        | proto::task_status_stream_event::Event::Quiesce(_)
-        | proto::task_status_stream_event::Event::CatchUpComplete(_)
+        proto::task_status_stream_event::Event::CatchUpComplete(_)
         | proto::task_status_stream_event::Event::Bookmark(_) => None,
     }
 }
@@ -2217,8 +2296,8 @@ mod tests {
     }
     #[test]
     fn restart_after_establish_hold_is_exact_and_released_with_its_establish() {
-        let fixture = controlled("restart-after-establish-participation");
-        let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
+        let fixture = controlled("restart-after-participation-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
             "rpc-tests".into(),
             fixture.token.clone(),
@@ -2259,8 +2338,8 @@ mod tests {
     #[tokio::test]
     async fn async_restart_holds_applied_replay_and_creation_until_the_original_action_ends() {
         use tokio::io::AsyncReadExt;
-        let fixture = controlled("restart-after-establish-participation");
-        let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
+        let fixture = controlled("restart-after-participation-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let binding = bind_fixture(&fixture, kind);
         let exact = participation(&fixture);
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
@@ -2353,10 +2432,10 @@ mod tests {
 
     #[tokio::test]
     async fn async_restart_unapplied_establish_disarms_without_claiming_a_hit() {
-        let fixture = controlled("restart-after-establish-participation");
+        let fixture = controlled("restart-after-participation-creation-header");
         bind_fixture(
             &fixture,
-            QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+            QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
         );
         let exact = participation(&fixture);
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
@@ -2391,10 +2470,10 @@ mod tests {
     #[tokio::test]
     async fn async_restart_role_close_returns_the_original_socket_wait_without_peer_eof() {
         use tokio::io::AsyncReadExt;
-        let mut fixture = controlled("restart-after-establish-participation");
+        let mut fixture = controlled("restart-after-participation-creation-header");
         bind_fixture(
             &fixture,
-            QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+            QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
         );
         let exact = participation(&fixture);
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();
@@ -2439,8 +2518,8 @@ mod tests {
     #[tokio::test]
     async fn async_restart_dropped_original_does_not_reenter_the_ended_action_on_replay() {
         use tokio::io::AsyncReadExt;
-        let mut fixture = controlled("restart-after-establish-participation");
-        let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
+        let mut fixture = controlled("restart-after-participation-creation-header");
+        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let binding = bind_fixture(&fixture, kind);
         let exact = participation(&fixture);
         arm_restart_after_establish_participation(&fixture.controls, exact).unwrap();

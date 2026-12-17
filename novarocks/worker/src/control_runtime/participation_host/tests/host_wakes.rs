@@ -113,3 +113,43 @@ fn original_notice_wakes_and_coalesces_without_retiring_work_and_ends_only_after
     assert!(retired_actor_not_woken);
     assert!(runtime.is_empty() && ledger.is_empty());
 }
+
+#[test]
+fn loom_old_stream_exit_cannot_remove_a_replacement_while_its_last_frame_is_held() {
+    use loom::sync::{Arc as Shared, Mutex};
+    use novarocks_worker_decisions::observation::{
+        CoveredObservationFrame, ObservationSource, SubscriptionId,
+    };
+    loom::model(|| {
+        // The actual host serializes source changes and delivery selection under its lock.
+        let id = crate::control_runtime::actors::tests::participation();
+        let mut source = ObservationSource::new(id, 1024);
+        let old = SubscriptionId(7);
+        let current = SubscriptionId(9);
+        source.begin_covered_subscription(old, 1, 0).unwrap();
+        let last = source.select_next(old).unwrap().unwrap();
+        let host = Shared::new(Mutex::new(source));
+        let prior = host.clone();
+        let end = loom::thread::spawn(move || prior.lock().unwrap().unsubscribe(old));
+        let new = host.clone();
+        let replace = loom::thread::spawn(move || {
+            let mut source = new.lock().unwrap();
+            source.begin_covered_subscription(current, 2, 0).unwrap();
+            source.select_next(current).unwrap().unwrap()
+        });
+        end.join().unwrap();
+        let selected = replace.join().unwrap();
+        let mut source = host.lock().unwrap();
+        assert!(matches!(
+            last.frame,
+            CoveredObservationFrame::CatchUpComplete { .. }
+        ));
+        assert!(matches!(
+            selected.frame,
+            CoveredObservationFrame::CatchUpComplete { .. }
+        ));
+        assert!(source.select_next(old).is_err());
+        assert!(source.unsubscribe(current));
+        assert!(!source.unsubscribe(old));
+    });
+}

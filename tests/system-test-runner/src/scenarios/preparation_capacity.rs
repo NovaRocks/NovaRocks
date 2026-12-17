@@ -36,8 +36,8 @@ use super::direct_execution_controls::{
 use super::rpc::raw_apply_task_operations_until;
 use super::task_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
-    observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
-    receipt_verdict,
+    observe_all_canceled_and_stopped, outcome, raw_create_identity, receipt_verdict,
+    release_session,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
@@ -124,12 +124,6 @@ impl Scenario for PreparationCapacity {
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         launch.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.task-dispatch-create-permits",
-            "2",
-        );
-        launch.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
             "novarocks.runtime.task-preparation-max-workers",
@@ -212,12 +206,6 @@ impl Scenario for PreparationInterleaving {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.task-dispatch-create-permits",
-            "2",
-        );
         launch.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
@@ -514,30 +502,29 @@ fn fifo_capacity(
     gate.await_entered(context, &canceled, &first)?;
     ensure_accepted(&canceled, &queued)?;
     let held = await_snapshot(context, 2, 1, 1)?;
-    let fence = quiesce_session(&canceled)?;
+    let closure = release_session(&canceled)?;
     let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "Quiesce omitted exact Accepted/queued membership"
+        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        "Release failed to seal a running and queued preparation"
     );
-    let after_quiesce = await_snapshot(context, 2, 1, 1)?;
+    let after_release = await_snapshot(context, 2, 1, 1)?;
     ensure!(
-        after_quiesce.bytes == held.bytes,
-        "Quiesce returned held preparation bytes before real exit"
+        after_release.bytes == held.bytes,
+        "Release returned held preparation bytes before real exit"
     );
     ensure!(
         outcome(&canceled.apply(
             receiver(&canceled, 3).operation(),
-            "Create after held Quiesce"
+            "Create after held Release"
         )?)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
-        "Quiesce reopened preparation admission"
+        "Release reopened preparation admission"
     );
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
-    observe_all_canceled_and_stopped(context, &canceled, &fence, &identities)?;
-    canceled.release_when_ready(context)?;
-    context.action("Quiesce during post-Accepted preparation retained exact P/count/bytes until job exit; queued canceled task never entered host; covered stream proved Canceled and actual_stopped for both identities before Release");
+    observe_all_canceled_and_stopped(context, &canceled, &identities)?;
+    context.action("Release during post-Accepted preparation retained exact P/count/bytes until job exit; queued canceled task never entered host; covered stream proved Canceled and actual_stopped for both identities after Release");
     Ok(())
 }
 
@@ -561,11 +548,11 @@ fn byte_capacity(
         full.bytes > 2048 && full.waiting == 0,
         "queued input must exceed the former byte ceiling: {full:?}"
     );
-    let fence = quiesce_session(&session)?;
+    let closure = release_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "Quiesce omitted accepted identities"
+        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        "Release failed to seal accepted identities"
     );
     let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
@@ -575,8 +562,7 @@ fn byte_capacity(
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
-    observe_all_canceled_and_stopped(context, &session, &fence, &identities)?;
-    session.release_when_ready(context)?;
+    observe_all_canceled_and_stopped(context, &session, &identities)?;
     context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation preserved input until exit and no queued job entered the host.", accepted.len(), full.bytes));
     Ok(())
 }
@@ -586,14 +572,13 @@ fn finish(
     session: &RawBackendSession,
     creates: &[RawCreate],
 ) -> Result<()> {
-    let fence = quiesce_session(session)?;
+    let closure = release_session(session)?;
     let identities = creates.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "normal receiver fence changed membership"
+        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        "receiver was not closed"
     );
-    observe_all_canceled_and_stopped(context, session, &fence, &identities)?;
-    session.release_when_ready(context)?;
+    observe_all_canceled_and_stopped(context, session, &identities)?;
     Ok(())
 }
 

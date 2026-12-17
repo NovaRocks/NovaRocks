@@ -424,7 +424,7 @@ impl BackendExecutor {
 mod recovery_tests {
     use super::*;
     use crate::coordination::LogicalExecutionRuntimeRegistry;
-    use crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original;
+    use crate::coordination::runtime_registry::install_backend_component_runtime_for_original;
     use crate::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind, RemainingQueryWork};
     use std::{
         sync::atomic::{AtomicUsize, Ordering},

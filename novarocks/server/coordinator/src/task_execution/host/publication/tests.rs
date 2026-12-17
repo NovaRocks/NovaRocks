@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "tests/current_covered_recovery.rs"]
 mod current_covered_recovery;
 
 use super::*;
@@ -34,7 +33,7 @@ pub(in crate::task_execution::host) fn fixture() -> (
     PlanSeal,
 ) {
     // Reuse the SAME frozen graph without constructing a retired round owner.
-    let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
     let root = graph.root_identity();
     let plan = PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap());
     let (protocol, receiver) = AttemptProtocolFactsPublisher::for_graph(
@@ -118,10 +117,10 @@ fn protocol_publication_preserves_actual_publish_and_noop_receipts() {
                 &batch(
                     1,
                     vec![ProtocolTaskChange {
+                        counters: None,
                         identity: root,
                         create_ownership_proven: false,
                         create_rejected: false,
-                        convergence: None,
                         status: Some(status.clone()),
                         first_writer_witness: None,
                     }]
@@ -172,10 +171,10 @@ fn protocol_publication_preserves_typed_error_without_readmodel_mutation() {
         &batch(
             1,
             vec![ProtocolTaskChange {
+                counters: None,
                 identity: foreign,
                 create_ownership_proven: false,
                 create_rejected: false,
-                convergence: None,
                 status: None,
                 first_writer_witness: None,
             }],
@@ -470,9 +469,9 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
                 Default::default(),
                 OwnedSlotNeed {
                     work_headers: 1,
-                    // Two LP command triggers, two AP fact roles, one original
+                    // Two LP command triggers, one AP fact position and one
                     // ordered Control input targeted at the AP.
-                    inputs: 5,
+                    inputs: 4,
                     ..Default::default()
                 },
             ),
@@ -588,7 +587,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             .unwrap();
         for _ in 0..8 {
             if runtime
-                .effect_inventory(source, input, None, 1)
+                .committed_effects(source, input)
                 .is_ok_and(|rows| !rows.is_empty())
             {
                 break;
@@ -778,7 +777,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             .unwrap();
         assert_eq!(
             runtime
-                .effect_inventory(source, original_command.input, None, 1)
+                .committed_effects(source, original_command.input)
                 .unwrap()[0]
                 .1,
             EffectState::Published
@@ -810,12 +809,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             let batches = runtime.committed_batches(actor, None, 4).unwrap();
             assert_eq!(batches.len(), 1);
             let prefix = batches[0].1;
-            assert!(
-                runtime
-                    .effect_inventory(actor, prefix, None, 1)
-                    .unwrap()
-                    .is_empty()
-            );
+            assert!(runtime.committed_effects(actor, prefix).unwrap().is_empty());
             runtime.retire_input(actor, prefix).unwrap();
             ingress.input_retired(prefix).unwrap();
             ingress.job_closed(prefix_key).unwrap();
@@ -826,7 +820,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
         assert_eq!(batches.len(), 1);
         let input = batches[0].1;
         let (action, _) = runtime
-            .effect_inventory(actor, input, None, 1)
+            .committed_effects(actor, input)
             .unwrap()
             .pop()
             .unwrap();
@@ -842,7 +836,6 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
         let projected = novarocks_attempt::port_projection::project_attempt_message(
             port,
             &mut |_| None,
-            &mut |_, _| None,
             &mut |_, _, _| None,
         )
         .unwrap();
@@ -869,7 +862,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             }
         );
         assert_eq!(
-            runtime.effect_inventory(actor, input, None, 1).unwrap(),
+            runtime.committed_effects(actor, input).unwrap(),
             vec![(action.clone(), EffectState::Started)],
             "the original AP reply ticket is started before its actual LP fact handoff"
         );
@@ -879,7 +872,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             .unwrap();
         drop(loan);
         assert_eq!(
-            runtime.effect_inventory(actor, input, None, 1).unwrap(),
+            runtime.committed_effects(actor, input).unwrap(),
             vec![(action.clone(), EffectState::Started)],
             "the exact handed-off reply still awaits its original physical completion"
         );
@@ -897,7 +890,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
         );
         runtime.effect_completed(ticket).unwrap();
         assert_eq!(
-            runtime.effect_inventory(actor, input, None, 1).unwrap(),
+            runtime.committed_effects(actor, input).unwrap(),
             vec![(action, EffectState::Completed)],
             "only actual completion finishes the same original AP reply effect"
         );

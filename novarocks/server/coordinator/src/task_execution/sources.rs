@@ -44,7 +44,7 @@ use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
 use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent, WireCredential};
 use novarocks_rpc_codec::lifecycle::encode_credential_lease_descriptor;
 use novarocks_rpc_codec::operation::{
-    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    CREATION_HEADER_FILTER_DOMAIN_TAG, CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
 };
 
 use crate::query_execution::artifact::FragmentId;
@@ -55,7 +55,7 @@ use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
 use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
 
-/// The shared facts an establish installs atomically.
+/// The shared facts a creation header installs atomically.
 ///
 /// All four are codec-owned content: the coordinator can size and pass them
 /// along, and cannot walk them. The credential never reaches a comparable or
@@ -86,7 +86,7 @@ impl std::fmt::Debug for ParticipationEstablishFacts {
     }
 }
 
-/// Where the establish facts of one participation come from.
+/// Where the creation header facts of one participation come from.
 pub trait ParticipationEstablishSource: Send {
     fn facts_for(
         &self,
@@ -351,14 +351,15 @@ impl AttemptEstablishFacts {
             filters: filters
                 .into_iter()
                 .map(|(backend, contribution)| {
-                    let content =
-                        Arc::new(WireContent::new(ESTABLISH_FILTER_DOMAIN_TAG, contribution))
-                            as Arc<dyn CodecOwnedContent>;
+                    let content = Arc::new(WireContent::new(
+                        CREATION_HEADER_FILTER_DOMAIN_TAG,
+                        contribution,
+                    )) as Arc<dyn CodecOwnedContent>;
                     (backend, content)
                 })
                 .collect(),
             query_options: Arc::new(WireContent::new(
-                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
                 query_options,
             )),
             query_deadline: None,
@@ -790,7 +791,7 @@ mod tests {
         // Every participation is established with the attempt's one credential
         // domain. The refresh owner that used to read it here is gone with the
         // rotation it drove (CAD-1 C14); the domain itself still has to be
-        // exactly what each establish installs.
+        // exactly what each creation header installs.
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let facts = AttemptEstablishFacts::freeze(
             CatalogSet::default(),

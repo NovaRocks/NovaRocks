@@ -96,12 +96,12 @@ const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APP
 const PARTICIPATION_LEASE_RENEWED: &str =
     novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED;
 /// The task protocol's establish acknowledgement drop, and the marker its
-/// claim prints. It replaces the retired `InitAck` drop: `EstablishParticipation`
+/// claim prints. It replaces the retired `InitAck` drop: `ParticipationCreationHeader`
 /// is where a query's catalog bindings cross the boundary, so it is the
 /// operation whose lost answer could make one Backend install twice.
-const ESTABLISH_PARTICIPATION_ACK_DROP: &str = "establish-participation-ack-drop";
-const ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER: &str =
-    novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+const PARTICIPATION_HEADER_ACK_DROP: &str = "participation-creation-header-ack-drop";
+const PARTICIPATION_HEADER_ACK_DROPPED_MARKER: &str =
+    novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
 /// The one Backend the injected catalog-install failure and the dropped
 /// establish acknowledgement are armed on.
 ///
@@ -1040,7 +1040,7 @@ impl CatalogReadyLifecycle {
             ),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL, LIFECYCLE]),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL])
-                .fault(1, ESTABLISH_PARTICIPATION_ACK_DROP),
+                .fault(1, PARTICIPATION_HEADER_ACK_DROP),
         ])
     }
 }
@@ -1400,7 +1400,7 @@ impl Scenario for CatalogReadyLifecycle {
             // A dropped establish acknowledgement is recovered by replaying the
             // exact establish, and the replay must not build a second runtime.
             //
-            // This replaced the retired InitAck drop: `EstablishParticipation` is
+            // This replaced the retired InitAck drop: `ParticipationCreationHeader` is
             // where the task protocol carries a query's catalog bindings, so it is
             // the operation whose lost answer can make a backend install twice.
             control
@@ -1411,7 +1411,7 @@ impl Scenario for CatalogReadyLifecycle {
             let before_replay = backend_log_snapshots(context)?;
             let before_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER,
+                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
             )?;
             context.action("retry the exact cold establish after its acknowledgement is dropped");
             let rows: Vec<i64> = connector_control_plan::query(
@@ -1438,11 +1438,11 @@ impl Scenario for CatalogReadyLifecycle {
             // no byte cursor or ordering across the two streams is inferred.
             let after_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER,
+                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
             )?;
             ensure!(
                 after_ack_drop.checked_sub(before_ack_drop) == Some(1),
-                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
+                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {PARTICIPATION_HEADER_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
             );
             assert_catalog_runtime_built_at_most_once(&before_replay, &after_replay, CATALOG)?;
             // A prepared task with no registered fragment must release its query

@@ -204,12 +204,12 @@ impl OutputGrant<'_> {
         process: ProcessBinding,
         event: ParticipationLifecycleEvent,
     ) -> Result<(), String> {
-        use ParticipationAbortOrigin::{LocalLeaseExpiry, RequestOrPolicy};
-        use ParticipationLifecycleFact::{AbortConverged, LocalLeaseExpired};
+        use ParticipationAbortOrigin::{LocalAbandonment, RequestOrPolicy};
+        use ParticipationLifecycleFact::{AbortConverged, LocalAbandoned};
 
         let kind = match (&self.publication, event.fact) {
-            (Publication::Empty, LocalLeaseExpired) => ParticipationObservationRecord::LeaseExpired,
-            (Publication::Expired(expiry), AbortConverged(LocalLeaseExpiry))
+            (Publication::Empty, LocalAbandoned) => ParticipationObservationRecord::Abandoned,
+            (Publication::Expired(expiry), AbortConverged(LocalAbandonment))
                 if expiry.participation == event.participation
                     && expiry.close_epoch == event.close_epoch =>
             {
@@ -237,7 +237,7 @@ impl OutputGrant<'_> {
             claim.record_hit().map_err(|error| error.to_string())?;
         }
         self.publication = match kind {
-            ParticipationObservationRecord::LeaseExpired => Publication::Expired(event),
+            ParticipationObservationRecord::Abandoned => Publication::Expired(event),
             ParticipationObservationRecord::TerminationCompleted => Publication::Completed,
         };
         Ok(())
@@ -284,7 +284,7 @@ mod tests {
                 process,
             ),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::LocalLeaseExpired,
+            fact: ParticipationLifecycleFact::LocalAbandoned,
         };
         let ingress = Ingress {
             process,

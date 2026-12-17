@@ -1074,7 +1074,7 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
     let causes = [
         PreparationMetadataFailure::Host(PreparationMemoryRefusal::Interrupted(
             crate::runtime::task::ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
-                AbortCause::LeaseExpired,
+                AbortCause::Abandoned,
             )),
         )),
         PreparationMetadataFailure::Request(

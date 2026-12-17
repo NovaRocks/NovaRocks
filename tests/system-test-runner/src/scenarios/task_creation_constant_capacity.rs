@@ -626,6 +626,7 @@ fn check_oversize_refusal(
 
     // The FE preflight reports the operation budget inside the Apply protobuf.
     let response_limit_field_bytes = ApplyTaskOperationsRequest {
+        creation_header: None,
         operations: Vec::new(),
         response_max_bytes: OVERSIZE_RESPONSE_LIMIT,
     }

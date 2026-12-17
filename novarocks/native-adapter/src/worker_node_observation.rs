@@ -75,11 +75,12 @@ pub(crate) fn subscribe_task_status(
     let resume_revision = decoded.resume_revision;
     // Observation RPCs carry no wire operation id. This local correlation id
     // is not a Work, source, capacity or replay authority.
+    let operation = novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
+        .expect("fresh UUIDv7 is a valid TaskOperationId");
     let stream = control
         .begin_status_subscription(
             participation,
-            novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
-                .expect("fresh UUIDv7 is a valid TaskOperationId"),
+            operation,
             control.now().saturating_add(remaining),
             generation,
             resume_revision,
@@ -92,8 +93,12 @@ pub(crate) fn subscribe_task_status(
     // The real outer Observation lane stream guard remains with the HTTP
     // response body. Holding the ordinary setup gate here would starve Task
     // operations behind long-lived status streams.
+    let connection_id = ownership
+        .as_ref()
+        .and_then(|owner| owner.listener_connection.map(|connection| connection.0));
     drop(ownership);
     Ok(Box::pin(NodeObservationStream {
+        connection_id,
         #[cfg(novarocks_dev_controls)]
         held_convergence: None,
         stream,
@@ -112,6 +117,7 @@ pub(crate) fn subscribe_task_status(
 }
 
 struct NodeObservationStream {
+    connection_id: Option<u64>,
     // Drop a still-selected frame before retiring its stream. Neither drop
     // acknowledges coverage.
     #[cfg(novarocks_dev_controls)]
@@ -152,8 +158,7 @@ struct FrameDiagnostic {
     revision: Option<u64>,
     task: Option<novarocks_execution_types::TaskIdentity>,
     status: Option<(u64, novarocks_execution_types::TaskState, bool)>,
-    convergence: Option<u64>,
-    quiesce: Option<(u64, u64)>,
+    stop_version: Option<u64>,
     initial_cut: Option<u64>,
 }
 impl FrameDiagnostic {
@@ -165,8 +170,7 @@ impl FrameDiagnostic {
             revision: None,
             task: None,
             status: None,
-            convergence: None,
-            quiesce: None,
+            stop_version: None,
             initial_cut: None,
         };
         let fact = match frame {
@@ -188,20 +192,10 @@ impl FrameDiagnostic {
                 diagnostic.status =
                     Some((status.version().get(), status.state(), status.installed()));
             }
-            F::TaskConvergence(receipt) => {
+            F::FinalCounters(receipt) => {
                 diagnostic.fact = "actual_stopped";
                 diagnostic.task = Some(receipt.identity());
-                diagnostic.convergence = Some(receipt.version().get());
-            }
-            F::ParticipationConvergence(receipt) => {
-                diagnostic.fact = "participation_convergence";
-                diagnostic.convergence = Some(receipt.version().get());
-            }
-            F::Quiesce(receipt) => {
-                diagnostic.fact = "quiesce";
-                diagnostic.quiesce = receipt
-                    .fence_revision()
-                    .map(|fence| (fence.get(), receipt.accepted_count()));
+                diagnostic.stop_version = Some(receipt.version().get());
             }
         }
         diagnostic
@@ -228,10 +222,10 @@ impl NodeObservationStream {
         };
         self.diagnostic.last_bookmark = Some(bookmark);
         if log {
-            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
+            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
                 delivery, phase = fact.phase, fact = fact.fact, revision = ?fact.revision,
-                task = ?fact.task, status = ?fact.status, convergence = ?fact.convergence,
-                quiesce = ?fact.quiesce, initial_cut = ?fact.initial_cut,
+                task = ?fact.task, status = ?fact.status, stop_version = ?fact.stop_version,
+                initial_cut = ?fact.initial_cut,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
                 "Original covered frame reached ordered RPC delivery");
         }
@@ -248,7 +242,7 @@ impl NodeObservationStream {
                 self.diagnostic.live_remaining -= 1;
             }
             self.diagnostic.bookmark_logged = true;
-            tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = bookmark.generation, resume_revision = self.resume_revision,
+            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = bookmark.generation, resume_revision = self.resume_revision,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
                 "Original covered source emitted an RPC bookmark");
         }
@@ -265,6 +259,8 @@ impl NodeObservationStream {
         .map_err(|error| Status::internal(error.to_string()))
     }
     fn end(&mut self, error: Status) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
+        tracing::debug!(pid=std::process::id(),connection_id=self.connection_id,participation=?self.participation,generation=self.generation,code=?error.code(),"Covered RPC stream ended with a status");
+        self.stream.end();
         self.ended = true;
         Poll::Ready(Some(Err(error)))
     }
@@ -293,11 +289,11 @@ impl NodeObservationStream {
         &self,
         frame: &NodeCoveredObservationFrame,
     ) -> Result<Option<crate::test_controls::RpcFaultClaim>, Status> {
-        use novarocks_worker::NodeCoveredObservationFact::TaskConvergence;
+        use novarocks_worker::NodeCoveredObservationFact::FinalCounters;
         let receipt = match frame {
-            NodeCoveredObservationFrame::CatchUp(TaskConvergence(receipt))
+            NodeCoveredObservationFrame::CatchUp(FinalCounters(receipt))
             | NodeCoveredObservationFrame::Live {
-                fact: TaskConvergence(receipt),
+                fact: FinalCounters(receipt),
                 ..
             } => receipt,
             _ => return Ok(None),
@@ -305,6 +301,14 @@ impl NodeObservationStream {
         let Some(controls) = &self.test_controls else {
             return Ok(None);
         };
+        if let Some(claim) = crate::task_protocol_fault::participation_fault(
+            controls,
+            self.participation,
+            novarocks_dev_controls::QueryLifecycleFaultKind::TaskFinalCountersHold,
+            novarocks_observation_markers::TASK_FINAL_COUNTERS_HELD,
+        )? {
+            return Ok(Some(claim));
+        }
         let claim = controls
             .claimed_convergence_hold(receipt.identity())
             .map_err(Status::failed_precondition)?;
@@ -356,7 +360,7 @@ impl Stream for NodeObservationStream {
             Poll::Pending => {
                 if !this.diagnostic.pending_logged {
                     this.diagnostic.pending_logged = true;
-                    tracing::debug!(pid = std::process::id(), participation = ?this.participation, generation = this.generation,
+                    tracing::debug!(pid = std::process::id(), connection_id=this.connection_id,participation = ?this.participation, generation = this.generation,
                         catch_up_complete = this.catch_up_complete,
                         "Original covered stream is awaiting its first unavailable frame");
                 }
@@ -446,7 +450,7 @@ impl Drop for NodeObservationStream {
     fn drop(&mut self) {
         // Read only the last actual receipt; requesting a fresh bookmark here
         // would change source sequence during diagnostic teardown.
-        tracing::debug!(pid = std::process::id(), participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
+        tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
             catch_up_complete = self.catch_up_complete, ended = self.ended,
             initial_frames = self.diagnostic.initial_frames,
             last_bookmark = ?self.diagnostic.last_bookmark,
@@ -497,7 +501,6 @@ fn frame_task(
     };
     match fact {
         Fact::Status(status) => Some(status.identity()),
-        Fact::TaskConvergence(receipt) => Some(receipt.identity()),
-        Fact::ParticipationConvergence(_) | Fact::Quiesce(_) => None,
+        Fact::FinalCounters(receipt) => Some(receipt.identity()),
     }
 }

@@ -296,7 +296,9 @@ impl LogicalExecutionCore {
             self.reject_pending_result_requests(error);
         }
         self.flush(out);
-        loop {
+        // A failed supervisor still receives original settlements, but
+        // cannot drive a subsequent cancellation's closing pass.
+        while self.supervision_failure.is_none() {
             self.drive()?;
             if self.outbox.is_empty() && !self.closing_pass {
                 break;

@@ -73,6 +73,17 @@ struct GatedFinalInfo {
     probe: Arc<FinalReadProbe>,
 }
 impl TaskResultTransport for GatedFinalInfo {
+    fn final_participation_info(
+        &self,
+        _: novarocks_execution_types::ParticipationRef,
+        _: tokio::time::Instant,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+    > {
+        panic!("this task-only fixture has no runtime filter contribution")
+    }
+
     fn final_task_info(
         &self,
         key: novarocks_execution_types::FinalTaskInfoKey,
@@ -106,7 +117,7 @@ impl TaskResultTransport for GatedFinalInfo {
 
 fn tasks() -> Vec<TaskIdentity> {
     // Same real frozen graph identities; no TaskRound or observer owns them.
-    let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
     let tasks = graph
         .tasks()
         .map(|task| task.identity())
@@ -127,7 +138,7 @@ fn effect(index: usize, task: TaskIdentity) -> Arc<AttemptEffectEnvelope> {
         body: EffectBody::CollectDiagnostics {
             request: request(index),
             task,
-            stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
+            stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
             deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(1))),
         },
     })
@@ -163,6 +174,12 @@ impl SourceFixture {
         parent.start().unwrap();
         let inbox = WithdrawalInbox::with_commands(&scope, [], [16; 4]);
         let records = DiagnosticRecords::new(transport);
+        let start = crate::task_execution::host::adapter::tests::start();
+        records.bind(
+            Arc::new(crate::task_execution::clock::ManualClock::new()),
+            crate::task_execution::host::publication::AttemptDiagnosticSources::new(&start, None),
+            Default::default(),
+        );
         let source = AttemptPumpSource::bind(
             inbox.runtime(),
             inbox.registration(),
@@ -396,9 +413,9 @@ async fn pending_final_info_survives_borrowed_wait_cancel_and_stop_starting_unti
     );
     assert_eq!(fixture.result_count(), 1);
     assert_eq!(fixture.replies.len(), 2);
-    assert!(matches!(fixture.replies[0], ExecutorFact::ActualExit { effect } if effect.get() == 1));
+    assert!(matches!(fixture.replies[1], ExecutorFact::ActualExit { effect } if effect.get() == 1));
     assert!(
-        matches!(fixture.replies[1], ExecutorFact::DiagnosticsFinished { request: actual, task, .. }
+        matches!(fixture.replies[0], ExecutorFact::DiagnosticsFinished { request: actual, task, .. }
         if actual == request(0) && task == identities[0])
     );
     assert!(
@@ -473,11 +490,11 @@ async fn issued_final_info_reads_keep_each_original_future_and_resume_on_actual_
         assert_eq!(*probe.dropped.lock().unwrap(), identities[..=index]);
         assert_eq!(fixture.replies.len(), 2 * (index + 1));
         assert!(
-            matches!(fixture.replies[2 * index], ExecutorFact::ActualExit { effect }
+            matches!(fixture.replies[2 * index + 1], ExecutorFact::ActualExit { effect }
             if effect.get() == index as u64 + 1)
         );
         assert!(
-            matches!(fixture.replies[2 * index + 1], ExecutorFact::DiagnosticsFinished { request: actual, task, .. }
+            matches!(fixture.replies[2 * index], ExecutorFact::DiagnosticsFinished { request: actual, task, .. }
             if actual == request(index) && task == *identity)
         );
         assert!(

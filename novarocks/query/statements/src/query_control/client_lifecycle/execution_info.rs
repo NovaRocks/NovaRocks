@@ -22,10 +22,11 @@ use super::execution_detail::{
     StatementDetailPlan, StatementDetailStage, StatementDetailTask,
 };
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
+use novarocks_coordination_types::{
+    AttemptConvergenceClosure, AttemptParticipationConvergence, CounterObservation,
+};
 use novarocks_execution_types::{
-    FinalTaskInfo, TaskConvergenceReceipt, TaskExecutionCounters, TaskIdentity, TaskState,
-    TaskStatus,
+    FinalTaskInfo, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskState, TaskStatus,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_workload_control::ResultPayloadBytes;
@@ -54,7 +55,6 @@ pub struct StatementTaskObservation {
     pub identity: TaskIdentity,
     pub acceptance: Option<StatementTaskAcceptance>,
     pub status: Option<Arc<TaskStatus>>,
-    pub convergence: Option<TaskConvergenceReceipt>,
 }
 
 /// Immutable output copy from one point in the execution observation stream.
@@ -168,7 +168,7 @@ pub enum StatementExecutionError {
     UnknownTask(TaskIdentity),
     ConflictingStatus(TaskIdentity),
     ConflictingFinalTaskInfo(TaskIdentity),
-    ConflictingConvergence(TaskIdentity),
+    ConflictingFinalCounters(TaskIdentity),
     ConflictingCreate(TaskIdentity),
     ConflictingClosure(QueryExecutionId),
     RetentionCapacity,
@@ -191,8 +191,8 @@ impl std::fmt::Display for StatementExecutionError {
             Self::ConflictingFinalTaskInfo(task) => {
                 write!(f, "conflicting final details for task {task:?}")
             }
-            Self::ConflictingConvergence(task) => {
-                write!(f, "conflicting convergence for task {task:?}")
+            Self::ConflictingFinalCounters(task) => {
+                write!(f, "conflicting final counters for task {task:?}")
             }
             Self::ConflictingCreate(task) => {
                 write!(f, "conflicting create evidence for task {task:?}")
@@ -314,7 +314,7 @@ impl StatementExecutionWriter {
         deadline: Option<Instant>,
         retention: Option<ResultPayloadBytes>,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if state.finalization.is_closed() {
             return Err(StatementExecutionError::RegistrationClosed);
         }
@@ -340,7 +340,7 @@ impl StatementExecutionWriter {
         analyzed: bool,
         plan: Option<StatementDetailPlan>,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.accepts_optional_details() {
             return Ok(());
         }
@@ -365,7 +365,7 @@ impl StatementExecutionWriter {
     /// Original startup installed work whose statistics storage was refused.
     /// Preserve that uncertainty without adding any per-Task backing.
     pub fn note_unobserved_attempt(&self, output: bool) {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if state.finalization.is_closed() {
             return;
         }
@@ -390,14 +390,98 @@ impl StatementExecutionWriter {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn observe_convergence(
+    /// Bind the original activation even when the expected set is empty.
+    /// Status and counter publications are independent and may interleave.
+    pub fn observe_counter(
         &self,
-        receipt: TaskConvergenceReceipt,
+        attempt: QueryExecutionId,
+        observation: &CounterObservation,
     ) -> Result<(), StatementExecutionError> {
-        self.update_task(receipt.identity(), |record| {
-            record.observe_convergence(receipt)
-        })
+        let mut state = self.0.lock_for_update();
+        if !state.observes_execution() {
+            return Ok(());
+        }
+        let mut memory = state.memory;
+        let graph = state.attempt_mut(attempt)?;
+        match observation {
+            CounterObservation::Expected(tasks) => {
+                let mut expected = BTreeSet::new();
+                for &task in tasks.iter() {
+                    graph.task_mut(task)?;
+                    if !expected.insert(task) {
+                        return Err(StatementExecutionError::DuplicateTask(task));
+                    }
+                }
+                // Validate the whole set before applying exclusions. Keep its
+                // original shape for replays after a late NotTaken.
+                for row in graph.tasks() {
+                    let included = expected.contains(&row.task);
+                    if (graph.expected_known && row.expected != included)
+                        || (!included && row.create == CreateEvidence::Accepted)
+                    {
+                        return Err(StatementExecutionError::ConflictingClosure(attempt));
+                    }
+                }
+                for row in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
+                    let included = expected.contains(&row.task);
+                    row.expected = included;
+                    if !included && row.create != CreateEvidence::Rejected {
+                        graph.pending_counters -= usize::from(row.counter_pending());
+                        let previous = row.user_memory_reservation_bytes();
+                        row.observe_create(CreateEvidence::Rejected)?;
+                        memory.replace_task(previous, row);
+                    }
+                }
+                graph.expected_known = true;
+            }
+            CounterObservation::Stopped(counters) => {
+                graph.update_task(counters.identity(), &mut memory, |row| {
+                    row.observe_final_counters(*counters)
+                })?;
+            }
+            CounterObservation::NotTaken(task) => {
+                graph.update_task(*task, &mut memory, |row| {
+                    if !row.expected {
+                        return Err(StatementExecutionError::ConflictingCreate(*task));
+                    }
+                    row.observe_create(CreateEvidence::Rejected)
+                })?;
+            }
+            CounterObservation::Unavailable(task) => {
+                graph.update_task(*task, &mut memory, |row| {
+                    Ok(!std::mem::replace(&mut row.unavailable, true))
+                })?;
+            }
+        }
+        memory.observe_query_peak();
+        state.memory = memory;
+        drop(state);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+
+    /// A complete graph can retire independently of the other computations
+    /// in this statement. The terminal page owner drives the shared cutoff.
+    pub async fn counter_observation_closed(&self, attempt: QueryExecutionId) {
+        loop {
+            let changed = self.0.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self.0.state.lock().unwrap();
+                if state.protocol_released
+                    || matches!(state.finalization, Finalization::Frozen(_))
+                    || state.attempts.get(&attempt).is_none_or(|graph| {
+                        graph.local_observation_closed
+                            || graph.installation_refused
+                            || (graph.expected_known && graph.pending_counters == 0)
+                    })
+                {
+                    return;
+                }
+            }
+            changed.await;
+        }
     }
 
     /// Apply one checked batch before a concurrent client settlement can
@@ -407,7 +491,7 @@ impl StatementExecutionWriter {
         mut observations: Vec<StatementTaskObservation>,
     ) -> Result<(), StatementExecutionError> {
         observations.sort_unstable_by_key(|observation| observation.identity);
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.observes_execution() {
             return Ok(());
         }
@@ -439,12 +523,6 @@ impl StatementExecutionWriter {
                 }
                 changed |= next.observe_status(status)?;
             }
-            if let Some(receipt) = observation.convergence {
-                if receipt.identity() != task {
-                    return Err(StatementExecutionError::ConflictingConvergence(task));
-                }
-                changed |= next.observe_convergence(receipt)?;
-            }
             if changed {
                 pending.push(next);
             }
@@ -453,11 +531,14 @@ impl StatementExecutionWriter {
         let mut memory = state.memory;
         for next in pending {
             let task = next.task;
-            let record = state
-                .attempt_mut(task.query_execution_id())?
-                .task_mut(task)?;
-            memory.replace_task(record.user_memory_reservation_bytes(), &next);
-            *record = next;
+            state.attempt_mut(task.query_execution_id())?.update_task(
+                task,
+                &mut memory,
+                |row| {
+                    *row = next;
+                    Ok(true)
+                },
+            )?;
         }
         if changed {
             memory.observe_query_peak();
@@ -475,17 +556,14 @@ impl StatementExecutionWriter {
         task: TaskIdentity,
         update: impl FnOnce(&mut TaskObservation) -> Result<bool, StatementExecutionError>,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.observes_execution() {
             return Ok(());
         }
         let mut memory = state.memory;
         let graph = state.attempt_mut(task.query_execution_id())?;
-        let record = graph.task_mut(task)?;
-        let previous = record.user_memory_reservation_bytes();
-        let changed = update(record)?;
+        let changed = graph.update_task(task, &mut memory, update)?;
         if changed {
-            memory.replace_task(previous, record);
             memory.observe_query_peak();
             state.memory = memory;
         }
@@ -503,14 +581,14 @@ impl StatementExecutionWriter {
         info: Arc<FinalTaskInfo>,
     ) -> Result<(), StatementExecutionError> {
         let task = info.key().identity();
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.accepts_optional_details() {
             return Ok(());
         }
         let graph = state.attempt_mut(task.query_execution_id())?;
         let row = graph.task_mut(task)?;
         if row
-            .convergence
+            .final_counters
             .is_none_or(|receipt| receipt.final_info_key() != info.key())
         {
             return Err(StatementExecutionError::ConflictingFinalTaskInfo(task));
@@ -544,7 +622,7 @@ impl StatementExecutionWriter {
         task: TaskIdentity,
         reason: StatementDetailMissingReason,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.accepts_optional_details() {
             return Ok(());
         }
@@ -565,7 +643,7 @@ impl StatementExecutionWriter {
         &self,
         attempt: QueryExecutionId,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.observes_execution() {
             return Ok(());
         }
@@ -581,7 +659,7 @@ impl StatementExecutionWriter {
         &self,
         attempt: QueryExecutionId,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.observes_execution() {
             return Ok(());
         }
@@ -598,6 +676,7 @@ impl StatementExecutionWriter {
             record.create = CreateEvidence::Rejected;
             memory.replace_task(previous, record);
         }
+        graph.pending_counters = 0;
         graph.installation_refused = true;
         memory.observe_query_peak();
         state.memory = memory;
@@ -606,14 +685,14 @@ impl StatementExecutionWriter {
         Ok(())
     }
 
-    /// Original observation can finish with missing Task receipts. Keep the
+    /// Remote tracking can finish before the final Task counters. Keep the
     /// original reason and admit late exact facts without changing a frozen page.
     pub fn close_attempt(
         &self,
         attempt: QueryExecutionId,
         closure: Arc<AttemptConvergenceClosure>,
     ) -> Result<(), StatementExecutionError> {
-        let mut state = self.0.state.lock().unwrap();
+        let mut state = self.0.lock_for_update();
         if !state.observes_execution() {
             return Ok(());
         }
@@ -627,6 +706,12 @@ impl StatementExecutionWriter {
             };
         }
         if let AttemptConvergenceClosure::Evidence(evidence) = closure.as_ref() {
+            if evidence
+                .iter()
+                .any(|(participation, _)| participation.query_execution_id() != attempt)
+            {
+                return Err(StatementExecutionError::ConflictingClosure(attempt));
+            }
             let never_established: BTreeSet<_> = evidence
                 .iter()
                 .filter_map(|(participation, fact)| {
@@ -644,20 +729,25 @@ impl StatementExecutionWriter {
             {
                 return Err(StatementExecutionError::ConflictingClosure(attempt));
             }
-            for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
-                if affected(record) {
-                    let previous = record.user_memory_reservation_bytes();
-                    record.create = CreateEvidence::Rejected;
-                    memory.replace_task(previous, record);
-                }
-            }
-            graph.replaced_processes = evidence
+            let replaced: BTreeSet<_> = evidence
                 .iter()
                 .filter_map(|(participation, fact)| {
                     (*fact == AttemptParticipationConvergence::WorkerProcessReplaced)
                         .then_some(participation.worker_process_id())
                 })
                 .collect();
+            for record in graph.stages.iter_mut().flat_map(|stage| &mut stage.tasks) {
+                let pending = record.counter_pending();
+                if affected(record) {
+                    let previous = record.user_memory_reservation_bytes();
+                    record.create = CreateEvidence::Rejected;
+                    memory.replace_task(previous, record);
+                }
+                if replaced.contains(&record.task.worker_process_id()) {
+                    record.unavailable = true;
+                }
+                graph.pending_counters -= usize::from(pending && !record.counter_pending());
+            }
         }
         graph.closure = Some(closure);
         memory.observe_query_peak();
@@ -735,7 +825,9 @@ fn add_cumulative(total: Option<f64>, task: Option<f64>) -> Option<f64> {
 enum Finalization {
     #[default]
     Open,
-    FinishedPending,
+    FinishedPending {
+        cutoff: Instant,
+    },
     Frozen(Box<StatementExecutionSnapshot>),
 }
 
@@ -748,16 +840,48 @@ impl Finalization {
 impl StatementExecutionInfo {
     /// The same Query Application settlement that publishes the client outcome
     /// closes graph registration. A failed outcome freezes its facts immediately.
-    pub(super) fn settle(&self, finished: bool) {
+    pub(super) fn settle(
+        &self,
+        finished: bool,
+        deadline: Option<Instant>,
+        timeout: std::time::Duration,
+    ) {
         let mut state = self.state.lock().unwrap();
         debug_assert!(!state.finalization.is_closed());
-        state.finalization = if finished {
-            Finalization::FinishedPending
+        let now = tokio::time::Instant::now().into_std();
+        let mut cutoff = now
+            .checked_add(timeout)
+            .expect("validated task termination timeout");
+        for end in deadline
+            .into_iter()
+            .chain(state.attempts.values().filter_map(|graph| graph.deadline))
+        {
+            cutoff = cutoff.min(end);
+        }
+        state.finalization = if finished
+            && now < cutoff
+            && state.attempts.values().any(|graph| graph.pending(now))
+        {
+            Finalization::FinishedPending { cutoff }
         } else {
             Finalization::Frozen(Box::new(state.snapshot(true)))
         };
         drop(state);
         self.changed.notify_waiters();
+    }
+
+    // A wake may race a late publication. Select the snapshot under the same
+    // lock before applying any fact beyond the original observation window.
+    fn lock_for_update(&self) -> std::sync::MutexGuard<'_, ExecutionState> {
+        let mut state = self.state.lock().unwrap();
+        if let Finalization::FinishedPending { cutoff } = state.finalization {
+            let now = tokio::time::Instant::now().into_std();
+            if now >= cutoff || !state.attempts.values().any(|graph| graph.pending(now)) {
+                state.finalization = Finalization::Frozen(Box::new(state.snapshot(true)));
+                self.changed.notify_waiters();
+            }
+        }
+        state
     }
 
     pub(super) fn snapshot(&self) -> StatementExecutionSnapshot {
@@ -859,6 +983,7 @@ impl StatementExecutionInfo {
         };
         let attempts = state.release_unneeded_attempts();
         drop(state);
+        self.changed.notify_waiters();
         drop((protocol_graph, attempts));
     }
 
@@ -894,42 +1019,25 @@ impl StatementExecutionInfo {
 
             // The snapshot is frozen while holding the same lock as updates.
             // No registration or observation lock lives across the wait.
-            let next_deadline = {
-                let mut state = self.state.lock().unwrap();
-                if let Finalization::Frozen(snapshot) = &state.finalization {
-                    return snapshot.as_ref().clone();
-                }
-                let now = tokio::time::Instant::now().into_std();
-                let mut pending = false;
-                let mut earliest = None;
-                for attempt in state
-                    .attempts
-                    .values()
-                    .filter(|attempt| attempt.pending(now))
-                {
-                    pending = true;
-                    if let Some(deadline) = attempt.deadline {
-                        earliest =
-                            earliest.map_or(Some(deadline), |old: Instant| Some(old.min(deadline)));
+            let cutoff = {
+                let mut state = self.lock_for_update();
+                match &state.finalization {
+                    Finalization::Frozen(snapshot) => {
+                        let snapshot = snapshot.as_ref().clone();
+                        let attempts = state.release_unneeded_attempts();
+                        drop(state);
+                        drop(attempts);
+                        return snapshot;
+                    }
+                    Finalization::FinishedPending { cutoff } => *cutoff,
+                    Finalization::Open => {
+                        unreachable!("only the settled success waits for counters")
                     }
                 }
-                if !pending {
-                    let snapshot = state.snapshot(true);
-                    state.finalization = Finalization::Frozen(Box::new(snapshot.clone()));
-                    let attempts = state.release_unneeded_attempts();
-                    drop(state);
-                    drop(attempts);
-                    return snapshot;
-                }
-                earliest
             };
-            if let Some(deadline) = next_deadline {
-                tokio::select! {
-                    () = changed => {}
-                    () = tokio::time::sleep_until(deadline.into()) => {}
-                }
-            } else {
-                changed.await;
+            tokio::select! {
+                () = changed => {}
+                () = tokio::time::sleep_until(cutoff.into()) => {}
             }
         }
     }
@@ -948,13 +1056,13 @@ impl StatementExecutionInfo {
         Some(graph.stages[index].output_number)
     }
 
-    pub(super) fn observed_task_convergence(
+    pub(super) fn observed_task_final_counters(
         &self,
         task: TaskIdentity,
-    ) -> Option<TaskConvergenceReceipt> {
+    ) -> Option<TaskFinalCounters> {
         let mut state = self.state.lock().unwrap();
         let graph = state.attempt_mut(task.query_execution_id()).ok()?;
-        graph.task_mut(task).ok()?.convergence
+        graph.task_mut(task).ok()?.final_counters
     }
 
     pub(super) async fn finished_snapshot(&self) -> StatementExecutionSnapshot {
@@ -968,7 +1076,7 @@ impl ExecutionState {
     }
 
     fn protocol_waiting(&self) -> bool {
-        !self.protocol_released && matches!(self.finalization, Finalization::FinishedPending)
+        !self.protocol_released && matches!(self.finalization, Finalization::FinishedPending { .. })
     }
 
     fn observes_execution(&self) -> bool {
@@ -1149,7 +1257,8 @@ struct AttemptObservation {
     closure: Option<Arc<AttemptConvergenceClosure>>,
     installation_refused: bool,
     local_observation_closed: bool,
-    replaced_processes: BTreeSet<WorkerProcessId>,
+    expected_known: bool,
+    pending_counters: usize,
     detail_plan: Result<Arc<StatementDetailPlan>, StatementDetailMissingReason>,
     analyzed: bool,
     retention: Option<StatementObservationBacking>,
@@ -1215,12 +1324,13 @@ impl AttemptObservation {
         }
         Ok(Self {
             root: root_index,
+            expected_known: false,
+            pending_counters: stages.iter().map(|stage| stage.tasks.len()).sum(),
             stages: stages.into_boxed_slice(),
             deadline,
             closure: None,
             installation_refused: false,
             local_observation_closed: false,
-            replaced_processes: BTreeSet::new(),
             retention: retention.map(StatementObservationBacking::new),
             detail_plan: Err(StatementDetailMissingReason::Unavailable),
             analyzed: false,
@@ -1244,17 +1354,7 @@ impl AttemptObservation {
                 let tasks = if pruned {
                     Box::default()
                 } else {
-                    stage
-                        .tasks
-                        .iter()
-                        .map(|row| {
-                            row.detail(
-                                closed,
-                                self.replaced_processes
-                                    .contains(&row.task.worker_process_id()),
-                            )
-                        })
-                        .collect()
+                    stage.tasks.iter().map(|row| row.detail(closed)).collect()
                 };
                 let upstream = if pruned {
                     Box::default()
@@ -1300,34 +1400,42 @@ impl AttemptObservation {
         self.stages.iter().flat_map(|stage| &stage.tasks)
     }
 
+    // Registration fixes the upper bound. Each Task leaves the pending
+    // set once, even when a late stop follows an unavailable observation.
+    fn update_task(
+        &mut self,
+        task: TaskIdentity,
+        memory: &mut MemoryObservation,
+        update: impl FnOnce(&mut TaskObservation) -> Result<bool, StatementExecutionError>,
+    ) -> Result<bool, StatementExecutionError> {
+        let row = self.task_mut(task)?;
+        let pending = row.counter_pending();
+        let previous = row.user_memory_reservation_bytes();
+        let changed = update(row)?;
+        if changed {
+            memory.replace_task(previous, row);
+            if pending && !row.counter_pending() {
+                self.pending_counters -= 1;
+            }
+        }
+        Ok(changed)
+    }
+
     fn pending(&self, now: Instant) -> bool {
-        !self.installation_refused
-            && !self.local_observation_closed
-            && !matches!(
-                self.closure.as_deref(),
-                Some(AttemptConvergenceClosure::RemoteTrackingEnded { .. })
-            )
+        !self.local_observation_closed
             && self.deadline.is_none_or(|deadline| now < deadline)
-            && self.tasks().any(|record| {
-                record.create != CreateEvidence::Rejected
-                    && record.convergence.is_none()
-                    // The Worker can prove actual stop and fencing before its
-                    // exact Task receipt is delivered to FE.
-                    && !self.replaced_processes.contains(&record.task.worker_process_id())
-            })
+            && self.pending_counters != 0
     }
 
     fn detail_pending(&self, now: Instant) -> bool {
         self.pending(now)
-            || self.tasks().any(|row| {
-                row.operator_pending(
-                    self.observation_closed(),
-                    self.replaced_processes
-                        .contains(&row.task.worker_process_id()),
-                )
-            })
+            || self
+                .tasks()
+                .any(|row| row.operator_pending(self.observation_closed()))
     }
 
+    // Incomplete stage status is no longer a live progress sample after
+    // remote tracking ends. Counter collection has its own window above.
     fn observation_closed(&self) -> bool {
         self.local_observation_closed
             || self.installation_refused
@@ -1547,7 +1655,9 @@ struct TaskObservation {
     task: TaskIdentity,
     create: CreateEvidence,
     status: Option<Arc<TaskStatus>>,
-    convergence: Option<TaskConvergenceReceipt>,
+    expected: bool,
+    unavailable: bool,
+    final_counters: Option<TaskFinalCounters>,
     profile: TaskProfileObservation,
 }
 
@@ -1557,12 +1667,20 @@ impl TaskObservation {
             task,
             create: CreateEvidence::Uncertain,
             status: None,
-            convergence: None,
+            expected: false,
+            unavailable: false,
+            final_counters: None,
             profile: TaskProfileObservation::Unobserved,
         }
     }
 
-    fn detail(&self, closed: bool, replaced: bool) -> StatementDetailTask {
+    fn counter_pending(&self) -> bool {
+        self.create != CreateEvidence::Rejected
+            && self.final_counters.is_none()
+            && !self.unavailable
+    }
+
+    fn detail(&self, closed: bool) -> StatementDetailTask {
         use StatementDetailMissingReason as Missing;
         let operators = match &self.profile {
             TaskProfileObservation::Available(info) => {
@@ -1572,7 +1690,7 @@ impl TaskObservation {
             TaskProfileObservation::Unobserved => {
                 let reason = if self.create == CreateEvidence::Rejected {
                     Missing::Unavailable
-                } else if self.operator_pending(closed, replaced) {
+                } else if self.operator_pending(closed) {
                     Missing::Pending
                 } else {
                     Missing::Lost
@@ -1588,15 +1706,15 @@ impl TaskObservation {
                 CreateEvidence::Rejected => Some(StatementTaskAcceptance::Rejected),
             },
             status: self.status.clone(),
-            convergence: self.convergence,
+            final_counters: self.final_counters,
             operators,
         }
     }
 
-    fn operator_pending(&self, closed: bool, replaced: bool) -> bool {
+    fn operator_pending(&self, closed: bool) -> bool {
         self.create != CreateEvidence::Rejected
             && matches!(self.profile, TaskProfileObservation::Unobserved)
-            && (self.convergence.is_some() || (!closed && !replaced))
+            && (self.final_counters.is_some() || (!closed && !self.unavailable))
     }
 
     fn observe_create(
@@ -1631,19 +1749,19 @@ impl TaskObservation {
         Ok(true)
     }
 
-    fn observe_convergence(
+    fn observe_final_counters(
         &mut self,
-        receipt: TaskConvergenceReceipt,
+        receipt: TaskFinalCounters,
     ) -> Result<bool, StatementExecutionError> {
-        if let Some(original) = self.convergence {
+        if let Some(original) = self.final_counters {
             return if original == receipt {
                 Ok(false)
             } else {
-                Err(StatementExecutionError::ConflictingConvergence(self.task))
+                Err(StatementExecutionError::ConflictingFinalCounters(self.task))
             };
         }
         self.observe_create(CreateEvidence::Accepted)?;
-        self.convergence = Some(receipt);
+        self.final_counters = Some(receipt);
         Ok(true)
     }
 
@@ -1671,7 +1789,7 @@ impl TaskObservation {
         if self.create == CreateEvidence::Rejected {
             return TaskExecutionCounters::no_work();
         }
-        if let Some(receipt) = self.convergence {
+        if let Some(receipt) = self.final_counters {
             return receipt.final_counters();
         }
         if final_values {

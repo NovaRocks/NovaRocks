@@ -22,8 +22,8 @@ mod node_task_flow;
 
 use super::*;
 use crate::{
-    HostRejection, ParticipationHostFactory, ParticipationHostInstance,
-    ReleasedParticipationEvidence, SharedFactsRequest,
+    FinalParticipationEvidence, HostRejection, ParticipationHostFactory, ParticipationHostInstance,
+    SharedFactsRequest,
     control_runtime::{
         participation_executors::{ParticipationExecutorStartRefusal, ParticipationExecutors},
         participation_host::PARTICIPATION_BOOTSTRAP_STORAGE,
@@ -31,10 +31,7 @@ use crate::{
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
 use novarocks_execution_types::ParticipationState;
-use novarocks_worker_decisions::{
-    lease::LeaseBounds,
-    participation::{ParticipationConfig, ParticipationCore},
-};
+use novarocks_worker_decisions::participation::ParticipationConfig;
 use std::{
     sync::{Condvar, Mutex},
     time::Instant,
@@ -46,7 +43,7 @@ fn participation_actor() -> ActorId {
 const BRIDGE_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
     work: 1,
     captures: 1,
     cuts: 0,

@@ -19,10 +19,8 @@
 //! No Root identity, output kind, result segment, End or ACK exists here.
 //! These external facts are not BE execution or FE local-exit evidence.
 use super::*;
-use novarocks_execution_types::{
-    LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
-};
-use novarocks_rpc_codec::operation::{DecodedOperation as D, DecodedUpdateParticipation as U};
+use novarocks_execution_types::ReleaseOutcome;
+use novarocks_rpc_codec::operation::DecodedOperation as D;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -38,14 +36,9 @@ pub(super) struct ParticipationOnly {
     tasks: BTreeMap<TaskIdentity, TaskSlot>,
     revision: u64,
     generation: Option<NonZeroU64>,
-    ticket: Option<ParticipationAdmissionTicketReceipt>,
     established: bool,
-    lease: Option<LeaseReceipt>,
-    quiesce: Option<QuiesceParticipationReceipt>,
-    quiesce_revision: Option<u64>,
     abort_cause: Option<AbortCause>,
     released: bool,
-    release_revision: Option<u64>,
 }
 impl ParticipationOnly {
     fn new(participation: ParticipationRef, declared: &[TaskIdentity]) -> Result<Self, Status> {
@@ -73,14 +66,9 @@ impl ParticipationOnly {
             tasks,
             revision: 0,
             generation: None,
-            ticket: None,
             established: false,
-            lease: None,
-            quiesce: None,
-            quiesce_revision: None,
             abort_cause: None,
             released: false,
-            release_revision: None,
         })
     }
     fn next_revision(&mut self) -> u64 {
@@ -108,17 +96,6 @@ impl ParticipationOnly {
             source_revision: revision,
         })
         .expect("finite original participation fact encodes")
-    }
-    fn current_state(&self) -> ParticipationState {
-        if self.released {
-            ParticipationState::TerminalRetained
-        } else if self.abort_cause.is_some() {
-            ParticipationState::Aborting
-        } else if self.quiesce.is_some() {
-            ParticipationState::Quiescing
-        } else {
-            ParticipationState::Active
-        }
     }
     pub(super) fn statuses(&self) -> Vec<TaskStatus> {
         self.tasks
@@ -190,8 +167,7 @@ impl ParticipationOnly {
                     "final info requires the original created terminal Task",
                 )
             })?;
-        let key =
-            novarocks_execution_types::FinalTaskInfoKey::new(task, TaskConvergenceVersion::FIRST);
+        let key = novarocks_execution_types::FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
         if request.key() != key {
             return Err(Status::failed_precondition(
                 "the original actual-stop address is required",
@@ -234,11 +210,7 @@ impl ParticipationOnly {
             }
             return Ok((slot.status.clone().unwrap(), Vec::new()));
         }
-        if !self.established
-            || self.quiesce.is_some()
-            || self.abort_cause.is_some()
-            || self.released
-        {
+        if !self.established || self.abort_cause.is_some() || self.released {
             return Err(Status::failed_precondition(
                 "participation-only Create is not admitted",
             ));
@@ -281,13 +253,11 @@ impl ParticipationOnly {
                     Some(finished_revision),
                 ),
                 self.frame(
-                    CoveredStatusStreamFact::TaskConvergence(
-                        TaskConvergenceReceipt::actual_stopped(
-                            task,
-                            TaskConvergenceVersion::FIRST,
-                            novarocks_execution_types::TaskExecutionCounters::default(),
-                        ),
-                    ),
+                    CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
+                        task,
+                        TaskStopVersion::FIRST,
+                        novarocks_execution_types::TaskExecutionCounters::default(),
+                    )),
                     Some(stopped_revision),
                 ),
             ],
@@ -302,108 +272,23 @@ impl ParticipationOnly {
             .operations
             .iter()
             .map(|wire| {
-                codec::decode_operation(
-                    wire,
-                    FieldPath::root("participation_only"),
-                    std::time::Instant::now(),
-                )
-                .map_err(|_| {
+                codec::decode_operation(wire, FieldPath::root("participation_only")).map_err(|_| {
                     Status::invalid_argument("participation-only operation did not decode")
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let header_receipt = accept_header(request, |p| {
+            self.require_participation(p)?;
+            if self.released || self.abort_cause.is_some() {
+                return Err(Status::failed_precondition("closed participation"));
+            }
+            Ok(std::mem::replace(&mut self.established, true))
+        })?;
         let mut receipts = Vec::with_capacity(request.operations.len());
         for (wire, operation) in request.operations.iter().zip(decoded) {
             let mut outcome = OperationOutcome::Accepted;
             let mut frames = Vec::new();
             let ack = match operation {
-                D::AcquireParticipationAdmissionTicket(acquire) => {
-                    self.require_participation(acquire.participation())?;
-                    if self.released {
-                        return Err(Status::failed_precondition(
-                            "Acquire follows the original participation retirement",
-                        ));
-                    }
-                    if let Some(original) = self.ticket {
-                        if original.valid_for() != acquire.valid_for() {
-                            return Err(Status::failed_precondition(
-                                "ticket replay changed original validity",
-                            ));
-                        }
-                        outcome = OperationOutcome::Idempotent;
-                    } else {
-                        self.ticket = Some(ParticipationAdmissionTicketReceipt::new(
-                            AdmissionTicketId::try_from_bytes([0x58; 16]).unwrap(),
-                            self.participation,
-                            acquire.valid_for(),
-                        ));
-                    }
-                    Some(
-                        proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(
-                            codec::encode_participation_admission_ticket_ack(self.ticket.unwrap()),
-                        ),
-                    )
-                }
-                D::UpdateParticipation(U::Establish(establish)) => {
-                    self.require_participation(establish.participation())?;
-                    let ticket = self.ticket.ok_or_else(|| {
-                        Status::failed_precondition("Establish has no original ticket")
-                    })?;
-                    if establish.admission_ticket_id() != ticket.ticket_id()
-                        || self.quiesce.is_some()
-                        || self.abort_cause.is_some()
-                        || self.released
-                    {
-                        return Err(Status::failed_precondition(
-                            "Establish differs from the original admitted ticket",
-                        ));
-                    }
-                    if self.established {
-                        outcome = OperationOutcome::Idempotent;
-                    }
-                    self.established = true;
-                    self.lease = Some(LeaseReceipt::new(
-                        LeaseSequence::INITIAL,
-                        establish.initial_lease_valid_for(),
-                        establish.initial_lease_valid_for().get(),
-                    ));
-                    Some(proto::task_operation_verdict::Ack::Participation(
-                        encode_participation_ack(
-                            &ParticipationReceipt::new(
-                                self.participation,
-                                ParticipationState::Active,
-                            )
-                            .with_lease(self.lease.unwrap()),
-                            None,
-                        )
-                        .unwrap(),
-                    ))
-                }
-                D::UpdateParticipation(U::RenewLease {
-                    participation,
-                    sequence,
-                    valid_for,
-                    ..
-                }) => {
-                    self.require_participation(participation)?;
-                    if !self.established
-                        || self.released
-                        || self.lease.is_some_and(|old| old.sequence() > sequence)
-                    {
-                        return Err(Status::failed_precondition(
-                            "Renew does not name the original active lease",
-                        ));
-                    }
-                    self.lease = Some(LeaseReceipt::new(sequence, valid_for, valid_for.get()));
-                    Some(proto::task_operation_verdict::Ack::Participation(
-                        encode_participation_ack(
-                            &ParticipationReceipt::new(self.participation, self.current_state())
-                                .with_lease(self.lease.unwrap()),
-                            self.abort_cause,
-                        )
-                        .unwrap(),
-                    ))
-                }
                 D::CreateTask(create) => {
                     self.require_participation(create.request().participation())?;
                     let (status, published) = self.create(create.request().descriptor())?;
@@ -417,7 +302,7 @@ impl ParticipationOnly {
                     let request = update.request();
                     if !self.established
                         || self.released
-                        || ((self.quiesce.is_some() || self.abort_cause.is_some())
+                        || ((self.abort_cause.is_some())
                             && request.domains().iter().any(|domain| {
                                 matches!(domain, TaskDomainUpdate::OpenExchangeEdges { .. })
                             }))
@@ -443,55 +328,10 @@ impl ParticipationOnly {
                         })?,
                     ))
                 }
-                D::QuiesceParticipation(quiesce) => {
-                    self.require_participation(quiesce.participation())?;
-                    if self.quiesce.is_none() {
-                        let tasks = self
-                            .tasks
-                            .values()
-                            .filter(|slot| slot.status.is_some())
-                            .count();
-                        let revision = self.next_revision();
-                        self.quiesce_revision = Some(revision);
-                        self.quiesce = Some(QuiesceParticipationReceipt::new_with_fence(
-                            self.participation,
-                            NonZeroU64::new(revision).unwrap(),
-                            tasks as u64,
-                            if self.abort_cause.is_some() {
-                                ParticipationState::Aborting
-                            } else {
-                                ParticipationState::Quiescing
-                            },
-                        ));
-                        frames.push(self.frame(
-                            CoveredStatusStreamFact::Quiesce(
-                                self.quiesce.as_ref().unwrap().clone(),
-                            ),
-                            self.quiesce_revision,
-                        ));
-                    } else {
-                        outcome = OperationOutcome::Idempotent;
-                    }
-                    Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
-                        codec::encode_revision_quiesce_ack(self.quiesce.as_ref().unwrap()).unwrap(),
-                    ))
-                }
                 D::ReleaseParticipation(release) => {
                     self.require_participation(release.participation())?;
-                    if self.quiesce.is_none() && self.abort_cause.is_none() {
-                        return Err(Status::failed_precondition(
-                            "Release precedes original fence",
-                        ));
-                    }
                     if !self.released {
                         self.released = true;
-                        self.release_revision = Some(self.next_revision());
-                        frames.push(self.frame(
-                            CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                                self.participation,
-                            )),
-                            self.release_revision,
-                        ));
                     } else {
                         outcome = OperationOutcome::Idempotent;
                     }
@@ -499,7 +339,6 @@ impl ParticipationOnly {
                         self.participation,
                         ReleaseOutcome::Released,
                         ParticipationState::TerminalRetained,
-                        None,
                     )
                     .unwrap();
                     receipt.termination_cause =
@@ -579,6 +418,7 @@ impl ParticipationOnly {
             });
         }
         Ok(Response::new(proto::ApplyTaskOperationsResponse {
+            header_receipt,
             receipts,
         }))
     }
@@ -619,44 +459,16 @@ impl ParticipationOnly {
                 .stopped_revision
                 .is_some_and(|revision| revision > resume)
             {
-                let fact = CoveredStatusStreamFact::TaskConvergence(
-                    TaskConvergenceReceipt::actual_stopped(
+                let fact =
+                    CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                         *task,
-                        TaskConvergenceVersion::FIRST,
+                        TaskStopVersion::FIRST,
                         novarocks_execution_types::TaskExecutionCounters::default(),
-                    ),
-                );
+                    ));
                 sender
                     .try_send(Ok(self.frame(fact, None)))
-                    .expect("finite Task convergence fits");
+                    .expect("finite final counters fits");
             }
-        }
-        if self
-            .quiesce_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            let receipt = self
-                .quiesce
-                .as_ref()
-                .expect("recorded fence revision names a fence");
-            sender
-                .try_send(Ok(
-                    self.frame(CoveredStatusStreamFact::Quiesce(receipt.clone()), None)
-                ))
-                .expect("finite fence snapshot fits");
-        }
-        if self
-            .release_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(self.frame(
-                    CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                        self.participation,
-                    )),
-                    None,
-                )))
-                .expect("finite release snapshot fits");
         }
         sender
             .try_send(Ok(self.frame(
@@ -812,5 +624,5 @@ fn participation_only_roster_rejects_foreign_and_duplicate_tasks_before_any_rpc(
     );
     let original = ParticipationOnly::new(part, &[declared]).unwrap();
     assert_eq!(original.participation, part);
-    assert!(original.statuses().is_empty() && !original.established && original.ticket.is_none());
+    assert!(original.statuses().is_empty() && !original.established);
 }

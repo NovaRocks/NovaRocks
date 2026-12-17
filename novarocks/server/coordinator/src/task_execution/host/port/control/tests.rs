@@ -308,7 +308,7 @@ impl Fixture {
         for _ in 0..16 {
             if self
                 .runtime
-                .effect_inventory(self.lp.actor(), input, None, 1)
+                .committed_effects(self.lp.actor(), input)
                 .is_ok_and(|rows| !rows.is_empty())
             {
                 break;
@@ -329,7 +329,7 @@ impl Fixture {
         let receipt = self.slot.commit(&self.runtime, &ticket, &message).unwrap();
         assert_eq!(
             self.runtime
-                .effect_inventory(self.lp.actor(), ticket.input, None, 1)
+                .committed_effects(self.lp.actor(), ticket.input)
                 .unwrap()[0]
                 .1,
             EffectState::Published
@@ -675,7 +675,7 @@ fn closed_publisher_is_not_a_positive_reader_or_storage_exit() {
     ));
     assert_eq!(
         f.runtime
-            .effect_inventory(f.lp.actor(), ticket.input, None, 1)
+            .committed_effects(f.lp.actor(), ticket.input)
             .unwrap()[0]
             .1,
         EffectState::Started
@@ -886,7 +886,7 @@ fn original_failed_owner_session_stops_once_and_preserves_an_existing_stop() {
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().any(|input| matches!(input.body,
             novarocks_coordination_types::LogicalToAttemptBody::BeginConvergence {
-                mode: AttemptConvergenceMode::Cleanup, remote_deadline, computation_ready: Some(original), retain_diagnostics: true,
+                mode: AttemptConvergenceMode::LogicalOwnerFailed, remote_deadline, computation_ready: Some(original), retain_diagnostics: true,
             } if original == cut && remote_deadline == if existing { at(60) } else { at(70) }
         )));
         let novarocks_coordination_types::LogicalToAttemptBody::Stop { reason, .. } = &seen

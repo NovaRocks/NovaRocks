@@ -25,7 +25,7 @@ use crate::control_runtime::{
         adapter::LogicalActor,
         application::LogicalHostReplies,
         funding::SourceFundingObligation,
-        geometry::{LogicalGeometry, OUTPUT_UNITS},
+        geometry::LogicalGeometry,
         inputs::{LogicalBootstrapPublisher, LogicalInputs},
     },
     metrics::CoordinatorHostObservations,
@@ -60,7 +60,7 @@ use novarocks_logical_execution::{
 use novarocks_query::api::LogicalFuture;
 use std::{
     future::Future,
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -108,9 +108,7 @@ pub(super) fn start() -> LogicalStart {
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
-            admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
-            establish_per_participation: NonZeroUsize::new(2).unwrap(),
-            abort_per_participation: NonZeroUsize::new(2).unwrap(),
+            operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
             observation: ObservationBudgets {
                 diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
@@ -430,13 +428,12 @@ pub(in crate::control_runtime::logical) fn assemble_logical(
                 registration: registration.clone(),
                 kind: CoordinatorActorKind::Logical,
                 config: geometry.config,
-                policy: CoordinatorLanePolicy::logical(OUTPUT_UNITS),
+                policy: CoordinatorLanePolicy::logical(),
                 source: super::fact_credit::wrap_source(source),
                 executor,
                 transport: None,
                 ordered_observations: None,
                 startup: None,
-                capacity: None,
                 membership: None,
 
                 local_exit: None,
@@ -507,7 +504,8 @@ impl Fixture {
             |parts| {
                 let mut bank = parts.inputs.try_loan().unwrap();
                 let author = bank.ap_author(0).expect("same prepaid AP source Work");
-                for class in [InputClass::Lifecycle, InputClass::Ordinary] {
+                {
+                    let class = InputClass::Lifecycle;
                     ap.push(
                         runtime
                             .reserve_admitted_input_for(
@@ -637,9 +635,7 @@ impl Fixture {
         let mut effects = Vec::new();
         if let Ok(originals) = &inputs {
             for original in originals {
-                if let Ok(rows) =
-                    self.runtime
-                        .effect_inventory(actor, original.input, None, usize::MAX)
+                if let Ok(rows) = self.runtime.committed_effects(actor, original.input)
                     && !rows.is_empty()
                 {
                     let rows = rows

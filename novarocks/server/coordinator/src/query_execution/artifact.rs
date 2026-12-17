@@ -1176,7 +1176,7 @@ impl TaskExecutionPreparedQuery {
     }
 
     /// Retain the original frozen table, including sealed-empty identity,
-    /// after Establish has borrowed it. Internal handoff checks its author.
+    /// after the creation header has borrowed it. Internal handoff checks its author.
     pub(crate) fn take_terminal_storage(
         &mut self,
     ) -> Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage> {

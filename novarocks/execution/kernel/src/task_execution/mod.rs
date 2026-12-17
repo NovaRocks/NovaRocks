@@ -20,7 +20,7 @@
 //! This module is the single definition point for the task protocol's
 //! domain model: identities, the immutable task descriptor, closed typed
 //! operations and domains, task and query-context states, immutable versioned
-//! status, the query execution lease, and the pure transitions that classify
+//! status, task stop counters, and the pure transitions that classify
 //! every one of them.
 //!
 //! It deliberately depends on neither generated protobuf, gRPC, the coordinator,
@@ -39,9 +39,6 @@ pub mod domain {
 }
 pub mod identity {
     pub use novarocks_execution_types::identity::*;
-}
-pub mod lease {
-    pub use novarocks_execution_types::lease::*;
 }
 pub mod operation {
     pub use novarocks_execution_types::operation::*;

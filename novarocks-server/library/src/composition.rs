@@ -24,7 +24,7 @@ use std::time::Duration;
 use crate::app_config::NovaRocksConfig;
 use crate::roles::coordinator::CoordinatorRoleConfig;
 use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
-use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
+use novarocks_attempt::config::{CoordinationBudgets, TaskUpdateRetryPolicy};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
     ConnectorTableMetadata, MvCreatedTargetObservation, MvMaintenanceMetadataObservation,
@@ -60,7 +60,7 @@ use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecution
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 
 use novarocks_cluster_types::NodeVersion;
-use novarocks_worker::{LeaseBounds, OperationWaitCaps};
+use novarocks_execution_types::OperationWaitCaps;
 use novarocks_workload_control::WorkloadConfig;
 
 use crate::provider_manifest::ServerProviderManifest;
@@ -515,6 +515,9 @@ pub(crate) fn compose_worker_server_config(
         )
         .map_err(|error| anyhow::anyhow!("resolve result retained-byte limits: {error}"))?,
         termination_timeout: Duration::from_millis(runtime_config.task_termination_timeout_ms),
+        wait_caps: OperationWaitCaps::DEFAULT,
+        task_client_timeout: Duration::from_millis(runtime_config.task_client_timeout_ms),
+        task_info_max_age: Duration::from_millis(runtime_config.task_info_max_age_ms),
         root_producer_limits:
             novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
                 runtime_config.root_result_producer_threads,
@@ -833,20 +836,10 @@ pub(crate) fn compose_coordinator_role_config(
     })
 }
 
-/// Materializes the task protocol's budgets from one validated role config.
-///
-/// Deserialization has already rejected a zero or inverted bound, so each
-/// neutral constructor here can only fail if that validation and these types
-/// disagree, which is worth failing startup over rather than clamping.
-#[allow(
-    dead_code,
-    reason = "Worker-owned bounds are validated with the complete startup budget before backend composition consumes them."
-)]
+/// Frozen FE coordination and wire settings for this role.
 #[derive(Clone, Copy, Debug)]
 struct ComposedTaskExecutionBudgets {
     coordination: CoordinationBudgets,
-    wait_caps: OperationWaitCaps,
-    lease_bounds: LeaseBounds,
     transport: CoordinatorTaskTransportBudget,
 }
 
@@ -884,29 +877,18 @@ fn compose_coordinator_workload_runtime(
         NonZeroUsize::new(value)
             .ok_or_else(|| anyhow::anyhow!("runtime.coordinator_workload.{field} must be nonzero"))
     };
-    if input.logical_remote_cleanup_timeout_ms == 0 {
-        anyhow::bail!(
-            "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
-        );
+    if runtime.remote_task_max_error_duration_ms == 0 {
+        anyhow::bail!("query.remote-task.max-error-duration must be positive");
     }
     let rows = LogicalExecutionRowsConfig::new(nonzero(
         "logical_rows_delivery_capacity",
         input.logical_rows_delivery_capacity,
     )?);
     let supervisor = LogicalExecutionSupervisorConfig::new(
-        nonzero(
-            "logical_participation_admission_issue_capacity",
-            input.logical_participation_admission_issue_capacity,
-        )?,
-        nonzero(
-            "logical_participation_establish_capacity",
-            input.logical_participation_establish_capacity,
-        )?,
+        Duration::from_millis(runtime.remote_task_max_error_duration_ms),
+        operation_wait_caps(runtime)?,
         rows,
-    )
-    .with_remote_cleanup_timeout(Duration::from_millis(
-        input.logical_remote_cleanup_timeout_ms,
-    ));
+    );
     let cpu = CoordinatorCpuExecutorConfig::for_workers(
         NonZeroUsize::new(runtime.actual_exec_threads())
             .ok_or_else(|| anyhow!("coordinator CPU worker count must be nonzero"))?,
@@ -915,55 +897,27 @@ fn compose_coordinator_workload_runtime(
     Ok((supervisor, workload, capacity_inputs))
 }
 
+fn operation_wait_caps(
+    runtime: &crate::app_config::RuntimeConfig,
+) -> anyhow::Result<OperationWaitCaps> {
+    OperationWaitCaps::new(
+        Duration::from_millis(runtime.task_operation_create_wait_cap_ms),
+        Duration::from_millis(runtime.task_operation_update_wait_cap_ms),
+    )
+    .ok_or_else(|| anyhow::anyhow!("Invalid operation wait caps"))
+}
 fn compose_task_execution_budgets(
     config: &NovaRocksConfig,
 ) -> anyhow::Result<ComposedTaskExecutionBudgets> {
     let runtime = &config.runtime;
-    let dispatch = DispatchBudget::new(
-        runtime.task_dispatch_create_permits,
-        runtime.task_dispatch_update_permits,
-        runtime.task_dispatch_lifecycle_permits,
-        runtime.task_dispatch_control_permits,
-    )
-    .ok_or_else(|| anyhow::anyhow!("construct task dispatch budget: permits must be nonzero"))?;
-    let wait_caps = OperationWaitCaps::new(
-        Duration::from_millis(runtime.task_operation_create_wait_cap_ms),
-        Duration::from_millis(runtime.task_operation_update_wait_cap_ms),
-    )
-    .ok_or_else(|| {
-        anyhow::anyhow!("construct task operation wait caps: both caps must be nonzero")
-    })?;
-    let lease_bounds = LeaseBounds::new(
-        Duration::from_millis(runtime.participation_lease_min_ms),
-        Duration::from_millis(runtime.participation_lease_max_ms),
-    )
-    .ok_or_else(|| {
-        anyhow::anyhow!("construct task lease bounds: the accepted range must not be inverted")
-    })?;
-    let transport = CoordinatorTaskTransportBudget::try_new(
-        runtime.task_operation_max_batch_items,
-        runtime.task_operation_batch_target_encoded_bytes,
-        runtime.native_ingress.message_limits(),
-        runtime.task_query_backend_max_queued_operations,
-        runtime.task_query_backend_max_queued_bytes,
-        runtime.task_backend_max_queued_operations,
-        runtime.task_backend_max_queued_bytes,
-        Duration::from_millis(runtime.task_operation_queue_residence_ms),
-    )
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "construct task transport budget: queue counts, message lengths and nonzero policy must be valid"
-        )
-    })?;
-    novarocks_coordinator::RequestWindows::for_transport(transport.into_codec())
-        .map_err(|error| anyhow::anyhow!("construct task transport request windows: {error}"))?;
+    let transport =
+        CoordinatorTaskTransportBudget::try_new(runtime.native_ingress.message_limits())
+            .ok_or_else(|| anyhow::anyhow!("Invalid RPC message limits"))?;
     Ok(ComposedTaskExecutionBudgets {
         coordination: CoordinationBudgets {
-            dispatch,
+            control_permits: runtime.task_dispatch_control_permits,
             status_subscription_error_budget: runtime.task_status_subscription_error_budget,
         },
-        wait_caps,
-        lease_bounds,
         transport,
     })
 }
@@ -1104,121 +1058,46 @@ mod tests {
         compose_task_execution_budgets,
     };
 
-    use novarocks_attempt::config::DispatchBudget;
-    use novarocks_execution_types::{MaxWait, OperationKind};
-    use novarocks_native_adapter::CoordinatorTaskTransportBudget;
-    use novarocks_worker::LeaseBounds;
+    use novarocks_attempt::config::CoordinationBudgets;
+    use novarocks_execution_types::OperationKind;
     use std::time::Duration;
 
     #[test]
-    fn a_configured_budget_may_tighten_the_bounds_but_not_invert_them() {
+    fn configured_waits_apply_to_the_header_and_independent_light_calls() {
         let mut config = crate::app_config::NovaRocksConfig::default();
-        config.runtime.task_operation_max_batch_items = 4;
-        // A grouping target may exceed both the queue and message window.
-        config.runtime.task_operation_batch_target_encoded_bytes = 1024 * 1024 * 1024;
-        let budgets =
-            compose_task_execution_budgets(&config).expect("a grouping target is not a refusal");
-        assert_eq!(budgets.transport.max_batch_items(), 4);
+        let runtime = &mut config.runtime;
+        runtime.task_operation_create_wait_cap_ms = 1307;
+        runtime.task_operation_update_wait_cap_ms = 522;
+        runtime.remote_task_max_error_duration_ms = 7291;
+        let caps = super::operation_wait_caps(runtime).unwrap();
+        for kind in [OperationKind::CreationHeader, OperationKind::CreateTask] {
+            assert_eq!(caps.for_kind(kind).get(), Duration::from_millis(1307));
+        }
+        for kind in [
+            OperationKind::UpdateTask,
+            OperationKind::ReleaseParticipation,
+            OperationKind::GetFinalParticipationInfo,
+        ] {
+            assert_eq!(caps.for_kind(kind).get(), Duration::from_millis(522));
+        }
+        let (supervisor, _, _) = compose_coordinator_workload_runtime(runtime).unwrap();
         assert_eq!(
-            budgets.transport.batch_target_encoded_bytes(),
-            1024 * 1024 * 1024
+            supervisor.remote_cleanup_timeout(),
+            Duration::from_millis(7291)
         );
-        config.runtime.task_query_backend_max_queued_bytes =
-            config.runtime.native_ingress.ordinary_request_max_bytes;
-        let error = compose_task_execution_budgets(&config)
-            .expect_err("one maximum request must fit an empty target window")
-            .to_string();
-        assert!(error.contains("task transport request windows"), "{error}");
-
-        let mut zeroed = crate::app_config::NovaRocksConfig::default();
-        zeroed.runtime.task_operation_max_batch_items = 0;
-        assert!(
-            compose_task_execution_budgets(&zeroed).is_err(),
-            "a zero bound is not a disabled bound"
-        );
-
-        let mut byte_starved = crate::app_config::NovaRocksConfig::default();
-        let windows = novarocks_coordinator::RequestWindows::for_transport(
-            CoordinatorTaskTransportBudget::DEFAULT.into_codec(),
-        )
-        .unwrap();
-        let ordinary = windows.ordinary_queued_max_bytes;
-        byte_starved.runtime.task_query_backend_max_queued_bytes = ordinary;
-        byte_starved.runtime.task_backend_max_queued_bytes = ordinary - 1;
-        assert!(
-            compose_task_execution_budgets(&byte_starved).is_err(),
-            "the process byte bound must retain the original queued batch"
-        );
-
-        let mut item_starved = crate::app_config::NovaRocksConfig::default();
-        let batch_items = item_starved.runtime.task_operation_max_batch_items;
-        item_starved
-            .runtime
-            .task_query_backend_max_queued_operations = batch_items;
-        item_starved.runtime.task_backend_max_queued_operations = batch_items;
-        assert!(
-            compose_task_execution_budgets(&item_starved).is_ok(),
-            "one ordinary batch fits without a control reserve"
-        );
+        runtime.task_operation_update_wait_cap_ms = 0;
+        assert!(compose_coordinator_workload_runtime(runtime).is_err());
     }
 
     #[test]
-    fn task_execution_budgets_use_frozen_wire_and_server_queue_policy() {
+    fn task_execution_budgets_use_wire_limits_and_control_storage() {
         let config = crate::app_config::NovaRocksConfig::default();
-        let budgets = compose_task_execution_budgets(&config).expect("default budgets");
-
-        assert_eq!(budgets.coordination.dispatch, DispatchBudget::DEFAULT);
-        assert_eq!(budgets.lease_bounds, LeaseBounds::DEFAULT);
-        let frozen = CoordinatorTaskTransportBudget::DEFAULT;
-        assert_eq!(
-            budgets.transport.max_batch_items(),
-            frozen.max_batch_items()
-        );
-        assert_eq!(
-            budgets.transport.batch_target_encoded_bytes(),
-            frozen.batch_target_encoded_bytes()
-        );
+        let budgets = compose_task_execution_budgets(&config).unwrap();
+        assert_eq!(budgets.coordination, CoordinationBudgets::DEFAULT);
         assert_eq!(
             budgets.transport.message_limits(),
             config.runtime.native_ingress.message_limits()
         );
-        assert_eq!(
-            budgets.transport.max_query_backend_queued_operations(),
-            frozen.max_query_backend_queued_operations()
-        );
-        assert_eq!(
-            budgets.transport.max_query_backend_queued_bytes(),
-            frozen.max_query_backend_queued_bytes()
-        );
-        assert_eq!(
-            budgets.transport.max_backend_queued_operations(),
-            frozen.max_backend_queued_operations()
-        );
-        assert_eq!(
-            budgets.transport.max_backend_queued_bytes(),
-            config.runtime.task_backend_max_queued_bytes
-        );
-        assert_eq!(
-            budgets.transport.coordinator_queue_residence(),
-            frozen.coordinator_queue_residence()
-        );
-        // `OperationWaitCaps` has no accessors, so the caps are compared
-        // through the clamp they exist for.
-        assert_eq!(
-            budgets.wait_caps.clamp(
-                OperationKind::CreateTask,
-                MaxWait::new(Duration::from_secs(300)).expect("representable"),
-            ),
-            MaxWait::DEFAULT_CREATE
-        );
-        assert_eq!(
-            budgets.wait_caps.clamp(
-                OperationKind::UpdateTask,
-                MaxWait::new(Duration::from_secs(300)).expect("representable"),
-            ),
-            MaxWait::DEFAULT_UPDATE
-        );
-        assert!(budgets.coordination.status_subscription_error_budget > 0);
     }
 
     #[test]
@@ -1231,7 +1110,10 @@ mod tests {
             CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, transport).unwrap();
         assert_eq!(profile.inputs().cpu_capacity().worker_threads().get(), 1);
         assert_eq!(profile.inputs().cpu_capacity().queue_capacity().get(), 1);
-        assert_eq!(transport.max_backend_queued_bytes(), 512 * 1024 * 1024);
+        assert_eq!(
+            transport.message_limits(),
+            config.runtime.native_ingress.message_limits()
+        );
     }
 
     #[test]

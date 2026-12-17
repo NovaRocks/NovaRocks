@@ -197,6 +197,21 @@ impl Fixture {
             effect, ControlEffect::RemoveHost { participation: original } if *original == participation
         )));
         let removed = self.event(ControlInput::HostRemoved { participation });
+        let [
+            ControlEffect::Route {
+                participation: original,
+                state: ParticipationState::Gone,
+                generation,
+            },
+        ] = removed.effects.as_slice()
+        else {
+            panic!("removal closes the original host route exactly once");
+        };
+        assert_eq!(*original, participation);
+        assert!(
+            matches!(retired.effects.first(),Some(ControlEffect::Route { participation:old,state:ParticipationState::TerminalRetained,generation:old_generation }) if old==original && old_generation==generation)
+        );
+
         assert!(
             !removed
                 .effects

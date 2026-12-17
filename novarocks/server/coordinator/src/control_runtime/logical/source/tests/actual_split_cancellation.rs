@@ -95,11 +95,12 @@ impl OriginalObservations {
                 novarocks_attempt::failure::HostFailureKind::Workload,
                 "an unknown Host failure cannot stand in for original cancellation",
             );
-            let original = crate::task_execution::host::transport::AdmissionSource::workload_failure_for_fixture(
-                &self.source,
-                failure.original,
-            )
-            .expect("SAME exact admission Host failure retains its original WorkError");
+            let original =
+                crate::task_execution::host::transport::SendPayloads::workload_failure_for_fixture(
+                    &self.source,
+                    failure.original,
+                )
+                .expect("SAME exact admission Host failure retains its original WorkError");
             self.workloads.push((failure.original, original));
         }
         self.values.push(terminal.clone());
@@ -203,7 +204,7 @@ async fn drive<F: Future>(
                     for (_, input) in batches {
                         for (descriptor, _) in process
                             .actor_runtime()
-                            .effect_inventory(actor, input, None, 64)
+                            .committed_effects(actor, input)
                             .unwrap()
                         {
                             if let Some(CoordinatorEffect::Attempt(effect)) = process
@@ -403,6 +404,28 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     assert_eq!(admission.held(), Some(held));
     assert_eq!(admission.additional_matches(), 0);
     assert_eq!(admission.accepted(), None);
+    // The AP knows withdrawal won, but the held send cannot report it to
+    // the LP until the original Join. Keep that cut fixed while the independent
+    // Abort reaches the peer, which has never received the creation header.
+    drive(
+        &original.process,
+        &original.clock,
+        actor,
+        &mut terminals,
+        false,
+        async {
+            while run
+                .peer
+                .as_ref()
+                .unwrap()
+                .single_root_abort_refusals()
+                .is_empty()
+            {
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await;
     let withdrawal = Arc::new(OnceLock::new());
     terminals.withdrawal = Some((held.result_position, withdrawal.clone()));
     assert_eq!(admission.release(), OriginalSendRelease::Accepted(held));
@@ -481,27 +504,19 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         .applied_requests()
         .iter()
         .flat_map(|request| {
+            assert!(
+                request.creation_header.is_none(),
+                "the withdrawn original header never reached this peer"
+            );
             request
                 .operations
                 .iter()
                 .map(|wire| {
-                    use novarocks_rpc_codec::operation::{
-                        DecodedOperation as D, DecodedUpdateParticipation as U,
-                    };
+                    use novarocks_rpc_codec::operation::DecodedOperation as D;
                     match novarocks_rpc_codec::operation::decode_operation(
                         wire,
                         novarocks_rpc_codec::FieldPath::root("original_split_cancel_frontier"),
-                        std::time::Instant::now(),
                     ) {
-                        Ok(D::AcquireParticipationAdmissionTicket(original)) => {
-                            ("Acquire", Some(original.participation()), None)
-                        }
-                        Ok(D::UpdateParticipation(U::Establish(original))) => {
-                            ("Establish", Some(original.participation()), None)
-                        }
-                        Ok(D::UpdateParticipation(U::RenewLease { participation, .. })) => {
-                            ("Renew", Some(participation), None)
-                        }
                         Ok(D::CreateTask(original)) => (
                             "Create",
                             Some(original.request().participation()),
@@ -509,9 +524,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
                         ),
                         Ok(D::UpdateTask(original)) => {
                             ("UpdateTask", None, Some(original.request().identity()))
-                        }
-                        Ok(D::QuiesceParticipation(original)) => {
-                            ("Quiesce", Some(original.participation()), None)
                         }
                         Ok(D::ReleaseParticipation(original)) => {
                             ("Release", Some(original.participation()), None)
@@ -560,7 +572,6 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
             novarocks_rpc_codec::operation::decode_operation(
                 wire,
                 novarocks_rpc_codec::FieldPath::root("original_split_abort"),
-                std::time::Instant::now(),
             )
             .unwrap()
         })

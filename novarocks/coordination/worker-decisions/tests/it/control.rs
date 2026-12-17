@@ -2394,9 +2394,8 @@ mod sequences {
             retirement,
         };
         let first = f.control.handle(at(0), report(), &mut f.port).unwrap();
-        assert_eq!(
-            first.effects,
-            vec![ControlEffect::RetireReservation(NonZeroU64::MIN)]
+        assert!(
+            matches!(first.effects.as_slice(), [ControlEffect::Route {participation:original,state:novarocks_execution_types::ParticipationState::TerminalRetained,..},ControlEffect::RetireReservation(reservation)] if *original==participation() && *reservation==NonZeroU64::MIN)
         );
         assert!(
             f.control

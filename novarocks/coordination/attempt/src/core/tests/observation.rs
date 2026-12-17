@@ -184,7 +184,15 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     core.execution.try_begin_normal_drain();
     assert!(core.execution.normal_drain_started());
     assert!(core.execution.diagnostics().requires_snapshot());
+    // An internal execution has no client counter consumer.
+    core.close_counter_observation().unwrap();
     core.stop_business(true).unwrap();
+    core.drive_observation().unwrap();
+    assert!(
+        members
+            .iter()
+            .all(|(p, task)| core.execution.owner(*p).unwrap().counts.contains(task))
+    );
     let releases = core
         .effects
         .iter()
@@ -226,6 +234,9 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     core.drive_observation().unwrap();
     core.drive_observation().unwrap();
     assert_eq!(core.info_requests.len(), 1);
+    core.now = cut.diagnostic_deadline;
+    core.drive_observation().unwrap();
+    assert!(core.execution.owner(members[1].0).unwrap().observation_lost);
     assert_eq!(core.effects.iter().filter(|effect|matches!(effect.body,EffectBody::CollectParticipationInfo{participation,deadline,..} if participation==p&&deadline<=cut.diagnostic_deadline)).count(),1);
 }
 
@@ -346,4 +357,38 @@ fn lifecycle_snapshot_does_not_report_local_exit_until_original_info_read_exits(
         .unwrap();
     assert!(core.convergence.local_reported);
     assert!(step.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::ConvergenceProgress{local_exited:true,..}))));
+}
+
+#[test]
+fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
+    for (requested, has_rf) in [(true, true), (false, true), (true, false)] {
+        let mut input = start();
+        input.observe_lifecycle_diagnostics = requested;
+        for h in input.plan.headers.values_mut() {
+            h.has_runtime_filter = has_rf;
+        }
+        let (mut core, step) = boot(input);
+        let (send, batch) = batches(&step).next().unwrap();
+        let p = core
+            .execution
+            .graph()
+            .participation_on_backend(batch.backend)
+            .unwrap();
+        submit(&mut core, send, confirmed(batch.header().unwrap()));
+        core.stop_business(false).unwrap();
+        core.drive_observation().unwrap();
+        let keep = requested && has_rf;
+        let owner = core.execution.owner(p).unwrap();
+        assert_eq!(owner.observation_lost, !keep);
+        assert_eq!(owner.counts.is_empty(), !keep);
+        assert!(core.info_requests.is_empty());
+        let deadline = core.now.saturating_add(Duration::from_secs(1));
+        core.begin_convergence(deadline).unwrap();
+        core.drive_observation().unwrap();
+        assert_eq!(core.execution.owner(p).unwrap().observation_lost, !keep);
+        core.now = deadline;
+        core.drive_observation().unwrap();
+        assert!(core.execution.owner(p).unwrap().observation_lost);
+        assert!(core.info_requests.is_empty());
+    }
 }

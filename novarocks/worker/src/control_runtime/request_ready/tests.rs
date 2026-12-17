@@ -37,10 +37,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_worker_decisions::{
-    lease::LeaseBounds,
-    participation::{ParticipationConfig, ParticipationCore},
-};
+use novarocks_worker_decisions::participation::{ParticipationConfig, ParticipationCore};
 use std::{
     sync::Barrier,
     time::{Duration, Instant},
@@ -97,12 +94,11 @@ impl Fixture {
             );
             let core = ParticipationCore::new(
                 identity,
-                generation,
+                crate::control_runtime::request_endpoint::local_key(generation.get()),
                 initial_establishment(),
                 ParticipationConfig {
-                    request_horizon: crate::RequestHorizon::DEFAULT,
-                    step_budget: ParticipationCore::MAX_STEP_WORK,
-                    lease_bounds: LeaseBounds::DEFAULT,
+                    client_timeout: std::time::Duration::from_secs(30),
+                    info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
                 },
             )
@@ -130,13 +126,13 @@ impl Fixture {
                         mailbox: [4; 4],
                         max_batches: 4,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         turn_budget:
                             crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
                         max_step_work:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_WORK,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )

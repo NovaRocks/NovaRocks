@@ -109,7 +109,10 @@ impl ScopeAdmissionPort {
     }
 }
 impl AdmissionPort for ScopeAdmissionPort {
-    fn try_reserve(&mut self, need: AdmissionNeed) -> Result<ReservationId, AdmissionRefusal> {
+    fn try_reserve(
+        &mut self,
+        need: AdmissionNeed,
+    ) -> Result<std::num::NonZeroU64, AdmissionRefusal> {
         let participation = match need {
             AdmissionNeed::Preparation { participation, .. }
             | AdmissionNeed::Participation { participation, .. } => participation,
@@ -146,7 +149,7 @@ impl AdmissionPort for ScopeAdmissionPort {
         };
         let id = guard.reservation_id();
         assert!(self.guards.insert(id, guard).is_none());
-        Ok(id)
+        Ok(std::num::NonZeroU64::new(id.get()).expect("registered reservation"))
     }
 }
 
@@ -195,7 +198,7 @@ mod tests {
         AdmissionNeed::Preparation {
             participation,
             task: task(participation),
-            generation: generation(),
+            generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             bytes: 14,
         }
     }

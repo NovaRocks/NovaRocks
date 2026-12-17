@@ -271,6 +271,7 @@ fn original_authorized_close_and_create_reply_permutations() {
         } else {
             submit(&mut core, send, confirmed(header));
         }
+        core.allow_normal_release();
         core.stop_business(true).unwrap();
         let close = core
             .effects
@@ -336,4 +337,106 @@ fn membership_accepts_only_its_frozen_source() {
         AttemptInput::Membership(view),
     )
     .unwrap();
+}
+
+#[test]
+fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
+    use novarocks_coordination_types::{AttemptStopReason, LogicalToAttempt};
+    let (mut core, initial) = boot(start());
+    let (first, batch) = batches(&initial).next().unwrap();
+    submit(&mut core, first, confirmed(batch.header().unwrap()));
+    let activation = core.activation;
+    let original = AttemptStopReason::LogicalExecutionFailed;
+    let stop = LogicalToAttempt {
+        activation,
+        body: Command::Stop {
+            reason: original,
+            failure: crate::test_support::logical_failure("original stop"),
+        },
+    };
+    let step = core
+        .handle(
+            core.now,
+            claim(core.sources.owner),
+            AttemptInput::Port(stop),
+        )
+        .unwrap();
+    assert!(batches(&step).next().is_none());
+    let end = core.now.saturating_add(Duration::from_secs(2));
+    for (mode, count) in [
+        (Mode::Cleanup, 0),
+        (Mode::LogicalOwnerFailed, core.headers.len()),
+        (Mode::LogicalOwnerFailed, 0),
+    ] {
+        let msg = LogicalToAttempt {
+            activation,
+            body: Command::BeginConvergence {
+                mode,
+                remote_deadline: end,
+                computation_ready: None,
+                retain_diagnostics: false,
+            },
+        };
+        let step = core
+            .handle(core.now, claim(core.sources.owner), AttemptInput::Port(msg))
+            .unwrap();
+        assert_eq!(batches(&step).count(), count);
+        assert!(
+            batches(&step)
+                .all(|(_, b)| b.items()[0].kind() == Kind::AbortParticipation && b.deadline <= end)
+        );
+        assert_eq!(core.terminal.stop_reason(), Some(original));
+    }
+}
+
+#[test]
+fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
+    use novarocks_coordination_types::{AttemptConvergenceClosure, LogicalToAttempt};
+    let mut core = Core::new(start()).unwrap();
+    let end = core.now.saturating_add(Duration::from_secs(1));
+    let cleanup = LogicalToAttempt {
+        activation: core.activation,
+        body: Command::BeginConvergence {
+            mode: Mode::LogicalOwnerFailed,
+            remote_deadline: end,
+            computation_ready: None,
+            retain_diagnostics: false,
+        },
+    };
+    let step = core
+        .handle(
+            core.now,
+            claim(core.sources.owner),
+            AttemptInput::Port(cleanup),
+        )
+        .unwrap();
+    assert!(step.stop_producing && !core.started);
+    assert!(batches(&step).next().is_none());
+    assert!(
+        step.effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::PrepareLocalConvergence))
+    );
+    assert!(
+        step.effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::CloseObservations))
+    );
+    assert!(step.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(&m.body,
+        Output::ConvergenceProgress{local_exited:false,closure:Some(c),..} if matches!(c.as_ref(),
+        AttemptConvergenceClosure::Evidence(rows) if rows.len()==core.headers.len()&&rows.iter().all(|(_,e)|*e==Evidence::NeverEstablished))))));
+    assert!(core.next_deadline().is_none());
+    let exit = core
+        .handle(
+            end,
+            claim(core.sources.actor),
+            AttemptInput::Executor(ExecutorFact::LocalConvergenceExited),
+        )
+        .unwrap();
+    assert!(
+        exit.effects
+            .iter()
+            .any(|e| matches!(&e.body,EffectBody::Port(m) if matches!(m.body,
+        Output::ConvergenceProgress{local_exited:true,closure:None,..})))
+    );
 }

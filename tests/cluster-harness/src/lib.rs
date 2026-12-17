@@ -1396,16 +1396,16 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                 use novarocks_execution_types::operation::OperationKind as K;
                 ensure!(
                     [
-                        K::AcquireParticipationAdmissionTicket,
+                        K::CreationHeader,
                         K::CreateTask,
                         K::UpdateTask,
                         K::UpdateParticipation,
                         K::CancelTask,
                         K::AbortParticipation,
-                        K::QuiesceParticipation,
                         K::ReleaseParticipation,
                         K::FetchTaskDynamicFilters,
-                        K::GetFinalTaskInfo
+                        K::GetFinalTaskInfo,
+                        K::GetFinalParticipationInfo,
                     ]
                     .iter()
                     .any(|k| k.as_str() == kind),

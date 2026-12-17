@@ -15,70 +15,51 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Quiesce preserves original Task update inspection while ordinary Participation
+//! Release preserves original Task update inspection while ordinary Participation
 //! domain admission refuses execution. Both retain actual raw disposal.
 
 use super::*;
-use novarocks_execution_types::{ParticipationState, QuiesceParticipation};
+use novarocks_execution_types::{ParticipationState, ReleaseOutcome, ReleaseParticipation};
 
-fn quiesce_original_context(
+fn release_original_context(
     scene: &Scenario<TaskResources>,
     participation: ParticipationRef,
     resources: &TaskResources,
 ) -> Result<crate::WorkerTaskControl, Failure> {
     let control = scene.task_control(participation);
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
-    let quiesce_operation = operation_number(58);
-    let quiesce = resources._async_runtime.block_on(async {
+    let release_operation = operation_number(58);
+    let release = resources._async_runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(5),
-            control.quiesce(
-                QuiesceParticipation::new(quiesce_operation, participation),
+            control.release(
+                ReleaseParticipation::new(release_operation, participation),
                 deadline,
             ),
         )
         .await
     });
-    let quiesce = match quiesce {
+    let release = match release {
         Ok(Ok(delivery)) => delivery,
         original => {
-            return Err(Box::new(("the original Quiesce did not answer", original)));
+            return Err(Box::new(("the original Release did not answer", original)));
         }
     };
-    if quiesce.operation() != quiesce_operation
-        || !matches!(
-            quiesce.body(),
-            ParticipationReplyBody::Quiesce {
-                outcome: OperationOutcome::Accepted,
-                receipt,
-            } if receipt.participation() == participation
-                && receipt.state() == ParticipationState::Quiescing
-        )
+    if release.operation() != release_operation
+        || !matches!(release.body(),ParticipationReplyBody::Release{participation:p,release:ReleaseOutcome::Released,state:ParticipationState::Releasing,termination_cause:None} if *p==participation)
     {
-        return Err(Box::new(("the original Quiesce was not Accepted", quiesce)));
-    }
-    let ParticipationReplyBody::Quiesce { receipt, .. } = quiesce.body() else {
-        unreachable!("checked original Quiesce reply");
-    };
-    let Some(fence) = receipt.fence_revision() else {
-        return Err(Box::new(
-            "the original Quiesce reply escaped without a committed fence",
-        ));
-    };
-    let accepted_count = receipt.accepted_count();
-    if accepted_count != 1 {
         return Err(Box::new((
-            "the fence must include the accepted Task",
-            accepted_count,
+            "original release did not close the participant",
+            release,
         )));
     }
-    drop(quiesce);
+    drop(release);
 
     let replay = resources._async_runtime.block_on(async {
         tokio::time::timeout(
             Duration::from_secs(5),
-            control.quiesce(
-                QuiesceParticipation::new(operation_number(158), participation),
+            control.release(
+                ReleaseParticipation::new(operation_number(158), participation),
                 deadline,
             ),
         )
@@ -86,13 +67,12 @@ fn quiesce_original_context(
     });
     let replay = match replay {
         Ok(Ok(delivery)) => delivery,
-        original => return Err(Box::new(("the Quiesce replay did not answer", original))),
+        original => return Err(Box::new(("the Release replay did not answer", original))),
     };
-    if !matches!(replay.body(), ParticipationReplyBody::Quiesce { receipt, .. }
-        if receipt.fence_revision() == Some(fence) && receipt.accepted_count() == accepted_count)
+    if !matches!(replay.body(),ParticipationReplyBody::Release{participation:p,release:ReleaseOutcome::AlreadyTerminal,termination_cause:None,..} if *p==participation)
     {
         return Err(Box::new((
-            "the Quiesce replay changed its committed fence",
+            "release replay changed the original close",
             replay,
         )));
     }
@@ -104,17 +84,17 @@ fn quiesce_original_context(
             && scene.node.registered_requests_for_test() == 0
     }) {
         return Err(Box::new(
-            "the real Quiesce did not close ordinary admission with R0",
+            "the real Release did not close ordinary admission with R0",
         ));
     }
     eprintln!(
-        "actual closed Participation update fixture: original Quiesce Accepted, Quiescing, ordinary_closed=true, requests=0"
+        "actual closed Participation update fixture: original Release Accepted, Releasing, ordinary_closed=true, requests=0"
     );
     Ok(control)
 }
 
 #[test]
-fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_disposal() {
+fn real_node_released_context_update_keeps_original_terminal_reply_and_physical_disposal() {
     let mismatches = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorded = mismatches.clone();
     let disposed = Arc::new(DisposalObservation::default());
@@ -123,13 +103,13 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
     let held_drop = gate.clone();
     run_node_lifecycle_with_task(
         1,
-        NodeClose::Abort,
+        NodeClose::AlreadyReleased,
         compiled_task_geometry(),
         start_tasks,
         move |scene, participation, resources| {
             let _release = ReleasePreparationGate(held_drop.clone());
             let task = finish_original_task(scene, participation, resources)?;
-            let control = quiesce_original_context(scene, participation, resources)?;
+            let control = release_original_context(scene, participation, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(59);
             let request =
@@ -146,16 +126,23 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
                 Ok(Ok(delivery)) => delivery,
                 original => {
                     return Err(Box::new((
-                        "the original quiesced Task update did not reach Core inspection",
+                        "the original released Task update did not reach Core inspection",
                         original,
                     )));
                 }
             };
-            record_original_terminal_reply(scene, &delivery, operation, deadline, &recorded);
+            record_original_terminal_reply(
+                scene,
+                &delivery,
+                operation,
+                deadline,
+                OperationOutcome::ParticipationTerminalReceipt,
+                &recorded,
+            );
             drop(delivery);
             if !wait_until(|| held_drop.entered()) {
                 return Err(Box::new(
-                    "the original quiesced Task update rich destructor did not enter",
+                    "the original released Task update rich destructor did not enter",
                 ));
             }
             if observed.drops.load(Ordering::SeqCst) != 0
@@ -164,7 +151,7 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
                 || scene.node.registered_requests_for_test() != 1
             {
                 recorded.lock().unwrap().push(
-                    "the quiesced Task update refunded its original rich raw, ingress or R before actual Drop".into(),
+                    "the released Task update refunded its original rich raw, ingress or R before actual Drop".into(),
                 );
             }
             held_drop.release();
@@ -175,7 +162,7 @@ fn real_node_quiesced_context_update_keeps_original_terminal_reply_and_physical_
                     && scene.node.registered_requests_for_test() == 0
             }) {
                 return Err(Box::new(
-                    "the original quiesced Task update did not physically dispose its raw and ingress",
+                    "the original released Task update did not physically dispose its raw and ingress",
                 ));
             }
             Ok(None)
@@ -205,12 +192,12 @@ fn real_node_closed_context_domain_refusal_physically_disposes_original_ingress(
     let observed = disposed.clone();
     run_node_lifecycle_with_task(
         1,
-        NodeClose::Abort,
+        NodeClose::AlreadyReleased,
         compiled_task_geometry(),
         start_tasks,
         move |scene, participation, resources| {
             finish_original_task(scene, participation, resources)?;
-            let control = quiesce_original_context(scene, participation, resources)?;
+            let control = release_original_context(scene, participation, resources)?;
             let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
             let operation = operation_number(60);
             let held_drop = Arc::new(PreparationGate::default());

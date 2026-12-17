@@ -187,3 +187,30 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
 }
 
 use novarocks_execution_types::OperationOutcome;
+
+#[test]
+fn cancellation_after_mandatory_failure_keeps_the_same_supervision_owner() {
+    let (mut r, registration) = with_running_obligation_held();
+    let error = mandatory_failure();
+    r.f.ack(
+        registration,
+        ActionResult::Governance(GovernanceFact::Failed(error.clone())),
+    );
+    assert_eq!(r.f.core.facts().supervision_failure(), Some(&error));
+    r.f.send(LogicalInput::Cancelled(
+        novarocks_logical_execution::cancel::LogicalCancellationReason::ClientCancelRequested,
+    ));
+    assert_eq!(r.f.core.facts().supervision_failure(), Some(&error));
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Cancelled)
+    );
+    assert!(!r.f.core.facts().attempt().authority_open);
+    assert_eq!(
+        r.f.effects
+            .iter()
+            .filter(|e| matches!(e.body, LogicalEffectBody::SupervisionFailed(_)))
+            .count(),
+        1
+    );
+}

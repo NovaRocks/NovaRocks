@@ -107,6 +107,18 @@ pub(crate) enum ChannelAcquisitionError {
 }
 
 impl ChannelAcquisitionError {
+    /// Only deterministic construction errors reject the original Apply.
+    /// Connection failure leaves this send unused, independent of prior sends.
+    pub(crate) fn apply_rejection(
+        &self,
+    ) -> Option<novarocks_coordination_types::OperationDispatchResult> {
+        match self {
+            Self::Fatal(_) => {
+                Some(novarocks_coordination_types::OperationDispatchResult::NonWorkerRejected)
+            }
+            Self::RetryableNetwork(_) => None,
+        }
+    }
     pub(crate) fn fatal(detail: impl Into<String>) -> Self {
         Self::Fatal(detail.into())
     }
@@ -271,20 +283,6 @@ pub(crate) fn apply_response_limit(
         .expect("validated gRPC response limit is nonzero")
 }
 
-/// The method's repeated operation items share the request with the one
-/// advertised decoding limit. Queue prices remain per item.
-pub(crate) fn apply_operations_max_bytes(
-    limits: novarocks_rpc_codec::TransportMessageLimits,
-    method: RpcMethod,
-) -> Option<usize> {
-    let (request_max, _) = method_message_limits(limits, method);
-    request_max.checked_sub(
-        novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(apply_response_limit(
-            limits, method,
-        )),
-    )
-}
-
 impl Client {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn observation_probe(&self) -> Self {
@@ -398,7 +396,9 @@ impl Client {
         Ok(RpcChannelKey {
             short_read: matches!(
                 method,
-                RpcMethod::FetchTaskDynamicFilters | RpcMethod::GetFinalTaskInfo
+                RpcMethod::FetchTaskDynamicFilters
+                    | RpcMethod::GetFinalTaskInfo
+                    | RpcMethod::GetFinalParticipationInfo
             ),
             endpoint,
             peer: registered
@@ -406,6 +406,10 @@ impl Client {
                 .unwrap_or_else(|| self.worker_process_id().into()),
             lane,
         })
+    }
+
+    pub(crate) fn matches_backend(&self, original: WorkerProcessId) -> bool {
+        self.worker_process_id() == original
     }
 
     pub(crate) fn worker_process_id(&self) -> WorkerProcessId {
@@ -428,25 +432,6 @@ impl Client {
         self.grpc_with_channel_identity(method)
             .await
             .map(|(grpc, _)| grpc)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn grpc_for_reserved_call(
-        &self,
-        call: novarocks_native_adapter::rpc_lane::ReservedRpcCall,
-        method: RpcMethod,
-    ) -> tonic::client::Grpc<
-        InterceptedService<
-            novarocks_native_adapter::rpc_lane::ReservedRpcCall,
-            RpcClientAuthInterceptor,
-        >,
-    > {
-        tonic::client::Grpc::new(InterceptedService::new(
-            call,
-            RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
-        ))
-        .max_encoding_message_size(self.method_message_limits(method).0)
-        .max_decoding_message_size(self.method_message_limits(method).1)
     }
 
     pub(crate) fn method_message_limits(&self, method: RpcMethod) -> (usize, usize) {
@@ -552,6 +537,14 @@ async fn channel(
     let reservation = data_runtime
         .begin_dial(slot)
         .map_err(ChannelAcquisitionError::retryable_network)?;
+    acquire_dial(data_runtime, key, reservation).await
+}
+
+async fn acquire_dial(
+    data_runtime: &CoordinatorDataRuntime,
+    key: RpcChannelKey,
+    reservation: super::data_runtime::RpcDialReservation,
+) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
     loop {
         let changed = data_runtime.rpc_ready_notified();
         tokio::pin!(changed);
@@ -591,6 +584,34 @@ async fn channel(
         })?,
     )
     .timeout(Duration::from_secs(600));
+    let subscription =
+        key.lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::Observation && !key.short_read;
+    #[cfg(novarocks_dev_controls)]
+    let probe = subscription
+        && data_runtime
+            .subscription_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_active());
+    let endpoint = if subscription {
+        use novarocks_rpc_codec::rpc::{
+            SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+        };
+        let times = (
+            SUBSCRIPTION_KEEPALIVE_INTERVAL,
+            SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+        );
+        #[cfg(novarocks_dev_controls)]
+        let times = if probe {
+            (Duration::from_secs(1), Duration::from_secs(1))
+        } else {
+            times
+        };
+        endpoint
+            .http2_keep_alive_interval(times.0)
+            .keep_alive_timeout(times.1)
+    } else {
+        endpoint
+    };
     let created = await_current_dial(&reservation, async {
         let holder = data_runtime
             .transport_admission()
@@ -612,11 +633,21 @@ async fn channel(
     })
     .await?;
     // One Channel is one connection; its stream positions live with it.
-    let channel = RpcLaneChannel::new(
-        created,
-        RpcLane::coordinator(key.lane),
-        Some(data_runtime.transport_admission()),
-    );
+    let bind = |created| {
+        #[cfg(novarocks_dev_controls)]
+        if probe {
+            return RpcLaneChannel::for_subscription_probe(
+                created,
+                data_runtime.transport_admission(),
+            );
+        }
+        RpcLaneChannel::new(
+            created,
+            RpcLane::coordinator(key.lane),
+            Some(data_runtime.transport_admission()),
+        )
+    };
+    let channel = bind(created);
     reservation
         .publish(channel)
         .map_err(ChannelAcquisitionError::retryable_network)
@@ -724,17 +755,6 @@ fn decode_heartbeat(
 ) -> Result<HeartbeatOutcome, String> {
     let reported_state =
         parse_reported_state(response.reported_state).map_err(|error| error.to_string())?;
-    let capability = response
-        .admission_epoch_capability
-        .as_ref()
-        .ok_or_else(|| "heartbeat response missing admission epoch capability".to_string())?;
-    let admission_epoch_capability =
-        novarocks_rpc_codec::identity::decode_admission_epoch_capability(
-            capability,
-            novarocks_rpc_codec::FieldPath::root("heartbeat_response")
-                .field("admission_epoch_capability"),
-        )
-        .map_err(|error| error.to_string())?;
     let raw_descriptor = response
         .descriptor
         .ok_or_else(|| "heartbeat response missing descriptor".to_string())?;
@@ -748,7 +768,6 @@ fn decode_heartbeat(
         descriptor,
         reported_state,
         num_cores: response.num_cores,
-        admission_epoch_capability,
         now_ms: now_millis(),
     })
 }

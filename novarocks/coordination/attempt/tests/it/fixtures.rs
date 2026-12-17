@@ -180,6 +180,7 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
                 participation: ParticipationRef::new(execution, coordinator, backend),
                 task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
+                initial_splits: Box::new([]),
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),

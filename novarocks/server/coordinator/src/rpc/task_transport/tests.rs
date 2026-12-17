@@ -22,28 +22,23 @@
 //! attribution, status streaming, and the deployment JWT interceptor are
 //! exercised rather than mocked.
 
-#[test]
-fn overwide_batch_is_rejected_by_the_codec() {
-    let error = encode_method_batches(
-        vec![
-            (false, proto::TaskOperation::default());
-            TransportBudget::DEFAULT.max_batch_items() + 1
-        ],
-        TransportBudget::DEFAULT,
-    );
-    assert!(error.is_err());
-}
+use super::wire::*;
+use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
+use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+};
 
 use std::collections::VecDeque;
 
 use novarocks_execution::task_execution::{
-    AbortCause, AbortParticipation, AdmissionTicketId, CancelReason, CancelTask, CreateTaskReceipt,
-    CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, EstablishParticipation,
-    FetchTaskDynamicFilters, LeaseSequence, LeaseValidFor, ParticipationConvergenceReceipt,
-    ParticipationConvergenceState, ParticipationConvergenceVersion, ParticipationReceipt,
-    ParticipationState, QuiesceParticipationReceipt, RenewParticipationLease,
-    TaskConvergenceReceipt, TaskConvergenceVersion, TaskDomainUpdate, TaskOutputFacts, TaskState,
-    TaskStatus, TaskStatusVersion, UpdateTask,
+    AbortCause, AbortParticipation, CancelReason, CancelTask, CreateTaskReceipt,
+    CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, FetchTaskDynamicFilters,
+    ParticipationReceipt, ParticipationState, TaskDomainUpdate, TaskFinalCounters, TaskOutputFacts,
+    TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion, UpdateTask,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
@@ -51,17 +46,15 @@ use novarocks_proto::{catalog, filter};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::domain::{WireContent, WireCredential};
 use novarocks_rpc_codec::operation::{
-    CoveredCatchUpComplete, CoveredObservationBookmark, decode_revision_status_subscription,
-    encode_operation_outcome, encode_participation_ack, encode_revision_status_event,
+    CREATION_HEADER_FILTER_DOMAIN_TAG, CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
 };
 use novarocks_rpc_codec::operation::{
-    ESTABLISH_FILTER_DOMAIN_TAG, ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+    CoveredCatchUpComplete, CoveredObservationBookmark, decode_revision_status_subscription,
+    encode_operation_outcome, encode_participation_ack, encode_revision_status_event,
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-use crate::rpc::transport_supervisor::RpcTransportSupervisor;
-use crate::wake::CountingWake;
 use novarocks_native_adapter::generated::nova_rocks_grpc_server::{
     NovaRocksGrpc, NovaRocksGrpcServer,
 };
@@ -71,49 +64,6 @@ use super::*;
 // -----------------------------------------------------------------------
 // Fixtures
 // -----------------------------------------------------------------------
-
-/// The original RPC test role and SAME Workload authority. Cleanup joins
-/// original Apply/outgoing tasks before settling its real Root.
-struct RpcRoleFixture {
-    runtime: CoordinatorDataRuntime,
-    workload: novarocks_workload_control::WorkloadControl,
-    root: Option<novarocks_workload_control::RootWork>,
-}
-
-impl RpcRoleFixture {
-    fn new() -> Self {
-        use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
-        let config = WorkloadConfig::default();
-        config.validate().unwrap();
-        let workload = WorkloadControl::try_new_counted(config).unwrap().owner;
-        workload.mark_ready().unwrap();
-        let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        Self {
-            runtime: CoordinatorDataRuntime::new(tokio::runtime::Handle::current()),
-            workload,
-            root: Some(root),
-        }
-    }
-
-    async fn settle(mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        self.runtime
-            .drain_original_apply_until(deadline)
-            .await
-            .unwrap();
-        self.runtime
-            .drain_rpc_outgoing_until(deadline)
-            .await
-            .unwrap();
-        let root = self.root.take().unwrap();
-        root.owner.complete_after_terminal_cancel_settled();
-        root.business.release();
-        self.workload.close_admission();
-        assert!(self.workload.shutdown().is_ok());
-    }
-}
 
 fn execution_id() -> QueryExecutionId {
     QueryExecutionId::new(
@@ -184,52 +134,33 @@ fn update_intent(task: u32, backend: WorkerProcessId, version: u64) -> Operation
     ))
 }
 
-fn renew_intent(backend: WorkerProcessId) -> OperationIntent {
-    OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::RenewLease(
-        RenewParticipationLease::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation(backend),
-            LeaseSequence::INITIAL.next().expect("no overflow"),
-            LeaseValidFor::new(Duration::from_secs(5)).expect("a legal lease duration"),
-        ),
-    )))
-}
-
-/// Assemble exact wire-test metadata. Actual submission replaces the placeholder
-/// permits with the original governed queue grants; this proves no dispatch policy.
-fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> DispatchBatch {
-    let lane = intents.first().expect("one original operation").lane();
-    assert!(
-        intents
-            .iter()
-            .all(|intent| intent.worker_process_id() == backend && intent.lane() == lane)
-    );
-    DispatchBatch::test_fixture(backend, lane, intents)
+fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> Vec<OperationIntent> {
+    assert!(intents.iter().all(|i| i.worker_process_id() == backend));
+    intents
 }
 
 #[test]
-fn an_establish_encodes_the_query_options_owned_by_its_intent() {
+fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let expected = proto::QueryOptions {
         node_query_memory_limit_bytes: Some(4096),
         pipeline_dop: 3,
         ..proto::QueryOptions::default()
     };
-    let request = UpdateParticipation::Establish(EstablishParticipation::new(
+    let request = ParticipationCreationHeader::new(
         novarocks_execution_types::testkit::task_operation_id(),
         participation(backend),
-        AdmissionTicketId::try_from_bytes([0x54; 16]).expect("the ticket is nonzero"),
         Arc::new(WireContent::new(
             novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
             novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
                 .into_proto(),
         )),
         Arc::new(WireContent::new(
-            ESTABLISH_FILTER_DOMAIN_TAG,
+            CREATION_HEADER_FILTER_DOMAIN_TAG,
             proto::RuntimeFilterContribution::default(),
         )),
         Arc::new(WireContent::new(
-            ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+            CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
             expected,
         )),
         CredentialUpdate::new(
@@ -240,31 +171,21 @@ fn an_establish_encodes_the_query_options_owned_by_its_intent() {
                     .expect("an empty credential table is legal"),
             ),
         ),
-        LeaseValidFor::new(Duration::from_secs(30)).expect("a legal lease"),
         novarocks_connector_types::testkit::statement_operation_identity(),
-    ));
-
-    let encoded = encode_participation_operation(&request).expect("the establish is codec-owned");
-    let UpdateParticipation::Establish(original) = &request else {
-        unreachable!()
-    };
-    assert_eq!(
-        novarocks_rpc_codec::operation::wire_size::establish(original).unwrap(),
-        prost::Message::encoded_len(&encoded)
     );
-    let Some(proto::task_operation::Operation::UpdateParticipation(update)) = encoded.operation
-    else {
-        panic!("an establish encodes as UpdateParticipation");
-    };
-    let Some(proto::update_participation_request::Command::Establish(establish)) = update.command
-    else {
-        panic!("the update carries an establish");
-    };
-    assert_eq!(establish.query_options, Some(expected));
+    let encoded = encode_header(&request).unwrap();
+    assert_eq!(encoded.query_options, Some(expected));
+    assert_eq!(
+        codec::wire_size::creation_header(&request).unwrap(),
+        prost::Message::encoded_len(&proto::ApplyTaskOperationsRequest {
+            creation_header: Some(encoded),
+            ..Default::default()
+        })
+    );
 }
 
 #[test]
-fn both_managed_catalog_assignments_survive_establish_encoding() {
+fn both_managed_catalog_assignments_survive_header_encoding() {
     use catalog::participation_catalog_assignment::Mode;
     use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
 
@@ -285,17 +206,16 @@ fn both_managed_catalog_assignments_survive_establish_encoding() {
             MANAGED_CATALOG_DOMAIN_TAG,
             catalog::ParticipationCatalogAssignment { mode: Some(mode) },
         ));
-        let request = EstablishParticipation::new(
+        let request = ParticipationCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
             participation(novarocks_cluster_types::testkit::worker_process_id()),
-            AdmissionTicketId::try_from_bytes([0x54; 16]).unwrap(),
             binding,
             Arc::new(WireContent::new(
-                ESTABLISH_FILTER_DOMAIN_TAG,
+                CREATION_HEADER_FILTER_DOMAIN_TAG,
                 proto::RuntimeFilterContribution::default(),
             )),
             Arc::new(WireContent::new(
-                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
                 proto::QueryOptions::default(),
             )),
             CredentialUpdate::new(
@@ -303,23 +223,25 @@ fn both_managed_catalog_assignments_survive_establish_encoding() {
                 CredentialEpoch::FIRST,
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
-            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .with_required_task_catalogs(true);
-        for operation in [
-            OperationIntent::EstablishParticipation(Arc::new(request.clone())),
-            OperationIntent::UpdateParticipation(Arc::new(UpdateParticipation::Establish(request))),
-        ] {
-            let encoded = encode_operation(&operation).unwrap();
-            assert_eq!(
-                operation.encoded_protobuf_bytes().unwrap(),
-                prost::Message::encoded_len(&proto::ApplyTaskOperationsRequest {
-                    operations: vec![encoded],
-                    ..Default::default()
-                })
-            );
-        }
+        let intent = OperationIntent::CreationHeader(Arc::new(request));
+        let batch =
+            encode_apply_batch(std::slice::from_ref(&intent), TransportBudget::DEFAULT).unwrap();
+        let EncodedMethodRequest::Ordinary(request) = batch.request else {
+            panic!("ordinary header required")
+        };
+        assert!(request.operations.is_empty());
+        assert!(
+            request
+                .creation_header
+                .unwrap()
+                .catalog_assignment
+                .unwrap()
+                .mode
+                .is_some()
+        );
     }
 }
 
@@ -409,7 +331,6 @@ impl SingleRootIoGate {
 struct SingleRootIoGates {
     first_subscription_selected: bool,
     first_subscription: Arc<SingleRootIoGate>,
-    create: Arc<SingleRootIoGate>,
 }
 
 pub(crate) struct SingleRootReleaseGuard(Arc<SingleRootIoGate>);
@@ -456,20 +377,16 @@ struct SingleRootLifecycle {
     terminal: Option<SingleRootTerminal>,
     failing_revision: Option<u64>,
     participation: Option<ParticipationRef>,
-    ticket_issued: bool,
     revision: u64,
     generation: Option<NonZeroU64>,
     running_revision: Option<u64>,
     status_revision: Option<u64>,
     task_revision: Option<u64>,
-    quiesce_revision: Option<u64>,
-    participation_revision: Option<u64>,
     root_end_offered: bool,
     root_offered_through: u64,
     root_consumed: u64,
     established: bool,
     created: bool,
-    quiesce: Option<QuiesceParticipationReceipt>,
     released: bool,
     abort_cause: Option<AbortCause>,
     close_finished_tasks_on_abort: bool,
@@ -497,12 +414,6 @@ impl SingleRootLifecycle {
             .checked_add(1)
             .expect("the declared finite peer facts fit");
         self.revision
-    }
-
-    fn quiesce_receipt(&self) -> &QuiesceParticipationReceipt {
-        self.quiesce
-            .as_ref()
-            .expect("the first exact fence receipt is retained")
     }
 
     fn require_participation(&self, participation: ParticipationRef) -> Result<(), Status> {
@@ -587,9 +498,9 @@ impl SingleRootLifecycle {
             self.status_revision,
         ));
         frames.push(self.frame(
-            CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 self.root,
-                TaskConvergenceVersion::FIRST,
+                TaskStopVersion::FIRST,
                 novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             self.task_revision,
@@ -654,6 +565,41 @@ impl Default for TaskWirePeer {
     }
 }
 
+// Decode the actual header before admitting any Task in this RPC.
+fn accept_header(
+    request: &proto::ApplyTaskOperationsRequest,
+    bind: impl FnOnce(ParticipationRef) -> Result<bool, Status>,
+) -> Result<Option<proto::TaskOperationReceipt>, Status> {
+    let Some(wire) = &request.creation_header else {
+        return Ok(None);
+    };
+    let header =
+        codec::decode_creation_header(wire, FieldPath::root("header"), std::time::Instant::now())
+            .map_err(|_| Status::invalid_argument("invalid creation header"))?;
+    let participation = header.participation();
+    let replay = bind(participation)?;
+    Ok(Some(proto::TaskOperationReceipt {
+        operation_id: wire.envelope.as_ref().and_then(|e| e.operation_id.clone()),
+        result: Some(proto::task_operation_receipt::Result::Verdict(
+            proto::TaskOperationVerdict {
+                outcome: encode_operation_outcome(if replay {
+                    OperationOutcome::Idempotent
+                } else {
+                    OperationOutcome::Accepted
+                }),
+                ack: Some(proto::task_operation_verdict::Ack::Participation(
+                    encode_participation_ack(
+                        &ParticipationReceipt::new(participation, ParticipationState::Active),
+                        None,
+                    )
+                    .unwrap(),
+                )),
+                ..Default::default()
+            },
+        )),
+    }))
+}
+
 impl TaskWirePeer {
     async fn apply_operations(
         &self,
@@ -669,29 +615,7 @@ impl TaskWirePeer {
         {
             return self.apply_participation_only(request);
         }
-        let (scripted, create_gate) = {
-            let state = self.state.lock().expect("peer state");
-            let script = state.single_root.as_ref();
-            let create = request.operations.iter().any(|operation| {
-                matches!(
-                    operation.operation.as_ref(),
-                    Some(proto::task_operation::Operation::CreateTask(_))
-                )
-            });
-            let gate = create
-                .then(|| {
-                    script
-                        .and_then(|script| script.io_gates.as_ref())
-                        .map(|gates| Arc::clone(&gates.create))
-                })
-                .flatten();
-            (script.is_some(), gate)
-        };
-        if let Some(gate) = create_gate {
-            // The actual Create RPC remains pending. No model mutation or ACK
-            // happens before the fixture releases this original I/O future.
-            gate.wait().await;
-        }
+        let scripted = self.state.lock().expect("peer state").single_root.is_some();
         if scripted {
             return self.apply_single_root(request).await;
         }
@@ -773,6 +697,7 @@ impl TaskWirePeer {
             receipts.pop();
         }
         Ok(Response::new(proto::ApplyTaskOperationsResponse {
+            header_receipt: accept_header(&request, |_| Ok(false))?,
             receipts,
         }))
     }
@@ -783,22 +708,14 @@ impl TaskWirePeer {
         &self,
         request: proto::ApplyTaskOperationsRequest,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        use novarocks_execution_types::{
-            LeaseReceipt, ParticipationAdmissionTicketReceipt, ReleaseOutcome,
-        };
-        use novarocks_rpc_codec::operation::{
-            DecodedOperation as D, DecodedUpdateParticipation as U,
-        };
+        use novarocks_execution_types::ReleaseOutcome;
+        use novarocks_rpc_codec::operation::DecodedOperation as D;
         let decoded = request
             .operations
             .iter()
             .map(|operation| {
-                codec::decode_operation(
-                    operation,
-                    FieldPath::root("single_root_peer"),
-                    std::time::Instant::now(),
-                )
-                .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
+                codec::decode_operation(operation, FieldPath::root("single_root_peer"))
+                    .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let release_gate = {
@@ -837,93 +754,24 @@ impl TaskWirePeer {
         let script = single_root
             .as_mut()
             .expect("enabled fixed single-root script");
+        let header_receipt = accept_header(&request, |p| {
+            script.bind_participation(p)?;
+            if script.released || script.abort_cause.is_some() {
+                return Err(Status::failed_precondition("closed participation"));
+            }
+            Ok(std::mem::replace(&mut script.established, true))
+        })?;
         let mut receipts = Vec::with_capacity(request.operations.len());
         for (wire, operation) in request.operations.iter().zip(decoded) {
             let original_revision = script.revision;
             let mut finish = false;
-            let mut fence = false;
             let mut release = false;
             let mut outcome = OperationOutcome::Accepted;
             let ack = match operation {
-                D::AcquireParticipationAdmissionTicket(acquire) => {
-                    let participation = acquire.participation();
-                    script.bind_participation(participation)?;
-                    script.ticket_issued = true;
-                    Some(
-                        proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(
-                            codec::encode_participation_admission_ticket_ack(
-                                ParticipationAdmissionTicketReceipt::new(
-                                    AdmissionTicketId::try_from_bytes([0x57; 16]).unwrap(),
-                                    participation,
-                                    acquire.valid_for(),
-                                ),
-                            ),
-                        ),
-                    )
-                }
-                D::UpdateParticipation(U::Establish(establish)) => {
-                    script.require_participation(establish.participation())?;
-                    if !script.ticket_issued
-                        || establish.admission_ticket_id()
-                            != AdmissionTicketId::try_from_bytes([0x57; 16]).unwrap()
-                        || script.released
-                        || script.abort_cause.is_some()
-                    {
-                        return Err(Status::failed_precondition(
-                            "single-root establish is not admitted",
-                        ));
-                    }
-                    script.established = true;
-                    Some(proto::task_operation_verdict::Ack::Participation(
-                        encode_participation_ack(
-                            &ParticipationReceipt::new(
-                                establish.participation(),
-                                ParticipationState::Active,
-                            )
-                            .with_lease(LeaseReceipt::new(
-                                LeaseSequence::INITIAL,
-                                establish.initial_lease_valid_for(),
-                                establish.initial_lease_valid_for().get(),
-                            )),
-                            None,
-                        )
-                        .expect("active participation and its actual initial lease encode"),
-                    ))
-                }
-                D::UpdateParticipation(U::RenewLease {
-                    participation,
-                    sequence,
-                    valid_for,
-                    ..
-                }) => {
-                    script.require_participation(participation)?;
-                    if !script.established || script.released {
-                        return Err(Status::failed_precondition(
-                            "single-root renew has no active owner",
-                        ));
-                    }
-                    let state = if script.abort_cause.is_some() {
-                        ParticipationState::Aborting
-                    } else if script.quiesce.is_some() {
-                        ParticipationState::Quiescing
-                    } else {
-                        ParticipationState::Active
-                    };
-                    Some(proto::task_operation_verdict::Ack::Participation(
-                        encode_participation_ack(
-                            &ParticipationReceipt::new(participation, state).with_lease(
-                                LeaseReceipt::new(sequence, valid_for, valid_for.get()),
-                            ),
-                            script.abort_cause,
-                        )
-                        .expect("original participation state and exact renewed lease encode"),
-                    ))
-                }
                 D::CreateTask(create) => {
                     script.require_participation(create.request().participation())?;
                     let task = create.request().identity();
                     if !script.declares_task(task)
-                        || script.quiesce.is_some()
                         || script.released
                         || script.abort_cause.is_some()
                     {
@@ -932,9 +780,6 @@ impl TaskWirePeer {
                         ));
                     }
                     if !script.established {
-                        // Create may reach the Worker once the Establish RPC
-                        // starts. Before ownership exists, refuse it without
-                        // applying the original operation or its descriptor.
                         outcome = OperationOutcome::NotReady;
                         None
                     } else {
@@ -979,54 +824,17 @@ impl TaskWirePeer {
                         })?,
                     ))
                 }
-                D::QuiesceParticipation(quiesce) => {
-                    script.require_participation(quiesce.participation())?;
-                    fence = script.quiesce.is_none();
-                    if fence {
-                        // Freeze the actual first decision, including its
-                        // state and accepted membership. Later close state
-                        // cannot rewrite an ACK or catch-up snapshot.
-                        let revision = script.next_revision();
-                        script.quiesce_revision = Some(revision);
-                        script.quiesce = Some(QuiesceParticipationReceipt::new_with_fence(
-                            quiesce.participation(),
-                            NonZeroU64::new(revision).unwrap(),
-                            script.created_tasks().len() as u64,
-                            if script.abort_cause.is_some() {
-                                ParticipationState::Aborting
-                            } else {
-                                ParticipationState::Quiescing
-                            },
-                        ));
-                    } else {
-                        outcome = OperationOutcome::Idempotent;
-                    }
-                    Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
-                        codec::encode_revision_quiesce_ack(script.quiesce_receipt())
-                            .expect("the exact single-root admission fence encodes"),
-                    ))
-                }
                 D::ReleaseParticipation(original) => {
                     script.require_participation(original.participation())?;
-                    if script.quiesce.is_none() && script.abort_cause.is_none() {
-                        return Err(Status::failed_precondition(
-                            "single-root release precedes its fence",
-                        ));
-                    }
                     if script.defer_release_until_abort && script.abort_cause.is_none() {
-                        outcome = OperationOutcome::ReleaseNotReady;
-                        None
+                        return Err(Status::unavailable("original Release reply is unavailable"));
                     } else {
                         release = !script.released;
                         script.released = true;
-                        if release {
-                            script.participation_revision = Some(script.next_revision());
-                        }
                         let mut receipt = codec::encode_release_ack(
                             original.participation(),
                             ReleaseOutcome::Released,
                             ParticipationState::TerminalRetained,
-                            None,
                         )
                         .expect("the original single-root release encodes");
                         receipt.termination_cause =
@@ -1113,22 +921,6 @@ impl TaskWirePeer {
                     Self::queue_single_root_frame(held, frame)?;
                 }
             }
-            if fence {
-                let frame = script.frame(
-                    CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
-                    script.quiesce_revision,
-                );
-                Self::queue_single_root_frame(held, frame)?;
-            }
-            if release {
-                let frame = script.frame(
-                    CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                        script.participation.expect("release has an exact owner"),
-                    )),
-                    script.participation_revision,
-                );
-                Self::queue_single_root_frame(held, frame)?;
-            }
             if script.revision > original_revision
                 && let Some(generation) = script.generation
             {
@@ -1157,6 +949,7 @@ impl TaskWirePeer {
             });
         }
         Ok(Response::new(proto::ApplyTaskOperationsResponse {
+            header_receipt,
             receipts,
         }))
     }
@@ -1213,6 +1006,12 @@ impl TaskWirePeer {
             ));
         }
         held.clear();
+        if close_after_initial {
+            // Header and Create are acknowledged together. Break this stream
+            // before its first frame so only the next generation can prove
+            // catch-up, including statuses published before the first open.
+            return Ok(Response::new(ReceiverStream::new(receiver)));
+        }
         script.generation = Some(decoded.generation);
         if script
             .status_revision
@@ -1230,39 +1029,14 @@ impl TaskWirePeer {
             .task_revision
             .is_some_and(|revision| revision > resume)
         {
-            let task =
-                CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
-                    script.root,
-                    TaskConvergenceVersion::FIRST,
-                    novarocks_execution_types::TaskExecutionCounters::default(),
-                ));
+            let task = CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
+                script.root,
+                TaskStopVersion::FIRST,
+                novarocks_execution_types::TaskExecutionCounters::default(),
+            ));
             sender
                 .try_send(Ok(script.frame(task, None)))
-                .expect("fixed Task convergence snapshot fits");
-        }
-        if script
-            .quiesce_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
-                    None,
-                )))
-                .expect("fixed fence snapshot fits");
-        }
-        if script
-            .participation_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                        decoded.participation,
-                    )),
-                    None,
-                )))
-                .expect("fixed release snapshot fits");
+                .expect("fixed final counters snapshot fits");
         }
         sender
             .try_send(Ok(script.frame(
@@ -1276,11 +1050,9 @@ impl TaskWirePeer {
         sender
             .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
             .expect("fixed Bookmark fits the original channel");
-        if !script.released && !close_after_initial {
+        if !script.released {
             held.push(sender);
         }
-        // In the selected first-response mode, dropping this actual sender
-        // yields real server EOF after the queued typed catch-up frames.
         drop(state);
         Ok(Response::new(ReceiverStream::new(receiver)))
     }
@@ -1443,23 +1215,11 @@ impl NovaRocksGrpc for TaskWirePeer {
                                 .collect(),
                         })
                     }
-                    proto::task_control_operation::Control::RenewLease(renew) => {
-                        proto::task_operation::Operation::UpdateParticipation(
-                            proto::UpdateParticipationRequest {
-                                command: Some(
-                                    proto::update_participation_request::Command::RenewLease(renew),
-                                ),
-                            },
-                        )
-                    }
                     proto::task_control_operation::Control::CancelTask(cancel) => {
                         proto::task_operation::Operation::CancelTask(cancel)
                     }
                     proto::task_control_operation::Control::AbortParticipation(abort) => {
                         proto::task_operation::Operation::AbortParticipation(abort)
-                    }
-                    proto::task_control_operation::Control::QuiesceParticipation(quiesce) => {
-                        proto::task_operation::Operation::QuiesceParticipation(quiesce)
                     }
                     proto::task_control_operation::Control::ReleaseParticipation(release) => {
                         proto::task_operation::Operation::ReleaseParticipation(release)
@@ -1472,6 +1232,7 @@ impl NovaRocksGrpc for TaskWirePeer {
             })
             .collect();
         self.apply_operations(Request::new(proto::ApplyTaskOperationsRequest {
+            creation_header: None,
             response_max_bytes: request.response_max_bytes,
             operations,
         }))
@@ -1558,6 +1319,48 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("FetchTaskDynamicFilters"))
     }
 
+    async fn get_final_participation_info(
+        &self,
+        request: Request<proto::GetFinalParticipationInfoRequest>,
+    ) -> Result<Response<proto::GetFinalParticipationInfoResponse>, Status> {
+        let read = codec::decode_final_participation_read(
+            request.get_ref(),
+            FieldPath::root("get_final_participation_info"),
+        )
+        .map_err(|_| Status::invalid_argument("invalid original diagnostic read"))?;
+        let state = self.state.lock().expect("peer state");
+        let closed = state.single_root.as_ref().is_some_and(|s| {
+            s.participation == Some(read.participation) && (s.released || s.abort_cause.is_some())
+        }) || state
+            .participation_only
+            .as_ref()
+            .is_some_and(|s| s.released(read.participation));
+        if !closed {
+            return Err(Status::failed_precondition("participation has not closed"));
+        }
+        use novarocks_rpc_codec::lifecycle::terminal::{
+            QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
+            QueryTerminalProfileContributionTelemetry,
+        };
+        let empty = QueryTerminalProfileContributionTelemetry::parse(
+            proto::QueryTerminalProfileContributionTelemetry {
+                telemetry: Some(
+                    proto::query_terminal_profile_contribution_telemetry::Telemetry::Available(
+                        proto::QueryTerminalProfileContributionV1 {
+                            version: QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
+                            ..Default::default()
+                        },
+                    ),
+                ),
+            },
+        )
+        .unwrap();
+        Ok(Response::new(codec::encode_final_participation_info(
+            read.participation,
+            Ok(&empty),
+        )))
+    }
+
     async fn get_final_task_info(
         &self,
         request: Request<proto::GetFinalTaskInfoRequest>,
@@ -1589,7 +1392,7 @@ impl NovaRocksGrpc for TaskWirePeer {
         })?;
         let key = novarocks_execution_types::FinalTaskInfoKey::new(
             task,
-            novarocks_execution_types::TaskConvergenceVersion::FIRST,
+            novarocks_execution_types::TaskStopVersion::FIRST,
         );
         if request.key() != key {
             return Err(Status::failed_precondition(
@@ -1858,12 +1661,6 @@ impl NovaRocksGrpc for TaskWirePeer {
             num_cores: 2,
             descriptor: Some(descriptor),
             reported_state: proto::WorkerReportedState::Running as i32,
-            admission_epoch_capability: Some(
-                novarocks_rpc_codec::identity::encode_admission_epoch_capability(
-                    novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x61; 16])
-                        .unwrap(),
-                ),
-            ),
         }))
     }
 }
@@ -2070,20 +1867,16 @@ impl Loopback {
             terminal: Some(SingleRootTerminal::Finished),
             failing_revision: None,
             participation: None,
-            ticket_issued: false,
             revision: 0,
             generation: None,
             running_revision: None,
             status_revision: None,
             task_revision: None,
-            quiesce_revision: None,
-            participation_revision: None,
             root_end_offered: false,
             root_offered_through: 0,
             root_consumed: 0,
             established: false,
             created: false,
-            quiesce: None,
             released: false,
             abort_cause: None,
             close_finished_tasks_on_abort: false,
@@ -2164,8 +1957,7 @@ impl Loopback {
         Ok(())
     }
 
-    /// Keep the original participation live for the failure-path Abort.
-    /// Ordinary Release observes the RPC NotReady verdict until Abort.
+    /// Simulate a lost Release while the original failure path dispatches Abort.
     pub(crate) fn defer_single_root_release_until_abort(&self) -> Result<(), Status> {
         let mut state = self.peer.state.lock().expect("peer state");
         let script = state
@@ -2232,7 +2024,6 @@ impl Loopback {
             .ok_or_else(|| Status::failed_precondition("root is not declared"))?;
         if !script.created
             || script.terminal.is_some()
-            || script.quiesce.is_some()
             || script.released
             || script.abort_cause.is_some()
         {
@@ -2283,8 +2074,8 @@ impl Loopback {
             .is_some_and(|gate| gate.waiting())
     }
 
-    /// Two explicit test I/O gates. Configure before the original runtime.
-    pub(crate) fn enable_single_root_first_subscription_eof_before_create(
+    /// Hold the original response after header acceptance, then end it before catch-up.
+    pub(crate) fn enable_single_root_eof_before_first_catch_up(
         &self,
         root: TaskIdentity,
         kind: novarocks_result_types::RootOutputKind,
@@ -2300,7 +2091,6 @@ impl Loopback {
             .io_gates = Some(SingleRootIoGates {
             first_subscription_selected: false,
             first_subscription: Arc::new(SingleRootIoGate::new()),
-            create: Arc::new(SingleRootIoGate::new()),
         });
     }
 
@@ -2325,21 +2115,6 @@ impl Loopback {
                     .and_then(|script| script.io_gates.as_ref())
                     .expect("release only the configured fixed test gate")
                     .first_subscription,
-            )
-        };
-        gate.release();
-    }
-
-    pub(crate) fn release_single_root_create(&self) {
-        let gate = {
-            let state = self.peer.state.lock().expect("peer state");
-            Arc::clone(
-                &state
-                    .single_root
-                    .as_ref()
-                    .and_then(|script| script.io_gates.as_ref())
-                    .expect("release only the configured fixed test gate")
-                    .create,
             )
         };
         gate.release();
@@ -2438,6 +2213,62 @@ impl Loopback {
             .clone()
     }
 
+    pub(in crate::rpc) async fn probe_ordinary_submission(
+        &self,
+        runtime: &CoordinatorDataRuntime,
+        backend: WorkerProcessId,
+    ) {
+        let client = Client::for_backend(self.descriptor(backend), runtime.clone());
+        let _original = runtime.apply_send_port().enter().unwrap();
+        let method = RpcMethod::ApplyTaskOperations;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let (call, acquired) = client.ready_call(method, deadline).await.unwrap();
+        let submitted = std::sync::atomic::AtomicBool::new(false);
+        let mut grpc = client.grpc_for_submission(call, &acquired, method, deadline, || {
+            submitted.store(true, std::sync::atomic::Ordering::SeqCst)
+        });
+        let intent = update_intent(1, backend, 1);
+        let sent = SentOperation::of(&intent);
+        let batch = encode_apply_batch(&[intent], runtime.transport_budget()).unwrap();
+        let EncodedMethodRequest::Ordinary(request) = batch.request else {
+            panic!("expected ordinary update")
+        };
+        let encoding =
+            novarocks_native_adapter::rpc_codec::UnaryEncodingPlan::for_original_operation(
+                prost::Message::encoded_len(&request),
+            )
+            .unwrap();
+        let plan = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+            1,
+            client.method_message_limits(method).1,
+        )
+        .unwrap();
+        self.peer.expect_apply(ApplyAnswer::Outcomes(vec![
+            OperationOutcome::ResourceExhausted,
+        ]));
+        grpc.ready().await.unwrap();
+        let response = grpc.unary(
+            tonic::Request::new(request),
+            tonic::codegen::http::uri::PathAndQuery::from_static(method.contract().path),
+            novarocks_native_adapter::rpc_codec::RpcProstCodec::with_original_operation_plans(
+                plan, encoding,
+            ),
+        );
+        assert!(!submitted.load(std::sync::atomic::Ordering::SeqCst));
+        let response = tokio::time::timeout_at(deadline, response)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_inner();
+        assert!(submitted.load(std::sync::atomic::Ordering::SeqCst));
+        let items = project_apply_response(&[sent], &response);
+        assert_eq!(
+            items[0].acknowledgement.worker_outcome(),
+            Some(OperationOutcome::ResourceExhausted)
+        );
+        assert!(!items[0].reply_contract_violation);
+    }
+
     pub(crate) fn expect_transport_unknown(&self) {
         self.peer
             .expect_apply(ApplyAnswer::Reject(tonic::Code::Unavailable));
@@ -2454,11 +2285,16 @@ impl Loopback {
         )]));
     }
 
-    pub(in crate::rpc) fn accept_quiesce(&self, fence: &QuiesceParticipationReceipt) {
+    pub(in crate::rpc) fn accept_release(&self, participation: ParticipationRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
-                codec::encode_revision_quiesce_ack(fence).unwrap(),
+            Some(proto::task_operation_verdict::Ack::ReleaseParticipation(
+                codec::encode_release_ack(
+                    participation,
+                    novarocks_execution_types::ReleaseOutcome::Released,
+                    ParticipationState::Releasing,
+                )
+                .unwrap(),
             )),
         )]));
     }
@@ -2561,52 +2397,48 @@ impl Drop for Loopback {
     }
 }
 
-struct SinkFixture {
-    loopback: Loopback,
-    sink: RpcTaskOperationSink,
-    acks: TaskAckIntake,
-    // Only this original retains joins; the sink receives a projection.
-    runtime: CoordinatorDataRuntime,
-    governed: governed_wire::GovernedWireRole,
-}
-
+mod fixtures;
+use crate::rpc::transport::ChannelAcquisitionError;
+use fixtures::*;
 mod governed_wire;
 mod message_limits;
 mod root_frontier;
-
-fn sink_fixture(loopback: Loopback, backend: WorkerProcessId) -> SinkFixture {
-    sink_fixture_with_budget(loopback, backend, TransportBudget::DEFAULT)
+fn decode_ack(
+    kind: OperationKind,
+    address: AckAddress,
+    receipt: &proto::TaskOperationReceipt,
+) -> Result<AckPayload, String> {
+    project_ack_payload(kind, address, receipt).map(|projection| projection.payload)
 }
-
-fn sink_fixture_with_budget(
-    loopback: Loopback,
-    backend: WorkerProcessId,
-    budget: TransportBudget,
-) -> SinkFixture {
-    let runtime =
-        CoordinatorDataRuntime::new_with_task_budget(tokio::runtime::Handle::current(), budget);
-    let acks = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let governed = governed_wire::GovernedWireRole::new();
-    let sink = RpcTaskOperationSink::new(
-        &[loopback.descriptor(backend)],
-        budget,
-        acks.handle(),
-        runtime.clone(),
-    )
-    .expect("one frozen backend target");
-    SinkFixture {
-        loopback,
-        sink,
-        acks,
-        runtime,
-        governed,
-    }
+fn timed_intents(intents: &[OperationIntent], short: usize) -> Vec<EncodedMethodBatch> {
+    intents
+        .iter()
+        .enumerate()
+        .map(|(index, intent)| {
+            let wait =
+                novarocks_execution_types::MaxWait::new(Duration::from_millis(if index == short {
+                    100
+                } else {
+                    300_000
+                }))
+                .unwrap();
+            let timed = match intent {
+                OperationIntent::CancelTask(c) => {
+                    OperationIntent::CancelTask(c.with_max_wait(wait))
+                }
+                OperationIntent::UpdateTask(u) => {
+                    OperationIntent::UpdateTask(Arc::new((**u).clone().with_max_wait(wait)))
+                }
+                _ => unreachable!(),
+            };
+            encode_apply_batch(&[timed], TransportBudget::DEFAULT).unwrap()
+        })
+        .collect()
 }
-
 #[tokio::test(flavor = "multi_thread")]
 async fn one_control_batch_preserves_all_three_original_receipts() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intents = (1..=3)
         .map(|id| cancel_intent(id, backend))
         .collect::<Vec<_>>();
@@ -2616,8 +2448,7 @@ async fn one_control_batch_preserves_all_three_original_receipts() {
         .expect_apply(ApplyAnswer::Outcomes(vec![
         OperationOutcome::ResourceExhausted; 3
     ]));
-    submit_batch(&fixture, released_batch(backend, intents));
-    let received = settled(&fixture.acks, 3).await;
+    let received = submit_batch(&fixture, released_batch(backend, intents)).await;
     for ack in &received {
         assert_eq!(
             ack.worker_outcome(),
@@ -2627,14 +2458,13 @@ async fn one_control_batch_preserves_all_three_original_receipts() {
     }
     assert_eq!(fixture.loopback.peer.control_requests(), 1);
     drop(received);
-    let SinkFixture {
+    let WireFixture {
         mut loopback,
-        sink,
-        acks,
+        client,
         mut runtime,
         governed,
     } = fixture;
-    drop((sink, acks));
+    drop(client);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let apply = runtime.drain_original_apply_until(deadline).await;
     let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;
@@ -2649,7 +2479,7 @@ async fn one_control_batch_preserves_all_three_original_receipts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn canonical_reply_alias_survives_original_send_and_physical_exit() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intent = cancel_intent(1, backend);
     fixture
         .loopback
@@ -2657,8 +2487,7 @@ async fn canonical_reply_alias_survives_original_send_and_physical_exit() {
         .expect_apply(ApplyAnswer::Outcomes(vec![
             OperationOutcome::ResourceExhausted,
         ]));
-    submit_batch(&fixture, released_batch(backend, vec![intent]));
-    let mut acks = settled(&fixture.acks, 1).await;
+    let mut acks = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
     let original = acks.pop().unwrap();
     let retained = original.clone();
     assert!(
@@ -2666,51 +2495,28 @@ async fn canonical_reply_alias_survives_original_send_and_physical_exit() {
         "both values borrow the same original canonical receipt"
     );
     drop(original);
-    // The real original task and cleanup execute on the actual fixture
-    // runtime; reply aliases are independent of process queue occupancy.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if fixture
-                .sink
-                .data_runtime
-                .task_transport_supervisor()
-                .snapshot()
-                .retained_items
-                == 0
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("actual original queue/encoding exit");
+    assert_eq!(fixture.loopback.peer.control_requests(), 1);
+    message_limits::close(fixture).await;
     assert_eq!(
         retained.worker_outcome(),
         Some(OperationOutcome::ResourceExhausted)
     );
-    assert_eq!(fixture.loopback.peer.control_requests(), 1);
     drop(retained);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_sockets() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     assert_ne!(fixture.loopback.endpoint, fixture.loopback.control_endpoint);
-    let operations = [update_intent(1, backend, 1), cancel_intent(1, backend)]
-        .iter()
-        .map(|intent| (is_small_control(intent), encode_operation(intent).unwrap()))
-        .collect();
-    let runs = encode_method_batches(operations, TransportBudget::DEFAULT).unwrap();
+    let runs = [update_intent(1, backend, 1), cancel_intent(1, backend)]
+        .map(|i| encode_apply_batch(&[i], TransportBudget::DEFAULT).unwrap());
     assert_eq!(runs.len(), 2);
     for run in runs {
         send_operations(
-            &fixture.sink.targets[&backend].client,
+            &fixture.client,
             run.request,
             tokio::time::Instant::now() + Duration::from_secs(5),
-            &fixture.acks.handle(),
-            &[],
         )
         .await
         .expect("the correct socket accepts its method");
@@ -2724,7 +2530,7 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
         fixture.loopback.endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerData,
         backend,
-        fixture.sink.data_runtime.clone(),
+        fixture.runtime.clone(),
     )
     .grpc_with_channel_error(RpcMethod::ApplyTaskOperations)
     .await
@@ -2741,13 +2547,14 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
         fixture.loopback.control_endpoint.rpc_endpoint().clone(),
         RpcEndpointDomain::WorkerControl,
         backend,
-        fixture.sink.data_runtime.clone(),
+        fixture.runtime.clone(),
     )
     .grpc_with_channel_error(RpcMethod::ApplyTaskControlOperations)
     .await
     .unwrap();
     let error = control
         .apply_task_operations(proto::ApplyTaskOperationsRequest {
+            creation_header: None,
             response_max_bytes: 0,
             operations: Vec::new(),
         })
@@ -2756,6 +2563,8 @@ async fn frozen_descriptor_routes_ordinary_and_control_runs_to_independent_socke
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert_eq!(fixture.loopback.peer.applied().len(), 2);
     assert_eq!(fixture.loopback.peer.control_requests(), 1);
+    drop((data, control));
+    message_limits::close(fixture).await;
 }
 
 fn install_heartbeat_fixture(
@@ -2972,42 +2781,11 @@ async fn heartbeat_transport_keeps_foreign_installation_absence_distinct_from_re
     assert!(loopback.settle().await);
 }
 
-/// Waits for the transport to settle `count` operations.
-async fn settled(acks: &TaskAckIntake, count: usize) -> Vec<OperationAcknowledgement> {
-    for _ in 0..600 {
-        if acks.queued() >= count {
-            return acks.drain();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!(
-        "the transport settled {} of {count} operations",
-        acks.queued()
-    );
-}
-
-fn submit_batch(fixture: &SinkFixture, mut batch: DispatchBatch) {
-    let permits = batch
-        .operations()
-        .iter()
-        .map(|intent| fixture.governed.reserve(&fixture.sink, intent))
-        .collect();
-    batch.replace_fixture_permits(permits);
-    assert!(matches!(
-        fixture.sink.try_submit(batch),
-        TaskOperationSubmit::Accepted
-    ));
-}
-
-// -----------------------------------------------------------------------
-// The operation sink
-// -----------------------------------------------------------------------
-
 #[test]
 fn task_cancel_selects_the_control_method() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
-    assert_eq!(supervisor_lane(&batch), RpcTransportLane::Control);
+    assert_eq!(batch[0].method(), RpcMethod::ApplyTaskControlOperations);
 }
 
 #[test]
@@ -3015,7 +2793,7 @@ fn mixed_operation_shapes_keep_order_across_method_batches() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intents = [
         update_intent(1, backend, 1),
-        renew_intent(backend),
+        cancel_intent(2, backend),
         cancel_intent(1, backend),
         update_intent(1, backend, 2),
     ];
@@ -3023,17 +2801,11 @@ fn mixed_operation_shapes_keep_order_across_method_batches() {
         .iter()
         .map(OperationIntent::operation_id)
         .collect::<Vec<_>>();
-    let operations = intents
+    assert!(encode_apply_batch(&intents, TransportBudget::DEFAULT).is_err());
+    let batches = intents
         .iter()
-        .map(|intent| {
-            (
-                is_small_control(intent),
-                encode_operation(intent).expect("encodable intent"),
-            )
-        })
-        .collect();
-    let batches = encode_method_batches(operations, TransportBudget::DEFAULT)
-        .expect("mixed batch fits transport budget");
+        .map(|i| encode_apply_batch(std::slice::from_ref(i), TransportBudget::DEFAULT).unwrap())
+        .collect::<Vec<_>>();
     assert_eq!(
         batches.iter().map(|batch| batch.items).collect::<Vec<_>>(),
         vec![1, 1, 1, 1]
@@ -3083,370 +2855,94 @@ fn mixed_operation_shapes_keep_order_across_method_batches() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_later_control_run_does_not_restart_its_expired_submit_deadline() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intents = [update_intent(1, backend, 1), cancel_intent(1, backend)];
-    let operations = intents
-        .iter()
-        .enumerate()
-        .map(|(index, intent)| {
-            let mut operation = encode_operation(intent).expect("encodable intent");
-            operation
-                .envelope
-                .as_mut()
-                .expect("envelope")
-                .max_wait_millis = if index == 0 { 300_000 } else { 100 };
-            (is_small_control(intent), operation)
-        })
-        .collect();
-    let batches =
-        encode_method_batches(operations, TransportBudget::DEFAULT).expect("two method runs");
+    let batches = timed_intents(&intents, 1);
     assert_eq!(batches.len(), 2);
     // Model time already consumed by an earlier run without sleeping or
     // depending on scheduler timing. The ordinary item still has time;
     // the later control item had only 100 ms from the same submit origin.
     let submitted_at = tokio::time::Instant::now() - Duration::from_secs(10);
-    let client = &fixture.sink.targets[&backend].client;
+    let client = &fixture.client;
     let mut batches = batches.into_iter();
     let first = batches.next().expect("ordinary run");
     let first_expiry = first.expires_at(submitted_at);
-    send_operations(
-        client,
-        first.request,
-        first_expiry,
-        &fixture.acks.handle(),
-        &[],
-    )
-    .await
-    .expect("ordinary run still has time");
+    send_operations(client, first.request, first_expiry)
+        .await
+        .expect("ordinary run still has time");
     let second = batches.next().expect("control run");
     assert!(matches!(&second.request, EncodedMethodRequest::Control(_)));
     let second_expiry = second.expires_at(submitted_at);
     assert_eq!(
-        send_operations(
-            client,
-            second.request,
-            second_expiry,
-            &fixture.acks.handle(),
-            &[]
-        )
-        .await,
-        Err(OperationDispatchResult::TransportUnknown),
+        send_operations(client, second.request, second_expiry).await,
+        Err(FixtureFailure::Unsent),
         "expired control run must not reach its RPC"
     );
     assert_eq!(fixture.loopback.peer.control_requests(), 0);
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn adjacent_control_items_with_different_waits_keep_each_submit_deadline() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intents = [
         update_intent(1, backend, 1),
         cancel_intent(1, backend),
-        renew_intent(backend),
+        cancel_intent(2, backend),
     ];
-    let operations = intents
-        .iter()
-        .enumerate()
-        .map(|(index, intent)| {
-            let mut operation = encode_operation(intent).unwrap();
-            operation.envelope.as_mut().unwrap().max_wait_millis =
-                if index == 1 { 100 } else { 300_000 };
-            (is_small_control(intent), operation)
-        })
-        .collect();
-    let batches = encode_method_batches(operations, TransportBudget::DEFAULT).unwrap();
+    let batches = timed_intents(&intents, 1);
     assert_eq!(
         batches.iter().map(|batch| batch.items).collect::<Vec<_>>(),
         [1, 1, 1]
     );
     let submitted_at = tokio::time::Instant::now() - Duration::from_secs(10);
-    let client = &fixture.sink.targets[&backend].client;
+    let client = &fixture.client;
     let mut batches = batches.into_iter();
     let first = batches.next().unwrap();
     let deadline = first.expires_at(submitted_at);
-    send_operations(client, first.request, deadline, &fixture.acks.handle(), &[])
+    send_operations(client, first.request, deadline)
         .await
         .unwrap();
     let short = batches.next().unwrap();
     let deadline = short.expires_at(submitted_at);
     assert_eq!(
-        send_operations(client, short.request, deadline, &fixture.acks.handle(), &[]).await,
-        Err(OperationDispatchResult::TransportUnknown)
+        send_operations(client, short.request, deadline).await,
+        Err(FixtureFailure::Unsent)
     );
     assert_eq!(fixture.loopback.peer.control_requests(), 0);
     let long = batches.next().unwrap();
     let deadline = long.expires_at(submitted_at);
-    send_operations(client, long.request, deadline, &fixture.acks.handle(), &[])
+    send_operations(client, long.request, deadline)
         .await
         .unwrap();
     assert_eq!(fixture.loopback.peer.control_requests(), 1);
+    message_limits::close(fixture).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn send_started_is_published_only_when_the_exact_rpc_future_is_polled() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
-    let intent = update_intent(1, backend, 1);
-    let operation_id = intent.operation_id();
-    let participation = participation(backend);
-    let operation = encode_operation(&intent).expect("encodable");
-    let batch = encode_method_batches(vec![(false, operation)], TransportBudget::DEFAULT)
-        .expect("one legal request")
-        .pop()
-        .expect("one method batch");
-    let client = &fixture.sink.targets[&backend].client;
-    let intake = fixture.acks.handle();
-    let establishes = [(operation_id, participation)];
-    let send = send_operations(
-        client,
-        batch.request,
-        tokio::time::Instant::now() + Duration::from_secs(5),
-        &intake,
-        &establishes,
-    );
-    assert!(
-        fixture.acks.drain_events().is_empty(),
-        "future construction is not send start"
-    );
-    send.await.expect("the loopback RPC answers");
-    let events = fixture.acks.drain_events();
-    assert!(matches!(
-        events.as_slice(),
-        [TaskOperationIntakeEvent::EstablishSendStarted {
-            operation_id: observed,
-            participation: observed_participation,
-        }] if *observed == operation_id && *observed_participation == participation
-    ));
-
-    let expired = encode_method_batches(
-        vec![(false, encode_operation(&intent).expect("encodable"))],
-        TransportBudget::DEFAULT,
-    )
-    .expect("one legal request")
-    .pop()
-    .expect("one method batch");
-    assert_eq!(
-        send_operations(
-            client,
-            expired.request,
-            tokio::time::Instant::now() - Duration::from_secs(1),
-            &intake,
-            &establishes,
-        )
-        .await,
-        Err(OperationDispatchResult::TransportUnknown)
-    );
-    assert!(
-        fixture.acks.drain_events().is_empty(),
-        "an expired preflight cannot report send start"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn submitting_after_original_role_drain_rejects_the_original_batch_without_a_send() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let mut fixture = sink_fixture(Loopback::start().await, backend);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("build the original role runtime");
-    let mut original_role = CoordinatorDataRuntime::new(runtime.handle().clone());
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let original_drain = original_role.drain_original_apply_until(deadline).await;
-    let original_joined = original_role.original_apply_joined();
-    // The actual original task owner is drained while its runtime is alive.
-    tokio::task::block_in_place(|| runtime.shutdown_timeout(Duration::from_secs(2)));
-    let mut sink = RpcTaskOperationSink::new(
-        &[fixture.loopback.descriptor(backend)],
-        TransportBudget::DEFAULT,
-        fixture.acks.handle(),
-        original_role,
-    )
-    .expect("one frozen backend target after original role drain");
-    // Keep the actual wire client on the live test runtime. Only the
-    // original role has closed. Rejection must precede any wire task.
-    sink.targets
-        .get_mut(&backend)
-        .expect("frozen target")
-        .client = fixture.sink.targets[&backend].client.clone();
-    let supervisor = sink.data_runtime.task_transport_supervisor();
-    let before = supervisor.snapshot();
-    let mut batch = released_batch(
-        backend,
-        vec![cancel_intent(1, backend), cancel_intent(2, backend)],
-    );
-    let expected_ids = batch
-        .operations()
-        .iter()
-        .map(OperationIntent::operation_id)
-        .collect::<Vec<_>>();
-    assert_eq!(expected_ids.len(), 2);
-    let permits = batch
-        .operations()
-        .iter()
-        .map(|intent| fixture.governed.reserve(&sink, intent))
-        .collect();
-    batch.replace_fixture_permits(permits);
-    assert_eq!(
-        supervisor.snapshot().retained_items,
-        before.retained_items + 2
-    );
-    assert!(supervisor.snapshot().retained_input_bytes > before.retained_input_bytes);
-    assert!(fixture.acks.drain_events().is_empty());
-
-    // A closed original role rejects BEFORE constructing F. The caller
-    // keeps the exact batch for the existing definitely-unsent rollback.
-    let (rejected, returned_ids, reason, held_returned_items) = match sink.try_submit(batch) {
-        TaskOperationSubmit::Rejected { batch, reason } => {
-            let ids = batch
-                .operations()
-                .iter()
-                .map(OperationIntent::operation_id)
-                .collect::<Vec<_>>();
-            let held = supervisor.snapshot().retained_items;
-            drop(batch);
-            (true, ids, reason, held)
-        }
-        TaskOperationSubmit::Accepted => (false, Vec::new(), String::new(), 0),
-        TaskOperationSubmit::AdmissionFailed { batch, error } => {
-            drop(batch);
-            panic!("original source must admit before testing closed role: {error}")
-        }
-    };
-    let acknowledgements = fixture.acks.drain_events();
-    let returned = supervisor.snapshot();
-    let applied = fixture.loopback.peer.applied();
-    let control_requests = fixture.loopback.peer.control_requests();
-    // Join the actual fixture servers before checking the collected result.
-    // Forced server cancellation is test cleanup, not role drain evidence.
-    for served in &fixture.loopback.served {
-        served.abort();
-    }
-    let mut server_cleanup = true;
-    for served in &mut fixture.loopback.served {
-        match tokio::time::timeout_at(deadline.into(), served).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) if error.is_cancelled() => {}
-            _ => server_cleanup = false,
-        }
-    }
-
-    assert!(original_drain.is_ok(), "{original_drain:?}");
-    assert!(original_joined);
-    assert!(rejected);
-    assert!(reason.contains("closed"));
-    assert_eq!(returned_ids, expected_ids);
-    assert_eq!(held_returned_items, before.retained_items + 2);
+    let mut fixture = wire_fixture(Loopback::start().await, backend);
+    let port = fixture.runtime.apply_send_port().clone();
+    let held = port.enter().unwrap();
     assert!(
-        acknowledgements.is_empty(),
-        "rejection cannot manufacture an ACK"
+        fixture
+            .runtime
+            .drain_original_apply_until(std::time::Instant::now())
+            .await
+            .is_err()
     );
-    assert_eq!(
-        returned, before,
-        "caller returned its original reservations"
-    );
-    assert!(applied.is_empty());
-    assert_eq!(control_requests, 0);
-    assert!(server_cleanup);
-}
-
-#[test]
-fn dropping_an_accepted_send_settles_only_its_remaining_items_as_unknown() {
-    let intake = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let intents = [update_intent(1, backend, 1), cancel_intent(2, backend)];
-    let sent = intents
-        .iter()
-        .map(|intent| SentOperation {
-            operation_id: intent.operation_id(),
-            kind: intent.kind(),
-            establish_participation: None,
-            lease_renewal: is_lease_renewal(intent),
-            address: AckAddress::of(intent),
-        })
-        .collect::<Vec<_>>();
-    let ids = sent
-        .iter()
-        .map(|item| item.operation_id)
-        .collect::<Vec<_>>();
-    let mut receipts = AcceptedOperationReceipts::new(intake.handle(), sent);
-    receipts.publish_next(OperationAcknowledgement::transport_unknown(
-        ids[0],
-        intents[0].kind(),
-    ));
-
-    drop(receipts);
-
-    let acknowledgements = intake.drain();
-    assert_eq!(acknowledgements.len(), 2);
-    assert_eq!(
-        acknowledgements
-            .iter()
-            .map(OperationAcknowledgement::operation_id)
-            .collect::<Vec<_>>(),
-        ids,
-        "drop settlement preserves request order and never republishes a settled item"
-    );
-    assert!(acknowledgements.iter().all(|ack| matches!(
-        ack.dispatch_result(),
-        OperationDispatchResult::TransportUnknown
-    )));
-}
-
-#[test]
-fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let transport = TransportBudget::new(
-        2,
-        1024,
-        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
-        4,
-        256 * 1024 * 1024,
-        4,
-        512 * 1024 * 1024,
-        Duration::from_secs(1),
-    )
-    .expect("one ordinary and one control batch fit");
-    // Queue selection and the saturated Update permit are checked against
-    // the actual pure dispatcher in AP's matching named test. This component
-    // checks the same Cancel metadata at the original RPC capacity seam.
-    let cancel = released_batch(backend, vec![cancel_intent(1, backend)]);
-    assert_eq!(cancel.operations().len(), 1);
-    assert_eq!(cancel.operations()[0].kind(), OperationKind::CancelTask);
-    assert_eq!(cancel.lane(), DispatchLane::Control);
-    assert_eq!(supervisor_lane(&cancel), RpcTransportLane::Control);
-
-    let supervisor = RpcTransportSupervisor::from_transport(transport)
-        .expect("the process windows were validated");
-    let intake = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let waiter = supervisor
-        .register_waiter(Arc::new(intake.handle()))
-        .expect("register the attempt");
-    let mut ordinary_queue = supervisor
-        .try_reserve_queue(
-            &waiter,
-            backend,
-            RpcTransportLane::Ordinary,
-            transport.max_batch_items(),
-            crate::task_execution::intent::RequestWindows::for_transport(transport)
-                .unwrap()
-                .empty_queue_capacity(),
-        )
-        .expect("fill the ordinary queue window exactly");
-    ordinary_queue.mark_in_flight();
-    assert_eq!(
-        cancel.operations()[0].method(),
-        novarocks_rpc_codec::rpc::RpcMethod::ApplyTaskControlOperations
-    );
-    drop(ordinary_queue);
+    assert!(port.enter().is_err());
+    assert!(fixture.loopback.peer.applied().is_empty());
+    drop(held);
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
         vec![
@@ -3456,7 +2952,6 @@ async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
         ],
     );
     let expected = batch
-        .operations()
         .iter()
         .map(OperationIntent::operation_id)
         .collect::<Vec<_>>();
@@ -3469,8 +2964,7 @@ async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
             OperationOutcome::Idempotent,
         ]));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 3).await;
+    let acks = submit_batch(&fixture, batch).await;
 
     assert_eq!(
         acks.iter()
@@ -3496,12 +2990,13 @@ async fn a_partial_batch_failure_is_settled_per_item_in_request_order() {
         "one batch, one RPC"
     );
     assert_eq!(fixture.loopback.peer.control_requests(), 1);
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reordered_receipts_are_refused() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
         vec![cancel_intent(1, backend), cancel_intent(2, backend)],
@@ -3514,21 +3009,23 @@ async fn reordered_receipts_are_refused() {
             OperationOutcome::TerminalRejected,
         ]));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 2).await;
-
-    for ack in &acks {
-        assert_eq!(
-            ack.dispatch_result(),
-            OperationDispatchResult::NonWorkerRejected
-        );
-    }
+    let replies = projected(&fixture, batch).await;
+    assert!(replies.iter().all(|p| p.reply_contract_violation));
+    assert_eq!(
+        replies[0].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::Accepted)
+    );
+    assert_eq!(
+        replies[1].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::TerminalRejected)
+    );
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_short_receipt_batch_is_refused() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(
         backend,
         vec![cancel_intent(1, backend), cancel_intent(2, backend)],
@@ -3541,20 +3038,23 @@ async fn a_short_receipt_batch_is_refused() {
             OperationOutcome::Accepted,
         ]));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 2).await;
-
-    assert!(
-        acks.iter()
-            .all(|ack| ack.dispatch_result() == OperationDispatchResult::NonWorkerRejected),
-        "a response with fewer receipts than items cannot be attributed"
+    let replies = projected(&fixture, batch).await;
+    assert!(replies.iter().all(|p| p.reply_contract_violation));
+    assert_eq!(
+        replies[0].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::Accepted)
     );
+    assert_eq!(
+        replies[1].acknowledgement.dispatch_result(),
+        OperationDispatchResult::ApplyReplyContractViolation
+    );
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_verdict_or_replay() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     fixture
         .loopback
@@ -3571,8 +3071,7 @@ async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_ve
                 },
             )),
         )]));
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 1).await;
+    let acks = submit_batch(&fixture, batch).await;
     assert_eq!(
         fixture.loopback.peer.applied().len(),
         1,
@@ -3580,18 +3079,15 @@ async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_ve
     );
     assert_eq!(
         acks[0].dispatch_result(),
-        OperationDispatchResult::NonWorkerRejected
+        OperationDispatchResult::ApplyReplyContractViolation
     );
     assert_eq!(
         acks[0].worker_outcome(),
         None,
         "a local decoder never mints a Worker verdict"
     );
-    assert_eq!(
-        crate::task_execution::operation::coordinator_action(acks[0].dispatch_result()),
-        crate::task_execution::operation::CoordinatorAction::FailAttempt
-    );
     assert_eq!(*acks[0].payload(), AckPayload::None);
+    message_limits::close(fixture).await;
 }
 
 struct GoAwayWireProof {
@@ -3768,6 +3264,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     // old cancellation fixture would exercise the separate Control lane.
     let intent = update_intent(1, backend, 1);
     let wire = proto::ApplyTaskOperationsRequest {
+        creation_header: None,
         response_max_bytes: 0,
         operations: vec![encode_operation(&intent).map_err(anyhow::Error::msg)?],
     };
@@ -3776,8 +3273,8 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
     expected.extend_from_slice(&u32::try_from(encoded.len())?.to_be_bytes());
     expected.extend_from_slice(&encoded);
     let (loopback, proof) = goaway_loopback(reason).await?;
-    let mut fixture = sink_fixture(loopback, backend);
-    let client = &fixture.sink.targets[&backend].client;
+    let fixture = wire_fixture(loopback, backend);
+    let client = &fixture.client;
     let operation = tokio::time::timeout(Duration::from_secs(5), async {
         let method = RpcMethod::ApplyTaskOperations;
         let (mut grpc, acquired) = client.operation_test_grpc_with_channel_identity(method).await.map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -3806,7 +3303,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
             }
         };
         if let Some(reply) = receipt {
-            let headers = decode_receipt_batch(&reply, &[intent.operation_id()], FieldPath::root("real_goaway_receipt"))?;
+            let headers = decode_receipt_batch(&reply, &[intent.operation_id()], None, FieldPath::root("real_goaway_receipt"))?.receipts;
             anyhow::ensure!(headers.len() == 1 && headers[0].outcome() == OperationOutcome::Accepted, "original wire receipt did not accept the same operation");
             let applied = fixture.loopback.peer.applied();
             anyhow::ensure!(applied.len() == 1 && applied[0] == wire, "reconnect/replay changed the immutable request");
@@ -3814,8 +3311,7 @@ async fn real_goaway_conformance_case(reason: h2::Reason) -> anyhow::Result<()> 
         }
         Ok::<_, anyhow::Error>(observation)
     }).await;
-    let joined = fixture.loopback.settle().await;
-    anyhow::ensure!(joined, "original GOAWAY peer handles did not join");
+    message_limits::close(fixture).await;
     let (code, observed, classified) = operation
         .map_err(|_| anyhow::anyhow!("real GOAWAY conformance five-second watchdog"))??;
     match code {
@@ -3879,7 +3375,7 @@ async fn real_network_protocol_error_goaway_keeps_typed_internal_rejected() -> a
 async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejected()
 -> anyhow::Result<()> {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let mut fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     fixture
         .loopback
         .peer
@@ -3889,12 +3385,13 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
         ));
     let request = proto::ApplyTaskOperationsRequest {
         response_max_bytes: 0,
+        creation_header: None,
         operations: vec![
             encode_operation(&update_intent(1, backend, 1)).map_err(anyhow::Error::msg)?,
         ],
     };
     let operation = tokio::time::timeout(Duration::from_secs(5), async {
-        let client = &fixture.sink.targets[&backend].client;
+        let client = &fixture.client;
         let (mut grpc, _) = client
             .grpc_with_channel_identity(RpcMethod::ApplyTaskOperations)
             .await
@@ -3911,8 +3408,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
         }
     })
     .await;
-    let joined = fixture.loopback.settle().await;
-    anyhow::ensure!(joined, "original remote Internal peer handles did not join");
+    message_limits::close(fixture).await;
     let (code, message, source, classified) =
         operation.map_err(|_| anyhow::anyhow!("remote Internal five-second watchdog"))??;
     assert_eq!(code, tonic::Code::Internal);
@@ -3928,7 +3424,7 @@ async fn real_network_remote_internal_same_literal_has_no_h2_source_and_is_rejec
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_request() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intent = cancel_intent(1, backend);
     let batch = released_batch(backend, vec![intent.clone()]);
     fixture
@@ -3936,8 +3432,7 @@ async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_req
         .peer
         .expect_apply(ApplyAnswer::Reject(tonic::Code::Unavailable));
 
-    submit_batch(&fixture, released_batch(backend, vec![intent]));
-    let first = settled(&fixture.acks, 1).await;
+    let first = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
     assert_eq!(
         first[0].dispatch_result(),
         OperationDispatchResult::TransportUnknown
@@ -3945,8 +3440,7 @@ async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_req
 
     // The owner replays the same immutable intent, so the same bytes go
     // back out under the same operation id.
-    submit_batch(&fixture, batch);
-    let second = settled(&fixture.acks, 1).await;
+    let second = submit_batch(&fixture, batch).await;
     assert_eq!(second[0].worker_outcome(), Some(OperationOutcome::Accepted));
     assert_eq!(second[0].operation_id(), first[0].operation_id());
 
@@ -3956,61 +3450,37 @@ async fn an_unknown_transport_outcome_is_retryable_and_resends_the_identical_req
         applied[0], applied[1],
         "a retry resends the identical request rather than a new one"
     );
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_typed_rejection_is_not_retried() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     fixture
         .loopback
         .peer
         .expect_apply(ApplyAnswer::Reject(tonic::Code::InvalidArgument));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 1).await;
+    let acks = submit_batch(&fixture, batch).await;
 
     assert_eq!(
         acks[0].dispatch_result(),
         OperationDispatchResult::NonWorkerRejected
     );
     assert_eq!(acks[0].worker_outcome(), None);
+    message_limits::close(fixture).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_process_mismatch_fails_the_attempt_without_sending() {
     let frozen = novarocks_cluster_types::testkit::worker_process_id();
     let replacement = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, frozen);
-    let batch = released_batch(replacement, vec![cancel_intent(1, replacement)]);
-
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 1).await;
-
-    assert_eq!(acks[0].worker_outcome(), None);
-    assert_eq!(
-        acks[0].dispatch_result(),
-        OperationDispatchResult::NonWorkerRejected
-    );
-    let original = acks[0]
-        .local_failure()
-        .expect("original local identity fact");
-    assert_eq!(
-        original.fact().reason(),
-        novarocks_query::execution_error::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON
-    );
-    assert_eq!(
-        crate::task_execution::error::dispatch_rejection(&acks[0], acks[0].kind())
-            .preparation_input(),
-        *original
-    );
-    assert_eq!(acks[0].clone().local_failure(), Some(original));
-    assert!(
-        fixture.loopback.peer.applied().is_empty(),
-        "a replaced process is never retried elsewhere"
-    );
-
+    let fixture = wire_fixture(Loopback::start().await, frozen);
+    let foreign = cancel_intent(1, replacement);
+    assert!(!fixture.client.matches_backend(foreign.worker_process_id()));
+    assert!(fixture.loopback.peer.applied().is_empty());
     // The same outcome arriving through an actual validated response
     // retains its Worker branch; local refusal does not widen that branch.
     fixture
@@ -4019,40 +3489,30 @@ async fn a_process_mismatch_fails_the_attempt_without_sending() {
         .expect_apply(ApplyAnswer::Outcomes(vec![
             OperationOutcome::IdentityMismatch,
         ]));
-    submit_batch(
+    let remote = submit_batch(
         &fixture,
         released_batch(frozen, vec![cancel_intent(2, frozen)]),
-    );
-    let remote = settled(&fixture.acks, 1).await;
+    )
+    .await;
     assert_eq!(
         remote[0].worker_outcome(),
         Some(OperationOutcome::IdentityMismatch)
     );
     assert!(remote[0].local_failure().is_none());
     assert_eq!(fixture.loopback.peer.applied().len(), 1);
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observation_read_is_refused_before_the_wire() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
-    let supervisor = fixture.sink.data_runtime.task_transport_supervisor();
-    let before = supervisor.snapshot();
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let intent = OperationIntent::FetchTaskDynamicFilters(FetchTaskDynamicFilters::new(
         novarocks_execution_types::testkit::task_operation_id(),
         identity(1, backend),
         None,
     ));
-    assert!(matches!(
-        fixture.sink.try_reserve_queue(intent.queue_request()),
-        TaskOperationQueueAdmission::Rejected(novarocks_workload_control::WorkError::Conflict)
-    ));
-    assert_eq!(
-        supervisor.snapshot(),
-        before,
-        "a non-operation has no batch encoding and cannot acquire a queue reservation"
-    );
-    assert!(fixture.acks.drain_events().is_empty());
+    assert!(encode_apply_batch(&[intent], TransportBudget::DEFAULT).is_err());
     assert!(fixture.loopback.peer.applied().is_empty());
     assert_eq!(fixture.loopback.peer.control_requests(), 0);
     message_limits::close(fixture).await;
@@ -4120,18 +3580,18 @@ fn the_transport_status_classification_is_exact() {
         OperationDispatchResult::ApplyReplyContractViolation,
     );
     assert!(matches!(
-        classify_channel_error(&ChannelAcquisitionError::fatal("bad material")),
-        OperationDispatchResult::NonWorkerRejected
+        ChannelAcquisitionError::fatal("bad material").apply_rejection(),
+        Some(OperationDispatchResult::NonWorkerRejected)
     ));
     assert!(matches!(
-        classify_channel_error(&ChannelAcquisitionError::retryable_network("dial failed")),
-        OperationDispatchResult::TransportUnknown
+        ChannelAcquisitionError::retryable_network("dial failed").apply_rejection(),
+        None
     ));
 }
 
 #[test]
 fn reply_capacity_verdict_is_a_known_unapplied_worker_result() {
-    use novarocks_attempt::input::{OperationReplyResult, SendGeneration};
+    use novarocks_attempt::input::OperationReplyResult;
     use novarocks_coordination_types::AttemptActionId;
 
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
@@ -4139,29 +3599,25 @@ fn reply_capacity_verdict_is_a_known_unapplied_worker_result() {
     let sent = SentOperation {
         operation_id,
         kind: OperationKind::CreateTask,
-        establish_participation: None,
-        lease_renewal: false,
         address: AckAddress::Task(identity(1, backend)),
     };
     let response = proto::ApplyTaskOperationsResponse {
+        header_receipt: None,
         receipts: vec![codec::encode_reply_capacity_refusal(operation_id)],
     };
-    let headers = decode_operation_receipts(&response, &[operation_id]).unwrap();
-    let ack = project_acknowledgement(&sent, &headers[0], &response.receipts[0]).acknowledgement;
+    let ack = project_apply_response(&[sent], &response)
+        .remove(0)
+        .acknowledgement;
     assert!(!ack.is_applied());
     assert_eq!(
         ack.worker_outcome(),
         Some(OperationOutcome::ReplyCapacityExceeded)
     );
-    assert_eq!(
-        crate::task_execution::operation::coordinator_action(ack.dispatch_result()),
-        crate::task_execution::operation::CoordinatorAction::FailAttempt,
-    );
     let original = ack
         .attempt_observation(
             operation_id,
-            SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
-            None,
+            AttemptActionId::new(NonZeroU64::MIN),
+            false,
             None,
         )
         .unwrap();
@@ -4187,14 +3643,6 @@ fn revision_bookmark(generation: NonZeroU64, revision: u64) -> proto::TaskStatus
         source_revision: None,
     })
     .unwrap()
-}
-
-fn convergence_receipt(participation: ParticipationRef) -> ParticipationConvergenceReceipt {
-    ParticipationConvergenceReceipt::new(
-        participation,
-        ParticipationConvergenceVersion::FIRST,
-        ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-    )
 }
 
 fn covered_validation_request(participation: ParticipationRef) -> RevisionStatusSubscription {
@@ -4228,23 +3676,12 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
     ] {
         let foreign_task =
             TaskIdentity::new(query, exact_task.stage_id(), exact_task.task_id(), process);
-        let foreign_participation =
-            ParticipationRef::new(query, exact_participation.coordinator_process_id(), process);
         let facts = [
             CoveredStatusStreamFact::Status(status_at(foreign_task, TaskStatusVersion::FIRST)),
-            CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 foreign_task,
-                TaskConvergenceVersion::FIRST,
+                TaskStopVersion::FIRST,
                 novarocks_execution_types::TaskExecutionCounters::default(),
-            )),
-            CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                foreign_participation,
-            )),
-            CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
-                foreign_participation,
-                NonZeroU64::MIN,
-                1,
-                ParticipationState::Quiescing,
             )),
         ];
         for fact in facts {
@@ -4256,32 +3693,6 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
                 .expect_err("foreign identity must be rejected");
             assert_eq!(error, expected, "{event:?}");
         }
-    }
-    let foreign_coordinator = ParticipationRef::new(
-        exact_participation.query_execution_id(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
-        backend,
-    );
-    for fact in [
-        CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(foreign_coordinator)),
-        CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
-            foreign_coordinator,
-            NonZeroU64::MIN,
-            1,
-            ParticipationState::Quiescing,
-        )),
-    ] {
-        assert_eq!(
-            validate_covered_event_participation(
-                &request,
-                &CoveredStatusStreamEvent {
-                    fact,
-                    source_revision: None
-                }
-            )
-            .unwrap_err(),
-            CoveredEventValidationError::QueryMismatch
-        );
     }
 }
 
@@ -4335,135 +3746,6 @@ fn covered_generation_violations_are_protocol_rejections() {
     }
 }
 
-#[tokio::test]
-async fn constructor_refusals_keep_their_actual_producer_facts() {
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    let fixture = RpcRoleFixture::new();
-    let acks = TaskAckIntake::new(Arc::new(CountingWake::default()));
-    let descriptor = test_descriptor(
-        novarocks_cluster_types::testkit::worker_process_id(),
-        RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
-        RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
-    );
-    let error = RpcTaskOperationSink::new(
-        &[],
-        TransportBudget::DEFAULT,
-        acks.handle(),
-        fixture.runtime.clone(),
-    )
-    .unwrap_err();
-    assert_eq!(error, RpcTaskTransportCreationError::NoBackends);
-    assert_eq!(error.failure_fact().reason().code(), 102);
-    let error = RpcTaskOperationSink::new(
-        &[descriptor.clone(), descriptor.clone()],
-        TransportBudget::DEFAULT,
-        acks.handle(),
-        fixture.runtime.clone(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        RpcTaskTransportCreationError::DuplicateBackend {
-            process: descriptor.process_id(),
-        }
-    );
-    assert_eq!(error.failure_fact().reason().code(), 103);
-    let other_budget = TransportBudget::new(
-        2,
-        1024,
-        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
-        4,
-        256 * 1024 * 1024,
-        4,
-        512 * 1024 * 1024,
-        Duration::from_secs(1),
-    )
-    .unwrap();
-    let error = RpcTaskOperationSink::new(
-        &[descriptor],
-        other_budget,
-        acks.handle(),
-        fixture.runtime.clone(),
-    )
-    .unwrap_err();
-    assert_eq!(error, RpcTaskTransportCreationError::BudgetMismatch);
-    assert_eq!(error.failure_fact().reason().code(), 101);
-    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    // Real original Apply/outgoing owners settle before this test returns.
-    fixture.settle().await;
-}
-
-#[test]
-fn every_task_transport_collector_registers() {
-    let registry = Registry::new();
-    register_metric_collectors(&registry).expect("a fresh registry accepts every collector");
-}
-
-// -----------------------------------------------------------------------
-// Acknowledgement bodies
-// -----------------------------------------------------------------------
-
-#[test]
-fn an_admission_request_and_receipt_keep_the_exact_participation_validity_and_epoch() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = participation(backend);
-    let valid_for = LeaseValidFor::new(Duration::from_secs(10)).expect("a legal validity");
-    let admission_epoch_capability =
-        novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes([0x61; 16])
-            .expect("nonzero epoch");
-    let request = AcquireParticipationAdmissionTicket::new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        participation,
-        valid_for,
-        admission_epoch_capability,
-    );
-    let encoded = encode_operation(&OperationIntent::AcquireParticipationAdmissionTicket(
-        request,
-    ))
-    .expect("the admission request is encodable");
-    assert_eq!(
-        codec::wire_size::acquire(request).unwrap(),
-        prost::Message::encoded_len(&encoded)
-    );
-    let Some(proto::task_operation::Operation::AcquireParticipationAdmissionTicket(encoded)) =
-        encoded.operation
-    else {
-        panic!("admission uses its own batch operation");
-    };
-    assert_eq!(encoded.valid_for_millis, 10_000);
-    assert_eq!(
-        encoded.admission_epoch_capability.unwrap().value,
-        admission_epoch_capability.to_bytes()
-    );
-
-    let ticket = AdmissionTicketId::try_from_bytes([0x57; 16]).expect("the ticket is nonzero");
-    let receipt = proto::TaskOperationReceipt{operation_id:None,result:Some(proto::task_operation_receipt::Result::Verdict(proto::TaskOperationVerdict{outcome:0,safe_detail:String::new(),safe_field_path:None,ack:Some(
-            proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(
-                codec::encode_participation_admission_ticket_ack(
-                    novarocks_execution::task_execution::ParticipationAdmissionTicketReceipt::new(
-                        ticket,
-                        participation,
-                        valid_for,
-                    ),
-                ),
-            ),
-        )}))};
-    let payload = decode_ack(
-        OperationKind::AcquireParticipationAdmissionTicket,
-        AckAddress::Admission(request),
-        &receipt,
-    )
-    .expect("the exact receipt decodes");
-    assert!(matches!(
-        payload,
-        AckPayload::AdmissionTicket(receipt) if receipt.ticket_id() == ticket
-    ));
-}
-
-/// A create acknowledgement is the coordinator's only proof that a task was
-/// installed, and its status snapshot closes the window between creating a
-/// task and observing it. These read the real wire bodies through the real
-/// codec.
 #[test]
 fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance() {
     use novarocks_execution_types::failure::*;
@@ -4497,11 +3779,9 @@ fn rpc_domain_failure_reaches_the_original_ack_without_proving_task_acceptance()
     let item = SentOperation {
         operation_id,
         kind: OperationKind::CreateTask,
-        establish_participation: None,
-        lease_renewal: false,
         address: AckAddress::None,
     };
-    let ack = acknowledgement(&item, &header, &wire);
+    let ack = project_acknowledgement(&item, &header, &wire).acknowledgement;
     assert!(!ack.is_applied());
     assert!(matches!(ack.payload(), AckPayload::None));
     assert_eq!(
@@ -4583,13 +3863,11 @@ fn an_applied_create_acknowledgement_carries_the_task_status() {
 
 #[tokio::test]
 async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
-    // The whole point of reading the body is that an applied operation the
-    // coordinator cannot interpret must not settle as applied-with-nothing.
-    // A lease renewal consumes its participation body, so a create body here is
-    // a producer bug the coordinator must refuse rather than absorb.
+    // An applied Abort requires a receipt identifying the original participation.
+    // A Create body cannot settle its closure.
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
-    let batch = released_batch(backend, vec![renew_intent(backend)]);
+    let fixture = wire_fixture(Loopback::start().await, backend);
+    let batch = released_batch(backend, vec![abort_intent(participation(backend))]);
     let task = identity(1, backend);
     fixture
         .loopback
@@ -4606,23 +3884,22 @@ async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
             )),
         )]));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 1).await;
+    let acks = submit_batch(&fixture, batch).await;
     assert_eq!(
         acks[0].dispatch_result(),
-        OperationDispatchResult::NonWorkerRejected
+        OperationDispatchResult::ApplyReplyContractViolation
     );
     assert_eq!(*acks[0].payload(), AckPayload::None);
+    message_limits::close(fixture).await;
 }
 
 #[test]
 fn owner_failure_never_consumes_a_success_or_closure_acknowledgement() {
     for kind in [
-        OperationKind::AcquireParticipationAdmissionTicket,
+        OperationKind::CreationHeader,
         OperationKind::CreateTask,
         OperationKind::UpdateTask,
         OperationKind::UpdateParticipation,
-        OperationKind::QuiesceParticipation,
         OperationKind::AbortParticipation,
         OperationKind::ReleaseParticipation,
     ] {
@@ -4631,7 +3908,6 @@ fn owner_failure_never_consumes_a_success_or_closure_acknowledgement() {
             OperationOutcome::OwnerFailed
         ));
     }
-    assert_eq!(outcome_name(OperationOutcome::OwnerFailed), "owner_failed");
 }
 
 #[test]
@@ -4647,7 +3923,7 @@ fn owner_failed_subscription_rejection_is_fatal_but_network_loss_can_resubscribe
 #[tokio::test]
 async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     fixture
         .loopback
         .peer
@@ -4655,20 +3931,17 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
             OperationOutcome::OwnerFailed,
             None,
         )]));
-    submit_batch(
+    let acks = submit_batch(
         &fixture,
         released_batch(backend, vec![abort_intent(participation(backend))]),
-    );
-    let acks = settled(&fixture.acks, 1).await;
+    )
+    .await;
     assert_eq!(
         acks[0].worker_outcome(),
         Some(OperationOutcome::OwnerFailed)
     );
     assert_eq!(*acks[0].payload(), AckPayload::None);
-    assert_eq!(
-        crate::task_execution::operation::coordinator_action(acks[0].dispatch_result()),
-        crate::task_execution::operation::CoordinatorAction::FailAttempt,
-    );
+    message_limits::close(fixture).await;
 }
 
 #[tokio::test]
@@ -4680,15 +3953,11 @@ async fn every_legal_abort_closing_outcome_keeps_its_participation_receipt() {
             OperationOutcome::ParticipationTerminalReceipt,
             ParticipationState::Releasing,
         ),
-        (
-            OperationOutcome::LeaseExpired,
-            ParticipationState::TerminalRetained,
-        ),
         (OperationOutcome::Gone, ParticipationState::Gone),
     ] {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let participation = participation(backend);
-        let fixture = sink_fixture(Loopback::start().await, backend);
+        let fixture = wire_fixture(Loopback::start().await, backend);
         fixture
             .loopback
             .peer
@@ -4702,24 +3971,25 @@ async fn every_legal_abort_closing_outcome_keeps_its_participation_receipt() {
                     .expect("a closing participation receipt encodes"),
                 )),
             )]));
-        submit_batch(
+        let acks = submit_batch(
             &fixture,
             released_batch(backend, vec![abort_intent(participation)]),
-        );
-        let acks = settled(&fixture.acks, 1).await;
+        )
+        .await;
         assert_eq!(acks[0].worker_outcome(), Some(outcome));
         assert!(matches!(
             acks[0].payload(),
             AckPayload::Participation(receipt)
                 if receipt.participation() == participation && receipt.state() == state
         ));
+        message_limits::close(fixture).await;
     }
 }
 
 #[tokio::test]
 async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     fixture
         .loopback
         .peer
@@ -4727,16 +3997,17 @@ async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
             OperationOutcome::ParticipationTerminalReceipt,
             None,
         )]));
-    submit_batch(
+    let acks = submit_batch(
         &fixture,
         released_batch(backend, vec![abort_intent(participation(backend))]),
-    );
-    let acks = settled(&fixture.acks, 1).await;
+    )
+    .await;
     assert_eq!(
         acks[0].dispatch_result(),
-        OperationDispatchResult::NonWorkerRejected
+        OperationDispatchResult::ApplyReplyContractViolation
     );
     assert_eq!(*acks[0].payload(), AckPayload::None);
+    message_limits::close(fixture).await;
 }
 
 /// A cancel's status body is on the wire but has exactly one consumer, and
@@ -4746,7 +4017,7 @@ async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
 #[tokio::test]
 async fn a_cancel_settles_on_its_outcome_and_ignores_its_status_body() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let fixture = sink_fixture(Loopback::start().await, backend);
+    let fixture = wire_fixture(Loopback::start().await, backend);
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     let task = identity(1, backend);
     fixture
@@ -4759,16 +4030,110 @@ async fn a_cancel_settles_on_its_outcome_and_ignores_its_status_body() {
             )),
         )]));
 
-    submit_batch(&fixture, batch);
-    let acks = settled(&fixture.acks, 1).await;
+    let acks = submit_batch(&fixture, batch).await;
     assert_eq!(acks[0].worker_outcome(), Some(OperationOutcome::Accepted));
     assert_eq!(*acks[0].payload(), AckPayload::None);
+    message_limits::close(fixture).await;
 }
 
-#[path = "tests/original_root_connection.rs"]
 mod original_root_connection;
-#[path = "tests/three_task_recipe.rs"]
+mod participation_recipe;
 mod three_task_recipe;
 
-#[path = "tests/participation_recipe.rs"]
-mod participation_recipe;
+// Only the sender has the original slot identities and can distinguish a bad
+// envelope from an independently provable effect in another slot.
+#[test]
+fn a_missing_or_rejected_header_cannot_erase_an_accepted_sibling() {
+    use novarocks_execution_types::operation::OperationResult;
+    use novarocks_execution_types::testkit::task_operation_id;
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let task = identity(1, backend);
+    let header = SentOperation {
+        operation_id: task_operation_id(),
+        kind: OperationKind::CreationHeader,
+        address: AckAddress::Participation(participation(backend)),
+    };
+    let create = SentOperation {
+        operation_id: task_operation_id(),
+        kind: OperationKind::CreateTask,
+        address: AckAddress::Task(task),
+    };
+    let created = codec::encode_receipt(
+        create.operation_id,
+        OperationResult::Verdict {
+            outcome: OperationOutcome::Accepted,
+            detail: None,
+            acknowledgement: Some(TaskWirePeer::create_ack(task, TaskStatus::created(task))),
+        },
+    );
+    let rejected = codec::encode_receipt(
+        header.operation_id,
+        OperationResult::Verdict {
+            outcome: OperationOutcome::TerminalRejected,
+            detail: None,
+            acknowledgement: None,
+        },
+    );
+    for header_receipt in [None, Some(rejected)] {
+        let projected = project_apply_response(
+            &[header, create],
+            &proto::ApplyTaskOperationsResponse {
+                header_receipt,
+                receipts: vec![created.clone()],
+            },
+        );
+        assert_eq!(projected.len(), 2);
+        assert!(projected.iter().all(|p| p.reply_contract_violation));
+        assert_eq!(
+            projected[0].acknowledgement.dispatch_result(),
+            OperationDispatchResult::ApplyReplyContractViolation
+        );
+        assert_eq!(
+            projected[1].acknowledgement.worker_outcome(),
+            Some(OperationOutcome::Accepted)
+        );
+        assert!(matches!(
+            projected[1].acknowledgement.payload(),
+            AckPayload::Create(_)
+        ));
+    }
+}
+
+#[test]
+fn duplicate_apply_receipts_do_not_resolve_the_ambiguous_operation() {
+    use novarocks_execution_types::operation::OperationResult;
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let a = SentOperation::of(&cancel_intent(1, backend));
+    let b = SentOperation::of(&cancel_intent(2, backend));
+    let receipt = |sent: SentOperation, outcome| {
+        codec::encode_receipt(
+            sent.operation_id,
+            OperationResult::Verdict {
+                outcome,
+                detail: None,
+                acknowledgement: None,
+            },
+        )
+    };
+    let projected = project_apply_response(
+        &[a, b],
+        &proto::ApplyTaskOperationsResponse {
+            header_receipt: None,
+            receipts: vec![
+                receipt(a, OperationOutcome::Accepted),
+                receipt(a, OperationOutcome::TerminalRejected),
+                receipt(b, OperationOutcome::Accepted),
+            ],
+        },
+    );
+    assert_eq!(projected.len(), 2);
+    assert!(projected.iter().all(|p| p.reply_contract_violation));
+    assert_eq!(
+        projected[0].acknowledgement.dispatch_result(),
+        OperationDispatchResult::ApplyReplyContractViolation
+    );
+    assert_eq!(
+        projected[1].acknowledgement.worker_outcome(),
+        Some(OperationOutcome::Accepted)
+    );
+}

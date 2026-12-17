@@ -23,24 +23,21 @@ use crate::{
     task_protocol::{TaskOperationBatchApplier, host_rejection_status},
 };
 use novarocks_execution_types::{
-    AdmissionTicketId, OperationOutcome, ParticipationRef, ReleaseOutcome, TaskOperationId,
-    UpdateParticipation, operation::OperationResult,
+    OperationOutcome, ReleaseOutcome, TaskOperationId, operation::OperationResult,
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
-        encode_participation_ack, encode_participation_admission_ticket_ack, encode_receipt,
-        encode_release_ack, encode_revision_quiesce_ack,
+        encode_participation_ack, encode_receipt, encode_release_ack,
     },
     status::encode_task_status,
 };
 use novarocks_worker::{
-    NodeAdmissionTicketObservation, ReleasedParticipationEvidence, WorkerCancelOutcome,
-    WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
-    WorkerIngressResponsibility, WorkerMonotonicInstant, WorkerParticipationDelivery,
-    WorkerParticipationReplyBody, WorkerRequestError, WorkerRequestRefusal, WorkerRequestResult,
-    WorkerTaskControl, WorkerTaskDelivery,
+    WorkerAbortDelivery, WorkerCancelOutcome, WorkerControlDelivery, WorkerControlReplyBody,
+    WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
+    WorkerParticipationDelivery, WorkerParticipationReplyBody, WorkerRequestError,
+    WorkerRequestRefusal, WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
 };
 use std::{
     fmt,
@@ -56,6 +53,7 @@ type Receipt = proto::TaskOperationReceipt;
 /// This object owns no alternate runtime, request index or recovery policy.
 pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
+    wait_caps: novarocks_execution_types::OperationWaitCaps,
     static_package_admission: Arc<StaticPackageAdmission>,
     participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
     #[cfg(novarocks_dev_controls)]
@@ -68,11 +66,13 @@ pub struct WorkerNodeTaskIngress {
 impl WorkerNodeTaskIngress {
     pub fn new(
         control: WorkerTaskControl,
+        wait_caps: novarocks_execution_types::OperationWaitCaps,
         static_package_admission: Arc<StaticPackageAdmission>,
         participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
+            wait_caps,
             static_package_admission,
             participation_host,
             #[cfg(novarocks_dev_controls)]
@@ -140,29 +140,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
         match operation {
-            DecodedOperation::AcquireParticipationAdmissionTicket(request) => {
-                // A new independent RPC nonce, never a hash/reinterpretation
-                // of the caller's operation ID. The Worker chooses replay.
-                let ticket =
-                    AdmissionTicketId::try_from_bytes(uuid::Uuid::now_v7().into_bytes())
-                        .map_err(|_| Status::internal("RPC ticket nonce issuer produced zero"))?;
-                match self.control.acquire(request, ticket, deadline).await {
-                    Ok(original) => encode_control(identity, original),
-                    Err(error) => {
-                        #[cfg(novarocks_dev_controls)]
-                        if let Some(process) = self.worker_drain_process.get()
-                            && let WorkerRequestError::HandoffRefused(refusal) = &error
-                            && refusal.root_work_scope_closed()
-                        {
-                            eprintln!(
-                                "{} process_id={process} operation_id={identity} cause=scope-closed",
-                                novarocks_observation_markers::WORKER_DRAIN_ACQUIRE_REFUSED,
-                            );
-                        }
-                        request_error(identity, error)
-                    }
-                }
-            }
             DecodedOperation::CreateTask(decoded) => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(controls) = self.test_controls.get() {
@@ -272,159 +249,66 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 }
             }
             DecodedOperation::UpdateParticipation(decoded) => {
-                let Some(request) = decoded.as_neutral() else {
-                    return Err(Status::internal(
-                        "decoded Participation command has no neutral projection",
-                    ));
+                let request = decoded.as_neutral();
+                #[cfg(novarocks_dev_controls)]
+                let participation = request.participation();
+                #[cfg(novarocks_dev_controls)]
+                let mut claim = match self.test_controls.get() {
+                    Some(controls) => controls
+                        .claim_participation_owner_panic(
+                            participation,
+                            request.envelope().operation_id(),
+                        )
+                        .map_err(Status::failed_precondition)?,
+                    None => None,
                 };
-                let result = match request {
-                    UpdateParticipation::Establish(request) => {
-                        let participation = request.participation();
-                        let query_deadline = request.query_deadline();
-                        #[cfg(novarocks_dev_controls)]
-                        if let Some(controls) = self.test_controls.get() {
-                            crate::task_protocol_fault::arm_restart_after_establish_participation(
-                                controls,
-                                request.participation(),
-                            )?;
-                        }
-                        return match self.control.establish(request, deadline).await {
-                            Ok(original) => {
-                                check_operation(identity, original.operation())?;
-                                if let (
-                                    Some(query_deadline),
-                                    WorkerControlReplyBody::Participation(ack),
-                                ) = (query_deadline, original.body())
-                                    && ack.receipt.participation() == participation
-                                    && matches!(
-                                        ack.outcome,
-                                        OperationOutcome::Accepted | OperationOutcome::Idempotent
-                                    )
-                                {
-                                    self.participation_host
-                                        .shorten_query_deadline(participation, query_deadline);
-                                }
-                                #[cfg(novarocks_dev_controls)]
-                                if let Some(controls) = self.test_controls.get() {
-                                    if let WorkerControlReplyBody::Participation(ack) =
-                                        original.body()
-                                    {
-                                        if ack.receipt.participation() != participation {
-                                            controls.disarm_restart(participation);
-                                            return Err(Status::internal(
-                                                "original Establish receipt has a foreign Participation",
-                                            ));
-                                        }
-                                        crate::task_protocol_fault::establish_participation_ack_dropped(
-                                            controls,
-                                            participation,
-                                            ack.outcome,
-                                        )?;
-                                        // Keep this exact Worker's delivery through
-                                        // the asynchronous runner rendezvous.
-                                        let held_for_drain =
-                                            self.worker_drain_process.get().filter(|_| {
-                                                ack.outcome == OperationOutcome::Accepted
-                                                    && controls
-                                                        .restart_claim(participation)
-                                                        .is_some()
-                                            });
-                                        let outcome = ack.outcome;
-                                        crate::task_protocol_fault::restart_after_establish_participation_async(
-                                            controls, participation, outcome, original_deadline,
-                                        ).await?;
-                                        if let Some(process) = held_for_drain {
-                                            let encoded = encode_control(identity, original)?;
-                                            let execution = participation.query_execution_id();
-                                            eprintln!(
-                                                "{} process_id={process} execution_id={}:{}:{} operation_id={identity} outcome={outcome:?}",
-                                                novarocks_observation_markers::WORKER_DRAIN_ESTABLISH_DELIVERY,
-                                                execution.query_id().high(),
-                                                execution.query_id().low(),
-                                                execution.attempt_id().get(),
-                                            );
-                                            return Ok(encoded);
-                                        }
-                                    } else {
-                                        controls.disarm_restart(participation);
-                                    }
-                                }
-                                encode_control(identity, original)
-                            }
-                            Err(error) => {
-                                #[cfg(novarocks_dev_controls)]
-                                if let Some(controls) = self.test_controls.get() {
-                                    controls.disarm_restart(participation);
-                                }
-                                request_error(identity, error)
-                            }
-                        };
-                    }
-                    UpdateParticipation::RenewLease(request) => {
-                        #[cfg(novarocks_dev_controls)]
-                        if let Some(controls) = self.test_controls.get()
-                            && let Some(mut claim) = controls
-                                .claim_participation_owner_panic(
-                                    request.participation(),
-                                    request.envelope().operation_id(),
-                                )
-                                .map_err(Status::failed_precondition)?
+                #[cfg(novarocks_dev_controls)]
+                let deadline = claim.as_ref().map_or(deadline, |claim| {
+                    deadline.min(self.deadline(claim.cancellation().deadline()))
+                });
+                #[cfg(not(novarocks_dev_controls))]
+                let result = self
+                    .control
+                    .advance_participation_domain(
+                        request,
+                        deadline,
+                        WorkerIngressResponsibility::from_admitted(ownership),
+                    )
+                    .await;
+                #[cfg(novarocks_dev_controls)]
+                let result = self
+                    .control
+                    .advance_participation_domain_selected(
+                        request,
+                        deadline,
+                        WorkerIngressResponsibility::from_admitted(ownership),
+                        claim.is_some(),
+                    )
+                    .await;
+                #[cfg(novarocks_dev_controls)]
+                if let Ok(delivery) = &result {
+                    check_operation(identity, delivery.operation())?;
+                    if let Some(claim) = claim.as_mut() {
+                        if delivery
+                            .body()
+                            .matches(WorkerRequestResult::Outcome(OperationOutcome::OwnerFailed))
                         {
-                            // Authorization is consumed once before this SAME R
-                            // is admitted. No fault owner or callback enters Core.
-                            let deadline =
-                                deadline.min(self.deadline(claim.cancellation().deadline()));
-                            let result = self
-                                .control
-                                .renew_with_participation_owner_panic(request, deadline)
-                                .await;
-                            if let Ok(original) = &result
-                                && original.body().matches(WorkerRequestResult::Outcome(
-                                    OperationOutcome::OwnerFailed,
-                                ))
-                            {
-                                claim.record_hit().map_err(Status::failed_precondition)?;
-                            }
-                            return match result {
-                                Ok(original) => encode_participation(
-                                    identity,
-                                    original,
-                                    ReplyKind::Participation,
-                                ),
-                                Err(error) => request_error(identity, error),
-                            };
-                        }
-                        #[cfg(novarocks_dev_controls)]
-                        let participation = request.participation();
-                        let original = self.control.renew(request, deadline).await;
-                        #[cfg(novarocks_dev_controls)]
-                        if let Ok(delivery) = &original
-                            && let WorkerParticipationReplyBody::Participation(ack) =
-                                delivery.body()
-                            && ack.outcome == OperationOutcome::Accepted
-                            && let Some(controls) = self.test_controls.get()
-                            && let Some(mut claim) = controls
-                                .claim_participation_work_failure(participation, identity)
-                                .map_err(Status::failed_precondition)?
-                        {
-                            check_operation(identity, delivery.operation())?;
-                            self.control
-                                .report_selected_work_failure(participation)
-                                .map_err(Status::failed_precondition)?;
                             claim.record_hit().map_err(Status::failed_precondition)?;
                         }
-                        original
-                    }
-                    UpdateParticipation::AdvanceDomain(request) => {
+                    } else if delivery
+                        .body()
+                        .matches(WorkerRequestResult::Outcome(OperationOutcome::Accepted))
+                        && let Some(controls) = self.test_controls.get()
+                        && let Some(mut claim) = controls
+                            .claim_participation_work_failure(participation, identity)
+                            .map_err(Status::failed_precondition)?
+                    {
                         self.control
-                            .advance_participation_domain(
-                                request,
-                                deadline,
-                                WorkerIngressResponsibility::from_admitted(ownership),
-                            )
-                            .await
+                            .report_selected_work_failure(participation)
+                            .map_err(Status::failed_precondition)?;
+                        claim.record_hit().map_err(Status::failed_precondition)?;
                     }
-                };
+                }
                 match result {
                     Ok(original) => {
                         encode_participation(identity, original, ReplyKind::Participation)
@@ -440,21 +324,62 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
             DecodedOperation::AbortParticipation(request) => {
                 match self.control.abort(request, deadline).await {
-                    Ok(original) => {
+                    Ok(WorkerAbortDelivery::Hosted(original)) => {
                         encode_participation(identity, original, ReplyKind::Participation)
+                    }
+                    Ok(WorkerAbortDelivery::Directory(original)) => {
+                        encode_control(identity, original)
                     }
                     Err(error) => request_error(identity, error),
                 }
             }
-            DecodedOperation::QuiesceParticipation(request) => {
-                match self.control.quiesce(request, deadline).await {
-                    Ok(original) => encode_participation(identity, original, ReplyKind::Quiesce),
-                    Err(error) => request_error(identity, error),
-                }
-            }
             DecodedOperation::ReleaseParticipation(request) => {
-                match self.control.release(request, deadline).await {
-                    Ok(original) => encode_participation(identity, original, ReplyKind::Release),
+                #[cfg(novarocks_dev_controls)]
+                let participation = request.participation();
+                #[cfg(novarocks_dev_controls)]
+                let mut claim = match self.test_controls.get() {
+                    Some(controls) => controls
+                        .claim_release_owner_panic(participation, request.envelope().operation_id())
+                        .map_err(Status::failed_precondition)?,
+                    None => None,
+                };
+                #[cfg(novarocks_dev_controls)]
+                let deadline = claim.as_ref().map_or(deadline, |claim| {
+                    deadline.min(self.deadline(claim.cancellation().deadline()))
+                });
+                #[cfg(not(novarocks_dev_controls))]
+                let result = self.control.release(request, deadline).await;
+                #[cfg(novarocks_dev_controls)]
+                let result = self
+                    .control
+                    .release_selected(request, deadline, claim.is_some())
+                    .await;
+                #[cfg(novarocks_dev_controls)]
+                if let Ok(delivery) = &result {
+                    check_operation(identity, delivery.operation())?;
+                    if let Some(claim) = claim.as_mut()
+                        && delivery
+                            .body()
+                            .matches(WorkerRequestResult::Outcome(OperationOutcome::OwnerFailed))
+                    {
+                        claim.record_hit().map_err(Status::failed_precondition)?;
+                    }
+                }
+                match result {
+                    Ok(original) => {
+                        let receipt = encode_participation(identity, original, ReplyKind::Release)?;
+                        #[cfg(novarocks_dev_controls)]
+                        if let Some(controls)=self.test_controls.get()
+                            && matches!(receipt.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v))
+                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseParticipation(_))))
+                            && crate::task_protocol_fault::participation_fault(controls,participation,
+                                novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
+                                novarocks_observation_markers::PARTICIPATION_RELEASE_ACK_DROPPED)?.is_some()
+                        {
+                            return Err(Status::deadline_exceeded("runner dropped the acknowledged Release reply"));
+                        }
+                        Ok(receipt)
+                    }
                     Err(error) => request_error(identity, error),
                 }
             }
@@ -526,78 +451,108 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
         }
     }
-    fn release_reply_bound(
-        &self,
-        participation: ParticipationRef,
-    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
-        use novarocks_rpc_codec::operation::wire_size::{
-            release_ack_body_bound, release_operation_reply_bound,
-        };
-        let telemetry = match self.control.sealed_release_evidence(participation) {
-            Some(evidence) => evidence
-                .runtime_filter()
-                .map(|original| original.encoded_len()),
-            None => self.participation_host.release_telemetry_bound(
-                participation,
-                self.control
-                    .release_filter_declaration_frozen(participation),
-            )?,
-        };
-        release_operation_reply_bound(release_ack_body_bound(participation, telemetry)?)
+    fn wait_caps(&self) -> novarocks_execution_types::OperationWaitCaps {
+        self.wait_caps
     }
-
-    async fn observe_admission_ticket(
+    async fn apply_creation_header(
         &self,
-        operation: TaskOperationId,
-        ticket: AdmissionTicketId,
-        participation: ParticipationRef,
+        header: novarocks_rpc_codec::operation::DecodedCreationHeader,
         deadline: Instant,
-    ) -> Result<NodeAdmissionTicketObservation, Status> {
-        let original = self
-            .control
-            .observe_admission_ticket(operation, ticket, participation, self.deadline(deadline))
-            .await
-            .map_err(request_status)?;
-        check_operation(operation, original.operation())?;
-        match original.body() {
-            WorkerControlReplyBody::TicketObservation(observation) => Ok(*observation),
-            WorkerControlReplyBody::Verdict(WorkerRequestResult::TimeoutWhileAccepted) => Err(
-                Status::deadline_exceeded("original admitted ticket observation exceeded its wait"),
-            ),
-            _ => Err(Status::internal(
-                "original ticket observation returned no observation fact",
-            )),
+        ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
+    ) -> Result<Receipt, Status> {
+        self.validate_ingress_ownership(ownership.as_ref())?;
+        let identity = header.envelope().operation_id();
+        let request = header
+            .as_neutral()
+            .ok_or_else(|| Status::internal("decoded creation header lacks a credential update"))?;
+        #[cfg(novarocks_dev_controls)]
+        let original_deadline = deadline;
+        let deadline = self.deadline(deadline);
+        let participation = request.participation();
+        let query_deadline = request.query_deadline();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = self.test_controls.get() {
+            crate::task_protocol_fault::hold_participation(controls, participation,
+                novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
+                novarocks_observation_markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD).await?;
+            crate::task_protocol_fault::arm_restart_after_establish_participation(
+                controls,
+                request.participation(),
+            )?;
         }
-    }
-    async fn preflight_expired_establish_ticket(
-        &self,
-        operation: TaskOperationId,
-        ticket: AdmissionTicketId,
-        participation: ParticipationRef,
-        deadline: Instant,
-    ) -> Result<Option<Receipt>, Status> {
-        let original = match self
-            .control
-            .preflight_expired_establish_ticket(
-                operation,
-                ticket,
-                participation,
-                self.deadline(deadline),
-            )
-            .await
-        {
-            Ok(original) => original,
-            Err(error) => return request_error(operation, error).map(Some),
-        };
-        check_operation(operation, original.operation())?;
-        match original.body() {
-            WorkerControlReplyBody::PreflightExpired(outcome) => {
-                Ok(outcome.map(|outcome| verdict(operation, outcome, None)))
+        match self.control.establish(request, deadline).await {
+            Ok(original) => {
+                check_operation(identity, original.operation())?;
+                if let (Some(query_deadline), WorkerControlReplyBody::Participation(ack)) =
+                    (query_deadline, original.body())
+                    && ack.receipt.participation() == participation
+                    && matches!(
+                        ack.outcome,
+                        OperationOutcome::Accepted | OperationOutcome::Idempotent
+                    )
+                {
+                    self.participation_host
+                        .shorten_query_deadline(participation, query_deadline);
+                }
+                #[cfg(novarocks_dev_controls)]
+                if let Some(controls) = self.test_controls.get() {
+                    if let WorkerControlReplyBody::Participation(ack) = original.body() {
+                        if ack.receipt.participation() != participation {
+                            controls.disarm_restart(participation);
+                            return Err(Status::internal(
+                                "original Establish receipt has a foreign Participation",
+                            ));
+                        }
+                        // Keep this exact Worker's delivery through
+                        // the asynchronous runner rendezvous.
+                        let held_for_drain = self.worker_drain_process.get().filter(|_| {
+                            ack.outcome == OperationOutcome::Accepted
+                                && controls.restart_claim(participation).is_some()
+                        });
+                        let outcome = ack.outcome;
+                        crate::task_protocol_fault::restart_after_establish_participation_async(
+                            controls,
+                            participation,
+                            outcome,
+                            original_deadline,
+                        )
+                        .await?;
+                        if let Some(process) = held_for_drain {
+                            let encoded = encode_control(identity, original)?;
+                            let execution = participation.query_execution_id();
+                            eprintln!(
+                                "{} process_id={process} execution_id={}:{}:{} operation_id={identity} outcome={outcome:?}",
+                                novarocks_observation_markers::WORKER_DRAIN_HEADER_DELIVERY,
+                                execution.query_id().high(),
+                                execution.query_id().low(),
+                                execution.attempt_id().get(),
+                            );
+                            return Ok(encoded);
+                        }
+                    } else {
+                        controls.disarm_restart(participation);
+                    }
+                }
+                encode_control(identity, original)
             }
-            WorkerControlReplyBody::Verdict(result) => encode_result(operation, *result).map(Some),
-            _ => Err(Status::internal(
-                "original expired-ticket preflight returned another reply shape",
-            )),
+            Err(error) => {
+                #[cfg(novarocks_dev_controls)]
+                if let Some(controls) = self.test_controls.get() {
+                    controls.disarm_restart(participation);
+                }
+                #[cfg(novarocks_dev_controls)]
+                if let Some(process) = self.worker_drain_process.get()
+                    && let WorkerRequestError::HandoffRefused(refusal) = &error
+                    && refusal.root_work_scope_closed()
+                {
+                    eprintln!(
+                        "{} process_id={process} operation_id={identity} cause=scope-closed",
+                        novarocks_observation_markers::WORKER_DRAIN_HEADER_REFUSED,
+                    );
+                }
+
+                request_error(identity, error)
+            }
         }
     }
     fn static_package_admission(&self) -> Option<&StaticPackageAdmission> {
@@ -609,7 +564,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
 enum ReplyKind {
     Create,
     Participation,
-    Quiesce,
     Release,
 }
 fn check_operation(expected: TaskOperationId, actual: TaskOperationId) -> Result<(), Status> {
@@ -655,10 +609,10 @@ fn encode_create(
     check_operation(operation, original.operation())?;
     match original.reply() {
         WorkerCreateReply::Participation(body) => {
-            project_participation(operation, body, ReplyKind::Create, None)
+            project_participation(operation, body, ReplyKind::Create)
         }
         WorkerCreateReply::Root(WorkerControlReplyBody::CreateParticipation(body)) => {
-            project_participation(operation, body, ReplyKind::Create, None)
+            project_participation(operation, body, ReplyKind::Create)
         }
         WorkerCreateReply::Root(WorkerControlReplyBody::Verdict(result)) => {
             encode_result(operation, *result)
@@ -684,14 +638,6 @@ fn encode_control(
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
     match original.body() {
-        WorkerControlReplyBody::Admission(Ok(receipt)) => Ok(verdict(
-            operation,
-            OperationOutcome::Accepted,
-            Some(Ack::ParticipationAdmissionTicket(
-                encode_participation_admission_ticket_ack(*receipt),
-            )),
-        )),
-        WorkerControlReplyBody::Admission(Err(outcome)) => Ok(verdict(operation, *outcome, None)),
         WorkerControlReplyBody::Participation(ack) => {
             tracing::debug!(participation = ?ack.receipt.participation(), state = ?ack.receipt.state(), outcome = ?ack.outcome, "Worker returned original Participation acknowledgement");
             let body =
@@ -723,12 +669,7 @@ fn encode_participation(
     kind: ReplyKind,
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
-    project_participation(
-        operation,
-        original.body(),
-        kind,
-        original.released_evidence(),
-    )
+    project_participation(operation, original.body(), kind)
 }
 fn encode_cancel(
     operation: TaskOperationId,
@@ -792,7 +733,6 @@ fn project_participation(
     operation: TaskOperationId,
     original: &WorkerParticipationReplyBody,
     kind: ReplyKind,
-    evidence: Option<&ReleasedParticipationEvidence>,
 ) -> Result<Receipt, Status> {
     let (outcome, ack) = match (kind, original) {
         (_, WorkerParticipationReplyBody::Verdict(result)) => {
@@ -828,12 +768,6 @@ fn project_participation(
                 })?,
             ),
         ),
-        (ReplyKind::Quiesce, WorkerParticipationReplyBody::Quiesce { outcome, receipt }) => (
-            *outcome,
-            Ack::QuiesceParticipation(encode_revision_quiesce_ack(receipt).ok_or_else(|| {
-                Status::internal("original Quiesce acknowledgement has no wire state")
-            })?),
-        ),
         (
             ReplyKind::Release,
             WorkerParticipationReplyBody::Release {
@@ -843,24 +777,12 @@ fn project_participation(
                 termination_cause,
             },
         ) => {
-            let runtime_filter = match release {
-                ReleaseOutcome::NotReady => None,
-                ReleaseOutcome::Released | ReleaseOutcome::AlreadyTerminal => {
-                    let Some(evidence) = evidence else {
-                        return Ok(verdict(operation, OperationOutcome::OwnerFailed, None));
-                    };
-                    crate::task_shared_facts::release_runtime_filter_telemetry(evidence)
-                        .map_err(host_rejection_status)?
-                }
-            };
             let mut ack =
-                encode_release_ack(*participation, *release, *state, runtime_filter.as_ref())
-                    .ok_or_else(|| {
-                        Status::internal("original Release acknowledgement has no wire state")
-                    })?;
+                encode_release_ack(*participation, *release, *state).ok_or_else(|| {
+                    Status::internal("original Release acknowledgement has no wire state")
+                })?;
             ack.termination_cause = termination_cause.map(encode_abort_cause_field);
             let outcome = match release {
-                ReleaseOutcome::NotReady => OperationOutcome::ReleaseNotReady,
                 ReleaseOutcome::Released => OperationOutcome::Accepted,
                 ReleaseOutcome::AlreadyTerminal => OperationOutcome::ParticipationTerminalReceipt,
             };
@@ -946,13 +868,30 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         timing: crate::task_protocol::TaskIngressTiming,
         ownership: Arc<crate::rpc_ingress::RpcIngressOwnership>,
     ) -> Result<proto::ApplyTaskOperationsResponse, Status> {
-        crate::task_protocol::apply_task_operations_with_ownership_at(
+        #[cfg(novarocks_dev_controls)]
+        let header = request
+            .creation_header
+            .as_ref()
+            .and_then(|h| h.participation.as_ref())
+            .and_then(|p| {
+                novarocks_rpc_codec::identity::decode_participation_ref(
+                    p,
+                    novarocks_rpc_codec::FieldPath::root("original_header"),
+                )
+                .ok()
+            });
+        let response = crate::task_protocol::apply_task_operations_with_ownership_at(
             self,
             request,
             timing,
             Some(ownership),
         )
-        .await
+        .await?;
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(controls), Some(participation)) = (self.test_controls.get(), header) {
+            crate::task_protocol_fault::completed_first_batch(controls, participation, &response)?;
+        }
+        Ok(response)
     }
     async fn apply_task_control_operations(
         &self,
@@ -1060,6 +999,85 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             )),
         }
     }
+    async fn get_final_participation_info(
+        &self,
+        request: proto::GetFinalParticipationInfoRequest,
+        timing: crate::task_protocol::TaskIngressTiming,
+        max_bytes: usize,
+    ) -> Result<proto::GetFinalParticipationInfoResponse, Status> {
+        use novarocks_rpc_codec::operation::{
+            decode_final_participation_read, encode_final_participation_info,
+        };
+        use prost::Message;
+        let request = decode_final_participation_read(
+            &request,
+            novarocks_rpc_codec::FieldPath::root("get_final_participation_info"),
+        )
+        .map_err(|err| Status::invalid_argument(err.to_string()))?;
+        let participation = request.participation;
+        let limit = max_bytes.min(request.response_max_bytes.get() as usize);
+        let deadline = timing.operation_deadline(request.max_wait.get());
+        #[cfg(novarocks_dev_controls)]
+        if self.test_controls.get().is_some() {
+            let execution = participation.query_execution_id();
+            eprintln!(
+                "{} backend={} execution_id={}:{}:{} event=started",
+                novarocks_observation_markers::PARTICIPATION_FINAL_READ,
+                participation.worker_process_id(),
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+        }
+        let response = match self
+            .control
+            .get_final_participation_info(participation, deadline)
+            .await
+        {
+            Ok(evidence) => {
+                let data = crate::task_shared_facts::final_runtime_filter_telemetry(&evidence)
+                    .map_err(host_rejection_status)?;
+                encode_final_participation_info(
+                    participation,
+                    data.as_ref().ok_or(OperationOutcome::NotReady),
+                )
+            }
+            Err(reason) => encode_final_participation_info(participation, Err(reason)),
+        };
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = self.test_controls.get() {
+            crate::task_protocol_fault::hold_participation(
+                controls,
+                participation,
+                novarocks_dev_controls::QueryLifecycleFaultKind::FinalParticipationReadHold,
+                novarocks_observation_markers::FINAL_PARTICIPATION_READ_HELD,
+            )
+            .await?;
+            let execution = participation.query_execution_id();
+            eprintln!(
+                "{} backend={} execution_id={}:{}:{} event=reply",
+                novarocks_observation_markers::PARTICIPATION_FINAL_READ,
+                participation.worker_process_id(),
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get()
+            );
+        }
+        if response.encoded_len() <= limit {
+            return Ok(response);
+        }
+        let refusal = encode_final_participation_info(
+            participation,
+            Err(OperationOutcome::ReplyCapacityExceeded),
+        );
+        if refusal.encoded_len() <= limit {
+            return Ok(refusal);
+        }
+        Err(Status::resource_exhausted(
+            "diagnostic reply limit cannot hold a refusal",
+        ))
+    }
+
     async fn get_final_task_info(
         &self,
         request: proto::GetFinalTaskInfoRequest,

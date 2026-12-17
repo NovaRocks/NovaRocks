@@ -146,8 +146,9 @@ impl DirectIntentOwner {
                         | "preparation-hold"
                         | "prepared-failure-exit-hold"
                         | "unused-create-disposal-hold"
-                        | "participation-owner-panic-on-renew"
-                        | "participation-work-failure-on-renew"
+                        | "participation-owner-panic-on-domain-advance"
+                        | "participation-owner-panic-on-release"
+                        | "participation-work-failure-on-domain-advance"
                 ),
                 "unsupported Direct execution action"
             );
@@ -193,8 +194,9 @@ impl DirectIntentOwner {
             }
             let trigger_operation = (matches!(
                 action,
-                "participation-owner-panic-on-renew"
-                    | "participation-work-failure-on-renew"
+                "participation-owner-panic-on-domain-advance"
+                    | "participation-owner-panic-on-release"
+                    | "participation-work-failure-on-domain-advance"
                     | "unused-create-disposal-hold"
             ))
             .then(|| {

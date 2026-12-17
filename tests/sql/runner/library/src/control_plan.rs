@@ -664,7 +664,7 @@ pub(crate) fn build(
                 }
             }
             if let Some(index) = meta.restart_be_after_establish_participation_index {
-                faults.push((index, "restart-after-establish-participation"));
+                faults.push((index, "restart-after-participation-creation-header"));
             }
             ensure!(
                 meta.task_update_replay_barrier != Some(true)

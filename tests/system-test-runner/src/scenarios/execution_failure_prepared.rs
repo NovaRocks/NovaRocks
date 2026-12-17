@@ -23,7 +23,7 @@ use super::preparation_capacity::await_snapshot_at;
 use super::query_lifecycle::{await_resource_convergence, resource_snapshot};
 use super::task_creation::{
     RawBackendSession, RawCreate, RawSink, ensure_accepted, observe_task_terminal_and_stopped,
-    quiesce_session, raw_create_identity,
+    raw_create_identity,
 };
 use crate::actors::sql;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -111,12 +111,6 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         launch.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.task-dispatch-create-permits",
-            "2",
-        );
-        launch.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
             "novarocks.runtime.task-preparation-max-workers",
@@ -169,26 +163,19 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
         })();
         drop(gate);
 
-        // Quiesce/Release remain the original context owner. A result error
+        // Release closes admission. A setup error can leave the Task absent and
         // cannot skip real child exit or the independent accepted sibling.
         let mut cleanup_failures = Vec::new();
         for (owner, expected, task_id) in &sessions {
-            match quiesce_session(owner) {
-                Ok(fence) if fence.accepted_count == 1 => {
-                    let identity = raw_create_identity(&RawCreate::values(owner, *task_id));
-                    if let Err(error) =
-                        observe_task_terminal_and_stopped(context, owner, &identity, *expected)
-                    {
-                        cleanup_failures.push(error);
-                    }
+            if result.is_ok() {
+                let identity = raw_create_identity(&RawCreate::values(owner, *task_id));
+                if let Err(error) =
+                    observe_task_terminal_and_stopped(context, owner, &identity, *expected)
+                {
+                    cleanup_failures.push(error);
                 }
-                Ok(fence) if fence.accepted_count == 0 => {}
-                Ok(fence) => cleanup_failures.push(anyhow::anyhow!(
-                    "prepared cleanup expected at most its original Task: {fence:?}"
-                )),
-                Err(error) => cleanup_failures.push(error),
             }
-            match owner.release_when_ready(context) {
+            match owner.release(context) {
                 Ok(proto::ReleaseParticipationOutcome::Released) => {}
                 Ok(other) => cleanup_failures.push(anyhow::anyhow!(
                     "prepared scenario participation release did not complete: {other:?}"
@@ -340,11 +327,6 @@ fn exercise(
     )?;
     // No raw Create replay is used to establish failure: the current creation
     // cell may legally carry DomainFailure. Covered Task status is authoritative.
-    let fence = quiesce_session(session)?;
-    ensure!(
-        fence.fence_revision != 0 && fence.accepted_count == 1,
-        "prepared exit changed the exact accepted task set"
-    );
     context.action("explicit R opened the original prepared drain; covered Failed plus nonzero actual-stop preserved the original TaskFailure, and actual preparation positions/bytes returned");
     Ok(())
 }
@@ -409,7 +391,7 @@ fn nominal_failure(status: &TaskStatus) -> Result<&TaskFailure> {
 
 /// The same authenticated covered subscription used by task_creation. This
 /// one-task observation also records a closed initial cut while the gate holds.
-/// Missing TaskConvergence is only a negative fact after that complete cut.
+/// Missing FinalCounters is only a negative fact after that complete cut.
 fn observe_prepared_status(
     context: &mut ScenarioContext,
     session: &RawBackendSession,
@@ -515,7 +497,7 @@ fn observe_prepared_status(
                             status_wire = raw.encode_to_vec();
                             status = Some(current);
                         }
-                        CoveredStatusStreamFact::TaskConvergence(receipt) => {
+                        CoveredStatusStreamFact::FinalCounters(receipt) => {
                             ensure!(
                                 receipt.identity() == expected,
                                 "actual-stop named a foreign Task"
@@ -566,8 +548,6 @@ fn observe_prepared_status(
                                 }
                             }
                         }
-                        CoveredStatusStreamFact::ParticipationConvergence(_)
-                        | CoveredStatusStreamFact::Quiesce(_) => {}
                     }
                 }
             }
@@ -756,10 +736,10 @@ mod participation_owner_panic {
     use crate::scenarios::rpc::{
         RawUnaryResponse, only_successful_receipt, raw_operation_envelope, raw_unary_response,
     };
-    use crate::scenarios::task_creation::{await_installed, outcome};
+    use crate::scenarios::task_creation::{await_installed, outcome, receipt_verdict};
 
-    const OWNER_ACTION: &str = "participation-owner-panic-on-renew";
-    const WORK_ACTION: &str = "participation-work-failure-on-renew";
+    const OWNER_ACTION: &str = "participation-owner-panic-on-domain-advance";
+    const WORK_ACTION: &str = "participation-work-failure-on-domain-advance";
     const REMOVED: &str = "Worker Participation execution custody retired";
 
     fn owner_launch_config(root: &Path) -> Result<ScenarioLaunchConfig> {
@@ -938,15 +918,15 @@ mod participation_owner_panic {
             };
 
             // A different operation on the SAME Context is not the grant.
-            let normal = renew(
+            let normal = advance_credential(
                 &failed,
                 raw_operation_envelope(15_000),
                 1,
-                "unselected same-Participation Renew",
+                "unselected same-Participation domain advance",
             )?;
             ensure!(
                 outcome(&normal)? == proto::TaskOperationOutcome::Accepted,
-                "unselected Renew did not preserve its normal decision: {normal:?}"
+                "unselected domain advance did not preserve its normal decision: {normal:?}"
             );
             let trigger = intent
                 .holds
@@ -957,7 +937,7 @@ mod participation_owner_panic {
             envelope.operation_id = Some(proto::TaskOperationId {
                 value: trigger.to_vec(),
             });
-            let receipt = renew(
+            let receipt = advance_credential(
                 &failed,
                 envelope,
                 2,
@@ -974,7 +954,7 @@ mod participation_owner_panic {
                     == 1,
                 "the original actor turn did not report exactly one declared panic"
             );
-            context.action("unselected same-Participation Renew remained normal; the exact declared operation panicked inside its original Participation Actor turn and Common returned OwnerFailed through that same R");
+            context.action("unselected same-Participation domain advance remained normal; the exact declared operation panicked inside its original Participation Actor turn and Common returned OwnerFailed through that same R");
 
             let mut healthy = RawCreate::values(&sibling, 2);
             healthy.pipeline_dop = 1;
@@ -1001,8 +981,7 @@ mod participation_owner_panic {
                 "owner failure replaced a role process instead of isolating its Participation"
             );
             ensure!(
-                sibling.release_when_ready(context)?
-                    == proto::ReleaseParticipationOutcome::Released,
+                sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
                 "the independent same-BE Participation did not really release"
             );
             context.action("an independent Participation on the SAME BE Finished and actually stopped, public SQL returned exact rows, and its original Release completed without replacing a role");
@@ -1086,8 +1065,7 @@ mod participation_owner_panic {
             ensure_accepted(&recovered, &replacement)?;
             await_installed(context, &recovered, &replacement)?;
             ensure!(
-                recovered.release_when_ready(context)?
-                    == proto::ReleaseParticipationOutcome::Released,
+                recovered.release(context)? == proto::ReleaseParticipationOutcome::Released,
                 "recovered receiver did not complete its real normal release"
             );
             await_resource_convergence(context, &baseline)?;
@@ -1162,7 +1140,7 @@ mod participation_owner_panic {
                 "retained Participation isolation requires 1FE+3BE"
             );
             Ok(Some(self.intent.freeze(
-                OWNER_ACTION,
+                "participation-owner-panic-on-release",
                 2,
                 &[(0, 0, None)],
                 false,
@@ -1203,8 +1181,7 @@ mod participation_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                retained.release_when_ready(context)?
-                    == proto::ReleaseParticipationOutcome::Released,
+                retained.release(context)? == proto::ReleaseParticipationOutcome::Released,
                 "the original completed Participation did not normally release before its cold panic"
             );
             let retired_line = loop {
@@ -1225,14 +1202,16 @@ mod participation_owner_panic {
             await_resource_convergence(context, &baseline)?;
             // The same original retained route must answer normally before
             // the exact operation selects its failure grant.
-            let normal = renew(
+            let normal = release_replay(
                 &retained,
                 raw_operation_envelope(15_000),
-                1,
-                "unselected original retained Participation Renew",
+                "unselected original retained Participation Release",
             )?;
             ensure!(
-                outcome(&normal)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
+                outcome(&normal)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt
+                    && matches!(&receipt_verdict(&normal)?.ack,Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack))
+ if ack.participation.as_ref()==Some(&retained.participation_under(retained.coordinator,1)) &&
+ ack.outcome==proto::ReleaseParticipationOutcome::AlreadyTerminal as i32 && ack.termination_cause.is_none()),
                 "the normally released retained Participation changed its terminal decision: {normal:?}"
             );
             ensure!(
@@ -1249,11 +1228,11 @@ mod participation_owner_panic {
                     "original_execution_scope_retirement_line":retired_line,
                     "normal_task_finished_and_actual_stopped":true,
                     "normal_release":"Released",
-                    "unselected_retained_renew":"ParticipationTerminalReceipt",
+                "unselected_retained_release":"ParticipationTerminalReceipt",
                     "resources_returned_to_baseline":true
                 }),
             )?;
-            context.action("the original Task normally Finished and actually stopped, its Participation returned Released, the original application writer recorded execution-Scope retirement, resources converged, and the same retained route answered an unselected Renew with its terminal receipt");
+            context.action("the original Task Finished and stopped, its Participation returned Released, execution custody retired, resources converged, and the retained route answered an unselected Release with its terminal receipt");
 
             let trigger = intent
                 .holds
@@ -1264,10 +1243,9 @@ mod participation_owner_panic {
             envelope.operation_id = Some(proto::TaskOperationId {
                 value: trigger.to_vec(),
             });
-            let failed = renew(
+            let failed = release_replay(
                 &retained,
                 envelope,
-                2,
                 "declared original retained Participation owner panic",
             )?;
             ensure!(
@@ -1281,10 +1259,9 @@ mod participation_owner_panic {
                     == 1,
                 "the retained actor did not report exactly one declared original panic"
             );
-            let fresh = renew(
+            let fresh = release_replay(
                 &retained,
                 raw_operation_envelope(15_000),
-                3,
                 "fresh control request after retained Participation owner failure",
             )?;
             ensure!(
@@ -1314,8 +1291,7 @@ mod participation_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                sibling.release_when_ready(context)?
-                    == proto::ReleaseParticipationOutcome::Released,
+                sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
                 "the same-BE sibling Participation did not normally release after the cold panic"
             );
             let mut connection =
@@ -1355,7 +1331,7 @@ mod participation_owner_panic {
                     == 1,
                 "the consumed cold grant caused another actor panic"
             );
-            context.action("the exact retained-Participation Renew panicked its original actor and its original admitted R received OwnerFailed; another Participation on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
+            context.action("the exact retained-Participation Release panicked its original actor and its original admitted R received OwnerFailed; another Participation on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
             // Exercise process-close cleanup on the original FE/BE processes.
             context
                 .shutdown()
@@ -1366,7 +1342,7 @@ mod participation_owner_panic {
                 &json!({
                     "original_execution_scope_retirement_line":retired_line,
                     "cold_original_R_owner_failed":true,
-                    "fresh_failed_participation_renew_owner_failed":true,
+                "fresh_failed_participation_release_owner_failed":true,
                     "fresh_failed_participation_rich_ingress":rich_ingress,
                     "failed_owner_inventory_converged_before_shutdown":true,
                     "same_BE_sibling_finished_actual_stopped_and_released":true,
@@ -1395,19 +1371,9 @@ mod participation_owner_panic {
         completed: &RawCreate,
     ) -> Result<Value> {
         let establish = retained
-            .establish_request
+            .creation_header
             .as_ref()
             .context("retained session lost its original Establish")?;
-        let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
-            establish.operation.as_ref()
-        else {
-            bail!("original Establish is not a participation update");
-        };
-        let Some(proto::update_participation_request::Command::Establish(establish)) =
-            update.command.as_ref()
-        else {
-            bail!("original participation update is not Establish");
-        };
         let original_participation = establish
             .participation
             .as_ref()
@@ -1441,14 +1407,12 @@ mod participation_owner_panic {
                         proto::UpdateTaskRequest {
                             identity: Some(raw_create_identity(completed)),
                             domains: vec![proto::TaskDomainUpdate {
-                                domain: Some(
-                                    proto::task_domain_update::Domain::OpenExchangeEdges(
-                                        proto::OpenExchangeEdgesDomain {
-                                            version: 1,
-                                            edge_ids: vec![7],
-                                        },
-                                    ),
-                                ),
+                                domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
+                                    proto::OpenExchangeEdgesDomain {
+                                        version: 1,
+                                        edge_ids: vec![7],
+                                    },
+                                )),
                             }],
                         },
                     )),
@@ -1460,20 +1424,16 @@ mod participation_owner_panic {
                     envelope: Some(raw_operation_envelope(15_000)),
                     operation: Some(proto::task_operation::Operation::UpdateParticipation(
                         proto::UpdateParticipationRequest {
-                            command: Some(
-                                proto::update_participation_request::Command::AdvanceDomain(
-                                    proto::AdvanceParticipationDomainRequest {
-                                        participation: Some(original_participation.clone()),
-                                        domain: Some(proto::ParticipationDomainUpdate {
-                                            domain: Some(
-                                                proto::participation_domain_update::Domain::Credential(
-                                                    credential,
-                                                ),
-                                            ),
-                                        }),
-                                    },
-                                ),
-                            ),
+                            advance_domain: Some(proto::AdvanceParticipationDomainRequest {
+                                participation: Some(original_participation.clone()),
+                                domain: Some(proto::ParticipationDomainUpdate {
+                                    domain: Some(
+                                        proto::participation_domain_update::Domain::Credential(
+                                            credential,
+                                        ),
+                                    ),
+                                }),
+                            }),
                         },
                     )),
                 },
@@ -1629,7 +1589,6 @@ mod participation_owner_panic {
         context: &mut ScenarioContext,
         intent: &crate::scenarios::direct_execution_controls::DirectIntent,
     ) -> Result<()> {
-        use crate::scenarios::task_creation::receipt_verdict;
         let before = context.detached_work("participation-work-before")?;
         let query = &intent.queries[3];
         let failed =
@@ -1650,15 +1609,15 @@ mod participation_owner_panic {
         envelope.operation_id = Some(proto::TaskOperationId {
             value: operation.to_vec(),
         });
-        let ack = renew(
+        let ack = advance_credential(
             &failed,
             envelope,
             1,
-            "declare work failure on accepted Renew",
+            "declare work failure on accepted domain advance",
         )?;
         ensure!(
             outcome(&ack)? == proto::TaskOperationOutcome::Accepted,
-            "work failure changed the accepted Renew decision: {ack:?}"
+            "work failure changed the accepted domain advance decision: {ack:?}"
         );
         observe_task_terminal_and_stopped(
             context,
@@ -1681,13 +1640,12 @@ mod participation_owner_panic {
                     .min(Duration::from_millis(25)),
             );
         };
-        let terminal = renew(
+        let terminal = release_replay(
             &failed,
             raw_operation_envelope(15_000),
-            2,
             "retained work failure",
         )?;
-        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+        let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
             receipt_verdict(&terminal)?.ack.as_ref()
         else {
             bail!("retained work failure lost the original Participation acknowledgement");
@@ -1716,7 +1674,7 @@ mod participation_owner_panic {
             proto::TaskState::Finished,
         )?;
         ensure!(
-            next.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+            next.release(context)? == proto::ReleaseParticipationOutcome::Released,
             "same-BE Task after local work failure did not release"
         );
         let mut connection =
@@ -1772,10 +1730,9 @@ mod participation_owner_panic {
             .collect())
     }
 
-    fn renew(
+    fn release_replay(
         session: &RawBackendSession,
         envelope: proto::TaskOperationEnvelope,
-        sequence: u64,
         subject: &str,
     ) -> Result<proto::TaskOperationReceipt> {
         let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> = raw_unary_response(
@@ -1786,21 +1743,57 @@ mod participation_owner_panic {
                 response_max_bytes: crate::scenarios::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(envelope),
-                    control: Some(proto::task_control_operation::Control::RenewLease(
-                        proto::RenewParticipationLeaseRequest {
-                            participation: Some(
-                                session.participation_under(session.coordinator, 1),
-                            ),
-                            lease: Some(proto::ParticipationLeaseGrant {
-                                sequence,
-                                valid_for_millis: 30_000,
-                            }),
-                        },
-                    )),
+                    control: Some(
+                        proto::task_control_operation::Control::ReleaseParticipation(
+                            proto::ReleaseParticipationRequest {
+                                participation: Some(
+                                    session.participation_under(session.coordinator, 1),
+                                ),
+                            },
+                        ),
+                    ),
                 }],
             },
             session.original_deadline,
         )?;
         only_successful_receipt(response, subject)
+    }
+    fn advance_credential(
+        session: &RawBackendSession,
+        envelope: proto::TaskOperationEnvelope,
+        sequence: u64,
+        subject: &str,
+    ) -> Result<proto::TaskOperationReceipt> {
+        let mut credential = session
+            .creation_header
+            .as_ref()
+            .and_then(|h| h.initial_credential.clone())
+            .context("missing original credential")?;
+        credential.epoch = credential
+            .epoch
+            .checked_add(sequence)
+            .context("fixture epoch overflow")?;
+        session.apply(
+            proto::TaskOperation {
+                envelope: Some(envelope),
+                operation: Some(proto::task_operation::Operation::UpdateParticipation(
+                    proto::UpdateParticipationRequest {
+                        advance_domain: Some(proto::AdvanceParticipationDomainRequest {
+                            participation: Some(
+                                session.participation_under(session.coordinator, 1),
+                            ),
+                            domain: Some(proto::ParticipationDomainUpdate {
+                                domain: Some(
+                                    proto::participation_domain_update::Domain::Credential(
+                                        credential,
+                                    ),
+                                ),
+                            }),
+                        }),
+                    },
+                )),
+            },
+            subject,
+        )
     }
 }

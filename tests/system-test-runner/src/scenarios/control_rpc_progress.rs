@@ -265,7 +265,7 @@ impl Progress {
                         })
                     };
                     if let (Some(establish), Some(abort)) = (
-                        matching(markers::PARTICIPATION_ESTABLISH_APPLIED),
+                        matching(markers::PARTICIPATION_HEADER_APPLIED),
                         matching(markers::PARTICIPATION_ABORT_APPLIED),
                     ) {
                         ensure!(

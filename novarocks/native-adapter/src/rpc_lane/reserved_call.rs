@@ -142,6 +142,25 @@ impl SelectedRpcCall {
 }
 
 impl RpcLaneChannel {
+    /// Claim the observed stream without waiting behind a long subscription.
+    /// Losing this race sends the caller back to its pool. The selected clone
+    /// still needs normal SDK readiness and an outgoing admission check.
+    pub fn try_select_subscription(&self) -> Result<Option<SelectedRpcCall>, StdError> {
+        if self.lane() != RpcLane::Observation {
+            return Err("subscription requires an observation channel".into());
+        }
+        let permit = match Arc::clone(&self.gate.semaphore).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(tokio::sync::TryAcquireError::NoPermits) => return Ok(None),
+            Err(tokio::sync::TryAcquireError::Closed) => {
+                return Err("RPC lane stream gate closed".into());
+            }
+        };
+        let mut selected = self.select_local_call();
+        selected.channel.reserved = Some(permit);
+        Ok(Some(selected))
+    }
+
     /// Freeze this original connection as the source for local attempts.
     /// The caller must keep/recheck the cache's original generation itself.
     pub fn select_local_call(&self) -> SelectedRpcCall {
@@ -218,6 +237,14 @@ impl fmt::Debug for ReservedRpcCall {
 }
 
 impl ReservedRpcCall {
+    /// Tie pool reclamation to the actual subscription position. An unused
+    /// reservation drops the guard after returning its raw stream permit.
+    pub fn retain_until_stream_exit(&mut self, guard: impl Send + Sync + 'static) {
+        let channel = self.channel.as_mut().expect("original reserved call");
+        assert!(channel.reserved.is_some() && channel.subscription_exit.is_none());
+        channel.subscription_exit = Some(Box::new(guard));
+    }
+
     /// Consume the original ready instance. The caller checks its generation
     /// and budget immediately before submission and observes the actual call.
     pub fn submit(

@@ -23,10 +23,13 @@ pub enum DispatchLane {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CoordinationBudgets {
+    /// Host report storage reservation. Never a grant for dispatch.
+    pub control_permits: usize,
     pub status_subscription_error_budget: u32,
 }
 impl CoordinationBudgets {
     pub const DEFAULT: Self = Self {
+        control_permits: 4,
         status_subscription_error_budget: DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET,
     };
 }

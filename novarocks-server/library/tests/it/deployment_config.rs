@@ -854,3 +854,127 @@ fn mv_reconciliation_uses_positive_coordinator_milliseconds() {
     );
     assert!(be.prepare("be").is_err());
 }
+
+#[test]
+fn retired_participation_settings_are_unknown_on_start_and_preview() {
+    let fixture = Directory::role("fe");
+    for suffix in [
+        "task-dispatch-create-permits",
+        "task-dispatch-update-permits",
+        "task-dispatch-lifecycle-permits",
+        "task-operation-max-batch-items",
+        "task-operation-batch-target-encoded-bytes",
+        "task-query-worker-max-queued-operations",
+        "task-query-worker-max-queued-bytes",
+        "task-worker-max-queued-operations",
+        "task-worker-max-queued-bytes",
+        "task-operation-queue-residence-ms",
+        "participation-lease-min-ms",
+        "participation-lease-max-ms",
+        "coordinator-workload.logical-participation-admission-issue-capacity",
+        "coordinator-workload.logical-participation-establish-capacity",
+        "coordinator-workload.logical-remote-cleanup-timeout-ms",
+        "frontend-workload.logical-participation-admission-issue-capacity",
+        "frontend-workload.logical-participation-establish-capacity",
+        "frontend-workload.logical-remote-cleanup-timeout-ms",
+        "task-query-backend-max-queued-operations",
+        "task-query-backend-max-queued-bytes",
+        "task-backend-max-queued-operations",
+        "task-backend-max-queued-bytes",
+    ] {
+        let key = format!("novarocks.runtime.{suffix}");
+        fixture.write("novarocks.properties", format!("{key}=32\n"));
+        fixture.refuses("fe", DiagnosticKind::UnknownKey, Some(&key));
+        assert!(fixture.prepare_launch(true).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
+    let fe = Directory::role("fe");
+    let be = Directory::role("be");
+    for preview in [false, true] {
+        for custom in [false, true] {
+            fe.config(
+                "fe",
+                if custom {
+                    "query.remote-task.max-error-duration=4s\n"
+                } else {
+                    ""
+                },
+            );
+            be.config(
+                "be",
+                if custom {
+                    "task.client.timeout=8s\ntask.info.max-age=20s\n"
+                } else {
+                    ""
+                },
+            );
+            if custom {
+                fe.write("novarocks.properties","novarocks.runtime.task-operation-create-wait-cap-ms=2000\nnovarocks.runtime.task-operation-update-wait-cap-ms=1000\nnovarocks.runtime.task-dispatch-control-permits=7\n");
+            }
+            let ResolvedServerLaunch::Fe(f) = fe.prepare_launch(preview).unwrap() else {
+                panic!("expected FE")
+            };
+            let ResolvedServerLaunch::Be(b) = be.prepare_launch(preview).unwrap() else {
+                panic!("expected BE")
+            };
+            let f = &f.config.runtime;
+            let b = &b.config.runtime;
+            let e = f.remote_task_max_error_duration_ms;
+            let r = f
+                .task_operation_create_wait_cap_ms
+                .max(f.task_operation_update_wait_cap_ms);
+            let a = b.task_client_timeout_ms;
+            let h = b.task_info_max_age_ms;
+            assert_eq!(
+                (e, r, a, h),
+                if custom {
+                    (4000, 2000, 8000, 20000)
+                } else {
+                    (60000, 15000, 120000, 300000)
+                }
+            );
+            assert!(e.checked_add(r).unwrap() < a && a < h);
+            if custom {
+                assert_eq!(f.task_dispatch_control_permits, 7);
+            }
+        }
+    }
+}
+
+#[test]
+fn role_deadlines_reject_invalid_local_values_without_assuming_a_peer() {
+    for (role, key) in [
+        ("fe", "query.remote-task.max-error-duration"),
+        ("be", "task.client.timeout"),
+        ("be", "task.info.max-age"),
+    ] {
+        let fixture = Directory::role(role);
+        for value in ["0ms", "999us", "-1s", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+            assert!(fixture.prepare_launch(true).is_err());
+        }
+    }
+    let be = Directory::role("be");
+    for preview in [false, true] {
+        for age in [1, 2] {
+            be.config(
+                "be",
+                &format!("task.client.timeout=2s\ntask.info.max-age={age}s\n"),
+            );
+            let error = be
+                .prepare_launch(preview)
+                .err()
+                .expect("invalid local ordering");
+            assert!(
+                format!("{error:#}").contains("task.info.max-age"),
+                "{error:#}"
+            );
+        }
+        be.config("be", "task.client.timeout=2s\ntask.info.max-age=3s\n");
+        assert!(be.prepare_launch(preview).is_ok());
+    }
+}

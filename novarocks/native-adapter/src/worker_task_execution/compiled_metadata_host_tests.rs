@@ -348,7 +348,7 @@ fn project_metadata_original_worker_stop_refuses_compile_body_with_exact_cause()
     for stop in [
         PreparationStop::Cancel(CancelReason::UpstreamNoLongerNeeded),
         PreparationStop::Abort(AbortCause::QueryFailed),
-        PreparationStop::Abort(AbortCause::LeaseExpired),
+        PreparationStop::Abort(AbortCause::Abandoned),
         PreparationStop::Abort(AbortCause::PeerTaskFailed),
     ] {
         let binding = binding(64 << 20);
@@ -528,7 +528,7 @@ fn analytic_schema_actual_worker_stop_keeps_nominal_cause_and_runs_no_original_b
     for stop in [
         PreparationStop::Cancel(CancelReason::UpstreamNoLongerNeeded),
         PreparationStop::Abort(AbortCause::QueryFailed),
-        PreparationStop::Abort(AbortCause::LeaseExpired),
+        PreparationStop::Abort(AbortCause::Abandoned),
         PreparationStop::Abort(AbortCause::PeerTaskFailed),
     ] {
         let binding = binding(64 << 20);

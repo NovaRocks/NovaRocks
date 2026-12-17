@@ -233,9 +233,6 @@ impl LogicalExecutionCore {
         }
     }
     pub(super) fn drive(&mut self) -> Result<(), CoreFault> {
-        if self.supervision_failure.is_some() {
-            return Ok(());
-        }
         if self.shortening_pass {
             self.shortening_pass = false;
             let bound = self

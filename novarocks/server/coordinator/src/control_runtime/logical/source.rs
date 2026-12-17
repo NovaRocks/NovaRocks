@@ -102,7 +102,6 @@ pub(super) struct LogicalEffectSource {
     tails_retired: bool,
     pending_headers: VecDeque<Arc<LogicalWorkObligation>>,
     header_remaining: usize,
-    header_limit: usize,
     rescan_requested: bool,
     first_family: usize,
     live_authors: usize,
@@ -208,12 +207,6 @@ impl LogicalEffectSource {
             wake.clone(),
             failure.clone(),
         );
-        let header_limit = geometry
-            .config
-            .max_batches
-            .checked_mul(geometry.config.max_effects_per_step)
-            .and_then(|n| n.checked_add(geometry.purposes))
-            .expect("original logical header inventory bound");
         let owner_failure_observer = executor
             .backend_executor()
             .map(|backend| backend.owner_failure_observer());
@@ -223,7 +216,6 @@ impl LogicalEffectSource {
             purposes,
             pending_headers: VecDeque::new(),
             header_remaining: 0,
-            header_limit,
             tails: Some(tails),
             executor: Some(executor),
             runtime: data_runtime,
@@ -275,6 +267,7 @@ impl LogicalEffectSource {
     fn launch_original(&mut self, key: usize, body: LogicalHostEffect) {
         let purpose = &mut self.purposes[key];
         assert!(purpose.idle(), "same original logical service purpose");
+        self.pending_headers.reserve(self.live_jobs + 1);
         let original = self
             .funding
             .reserve_reported(WorkKind::Settlement, 0)
@@ -365,12 +358,6 @@ impl EffectSource for LogicalEffectSource {
         {
             return None;
         }
-        // A result role can be reused after its real job/report retires while
-        // an earlier input batch still pins that job's metadata header. Keep
-        // that exact header separately; its bounded credit precedes handoff.
-        if self.pending_headers.len() + self.live_jobs >= self.header_limit {
-            return None;
-        }
         if let LogicalHostEffect::Protocol(effect) = &effect.body
             && let novarocks_logical_execution::effect::LogicalEffectBody::Backend(
                 novarocks_logical_execution::effect::BackendEffect::ActivateAttempt {
@@ -393,6 +380,10 @@ impl EffectSource for LogicalEffectSource {
         if !purpose.idle() {
             return None;
         }
+        // A role can be reused before the old job's last header reference
+        // disappears. Reserve space for every currently live job and this
+        // handoff, independently of the size of the committing Core batch.
+        self.pending_headers.reserve(self.live_jobs + 1);
         self.pending = Some(key);
         purpose.result.take()
     }
@@ -938,7 +929,7 @@ impl EffectSource for LogicalEffectSource {
                         continue;
                     }
                     assert!(
-                        self.pending_headers.len() < self.header_limit,
+                        self.pending_headers.len() < self.pending_headers.capacity(),
                         "same prepaid logical header retirement credit"
                     );
                     self.pending_headers.push_back(job.clone());

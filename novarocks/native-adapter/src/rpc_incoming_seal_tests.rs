@@ -115,6 +115,8 @@ impl Fixture {
             Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>,
             "incoming-seal-test",
             Some(ListenerAdmission {
+                #[cfg(novarocks_dev_controls)]
+                probe: None,
                 admission: admission.clone(),
                 class: TransportClass::Data,
                 root_results: None,

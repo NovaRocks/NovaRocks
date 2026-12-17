@@ -422,7 +422,7 @@ impl TaskRequestRoute {
                 .map_err(ParticipationRequestError::Causal)?;
             if let Some(delivery) = delivery {
                 let metadata = original.endpoint.metadata();
-                original.request = Some(RequestReplyTag {
+                original.request = Some(RequestBinding {
                     token: delivery.event,
                     author: original.work,
                     operation: metadata.operation,
@@ -846,7 +846,7 @@ impl ParticipationHostRecord {
                 class
             }
         };
-        // Quiesce closes external admission, not an installed Task's domain
+        // Release closes external admission. An installed Task keeps its domain
         // protocol. Both classes seal the same ordered Task prefix.
         use crate::control_runtime::causal::{RpcAuthorAdmissionError, RpcAuthorAdmissionRefusal};
         use crate::task_proposal_ingress::CutSourceAdmission;
@@ -1037,7 +1037,7 @@ impl ParticipationHostRecord {
             started: false,
             failed_message: None,
             #[cfg(novarocks_dev_controls)]
-            owner_panic_on_renew: false,
+            owner_panic_selected: false,
             published: None,
             reply_completed: false,
             input_retired: false,
@@ -1057,7 +1057,6 @@ impl ParticipationHostRecord {
             protocol_observation: Default::default(),
             pending_protocol_observation: None,
             protocol_observation_kind: Default::default(),
-            release_observation: None,
         };
         assert!(self.resources.requests.insert(work, custody).is_none());
         assert!(self.task_request_cuts.insert((task, cut), work).is_none());
@@ -1126,3 +1125,5 @@ impl ParticipationHostRecord {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::RequestBinding;

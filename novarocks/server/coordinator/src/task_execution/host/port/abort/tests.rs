@@ -18,10 +18,7 @@ use crate::{
     control_runtime::{actor::TestActor, logical::adapter::LogicalEffectEnvelope},
     task_execution::operation::OperationDispatchResult,
 };
-use novarocks_attempt::{
-    input::SendGeneration,
-    port_projection::{AbortProjectionError, project_abort_settlement},
-};
+use novarocks_attempt::port_projection::{AbortProjectionError, project_abort_settlement};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
@@ -66,7 +63,7 @@ fn request() -> AbortParticipation {
 fn key(n: u64) -> SendKey {
     SendKey {
         operation: request().envelope().operation_id(),
-        generation: SendGeneration::new(action(n)),
+        generation: action(n),
     }
 }
 fn acknowledgement(

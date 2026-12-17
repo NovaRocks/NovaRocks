@@ -14,8 +14,8 @@ use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::role_startup::RoleRendezvous;
 use crate::scenarios::rpc::{
-    HEARTBEAT_PATH, authorization_header, only_successful_receipt, raw_acquire_admission_ticket,
-    raw_apply_task_operations_until, raw_participation, raw_unary,
+    HEARTBEAT_PATH, authorization_header, heartbeat_catalog_mode, only_header_receipt,
+    raw_apply_until, raw_creation_header, raw_participation, raw_unary,
 };
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
@@ -25,9 +25,9 @@ use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
-use novarocks_execution_types::{AdmissionEpochCapability, TaskOperationId};
+use novarocks_execution_types::TaskOperationId;
 use novarocks_observation_markers::{
-    ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
+    ObservationAction, WORKER_DRAIN_HEADER_DELIVERY, WORKER_DRAIN_HEADER_REFUSED,
 };
 use novarocks_proto::novarocks as proto;
 use prost::Message;
@@ -175,7 +175,7 @@ impl Scenario for WorkerDrainShutdown {
         let authorization = authorization_header(&trust)?;
         let heartbeat_request = proto::HeartbeatRequest {};
         let initial_heartbeat: proto::HeartbeatResponse = raw_unary(
-            control_connector,
+            control_connector.clone(),
             HEARTBEAT_PATH,
             &authorization,
             heartbeat_request,
@@ -199,54 +199,66 @@ impl Scenario for WorkerDrainShutdown {
                     && row.is_eligible_live()
             })
             .context("target is not eligible from its original RPC observations")?;
-        let epoch = initial_heartbeat
-            .admission_epoch_capability
-            .clone()
-            .context("initial heartbeat omitted epoch")?;
-        let initial_epoch =
-            AdmissionEpochCapability::try_from_bytes(epoch.value.as_slice().try_into()?)?;
+        let catalog_mode = heartbeat_catalog_mode(&initial_heartbeat)?;
         ensure!(
             original.node_version == expected.node_version,
             "target node version differs between its exact heartbeat and FE"
         );
         retain_heartbeat(context, "before", &initial_heartbeat)?;
         let probe = raw_participation(backend);
-        let initial_acquire = raw_acquire_admission_ticket(probe.clone(), epoch.clone());
-        let initial_receipt = only_successful_receipt(
-            raw_apply_task_operations_until(
+        let initial_header = raw_creation_header(probe.clone(), catalog_mode);
+        let initial_receipt = only_header_receipt(
+            raw_apply_until(
                 &connector,
                 &authorization,
-                vec![initial_acquire.clone()],
+                Some(initial_header.clone()),
+                vec![],
                 deadline,
             )?,
-            "known-valid Acquire before SIGTERM",
+            &initial_header,
+            "header before SIGTERM",
         )?;
         let initial_verdict = receipt_verdict(&initial_receipt)?;
         ensure!(
             initial_receipt.operation_id
-                == initial_acquire
+                == initial_header
                     .envelope
                     .as_ref()
                     .and_then(|e| e.operation_id.clone())
                 && initial_verdict.outcome == proto::TaskOperationOutcome::Accepted as i32
                 && matches!(&initial_verdict.ack,
-                    Some(proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(ack))
-                    if ack.participation.as_ref() == Some(&probe) && ack.ticket_id.is_some()),
-            "known-valid Acquire must return the exact original admission receipt"
+Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participation.as_ref()==Some(&probe) && ack.state==proto::ParticipationState::Active as i32),
+            "initial header did not install an active Participation"
         );
-        let mut initial_receipt_redacted = initial_receipt.clone();
-        if let Some(proto::task_operation_receipt::Result::Verdict(verdict)) =
-            &mut initial_receipt_redacted.result
-            && let Some(proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(ticket)) =
-                &mut verdict.ack
-        {
-            ticket.ticket_id = None;
-        }
+        let closed: proto::ApplyTaskOperationsResponse = raw_unary(
+            control_connector.clone(),
+            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
+            &authorization,
+            proto::ApplyTaskControlOperationsRequest {
+                response_max_bytes: crate::scenarios::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
+                operations: vec![proto::TaskControlOperation {
+                    envelope: Some(crate::scenarios::rpc::raw_operation_envelope(1_000)),
+                    control: Some(
+                        proto::task_control_operation::Control::ReleaseParticipation(
+                            proto::ReleaseParticipationRequest {
+                                participation: Some(probe.clone()),
+                            },
+                        ),
+                    ),
+                }],
+            },
+            deadline,
+        )?;
+        ensure!(
+            closed.receipts.len() == 1
+                && matches!(&receipt_verdict(&closed.receipts[0])?.ack,Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) if ack.participation.as_ref()==Some(&probe) && ack.outcome==proto::ReleaseParticipationOutcome::Released as i32),
+            "initial header cleanup failed"
+        );
         fs::write(
             context
                 .scenario_root()
-                .join("worker-drain-acquire-before.redacted.pb"),
-            initial_receipt_redacted.encode_to_vec(),
+                .join("worker-drain-header-before.redacted.pb"),
+            initial_receipt.encode_to_vec(),
         )?;
 
         let selected = self.intent.take(0)?;
@@ -321,16 +333,9 @@ impl Scenario for WorkerDrainShutdown {
                 draining.reported_state == proto::WorkerReportedState::Draining as i32,
                 "the still-connected exact Control endpoint did not attest the same Worker drain"
             );
-            let draining_epoch = draining
-                .admission_epoch_capability
-                .context("draining heartbeat omitted epoch")?;
-            let observed_epoch = AdmissionEpochCapability::try_from_bytes(
-                draining_epoch.value.as_slice().try_into()?,
-            )?;
             ensure!(
-                observed_epoch.issuer() == initial_epoch.issuer()
-                    && observed_epoch.stamp() > initial_epoch.stamp(),
-                "the draining epoch did not include progress by the original Worker's admission ledger"
+                heartbeat_catalog_mode(&draining)? == catalog_mode,
+                "catalog mode changed during drain"
             );
 
             let mut fresh_participation = probe;
@@ -340,40 +345,34 @@ impl Scenario for WorkerDrainShutdown {
                 .and_then(|execution| execution.query_id.as_mut())
                 .context("original raw probe omitted query identity")?
                 .lo += 1;
-            let fresh_acquire = raw_acquire_admission_ticket(fresh_participation, draining_epoch);
-            let fresh_id = fresh_acquire
+            let fresh_header = raw_creation_header(fresh_participation, catalog_mode);
+            let fresh_id = fresh_header
                 .envelope
                 .as_ref()
                 .and_then(|e| e.operation_id.as_ref())
-                .context("new Acquire omitted its operation identity")?;
+                .context("new creation header omitted its operation identity")?;
             ensure!(
                 initial_receipt.operation_id.as_ref() != Some(fresh_id),
-                "drain witness reused an old Acquire"
+                "drain witness reused an old creation header"
             );
             let fresh_id = TaskOperationId::try_from_bytes(fresh_id.value.as_slice().try_into()?)?;
-            let refused = raw_apply_task_operations_until(
+            let refused = raw_apply_until(
                 &connector,
                 &authorization,
-                vec![fresh_acquire.clone()],
+                Some(fresh_header.clone()),
+                vec![],
                 deadline,
             )?;
-            let mut fresh_acquire_redacted = fresh_acquire;
-            if let Some(proto::task_operation::Operation::AcquireParticipationAdmissionTicket(
-                request,
-            )) = &mut fresh_acquire_redacted.operation
-            {
-                request.admission_epoch_capability = None;
-            }
             fs::write(
                 context
                     .scenario_root()
-                    .join("worker-drain-acquire-after-request.redacted.pb"),
-                fresh_acquire_redacted.encode_to_vec(),
+                    .join("worker-drain-header-after-request.redacted.pb"),
+                fresh_header.encode_to_vec(),
             )?;
             fs::write(
                 context
                     .scenario_root()
-                    .join("worker-drain-acquire-after-response.json"),
+                    .join("worker-drain-header-after-response.json"),
                 serde_json::to_vec_pretty(&json!({
                     "process_id": backend.to_string(),
                     "operation_id": fresh_id.to_string(),
@@ -384,14 +383,14 @@ impl Scenario for WorkerDrainShutdown {
             )?;
             ensure!(
                 refused.grpc_status == tonic::Code::Internal as u16 && refused.message.is_none(),
-                "a fresh authorized Acquire must reach the original Worker refusal without a new ticket"
+                "a fresh authorized creation header must reach the original Worker refusal without installing new work"
             );
             wait_for_worker_log(
                 context,
                 &format!(
-                    "{WORKER_DRAIN_ACQUIRE_REFUSED} process_id={backend} operation_id={fresh_id} cause=scope-closed"
+                    "{WORKER_DRAIN_HEADER_REFUSED} process_id={backend} operation_id={fresh_id} cause=scope-closed"
                 ),
-                "worker-drain-acquire-refusal.log",
+                "worker-drain-header-refusal.log",
             )?;
 
             // Only the coordinator's own pull can withdraw a draining worker.
@@ -410,7 +409,7 @@ impl Scenario for WorkerDrainShutdown {
             let delivery = wait_for_worker_log(
                 context,
                 &format!(
-                    "{WORKER_DRAIN_ESTABLISH_DELIVERY} process_id={backend} execution_id={execution} operation_id="
+                    "{WORKER_DRAIN_HEADER_DELIVERY} process_id={backend} execution_id={execution} operation_id="
                 ),
                 "worker-drain-original-establish-delivery.log",
             )?;
@@ -511,13 +510,11 @@ fn retain_heartbeat(
     phase: &str,
     response: &proto::HeartbeatResponse,
 ) -> Result<()> {
-    let mut redacted = response.clone();
-    redacted.admission_epoch_capability = None;
     fs::write(
         context
             .scenario_root()
             .join(format!("worker-drain-heartbeat-{phase}.redacted.pb")),
-        redacted.encode_to_vec(),
+        response.encode_to_vec(),
     )?;
     Ok(())
 }

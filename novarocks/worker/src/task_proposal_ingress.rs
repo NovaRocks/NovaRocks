@@ -44,9 +44,9 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
 use novarocks_execution_types::{TaskConclusionProposal, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
-    lease::MonotonicInstant,
     participation::{ParticipationCommand, ParticipationInput, TaskCloseIntent},
     proposal_summary::{CausalSegments, CutError, CutId, Diagnostic, ProposalSummary, SourceId},
+    retention::MonotonicInstant,
 };
 use std::{
     collections::BTreeMap,
@@ -919,10 +919,13 @@ impl TaskProposalIngress {
         let event = state.cuts.get_mut(&cut).unwrap().event.as_mut().unwrap();
         event.phase = EventPhase::Taken;
         let input = match kind {
-            CausalEventKind::Settlement => ParticipationInput::Settle { task, work },
+            CausalEventKind::Settlement => ParticipationInput::Settle {
+                task,
+                work: local_key(work.work.get()),
+            },
             CausalEventKind::ApplyClose(generation, intent) => ParticipationInput::ApplyTaskClose {
                 task,
-                generation,
+                generation: local_key(generation.get()),
                 intent,
             },
             CausalEventKind::Input | CausalEventKind::Request(_) => {
@@ -1046,6 +1049,14 @@ impl TaskProposalIngress {
             .expect("task proposal handoff lock")
             .segments
             .core_consumption(cut)
+            .map(|fact| {
+                use novarocks_worker_decisions::proposal_summary::CutConsumption;
+                match fact {
+                    CutConsumption::Pending => Consumption::Pending,
+                    CutConsumption::Consumed => Consumption::Consumed,
+                    CutConsumption::AbandonedByOwnerFailure => Consumption::AbandonedByOwnerFailure,
+                }
+            })
     }
     pub(crate) fn abandon_consuming_event(&self, cut: CutId) -> Result<(), IngressError> {
         let mut state = self.state.lock().expect("task proposal handoff lock");
@@ -2652,3 +2663,5 @@ mod tests {
         f.finish();
     }
 }
+
+use crate::control_runtime::request_endpoint::local_key;

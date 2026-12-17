@@ -639,11 +639,11 @@ impl Scenario for VendedCredentialTransportParity {
         require_preconfigured_catalog(&mut connection, VENDED_PARITY_CATALOG, context.deadline())?;
 
         let query = rpc_trust_controls::PARITY_SQL;
-        let establish_before = (0..REQUIRED_BACKENDS)
+        let headers_before = (0..REQUIRED_BACKENDS)
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_ESTABLISH_APPLIED)
+                    .be_log_count(index, task_evidence::PARTICIPATION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         let selected = self.intent.take(0)?;
@@ -668,19 +668,19 @@ impl Scenario for VendedCredentialTransportParity {
         // opposite evidence, and needs it on every profile -- a query answered
         // without reaching a backend would satisfy the row assertion above
         // while proving nothing about the transport.
-        let establish_after = (0..REQUIRED_BACKENDS)
+        let headers_after = (0..REQUIRED_BACKENDS)
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_ESTABLISH_APPLIED)
+                    .be_log_count(index, task_evidence::PARTICIPATION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         ensure!(
-            establish_after
+            headers_after
                 .iter()
-                .zip(&establish_before)
+                .zip(&headers_before)
                 .any(|(after, before)| after > before),
-            "vended catalog query established no BE context on {:?}: before={establish_before:?} after={establish_after:?}",
+            "vended catalog query applied no creation header on {:?}: before={headers_before:?} after={headers_after:?}",
             self.fixture.mode()
         );
         context.action(format!(
@@ -780,7 +780,7 @@ fn assert_authentication_order(
     Ok(())
 }
 
-/// Sends a credential-domain establish directly to one real BE listener.
+/// Sends a credential-domain creation header directly to one real BE listener.
 ///
 /// This used to prove a transport gate: on h2c the request was refused because
 /// it carried confidential material, and on TLS the same bytes were admitted
@@ -798,29 +798,20 @@ fn assert_credential_domain_task_ingress(
 ) -> Result<()> {
     let request = proto::ApplyTaskOperationsRequest {
         response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-        operations: vec![proto::TaskOperation {
+        operations: vec![],
+        creation_header: Some(proto::ParticipationCreationHeader {
             envelope: None,
-            operation: Some(proto::task_operation::Operation::UpdateParticipation(
-                proto::UpdateParticipationRequest {
-                    command: Some(proto::update_participation_request::Command::Establish(
-                        proto::EstablishParticipationRequest {
-                            identity: Some(
-                                proto::establish_participation_request::Identity::Background(
-                                    proto::ParticipationBackgroundIdentity {},
-                                ),
-                            ),
-                            catalog_assignment: None,
-                            initial_credential: Some(proto::ParticipationCredentialDomain {
-                                credential_domain_id: 1,
-                                epoch: 1,
-                                descriptors: Vec::new(),
-                            }),
-                            ..Default::default()
-                        },
-                    )),
-                },
+            identity: Some(proto::participation_creation_header::Identity::Background(
+                proto::ParticipationBackgroundIdentity {},
             )),
-        }],
+            catalog_assignment: None,
+            initial_credential: Some(proto::ParticipationCredentialDomain {
+                credential_domain_id: 1,
+                epoch: 1,
+                descriptors: Vec::new(),
+            }),
+            ..Default::default()
+        }),
     };
     let mut payload = Vec::new();
     request

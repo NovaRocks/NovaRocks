@@ -122,7 +122,6 @@ pub struct QueryTaskExecution {
 
     dirty: BTreeSet<TaskIdentity>,
     counter_changes: Vec<TaskFinalCounters>,
-    demanded: BTreeSet<TaskIdentity>,
 }
 impl QueryTaskExecution {
     pub(crate) fn new(
@@ -223,7 +222,6 @@ impl QueryTaskExecution {
             .collect();
         let stage_demand = crate::stage::demand::StageDemandObservations::new(&graph);
 
-        let demanded = graph.tasks().map(|task| task.identity()).collect();
         Ok(Self {
             graph,
             stages,
@@ -255,7 +253,6 @@ impl QueryTaskExecution {
 
             dirty: BTreeSet::new(),
             counter_changes: Vec::new(),
-            demanded,
         })
     }
 
@@ -428,7 +425,6 @@ impl QueryTaskExecution {
             normal_drain_can_start: !self.terminal_cleanup_started
                 && failure == FailureReadiness::Empty
                 && !current_turn_failed
-                && !self.required_demand()
                 && self.strict_pending.is_empty()
                 && !self.required_split_completion_pending(),
         }
@@ -438,12 +434,14 @@ impl QueryTaskExecution {
             || self.normal_drain_started
             || self.terminal_cleanup_started
             || self.failure_cause().is_some()
-            || self.required_demand()
             || !self.strict_pending.is_empty()
             || self.required_split_completion_pending()
         {
             return;
         }
+        // At the whole-graph cut the Root has released its result and
+        // strict consumers and required split acknowledgements are complete.
+        // Demand-driven tails no longer have to reach a physical terminal.
         self.normal_drain_started = true;
     }
     pub(crate) fn begin_terminal_cleanup(&mut self) {
@@ -1075,7 +1073,6 @@ impl QueryTaskExecution {
         if (task.is_terminal() || task.normally_stood_down())
             && self.retired_observation_tasks.insert(task_id)
         {
-            self.demanded.remove(&identity);
             let row = self
                 .covered_observation
                 .get_mut(&task.participation())
@@ -1088,9 +1085,6 @@ impl QueryTaskExecution {
         {
             self.finish_split_no_more_input(operation);
         }
-    }
-    pub(crate) fn required_demand(&self) -> bool {
-        !self.demanded.is_empty()
     }
     pub(crate) fn require_result_terminal_control(
         &mut self,

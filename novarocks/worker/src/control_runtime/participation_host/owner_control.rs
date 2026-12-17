@@ -42,7 +42,7 @@ use novarocks_worker_decisions::{control::ControlEffect, participation::Particip
 pub(super) const OWNER_CONTROL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
     cuts: 0,
     replies: 0,
     completions: 0,
@@ -311,7 +311,7 @@ impl ParticipationHostRecord {
     ) -> Result<(), ActorTurnError> {
         self.resources.owner_control.authorize_removal(ticket)?;
         self.resources.internal.authorize_removal(ticket)?;
-        // Quiesce closes business intake, while Release and other admitted
+        // The first close stops business intake, while other admitted
         // control operations must still converge. Root's actual RemoveHost
         // handoff is the final gate for newly issued control requests.
         self.resources.control_admission_closed = true;
