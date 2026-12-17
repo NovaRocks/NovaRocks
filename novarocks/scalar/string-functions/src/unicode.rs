@@ -24,30 +24,45 @@ use std::{cmp::Ordering, sync::LazyLock};
 
 /// Trino 484's JDK 25 uses Unicode 16.0, while ICU4X 2.1 uses Unicode 17.
 /// The locked regex-syntax tables supply the Unicode 16.0 assigned ranges.
-static UNICODE_16_AGE: LazyLock<ClassUnicode> = LazyLock::new(|| {
+static UNICODE_16_AGE: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"\p{Age=16.0}"));
+static LETTERS: LazyLock<ClassUnicode> = LazyLock::new(|| unicode_class(r"\p{L}"));
+
+fn unicode_class(pattern: &str) -> ClassUnicode {
     let hir = Parser::new()
-        .parse(r"\p{Age=16.0}")
-        .expect("the locked Unicode tables contain Age=16.0");
+        .parse(pattern)
+        .expect("locked Unicode property");
     match hir.into_kind() {
         HirKind::Class(Class::Unicode(class)) => class,
-        _ => unreachable!("Unicode Age is a scalar range class"),
+        _ => unreachable!("expected a Unicode range class"),
     }
-});
+}
+
+fn contains(class: &ClassUnicode, character: char) -> bool {
+    class
+        .ranges()
+        .binary_search_by(|range| {
+            if character < range.start() {
+                Ordering::Greater
+            } else if character > range.end() {
+                Ordering::Less
+            } else {
+                Ordering::Equal
+            }
+        })
+        .is_ok()
+}
 
 pub(super) fn assigned_in_unicode_16(character: char) -> bool {
-    character.is_ascii()
-        || UNICODE_16_AGE
-            .ranges()
-            .binary_search_by(|range| {
-                if character < range.start() {
-                    Ordering::Greater
-                } else if character > range.end() {
-                    Ordering::Less
-                } else {
-                    Ordering::Equal
-                }
-            })
-            .is_ok()
+    character.is_ascii() || contains(&UNICODE_16_AGE, character)
+}
+
+/// Character.isLetter(char) excludes both surrogate halves of supplementary letters.
+pub(super) fn is_bmp_letter(character: char) -> bool {
+    if character.is_ascii() {
+        character.is_ascii_alphabetic()
+    } else {
+        character.len_utf16() == 1 && contains(&LETTERS, character)
+    }
 }
 
 fn guard(source: char, mapped: char) -> char {
