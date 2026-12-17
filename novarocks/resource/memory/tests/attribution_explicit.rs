@@ -43,7 +43,7 @@ fn shared_record_indexes_grow_outside_the_callers_task() {
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let open_task = |stage| {
         query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(stage))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(stage))
             .unwrap()
     };
     let first = open_task(1);

@@ -79,12 +79,12 @@ fn receive_and_run(
         .open_query(ExternalRef::new(53, 65536), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
     let task = novarocks_execution_types::TaskIdentity::new(
         execution,
         StageId::new(1).unwrap(),

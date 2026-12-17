@@ -1105,10 +1105,10 @@ pub(crate) mod tests {
         let query = manager.open_query(ExternalRef::new(81, 93), None).unwrap();
         let attempt = Arc::new(AttemptMemoryLimit::new());
         let owner = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let outer = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(2))
             .unwrap();
         let expected_owner = owner.record_ref();
         let expected_outer = outer.record_ref();

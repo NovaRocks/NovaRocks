@@ -16,17 +16,17 @@
 // under the License.
 
 //! Exact aggregate layouts and optional dictionary retention use independent
-//! growth operations on the same instance scope.
+//! growth operations on the same instance context.
 #[cfg(any(test, novarocks_dev_controls))]
 use crate::runtime::layout_probe::LayoutProbe;
-use crate::runtime::query_memory::OperatorMemory;
+use crate::runtime::query_memory::OperatorMemoryContext;
 use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::execution_failure::MemoryAccountingFailure;
 use allocator_api2::alloc::Allocator;
 use novarocks_expression::ScalarRetentionAllocator;
 use novarocks_functions::{AggregateStateAllocator, KernelDiagnostic, KernelFailure};
 use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
-use novarocks_memory::{CapacityError, MemoryScope};
+use novarocks_memory::{CapacityError, MemoryTrackingContext};
 use std::{alloc::Layout, ptr::NonNull, sync::Arc};
 
 pub(crate) struct TrackedStateAllocator<C = ()> {
@@ -46,13 +46,13 @@ impl TrackedStateAllocator {
         }
     }
 
-    pub(crate) fn for_aggregate(memory: &OperatorMemory) -> Result<Self, KernelFailure> {
-        let scope = memory.scope().map_err(coverage_failure)?;
+    pub(crate) fn for_aggregate(memory: &OperatorMemoryContext) -> Result<Self, KernelFailure> {
+        let context = memory.context().map_err(coverage_failure)?;
         Ok(Self {
             #[cfg(any(test, novarocks_dev_controls))]
             probe: None,
             blocks: Some(InstanceBlocks {
-                scope: scope.clone(),
+                context: context.clone(),
                 #[cfg(test)]
                 refuse_next_layout: Default::default(),
             }),
@@ -118,19 +118,19 @@ fn coverage_failure(cause: novarocks_memory::lane::CoverageError) -> KernelFailu
 }
 
 struct InstanceBlocks {
-    scope: MemoryScope,
+    context: MemoryTrackingContext,
     #[cfg(test)]
     refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
 impl InstanceBlocks {
     fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
-        let mut growth = self.scope.growth();
+        let mut growth = self.context.growth();
         growth
             .set_bytes(layout_bytes(layout).map_err(layout_refusal)?)
-            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(&self.scope, cause))?;
+            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(&self.context, cause))?;
         allocate_block(
-            &self.scope,
+            &self.context,
             &mut growth,
             layout,
             #[cfg(test)]
@@ -142,12 +142,12 @@ impl InstanceBlocks {
 /// The balance lives through this call only. On success, the explicit owner
 /// supplies the small-block facts and the global allocator tags larger blocks.
 fn allocate_block(
-    scope: &MemoryScope,
-    growth: &mut novarocks_memory::Growth,
+    context: &MemoryTrackingContext,
+    growth: &mut novarocks_memory::MemoryGrowth,
     layout: Layout,
     #[cfg(test)] refuse_next_layout: &std::sync::atomic::AtomicBool,
 ) -> Result<NonNull<u8>, KernelFailure> {
-    let origin = scope.explicit_owner();
+    let origin = context.explicit_owner();
     growth
         .run(|| {
             origin.allocate_with(layout, || {
@@ -163,10 +163,10 @@ fn allocate_block(
         .map_err(|source| underlying_refusal(layout, source))
 }
 
-unsafe fn release_block(scope: &MemoryScope, block: NonNull<u8>, layout: Layout) {
+unsafe fn release_block(context: &MemoryTrackingContext, block: NonNull<u8>, layout: Layout) {
     // SAFETY: callers return one owned block with its original layout.
     unsafe {
-        scope.explicit_owner().deallocate_with(layout, || {
+        context.explicit_owner().deallocate_with(layout, || {
             allocator_api2::alloc::Global.deallocate(block, layout)
         });
     }
@@ -175,13 +175,13 @@ unsafe fn release_block(scope: &MemoryScope, block: NonNull<u8>, layout: Layout)
 /// Obtaining the capability does not allocate a source record. A retained
 /// Arrow alias keeps this allocator and its original instance alive.
 pub(crate) struct RetainedScalarAllocator {
-    owner: Arc<OperatorMemory>,
+    owner: Arc<OperatorMemoryContext>,
     #[cfg(test)]
     refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
 impl RetainedScalarAllocator {
-    pub(crate) fn new(owner: Arc<OperatorMemory>) -> Self {
+    pub(crate) fn new(owner: Arc<OperatorMemoryContext>) -> Self {
         Self {
             owner,
             #[cfg(test)]
@@ -200,18 +200,18 @@ unsafe impl ScalarRetentionAllocator for RetainedScalarAllocator {
             )));
         }
         let bytes = layout_bytes(layout).map_err(layout_refusal)?;
-        let scope = self.owner.scope().map_err(coverage_failure)?;
+        let context = self.owner.context().map_err(coverage_failure)?;
         #[cfg(test)]
-        on_retention_request(scope, layout);
-        let mut growth = scope.growth();
+        on_retention_request(context, layout);
+        let mut growth = context.growth();
         if !growth
             .try_set_bytes(bytes)
-            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(scope, cause))?
+            .map_err(|cause| ExecutionFailure::growth_kernel_refusal(context, cause))?
         {
             return Ok(None);
         }
         allocate_block(
-            scope,
+            context,
             &mut growth,
             layout,
             #[cfg(test)]
@@ -221,27 +221,27 @@ unsafe impl ScalarRetentionAllocator for RetainedScalarAllocator {
     }
 
     unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
-        let scope = self
+        let context = self
             .owner
-            .scope()
+            .context()
             .expect("retained backing pins its allocator");
         // SAFETY: the caller returns the same live original allocation once.
-        unsafe { release_block(scope, block, layout) };
+        unsafe { release_block(context, block, layout) };
     }
 }
 
 #[cfg(test)]
-type RetentionObserver = Box<dyn FnMut(&MemoryScope, Layout)>;
+type RetentionObserver = Box<dyn FnMut(&MemoryTrackingContext, Layout)>;
 #[cfg(test)]
 thread_local! {
     static RETENTION_OBSERVER: std::cell::RefCell<Option<RetentionObserver>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
-fn on_retention_request(scope: &MemoryScope, layout: Layout) {
+fn on_retention_request(context: &MemoryTrackingContext, layout: Layout) {
     RETENTION_OBSERVER.with_borrow_mut(|observer| {
         if let Some(observer) = observer {
-            observer(scope, layout);
+            observer(context, layout);
         }
     });
 }
@@ -392,7 +392,7 @@ impl<C: Send + Sync> AggregateStateAllocator for TrackedStateAllocator<C> {
     unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
         if let Some(blocks) = &self.blocks {
             // SAFETY: the column returns the original block to this host.
-            unsafe { release_block(&blocks.scope, block, layout) };
+            unsafe { release_block(&blocks.context, block, layout) };
             return;
         }
         // SAFETY: the column returns a block this allocator produced with

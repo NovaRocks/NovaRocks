@@ -819,7 +819,7 @@ impl RpcRootResultSession {
         let metadata = channel
             .try_reserve_metadata(metadata_bytes)
             .map_err(io_error)?;
-        let origin = channel.memory_scope().cloned();
+        let origin = channel.memory_context().cloned();
         let create = move || {
             let metadata = Arc::new(metadata);
             let reservation = pool
@@ -1207,7 +1207,7 @@ impl RootSessionState {
         &self,
         produce: impl FnOnce() -> ExecutionResult<T>,
     ) -> ExecutionResult<T> {
-        let Some(scope) = self.channel.memory_scope() else {
+        let Some(scope) = self.channel.memory_context() else {
             return produce();
         };
         scope.run(produce).map_err(|cause| {
@@ -1467,8 +1467,8 @@ impl RootSessionState {
     }
 }
 impl RootResultSession for RpcRootResultSession {
-    fn root_memory(&self) -> Option<&novarocks_memory::MemoryScope> {
-        self.shared.channel.memory_scope()
+    fn root_memory(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
+        self.shared.channel.memory_context()
     }
 
     fn spec(&self) -> &RootResultWriteSpec {
@@ -1661,7 +1661,7 @@ impl RootProducerJob for RpcRootWork {
                 return None;
             }
             let observer = self.shared.task_protocol_observer.get()?;
-            let query = self.shared.channel.memory_scope()?.query();
+            let query = self.shared.channel.memory_context()?.query();
             Some(RootAsyncCompletion {
                 observer: observer.as_ref(),
                 query,

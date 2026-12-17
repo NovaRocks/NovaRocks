@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static NEXT_SHARD: AtomicUsize = AtomicUsize::new(0);
 const UNASSIGNED_SHARD: u8 = u8::MAX;
 /// Installed only inside with_growth. The stack guard borrows the open
-/// scope and restores the previous operation even when allocation unwinds.
+/// context and restores the previous operation even when allocation unwinds.
 #[derive(Clone, Copy)]
 struct ActiveGrowth {
     query: *const crate::QueryContext,
@@ -33,7 +33,7 @@ struct ActiveGrowth {
 impl ActiveGrowth {
     fn settle(&mut self) {
         if self.consumed != 0 {
-            // SAFETY: the binding cannot escape the synchronous scope borrow.
+            // SAFETY: the binding cannot escape the synchronous context borrow.
             unsafe { &*self.query }.consume_growth(std::mem::take(&mut self.consumed));
         }
     }
@@ -65,7 +65,7 @@ fn swap_growth(next: Option<ActiveGrowth>) -> Option<ActiveGrowth> {
 }
 
 pub(crate) fn with_growth<T>(
-    scope: &crate::MemoryScope,
+    context: &crate::MemoryTrackingContext,
     remaining: &mut u64,
     run: impl FnOnce() -> T,
 ) -> T {
@@ -79,7 +79,7 @@ pub(crate) fn with_growth<T>(
         }
     }
     let previous = swap_growth(Some(ActiveGrowth {
-        query: std::ptr::from_ref(scope.query()),
+        query: std::ptr::from_ref(context.query()),
         remaining: std::mem::take(remaining),
         consumed: 0,
     }));
@@ -372,7 +372,7 @@ pub(crate) fn install_memory(
                 memory_growth: state.memory_growth,
             };
             if state.memory != reference {
-                // The saved slot owns its pin, and both scope owners are alive.
+                // The saved slot owns its pin, and both context owners are alive.
                 unsafe { state.slot.flush(global_store()) };
                 state.growth = None;
             }
@@ -419,7 +419,7 @@ pub(crate) fn without_memory<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// Passive progress for one original bound scope. Reporting uses only the slot.
+/// Passive progress for one original bound context. Reporting uses only the slot.
 pub(crate) fn memory_growth(reference: RecordRef) -> i128 {
     STATE
         .try_with(|cell| {

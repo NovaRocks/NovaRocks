@@ -362,7 +362,7 @@ fn receiver_assembles_the_whole_prepared_prefix_even_when_the_pool_is_full() {
         .unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let scope = context
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let mut pressure = scope.growth();
     for bytes in [0, 1 << 20] {

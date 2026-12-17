@@ -28,7 +28,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
 use novarocks_execution_types::failure::{BoundedDetail, SharedFailureCause};
-use novarocks_memory::{MemoryScope, lane::CoverageError};
+use novarocks_memory::{MemoryTrackingContext, lane::CoverageError};
 use novarocks_memory_failure::CoverageFailure;
 
 use crate::RuntimeFilterContractError;
@@ -57,17 +57,17 @@ struct RuntimeFilterDeliveryFailure {
     report: OnceLock<ReportDeliveryFailure>,
 }
 
-/// Runtime-filter memory belongs to the original Participation scope.
+/// Runtime-filter memory belongs to the original Participation context.
 #[derive(Clone)]
 pub struct RuntimeFilterMemoryDelivery {
-    scope: MemoryScope,
+    context: MemoryTrackingContext,
     failure: Arc<RuntimeFilterDeliveryFailure>,
 }
 
 impl RuntimeFilterMemoryDelivery {
-    pub fn for_scope(scope: MemoryScope) -> Self {
+    pub fn for_context(context: MemoryTrackingContext) -> Self {
         Self {
-            scope,
+            context,
             failure: Arc::new(RuntimeFilterDeliveryFailure::default()),
         }
     }
@@ -95,9 +95,9 @@ impl RuntimeFilterMemoryDelivery {
             return Err(cause);
         }
         let candidate = self
-            .scope
+            .context
             .run(produce)
-            .map_err(|error| self.record_scope_failure(error))?;
+            .map_err(|error| self.record_context_failure(error))?;
         if candidate.is_ok() {
             self.check_publication()?;
         }
@@ -105,8 +105,8 @@ impl RuntimeFilterMemoryDelivery {
     }
 
     pub fn check_publication(&self) -> Result<(), SharedFailureCause> {
-        self.scope.check_limit().map_err(|exceeded| {
-            let error = ExecutionFailure::task_memory_limit(&self.scope, exceeded);
+        self.context.check_limit().map_err(|exceeded| {
+            let error = ExecutionFailure::task_memory_limit(&self.context, exceeded);
             let detail = BoundedDetail::truncating(error.safe_detail().as_str());
             self.record_failure(SharedFailureCause::from_bounded_detail(error, detail))
         })
@@ -124,12 +124,12 @@ impl RuntimeFilterMemoryDelivery {
         })?
     }
 
-    fn record_scope_failure(&self, cause: CoverageError) -> SharedFailureCause {
+    fn record_context_failure(&self, cause: CoverageError) -> SharedFailureCause {
         self.record_failure(SharedFailureCause::new(CoverageFailure(cause)))
     }
 
-    pub fn report_scope_failure(&self, cause: CoverageError) {
-        self.record_scope_failure(cause);
+    pub fn report_context_failure(&self, cause: CoverageError) {
+        self.record_context_failure(cause);
     }
 
     fn record_failure(&self, cause: SharedFailureCause) -> SharedFailureCause {

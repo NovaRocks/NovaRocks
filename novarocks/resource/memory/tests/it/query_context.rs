@@ -83,7 +83,7 @@ fn query_switches_and_safe_points_report_only_when_required() {
     let query = manager.open_query(QUERY, Some(700)).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
@@ -115,7 +115,7 @@ fn query_switches_and_safe_points_report_only_when_required() {
     assert_eq!(query.accounted_bytes(), 1040);
     let second_attempt = Arc::new(AttemptMemoryLimit::new());
     let second_task = query
-        .open_memory_scope(&second_attempt, MemoryConsumer::Stage(2))
+        .open_memory_context(&second_attempt, MemoryConsumer::Stage(2))
         .unwrap();
     second_task.check_limit().unwrap();
     unsafe {
@@ -144,7 +144,7 @@ fn remote_free_can_precede_the_binding_threads_report() {
     let pool = manager.pool().unwrap();
     let query = manager.open_query(QUERY, None).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -181,7 +181,7 @@ fn only_physical_allocation_transfers_to_residual_after_growth_drops() {
     let query = manager.open_query(QUERY, Some(750)).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let outputs = task.open_child("RootResult").unwrap();
     let allocator = AttributingAllocator::new(System);
@@ -250,7 +250,7 @@ fn covered_regions_preserve_pending_bytes_until_a_large_report() {
     let pool = manager.pool().unwrap();
     let query = manager.open_query(QUERY, None).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -310,13 +310,13 @@ fn reported_task_bytes_and_growth_share_one_query_limit() {
     let manager = LocalMemoryManager::for_worker(16 * MIB, 0, limit).unwrap();
     let query = manager.open_query(QUERY, None).unwrap();
     let operator = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let ordinary = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(2),
         )
@@ -357,7 +357,7 @@ fn independent_growth_checks_the_shared_query_limit_and_keeps_the_scope_open() {
     let pool = manager.pool().unwrap();
     let query = manager.open_query(ExternalRef::new(1, 3), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -396,7 +396,7 @@ fn explicit_resize_after_growth_keeps_the_original_scope_until_the_last_owner() 
     let manager = LocalMemoryManager::for_worker(16 * MIB, 0, 2000).unwrap();
     let query = manager.open_query(ExternalRef::from_u128(7), None).unwrap();
     let owner = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -449,10 +449,10 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
     let query = manager.open_query(QUERY, None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let first = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let sibling = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(2))
         .unwrap();
     let mut growth = first.growth();
     growth.set_bytes(CREDIT).unwrap();
@@ -467,7 +467,7 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
     };
 
     std::thread::scope(|threads| {
-        let submit = |scope: &novarocks_memory::MemoryScope| {
+        let submit = |scope: &novarocks_memory::MemoryTrackingContext| {
             let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
             assert!(!backing.is_null());
             both_reported.wait();
@@ -486,7 +486,7 @@ fn same_attempt_tasks_share_the_limit_and_keep_the_report_after_both_refunds() {
     assert_eq!(first.check_limit(), Err(expected));
     assert_eq!(sibling.check_limit(), Err(expected));
     let retry = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(3),
         )
@@ -505,10 +505,10 @@ fn foreign_resize_and_release_follow_the_live_or_retired_original_scope() {
         let query = manager.open_query(QUERY, None).unwrap();
         let attempt = Arc::new(AttemptMemoryLimit::new());
         let original = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let other = query
-            .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+            .open_memory_context(&attempt, MemoryConsumer::Stage(2))
             .unwrap();
         let allocator = AttributingAllocator::new(System);
         let before = Layout::from_size_align(600, 8).unwrap();
@@ -556,11 +556,11 @@ fn a_full_pool_declines_optional_growth_while_ordinary_bytes_keep_their_owner() 
         .unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let first = original
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let other_attempt = Arc::new(AttemptMemoryLimit::new());
     let other = sibling
-        .open_memory_scope(&other_attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&other_attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let mut growth = first.growth();
     growth.set_bytes(1024).unwrap();
@@ -585,7 +585,7 @@ fn cleanup_keeps_attribution_and_the_original_limit_cause_after_crossing() {
     let query = manager.open_query(QUERY, None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let allocator = AttributingAllocator::new(System);
     let main = Layout::from_size_align((MIB - 7) as usize, 8).unwrap();
@@ -619,10 +619,10 @@ fn exact_thread_growth_is_read_only_and_restores_nested_task_bindings() {
     let query = manager.open_query(QUERY, None).unwrap();
     let attempt = Arc::new(AttemptMemoryLimit::new());
     let original = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let other = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(2))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(2))
         .unwrap();
     let allocator = AttributingAllocator::new(System);
     let ordinary = Layout::from_size_align(768, 8).unwrap();
@@ -675,19 +675,23 @@ fn exact_thread_growth_is_read_only_and_restores_nested_task_bindings() {
     assert_eq!(pool.accounted_bytes(), 0);
 }
 
-fn growth_task(capacity: u64, limit: u64) -> novarocks_memory::MemoryScope {
+fn growth_task(capacity: u64, limit: u64) -> novarocks_memory::MemoryTrackingContext {
     LocalMemoryManager::for_worker(capacity, 0, limit)
         .unwrap()
         .open_query(QUERY, None)
         .unwrap()
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap()
 }
 
-fn check_balances(task: &novarocks_memory::MemoryScope, accounted: i64, outstanding: u64) {
+fn check_balances(
+    task: &novarocks_memory::MemoryTrackingContext,
+    accounted: i64,
+    outstanding: u64,
+) {
     let query = task.query();
     assert_eq!(query.accounted_bytes(), accounted);
     assert_eq!(query.pool().accounted_bytes(), accounted);
@@ -978,7 +982,7 @@ fn required_growth_ignores_pool_pressure_while_optional_growth_preserves_its_bal
         manager
             .open_query(id, None)
             .unwrap()
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
@@ -1014,7 +1018,7 @@ fn growth_flushes_pending_bytes_of_its_own_query_only() {
         manager
             .open_query(id, None)
             .unwrap()
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )

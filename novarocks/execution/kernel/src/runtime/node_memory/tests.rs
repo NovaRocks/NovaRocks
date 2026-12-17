@@ -143,7 +143,7 @@ async fn pool_notification_observes_a_real_unbound_release() {
     let pool = manager.pool_handle().unwrap();
     let blocker = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     let blocker_scope = blocker
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

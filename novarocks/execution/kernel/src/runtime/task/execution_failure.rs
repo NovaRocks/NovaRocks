@@ -159,11 +159,11 @@ impl ExecutionFailure {
     }
 
     pub fn task_memory_limit(
-        scope: &novarocks_memory::MemoryScope,
+        context: &novarocks_memory::MemoryTrackingContext,
         exceeded: novarocks_memory::ExceededMemoryLimit,
     ) -> Self {
         Self::from_domain(Self::memory_limit(
-            scope,
+            context,
             exceeded.allocated_bytes,
             TaskMemoryLimitSource::Reported(novarocks_memory_failure::ExceededMemoryLimitFailure(
                 exceeded,
@@ -172,7 +172,7 @@ impl ExecutionFailure {
     }
 
     fn growth_limit(
-        scope: &novarocks_memory::MemoryScope,
+        context: &novarocks_memory::MemoryTrackingContext,
         cause: novarocks_memory::GrowthError,
     ) -> Result<TaskMemoryLimitFailure, novarocks_memory_failure::GrowthFailure> {
         use novarocks_memory::GrowthError;
@@ -183,41 +183,41 @@ impl ExecutionFailure {
             GrowthError::Unrepresentable => return Err(source),
         };
         Ok(Self::memory_limit(
-            scope,
+            context,
             allocated,
             TaskMemoryLimitSource::Growth(source),
         ))
     }
 
     pub fn growth_refusal(
-        scope: &novarocks_memory::MemoryScope,
+        context: &novarocks_memory::MemoryTrackingContext,
         cause: novarocks_memory::GrowthError,
     ) -> Self {
-        match Self::growth_limit(scope, cause) {
+        match Self::growth_limit(context, cause) {
             Ok(cause) => Self::from_domain(cause),
             Err(cause) => Self::from_domain(cause),
         }
     }
 
     pub fn growth_kernel_refusal(
-        scope: &novarocks_memory::MemoryScope,
+        context: &novarocks_memory::MemoryTrackingContext,
         cause: novarocks_memory::GrowthError,
     ) -> KernelFailure {
-        match Self::growth_limit(scope, cause) {
+        match Self::growth_limit(context, cause) {
             Ok(cause) => KernelFailure::from_domain(cause),
             Err(cause) => KernelFailure::from_domain(cause),
         }
     }
 
     fn memory_limit(
-        scope: &novarocks_memory::MemoryScope,
+        context: &novarocks_memory::MemoryTrackingContext,
         allocated: i64,
         source: TaskMemoryLimitSource,
     ) -> TaskMemoryLimitFailure {
         use novarocks_execution_types::local_memory::{
             LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
         };
-        let consumers: Vec<_> = scope
+        let consumers: Vec<_> = context
             .query()
             .top_consumers()
             .into_iter()

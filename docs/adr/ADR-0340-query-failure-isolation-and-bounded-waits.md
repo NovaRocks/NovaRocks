@@ -1,5 +1,5 @@
 ---
-id: ADR-0339
+id: ADR-0340
 title: "Isolate query failures and bound waits without inventing physical exit"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

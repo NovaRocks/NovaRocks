@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Carries the original query's memory scope and allocation observation.
+//! Carries the original query's memory context and allocation observation.
 use super::execution_runtime::ExecutionRuntime;
 use super::task::{ExecutionFailure, ExecutionResult};
 use super::task_measurements::OperatorMeasurement;
@@ -22,7 +22,7 @@ use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::TaskIdentity;
 
 use novarocks_memory::{
-    CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryScope,
+    CapacityError, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryTrackingContext,
     lane::CoverageError,
 };
 use std::sync::{Arc, OnceLock};
@@ -62,26 +62,26 @@ impl std::error::Error for QueryMemoryBindingError {
 }
 
 // Design: ADR-0278 (docs/adr/ADR-0278-query-memory-follows-original-execution-ownership.md)
-/// Supplied by the exact context owner. Clones reference the original scope.
+/// Supplied by the exact context owner. Clones reference the original context.
 #[derive(Clone)]
 pub struct QueryMemoryBinding {
     execution: QueryExecutionId,
-    scope: MemoryScope,
-    operator: Option<Arc<OperatorMemory>>,
+    context: MemoryTrackingContext,
+    operator: Option<Arc<OperatorMemoryContext>>,
     observation: novarocks_memory::lane::LaneShards,
 }
 
-/// One instance owns at most one independent scope. The measurement keeps
+/// One instance owns at most one independent context. The measurement keeps
 /// only passive observations, so a final snapshot cannot extend its lifetime.
-pub struct OperatorMemory {
-    task: MemoryScope,
-    scope: OnceLock<Result<MemoryScope, CoverageError>>,
+pub struct OperatorMemoryContext {
+    task: MemoryTrackingContext,
+    context: OnceLock<Result<MemoryTrackingContext, CoverageError>>,
     measurement: Option<Arc<OperatorMeasurement>>,
 }
 
-impl OperatorMemory {
+impl OperatorMemoryContext {
     pub(crate) fn new(
-        task: MemoryScope,
+        task: MemoryTrackingContext,
         measurement: Option<Arc<OperatorMeasurement>>,
     ) -> Arc<Self> {
         if let Some(row) = &measurement {
@@ -89,28 +89,28 @@ impl OperatorMemory {
         }
         Arc::new(Self {
             task,
-            scope: OnceLock::new(),
+            context: OnceLock::new(),
             measurement,
         })
     }
 
-    pub fn scope(&self) -> Result<&MemoryScope, CoverageError> {
-        self.scope
+    pub fn context(&self) -> Result<&MemoryTrackingContext, CoverageError> {
+        self.context
             .get_or_init(|| {
-                let scope = self.task.open_child("Operator")?;
+                let context = self.task.open_child("Operator")?;
                 if let Some(row) = &self.measurement {
-                    row.observe_instance(scope.observe());
+                    row.observe_instance(context.observe());
                 }
-                Ok(scope)
+                Ok(context)
             })
             .as_ref()
             .map_err(|error| *error)
     }
 
     pub(crate) fn peak_bytes(&self) -> Option<u64> {
-        match self.scope.get() {
+        match self.context.get() {
             None => Some(0),
-            Some(Ok(scope)) => Some(scope.peak_bytes()),
+            Some(Ok(context)) => Some(context.peak_bytes()),
             Some(Err(_)) => None,
         }
     }
@@ -118,26 +118,29 @@ impl OperatorMemory {
 
 impl QueryMemoryBinding {
     pub(crate) fn for_operator(mut self, measurement: Option<Arc<OperatorMeasurement>>) -> Self {
-        self.operator = Some(OperatorMemory::new(self.scope.clone(), measurement));
+        self.operator = Some(OperatorMemoryContext::new(
+            self.context.clone(),
+            measurement,
+        ));
         self
     }
 
-    pub fn operator_memory(&self) -> Option<&Arc<OperatorMemory>> {
+    pub fn operator_memory_context(&self) -> Option<&Arc<OperatorMemoryContext>> {
         self.operator.as_ref()
     }
 
-    pub fn for_worker_scope(
+    pub fn for_worker_context(
         execution: QueryExecutionId,
         manager: &LocalMemoryManager,
-        scope: MemoryScope,
+        context: MemoryTrackingContext,
     ) -> Result<Self, QueryMemoryBindingError> {
         let id = execution.query_id();
-        if scope.query().id() != ExternalRef::new(id.high() as u64, id.low() as u64) {
+        if context.query().id() != ExternalRef::new(id.high() as u64, id.low() as u64) {
             return Err(QueryMemoryBindingError::QueryIdentityMismatch);
         }
         if !manager
             .pool()
-            .is_some_and(|pool| std::ptr::eq(pool, scope.query().pool()))
+            .is_some_and(|pool| std::ptr::eq(pool, context.query().pool()))
         {
             return Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
                 detail: "query scope belongs to a different memory pool",
@@ -146,25 +149,25 @@ impl QueryMemoryBinding {
         Ok(Self {
             execution,
             operator: None,
-            scope,
+            context,
             observation: manager.create_service_observation(),
         })
     }
 
     pub fn for_task(mut self, stage: u32) -> Result<Self, CoverageError> {
         self.operator = None;
-        self.scope = self.scope.open_peer(MemoryConsumer::Stage(stage))?;
+        self.context = self.context.open_peer(MemoryConsumer::Stage(stage))?;
         Ok(self)
     }
 
-    pub fn memory_scope(&self) -> &MemoryScope {
-        &self.scope
+    pub fn memory_context(&self) -> &MemoryTrackingContext {
+        &self.context
     }
 
     pub fn check_live_limit(&self) -> ExecutionResult<()> {
-        self.scope
+        self.context
             .check_limit()
-            .map_err(|cause| ExecutionFailure::task_memory_limit(&self.scope, cause))
+            .map_err(|cause| ExecutionFailure::task_memory_limit(&self.context, cause))
     }
 
     pub const fn execution(&self) -> QueryExecutionId {
@@ -172,16 +175,16 @@ impl QueryMemoryBinding {
     }
     /// Bind the original Task memory for a synchronous execution step.
     pub fn run_attributed<T>(&self, run: impl FnOnce() -> T) -> ExecutionResult<T> {
-        self.scope.run(run).map_err(|cause| {
+        self.context.run(run).map_err(|cause| {
             ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
         })
     }
 
     pub(crate) fn run_attributed_with_boundaries<T>(
         &self,
-        run: impl FnOnce(&mut novarocks_memory::ActiveMemoryScope<'_>) -> T,
+        run: impl FnOnce(&mut novarocks_memory::MemoryContextGuard<'_>) -> T,
     ) -> ExecutionResult<T> {
-        self.scope.run_with_boundaries(run).map_err(|cause| {
+        self.context.run_with_boundaries(run).map_err(|cause| {
             ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
         })
     }
@@ -204,7 +207,7 @@ impl QueryMemoryBinding {
         if identity.query_execution_id() != self.execution {
             return Err(QueryMemoryBindingError::TaskAttemptMismatch);
         }
-        if !runtime.node_memory().owns_pool(self.scope.query().pool()) {
+        if !runtime.node_memory().owns_pool(self.context.query().pool()) {
             return Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
                 detail: "query scope belongs to a different runtime memory pool",
             }));
@@ -222,13 +225,13 @@ pub(crate) fn test_query_memory_binding(
     let query = manager
         .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
         .unwrap();
-    let scope = query
-        .open_memory_scope(
+    let context = query
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, context).unwrap()
 }
 
 #[cfg(test)]
@@ -237,13 +240,13 @@ pub(crate) fn limited_test_binding() -> QueryMemoryBinding {
     let manager = LocalMemoryManager::for_worker(64 << 20, 0, 64 << 10).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
-    let scope = query
-        .open_memory_scope(
+    let context = query
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
+    QueryMemoryBinding::for_worker_context(execution, &manager, context).unwrap()
 }
 
 #[cfg(test)]
@@ -262,11 +265,11 @@ pub(crate) fn exceed_test_limit(binding: &QueryMemoryBinding) -> ExecutionFailur
 }
 
 #[cfg(test)]
-pub(crate) fn test_task_memory_scope(limit: u64) -> MemoryScope {
+pub(crate) fn test_task_memory_context(limit: u64) -> MemoryTrackingContext {
     let manager = LocalMemoryManager::for_worker(128 * 1024 * 1024, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

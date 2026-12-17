@@ -257,12 +257,12 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
     let manager = LocalMemoryManager::for_worker(128 << 20, 0, 16 << 20).unwrap();
     let query = manager.open_query(ExternalRef::new(23, 24), None).unwrap();
     let memory = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(identity, &manager, memory).unwrap();
+    let binding = QueryMemoryBinding::for_worker_context(identity, &manager, memory).unwrap();
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
     let first_owner = binding
         .clone()
@@ -550,14 +550,14 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
         let manager = LocalMemoryManager::for_worker(1 << 24, 0, 100 * 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(23, 24), None).unwrap();
         let memory = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
             .unwrap();
         let execution =
             QueryExecutionId::new(QueryId::new(23, 24), AttemptId::new(1).unwrap()).unwrap();
-        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, memory)
+        let binding = QueryMemoryBinding::for_worker_context(execution, &manager, memory)
             .unwrap()
             .for_operator(None);
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));

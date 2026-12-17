@@ -137,9 +137,9 @@ impl RpcQueryContextRuntime {
             )
             .map_err(RpcTaskAdmissionError::Pool)?;
         let filter = query
-            .open_memory_scope(attempt, MemoryConsumer::Named("RuntimeFilter"))
+            .open_memory_context(attempt, MemoryConsumer::Named("RuntimeFilter"))
             .map_err(RpcTaskAdmissionError::Record)?;
-        let memory = QueryMemoryBinding::for_worker_scope(execution, &self.manager, filter)
+        let memory = QueryMemoryBinding::for_worker_context(execution, &self.manager, filter)
             .map_err(RpcTaskAdmissionError::Binding)?;
         ParticipationResources::try_new(execution, memory)
             .map(Arc::new)
@@ -155,7 +155,7 @@ impl RpcQueryContextRuntime {
             .node_query_bytes
             .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
             .transpose()?;
-        let scope = context.memory_binding().memory_scope();
+        let scope = context.memory_binding().memory_context();
         if !self
             .manager
             .pool()

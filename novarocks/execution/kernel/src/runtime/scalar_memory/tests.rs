@@ -101,17 +101,17 @@ fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow
         .open_query(novarocks_memory::ExternalRef::new(37, 302), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let execution =
         QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope)
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope)
         .unwrap()
         .for_operator(None);
-    let memory = binding.operator_memory().unwrap();
+    let memory = binding.operator_memory_context().unwrap();
     let control = control(Some(&binding), Arc::default());
     let allocator = RuntimeScalarMemoryScope::new(&control)
         .open_retention()
@@ -138,14 +138,14 @@ fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow
     let sibling = ScalarRetentionAllocation::try_new(&second, layout)
         .unwrap()
         .unwrap();
-    assert_eq!(memory.scope().unwrap().accounted_bytes(), 64);
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 64);
     assert_eq!(query.accounted_bytes(), 64);
     drop((sibling, second));
     let last_alias = buffer.slice_with_length(8, 8);
     drop(allocator);
     drop(buffer);
     assert_eq!(query.accounted_bytes(), bytes as i64);
-    assert_eq!(memory.scope().unwrap().accounted_bytes(), 32);
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 32);
     drop((control, binding));
     std::thread::spawn(move || assert_eq!(last_alias.as_slice(), &[7; 8]))
         .join()

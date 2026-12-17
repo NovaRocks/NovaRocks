@@ -43,18 +43,18 @@ fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
         .open_query(ExternalRef::new(97301, 97302), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Named("RuntimeFilter"),
         )
         .unwrap();
     assert!(matches!(
-        QueryMemoryBinding::for_worker_scope(execution(1), other, scope.clone()),
+        QueryMemoryBinding::for_worker_context(execution(1), other, scope.clone()),
         Err(QueryMemoryBindingError::Authority(
             CapacityError::Invalid { .. }
         ))
     ));
-    let binding = QueryMemoryBinding::for_worker_scope(execution(1), manager, scope)
+    let binding = QueryMemoryBinding::for_worker_context(execution(1), manager, scope)
         .unwrap()
         .for_task(1)
         .unwrap();
@@ -86,8 +86,8 @@ fn driver_bindings_share_the_original_task_scope_without_growth() {
         .with_query_memory(Some(binding.clone()));
     let second =
         PipelineDriverBindings::new(Arc::new(NoopTaskEventSink)).with_query_memory(Some(binding));
-    let scope = first.query_memory().unwrap().memory_scope();
-    assert!(scope.same_scope(second.query_memory().unwrap().memory_scope()));
+    let scope = first.query_memory().unwrap().memory_context();
+    assert!(scope.same_context(second.query_memory().unwrap().memory_context()));
     assert_eq!(scope.query().outstanding_growth_bytes(), 0);
     assert_eq!(scope.query().accounted_bytes(), 0);
 }
@@ -100,7 +100,7 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
     use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
     let runtime = test_execution_runtime();
     let binding = test_query_memory_binding(execution(1), runtime.memory_manager().clone());
-    let record = binding.memory_scope().record_ref();
+    let record = binding.memory_context().record_ref();
     let inputs = |task: Option<TaskIdentity>, query: Option<QueryId>| RuntimeStateInputs {
         query_options: None,
         query_id: query,
@@ -139,7 +139,7 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
     let state =
         build_runtime_state(inputs(Some(identity(1)), Some(execution(1).query_id()))).unwrap();
     assert_eq!(
-        state.query_memory().unwrap().memory_scope().record_ref(),
+        state.query_memory().unwrap().memory_context().record_ref(),
         record
     );
     assert_eq!(
@@ -148,26 +148,33 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
             .clone()
             .query_memory()
             .unwrap()
-            .memory_scope()
+            .memory_context()
             .record_ref(),
         record
     );
     let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
         .with_query_memory(state.query_memory().cloned());
     assert_eq!(
-        bindings.query_memory().unwrap().memory_scope().record_ref(),
+        bindings
+            .query_memory()
+            .unwrap()
+            .memory_context()
+            .record_ref(),
         record
     );
     let driver =
         PipelineDriver::from_prepared(1, vec![], None, vec![], state.clone(), None, bindings);
     assert_eq!(
-        driver.query_memory().unwrap().memory_scope().record_ref(),
+        driver.query_memory().unwrap().memory_context().record_ref(),
         record
     );
     let other = PipelineDriver::new(2, vec![], None, vec![], state, None);
     assert_eq!(
-        other.query_memory().unwrap().memory_scope().record_ref(),
+        other.query_memory().unwrap().memory_context().record_ref(),
         record
     );
-    assert_eq!(binding.memory_scope().query().outstanding_growth_bytes(), 0);
+    assert_eq!(
+        binding.memory_context().query().outstanding_growth_bytes(),
+        0
+    );
 }

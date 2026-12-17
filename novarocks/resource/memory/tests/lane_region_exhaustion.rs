@@ -181,7 +181,7 @@ fn full_observation_region_isolates_queries_and_recovers_after_all_retention_kin
     let query = a.open_query(ExternalRef::new(7, 1), None).unwrap();
     let attempt = std::sync::Arc::new(AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
     let operator = task.open_child("Operator").unwrap();
     let active = store.region_snapshot(RecordRegion::Query);

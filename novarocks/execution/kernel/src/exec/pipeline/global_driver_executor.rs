@@ -1510,7 +1510,7 @@ mod tests {
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
         struct ObservedSource {
-            owner: novarocks_memory::MemoryScope,
+            owner: novarocks_memory::MemoryTrackingContext,
             observed: Arc<Mutex<Vec<(bool, bool)>>>,
         }
         impl ObservedSource {
@@ -1556,7 +1556,7 @@ mod tests {
                 crate::runtime::query_memory::test_query_memory_binding(execution, manager.clone());
             let observed = Arc::new(Mutex::new(Vec::new()));
             let source = ObservedSource {
-                owner: binding.memory_scope().clone(),
+                owner: binding.memory_context().clone(),
                 observed: observed.clone(),
             };
             let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));

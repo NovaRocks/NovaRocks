@@ -169,12 +169,12 @@ fn attributed_exchange_driver(
         .unwrap();
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, task).unwrap();
+    let memory = QueryMemoryBinding::for_worker_context(execution, &manager, task).unwrap();
     let owner = MemoryWaitOwner::Query(query.id());
     let capacity = manager.pool().unwrap().capacity_bytes();
     let state = RuntimeState::for_local_execution(

@@ -90,7 +90,7 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
             .open_query(ExternalRef::new(key.0 as u64, key.1 as u64), None)
             .unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
@@ -98,7 +98,7 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
         let execution =
             QueryExecutionId::new(QueryId::new(key.0, key.1), AttemptId::new(1).unwrap()).unwrap();
         let binding =
-            QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+            QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let profile = Profiler::new("driver");
         let source = WaitSource::new(false);

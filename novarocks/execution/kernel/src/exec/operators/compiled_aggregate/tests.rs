@@ -822,13 +822,13 @@ fn bound_aggregate_state(limit: u64) -> RuntimeState {
     let manager = LocalMemoryManager::for_worker(1 << 26, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(3),
         )
         .unwrap();
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, task)
+    let binding = QueryMemoryBinding::for_worker_context(execution, &manager, task)
         .unwrap()
         .for_operator(None);
     RuntimeState::default().with_query_memory(Some(binding))
@@ -842,7 +842,7 @@ fn compiled_aggregate_real_limit_reaches_the_original_error_before_reentry() {
     let (mut processor, input, _, _) = processor();
     let state = bound_aggregate_state(100 * 1024);
     processor.bind_runtime_state(&state).unwrap();
-    let task = state.query_memory().unwrap().memory_scope();
+    let task = state.query_memory().unwrap().memory_context();
     let mut held = task.growth();
     held.set_bytes(90 * 1024).unwrap();
     let allocator = AttributingAllocator::new(System);
@@ -876,7 +876,11 @@ fn compiled_aggregate_real_limit_reaches_the_original_error_before_reentry() {
 fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indices() {
     let program = super::schema_prepare_tests::count_star_program();
     let state = bound_aggregate_state(1 << 23);
-    let memory = state.query_memory().unwrap().operator_memory().unwrap();
+    let memory = state
+        .query_memory()
+        .unwrap()
+        .operator_memory_context()
+        .unwrap();
     let factory = CompiledAggregateProcessorFactory::try_new(
         program.clone(),
         program.graph().root(),
@@ -903,5 +907,5 @@ fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indi
         .unwrap();
     assert_eq!(count.value(0), 0);
     assert!(memory.peak_bytes().unwrap() > std::mem::size_of::<usize>() as u64);
-    assert_eq!(memory.scope().unwrap().accounted_bytes(), 0);
+    assert_eq!(memory.context().unwrap().accounted_bytes(), 0);
 }

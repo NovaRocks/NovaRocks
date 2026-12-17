@@ -175,7 +175,7 @@ impl JoinInputSink {
             return None;
         }
         let memory = self.control.query_memory()?;
-        let query = memory.memory_scope().query();
+        let query = memory.memory_context().query();
         let task = self.error.task_identity()?;
         let slot = self.slot?;
         scope.emit("join_build_keys_retained", || {

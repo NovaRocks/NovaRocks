@@ -188,7 +188,7 @@ SQL client
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与 Host 共用清理余额。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
-  `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0339](docs/adr/ADR-0339-query-failure-isolation-and-bounded-waits.md)。
+  `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/worker/src/**` and `novarocks/native-adapter/src/**`
   Worker owns BE-local Task/Participation admission, lifecycle, leases, convergence
@@ -290,7 +290,7 @@ SQL client
   `query_control.rs::cut_statement` 与 `session_control/statement_action/detached.rs` 核对原登记和来源。
   `novarocks/server/coordinator/src/query/command_task.rs` 从开始就独立运行一次命令。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
-  物理资源仍按真实退出归还。见 [ADR-0339](docs/adr/ADR-0339-query-failure-isolation-and-bounded-waits.md)。
+  物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/server/coordinator/src/rpc/transport_capacity.rs` 沿进程和准确 BackendProcessId 管理
@@ -632,8 +632,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/native-adapter/src/{rpc_query_context.rs,worker_task_execution/participation_host.rs}`
   `InstalledParticipation` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
-  Task 准备打开原 `MemoryScope`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
-  释放 Task 引用。结果别名按实际寿命持原 scope。`active_tasks` 只作诊断，
+  Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
+  释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
   `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
 
 - `novarocks/native-adapter/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
@@ -898,10 +898,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `QueryExecutionId`: `novarocks/execution/types/src/query_identity.rs`
   Immutable query-attempt identity, shared across the process boundary.
 
-- `QueryContext` / `MemoryScope`:
-  `novarocks/resource/memory/src/query_pool/**` aggregates one exact QueryId
-  on one Worker, with Task and named child owners. `InstalledParticipation`
-  holds the current attempt's first-failure slot and RuntimeFilter scope.
+- `QueryContext` / `MemoryTrackingContext`（[ADR-0339](docs/adr/ADR-0339-name-memory-contexts-by-lifetime.md)）
+  `novarocks/resource/memory/src/query_pool/**` 按 Worker 和 QueryId 汇总用量。
+  `InstalledParticipation` 持有本次尝试的首因槽与 RuntimeFilter 内存上下文。
+  `MemoryContextGuard` 仅绑定本线程，`MemoryGrowth` 持有一次操作的增长余额。
+  Execution 的 `runtime/query_memory.rs` 通过 `OperatorMemoryContext` 按需创建实例子上下文，
+  测量行只保留 `MemoryTrackingObservation`。
 
 - `TaskIdentity` / `ParticipationRef`:
   `novarocks/execution/types/src/identity.rs`

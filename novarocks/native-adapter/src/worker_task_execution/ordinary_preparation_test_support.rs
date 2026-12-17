@@ -293,7 +293,7 @@ pub fn observe_original_native_preparation(
     let observed_outcome = Arc::new(Mutex::new(None));
     let write = observed_outcome.clone();
     let inspecting = host.clone();
-    let query = binding.memory_scope().query().clone();
+    let query = binding.memory_context().query().clone();
     inspect_install(
         host,
         factory_from_host(facts),

@@ -25,7 +25,7 @@ under the License.
 [ADR-0145](../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
 [ADR-0161](../../adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)、
 [ADR-0198](../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)、
-[ADR-0339](../../adr/ADR-0339-query-failure-isolation-and-bounded-waits.md) 和
+[ADR-0340](../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md) 和
 [ADR-0147](../../adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 为准；执行与句柄词汇遵循 [ADR-0216](../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
 Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 ADR-0161 为准。

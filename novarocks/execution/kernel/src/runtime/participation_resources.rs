@@ -66,7 +66,7 @@ impl ParticipationResources {
     ) -> Result<(QueryMemoryBinding, ParticipationTaskGuard), novarocks_memory::lane::CoverageError>
     {
         let binding = self.memory.clone().for_task(stage)?;
-        let owner = ParticipationTaskMemory::Task(binding.memory_scope().clone());
+        let owner = ParticipationTaskMemory::Task(binding.memory_context().clone());
         Ok((binding, self.guard(owner)))
     }
 
@@ -84,7 +84,7 @@ impl ParticipationResources {
 }
 
 enum ParticipationTaskMemory {
-    Task(novarocks_memory::MemoryScope),
+    Task(novarocks_memory::MemoryTrackingContext),
     Participation(Arc<ParticipationResources>),
 }
 
@@ -95,11 +95,11 @@ pub struct ParticipationTaskGuard {
     active_tasks: Arc<AtomicUsize>,
 }
 impl ParticipationTaskGuard {
-    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+    pub fn memory_context(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
         match self.memory.as_ref().expect("live query Task guard") {
             ParticipationTaskMemory::Task(scope) => Some(scope),
             ParticipationTaskMemory::Participation(context) => {
-                Some(context.memory_binding().memory_scope())
+                Some(context.memory_binding().memory_context())
             }
         }
     }
@@ -130,12 +130,13 @@ mod tests {
             .open_query(ExternalRef::new(78301, 78302), None)
             .unwrap();
         let original = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Named("RuntimeFilter"),
             )
             .unwrap();
-        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, original).unwrap();
+        let binding =
+            QueryMemoryBinding::for_worker_context(execution, &manager, original).unwrap();
         Arc::new(ParticipationResources::try_new(execution, binding).unwrap())
     }
 
@@ -144,8 +145,8 @@ mod tests {
         let context = context();
         let (first_binding, first) = context.prepare_task_memory(1).unwrap();
         let (second_binding, second) = context.prepare_task_memory(1).unwrap();
-        let first_scope = first_binding.memory_scope();
-        let second_scope = second_binding.memory_scope();
+        let first_scope = first_binding.memory_context();
+        let second_scope = second_binding.memory_context();
         assert_ne!(first_scope.record_ref(), second_scope.record_ref());
         assert!(std::ptr::eq(
             first_scope.query().pool(),
@@ -159,7 +160,7 @@ mod tests {
         drop(second_binding);
         drop(second);
         assert_eq!(context.active_tasks(), 0);
-        let original = context.memory_binding().memory_scope();
+        let original = context.memory_binding().memory_context();
         original
             .run(|| ())
             .expect("the original Participation memory remains open");

@@ -215,7 +215,7 @@ mod tests {
         let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(5, 3), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
@@ -223,8 +223,8 @@ mod tests {
         let control = crate::runtime::runtime_state::RuntimeErrorState::default();
         let mut turn = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = ValueConversionContext::default();
-        let step =
-            DriverStep::new(&control, &mut turn, &mut conversions).with_memory_scope(Some(&scope));
+        let step = DriverStep::new(&control, &mut turn, &mut conversions)
+            .with_memory_context(Some(&scope));
         let _state = RuntimeState::default();
         let shared = UnionAllSharedState::new_with_limits(1, 7, 1024, 1024);
 

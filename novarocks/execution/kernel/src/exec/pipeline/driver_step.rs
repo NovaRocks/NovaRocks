@@ -310,27 +310,29 @@ pub(crate) fn publish_to_queue<T>(
 /// The original Task's memory check carried to the point of publication.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PublicationMemory<'a> {
-    scope: Option<&'a novarocks_memory::MemoryScope>,
+    context: Option<&'a novarocks_memory::MemoryTrackingContext>,
 }
 
 impl<'a> PublicationMemory<'a> {
     #[cfg(test)]
-    pub(crate) fn for_task(scope: &'a novarocks_memory::MemoryScope) -> Self {
-        Self { scope: Some(scope) }
+    pub(crate) fn for_task(context: &'a novarocks_memory::MemoryTrackingContext) -> Self {
+        Self {
+            context: Some(context),
+        }
     }
 
     pub(crate) fn check(self) -> ExecutionResult<()> {
-        match self.scope {
-            Some(scope) => scope
+        match self.context {
+            Some(context) => context
                 .check_limit()
-                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
+                .map_err(|cause| ExecutionFailure::task_memory_limit(context, cause)),
             None => Ok(()),
         }
     }
 
     pub(crate) fn run<T>(self, run: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
-        match self.scope {
-            Some(scope) => scope.run(run).map_err(|cause| {
+        match self.context {
+            Some(context) => context.run(run).map_err(|cause| {
                 ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
             })?,
             None => run(),
@@ -343,7 +345,7 @@ pub struct DriverStep<'a> {
     work: &'a mut DriverTurn,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
-    memory_scope: Option<&'a novarocks_memory::MemoryScope>,
+    memory_context: Option<&'a novarocks_memory::MemoryTrackingContext>,
     control_page_allowed: bool,
     draining_source: bool,
 }
@@ -359,7 +361,7 @@ impl<'a> DriverStep<'a> {
             work,
             value_conversions,
             site: None,
-            memory_scope: None,
+            memory_context: None,
             control_page_allowed: true,
             draining_source: false,
         }
@@ -379,11 +381,11 @@ impl<'a> DriverStep<'a> {
         self.control_page_allowed && self.step_work().take(limit, 1) != 0
     }
 
-    pub(crate) fn with_memory_scope(
+    pub(crate) fn with_memory_context(
         mut self,
-        scope: Option<&'a novarocks_memory::MemoryScope>,
+        context: Option<&'a novarocks_memory::MemoryTrackingContext>,
     ) -> Self {
-        self.memory_scope = scope;
+        self.memory_context = context;
         self
     }
 
@@ -400,7 +402,7 @@ impl<'a> DriverStep<'a> {
 
     pub(crate) fn publication_memory(&self) -> PublicationMemory<'a> {
         PublicationMemory {
-            scope: self.memory_scope,
+            context: self.memory_context,
         }
     }
 
@@ -421,7 +423,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            memory_scope: self.memory_scope,
+            memory_context: self.memory_context,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: Some(OperatorFailureSite {
@@ -440,7 +442,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut ValueConversionContext::default(),
-            memory_scope: self.memory_scope,
+            memory_context: self.memory_context,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self.site,
@@ -458,7 +460,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            memory_scope: self.memory_scope,
+            memory_context: self.memory_context,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self
@@ -584,7 +586,7 @@ mod tests {
         let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
         let query = manager.open_query(ExternalRef::new(5, 8), None).unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(1),
             )
@@ -592,8 +594,8 @@ mod tests {
         let control = RuntimeErrorState::default();
         let mut work = DriverTurn::new(NonZeroU64::MIN);
         let mut conversions = ValueConversionContext::default();
-        let mut context =
-            DriverStep::new(&control, &mut work, &mut conversions).with_memory_scope(Some(&scope));
+        let mut context = DriverStep::new(&control, &mut work, &mut conversions)
+            .with_memory_context(Some(&scope));
         let step = context.operator_step(7, PipelineOperation::Pull);
         let mut credit = scope.growth();
         credit.set_bytes(1000).unwrap();

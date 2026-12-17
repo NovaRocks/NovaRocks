@@ -545,7 +545,7 @@ impl InstanceWorkIssuer {
         Ok(RuntimeFilterSenderWork {
             work: Some(work),
             panic,
-            memory_scope: None,
+            memory_context: None,
             wake: ParticipationWorkWake {
                 registry: self.registry.clone(),
             },
@@ -557,17 +557,20 @@ pub struct RuntimeFilterSenderWork {
     work: Option<ExitObligation>,
     panic: PanicSink,
     wake: ParticipationWorkWake,
-    memory_scope: Option<novarocks_memory::MemoryScope>,
+    memory_context: Option<novarocks_memory::MemoryTrackingContext>,
 }
 impl RuntimeFilterSenderWork {
     #[must_use]
-    pub fn with_memory_scope(mut self, scope: Option<&novarocks_memory::MemoryScope>) -> Self {
-        self.memory_scope = scope.cloned();
+    pub fn with_memory_context(
+        mut self,
+        context: Option<&novarocks_memory::MemoryTrackingContext>,
+    ) -> Self {
+        self.memory_context = context.cloned();
         self
     }
 
-    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
-        self.memory_scope.as_ref()
+    pub fn memory_context(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
+        self.memory_context.as_ref()
     }
 
     /// Submit the first typed refusal to the Participation that issued this

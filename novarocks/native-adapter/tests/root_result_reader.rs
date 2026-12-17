@@ -2577,7 +2577,7 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let service = manager.create_service_observation();
     let query = manager.open_query(ExternalRef::new(20, 714), None).unwrap();
     let releasing_task = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )

@@ -523,7 +523,7 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
     let manager = LocalMemoryManager::for_worker(64 << 20, 0, limit).unwrap();
     let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
@@ -545,7 +545,7 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
         Arc::new(Observable::new()),
         None,
         Some(ExchangeCallMemory {
-            scope: scope.clone(),
+            context: scope.clone(),
             control: Arc::new(RuntimeErrorState::default()),
         }),
     )
@@ -1388,7 +1388,7 @@ fn shared_scheduler_sends_for_the_next_query_under_its_own_observation() {
         .unwrap();
     let attempt = Arc::new(novarocks_memory::AttemptMemoryLimit::new());
     let task = query
-        .open_memory_scope(&attempt, novarocks_memory::MemoryConsumer::Stage(1))
+        .open_memory_context(&attempt, novarocks_memory::MemoryConsumer::Stage(1))
         .unwrap();
     task.run(|| {
         use crate::runtime::execution_services::test_attributed_allocation;

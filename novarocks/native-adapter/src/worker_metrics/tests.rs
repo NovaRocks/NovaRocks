@@ -665,7 +665,7 @@ fn worker_pool_gauges_follow_query_close_and_actual_refund() {
         .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
         .unwrap();
     let scope = query
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
             novarocks_memory::MemoryConsumer::Stage(1),
         )
