@@ -518,26 +518,8 @@ impl ObservationMetadataObligation for Backing {
         Ok(())
     }
 }
-// This chain sends no split updates. Every installed scan still publishes
-// its actual empty queue, including the closed state at termination.
-fn chain_queues(
-    nodes: &[novarocks_execution_types::PlanNodeId],
-    closed: bool,
-) -> novarocks_execution_types::SplitProgressSnapshot {
-    nodes
-        .iter()
-        .copied()
-        .map(|plan_node_id| novarocks_execution_types::SplitProgress {
-            plan_node_id,
-            received_through: None,
-            dequeued_through: None,
-            queued_items: 0,
-            queued_bytes: 0,
-            window_bytes: 64 << 20,
-            closed,
-        })
-        .collect()
-}
+
+use crate::task_execution::host::chain_queues;
 
 struct Rig {
     ledger: RuntimeLedger,

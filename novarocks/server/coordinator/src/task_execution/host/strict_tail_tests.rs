@@ -511,6 +511,10 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         } else {
             ExchangeDeliveryRequirement::DemandDriven
         });
+        let scans = graph
+            .tasks()
+            .map(|task| (task.identity(), task.split_plan_nodes().to_vec()))
+            .collect::<std::collections::BTreeMap<_, _>>();
         let root = graph.root_identity();
         let execution = root.query_execution_id();
         let writer = graph
@@ -614,6 +618,12 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let observation = |status: TaskStatus| {
+            let status = if status.installed() {
+                let queues = super::chain_queues(&scans[&status.identity()], status.is_terminal());
+                status.with_split_progress(queues)
+            } else {
+                status
+            };
             let participation = participations
                 .iter()
                 .copied()
