@@ -4230,7 +4230,9 @@ mod tests {
                 "disconnect" => drop(response),
                 "release" => {
                     assert!(guard.release().unwrap());
-                    assert_eq!(response.text().unwrap(), r#""namespaces":[]}"#);
+                    let mut rest = String::new();
+                    response.read_to_string(&mut rest).unwrap();
+                    assert_eq!(rest, r#""namespaces":[]}"#);
                 }
                 _ => {
                     fixture.shutdown().unwrap();
