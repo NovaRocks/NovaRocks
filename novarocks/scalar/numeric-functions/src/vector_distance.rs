@@ -35,7 +35,9 @@ pub(super) fn contribute(
 ) -> Result<(), FunctionCatalogError> {
     for (name, operation) in [
         ("euclidean_distance", Vector::Euclidean),
-        ("cosine_similarity", Vector::Cosine),
+        ("dot_product", Vector::DotProduct),
+        ("cosine_similarity", Vector::CosineSimilarity),
+        ("cosine_distance", Vector::CosineDistance),
     ] {
         let profile = Profile::new(name)?;
         let mut overload = profile.overload(
@@ -44,7 +46,7 @@ pub(super) fn contribute(
             FunctionIntrinsicRowError::MayRaise,
             RowKernelFactory::new(operation),
         );
-        if matches!(operation, Vector::Cosine) {
+        if matches!(operation, Vector::CosineSimilarity | Vector::CosineDistance) {
             // A NULL coordinate makes cosine NULL even for two required arrays.
             overload.result_type =
                 Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true }));
@@ -57,7 +59,9 @@ pub(super) fn contribute(
 #[derive(Clone, Copy)]
 enum Vector {
     Euclidean,
-    Cosine,
+    DotProduct,
+    CosineSimilarity,
+    CosineDistance,
 }
 
 impl RowFunction for Vector {
@@ -95,7 +99,11 @@ impl RowFunction for Vector {
                     let diff = x.unwrap_or(0.0) - y.unwrap_or(0.0);
                     sum += diff * diff;
                 }
-                Self::Cosine => {
+                Self::DotProduct => {
+                    // A missing coordinate still multiplies the other value, including infinity.
+                    sum += x.unwrap_or(0.0) * y.unwrap_or(0.0);
+                }
+                Self::CosineSimilarity | Self::CosineDistance => {
                     let Some((x, y)) = x.zip(y) else {
                         return Ok(RowResult::Null);
                     };
@@ -107,10 +115,18 @@ impl RowFunction for Vector {
         }
         match self {
             Self::Euclidean => Ok(RowResult::Value(sum.sqrt())),
-            Self::Cosine if left_norm == 0.0 || right_norm == 0.0 => {
-                Err(RowFailure::data(VectorError::ZeroMagnitude))
+            Self::DotProduct => Ok(RowResult::Value(sum)),
+            Self::CosineSimilarity | Self::CosineDistance => {
+                if left_norm == 0.0 || right_norm == 0.0 {
+                    return Err(RowFailure::data(VectorError::ZeroMagnitude));
+                }
+                let similarity = sum / (left_norm * right_norm).sqrt();
+                Ok(RowResult::Value(if matches!(self, Self::CosineDistance) {
+                    1.0 - similarity
+                } else {
+                    similarity
+                }))
             }
-            Self::Cosine => Ok(RowResult::Value(sum / (left_norm * right_norm).sqrt())),
         }
     }
 }

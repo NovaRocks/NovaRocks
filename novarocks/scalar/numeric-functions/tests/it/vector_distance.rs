@@ -82,6 +82,32 @@ fn vectors_check_sparse_pairing_nulls_and_error_order() {
                 [Value, Value, Value, error(length), Value, Value, SqlNull],
             ),
             (
+                "dot_product",
+                [
+                    Some(50.),
+                    Some(9.),
+                    Some(0.),
+                    None,
+                    Some(0.),
+                    Some(50.),
+                    None,
+                ],
+                [Value, Value, Value, error(length), Value, Value, SqlNull],
+            ),
+            (
+                "cosine_distance",
+                [Some(0.), None, None, None, None, Some(0.), None],
+                [
+                    Value,
+                    SqlNull,
+                    SqlNull,
+                    error(length),
+                    error("Vector magnitude cannot be zero"),
+                    Value,
+                    SqlNull,
+                ],
+            ),
+            (
                 "cosine_similarity",
                 [Some(1.), None, None, None, None, Some(1.), None],
                 [
@@ -97,11 +123,12 @@ fn vectors_check_sparse_pairing_nulls_and_error_order() {
         ] {
             let call = CallCase::scalar(name, catalogue, CallBinding::User(name), &arguments);
             let ty =
-                FunctionValueType::new(DataType::Float64, nullable || name == "cosine_similarity");
+                FunctionValueType::new(DataType::Float64, nullable || name.starts_with("cosine_"));
             let expected: ArrayRef = Arc::new(Float64Array::from(values[..count].to_vec()));
             let mut case =
                 ScalarCase::new(call, count, &runtime, &ty, Some(&expected), &rows[..count]);
             case.primary_selection = Some(&[0, 1, 3, 5]);
+            case.broadcast_sources = &[(0, 5), (1, 1)];
             case.additional_selection = Some(&[0, 1, 5]);
             let report = check_scalar(&case).unwrap();
             assert!(!report.evaluation_replays.is_empty());
@@ -120,7 +147,7 @@ fn vector_final_nonfinite_results_preserve_ieee_values() {
     use super::support::{Control, arguments, prepare};
     use novarocks_functions::Selection;
     let input = vectors(vec![None, Some(vec![Some(f64::INFINITY)])]);
-    for name in ["cosine_similarity", "euclidean_distance"] {
+    for name in ["cosine_similarity", "euclidean_distance", "cosine_distance"] {
         let mut instance = prepare(name, &arguments(&[input.clone(), input.clone()]));
         let args = [EvaluatedArgument::Column(&input); 2];
         let output = instance
@@ -165,7 +192,12 @@ fn vector_output_refunds_the_original_host_after_the_last_alias() {
     ];
     let args = arguments(&inputs);
     let runtime = inputs.each_ref().map(EvaluatedArgument::Column);
-    for name in ["cosine_similarity", "euclidean_distance"] {
+    for name in [
+        "cosine_similarity",
+        "euclidean_distance",
+        "cosine_distance",
+        "dot_product",
+    ] {
         let call = CallCase::scalar(name, catalogue(), CallBinding::User(name), &args);
         let bound = call.bind(&Control).unwrap();
         let prepared = call.prepare_fresh(&bound, &Control).unwrap();
@@ -190,10 +222,11 @@ fn vector_output_refunds_the_original_host_after_the_last_alias() {
                 let output = output.unwrap();
                 assert_eq!(output.errors().len(), 1);
                 assert_eq!(output.errors()[0].selected_ordinal(), 1);
-                let expected = if name == "cosine_similarity" {
-                    [Some(1.), None, None]
-                } else {
-                    [Some(5.), None, Some(4.)]
+                let expected = match name {
+                    "cosine_similarity" => [Some(1.), None, None],
+                    "cosine_distance" => [Some(0.), None, None],
+                    "dot_product" => [Some(50.), None, Some(9.)],
+                    _ => [Some(5.), None, Some(4.)],
                 };
                 assert_eq!(
                     output.values().to_data(),
@@ -210,4 +243,76 @@ fn vector_output_refunds_the_original_host_after_the_last_alias() {
             assert_eq!(reserved, refunded);
         }
     }
+}
+
+#[test]
+fn dense_vectors_ignore_hidden_values_and_preserve_ieee_order() {
+    use super::support::{Control, arguments, prepare};
+    use novarocks_functions::Selection;
+    for hidden in [42., f64::NAN] {
+        let values = Float64Array::new(
+            vec![hidden, 3., hidden, -0.0].into(),
+            Some(vec![false, true, false, true].into()),
+        );
+        let left: ArrayRef = Arc::new(ListArray::new(
+            Arc::new(arrow_schema::Field::new("item", DataType::Float64, true)),
+            arrow_buffer::OffsetBuffer::new(vec![0, 2, 3, 4].into()),
+            Arc::new(values),
+            None,
+        ));
+        let right = vectors(vec![
+            None,
+            Some(vec![Some(1.), Some(4.)]),
+            Some(vec![Some(f64::INFINITY)]),
+            Some(vec![Some(1.)]),
+        ]);
+        for pair in [[left.clone(), right.clone()], [right, left]] {
+            let mut kernel = prepare("dot_product", &arguments(&pair));
+            let runtime = pair.each_ref().map(EvaluatedArgument::Column);
+            let result = kernel
+                .evaluate(Selection::all(3), &runtime, &Control)
+                .unwrap();
+            assert!(result.errors().is_empty());
+            let values = result
+                .values()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            assert_eq!(values.null_count(), 0);
+            assert_eq!(values.value(0), 12.);
+            assert!(values.value(1).is_nan());
+            assert_eq!(values.value(2).to_bits(), 0);
+        }
+    }
+    let large = 2f64.powi(300);
+    let small = 2f64.powi(-300);
+    let tiny = 2f64.powi(-600);
+    let rows = |xs: [f64; 4]| {
+        vectors(
+            std::iter::once(None)
+                .chain(xs.map(|x| Some(vec![Some(x)])))
+                .collect(),
+        )
+    };
+    let pair = [
+        rows([large, small, tiny, -0.]),
+        rows([large, small, 1., 1.]),
+    ];
+    let mut kernel = prepare("cosine_distance", &arguments(&pair));
+    let runtime = pair.each_ref().map(EvaluatedArgument::Column);
+    let result = kernel
+        .evaluate(Selection::all(4), &runtime, &Control)
+        .unwrap();
+    assert_eq!(
+        result.values().to_data(),
+        Float64Array::from(vec![Some(1.), Some(f64::NEG_INFINITY), None, None]).to_data()
+    );
+    assert_eq!(
+        result
+            .errors()
+            .iter()
+            .map(|e| e.selected_ordinal())
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
 }
