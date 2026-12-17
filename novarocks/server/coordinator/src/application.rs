@@ -1569,6 +1569,10 @@ impl CoordinatorApplicationHost {
             .expect("catalog role runtime is installed before host open returns")
     }
 
+    pub(crate) fn catalog_service_for_discovery(&self) -> Arc<CatalogApplicationService> {
+        Arc::clone(&self.catalog_role_runtime().application)
+    }
+
     /// Transfers the complete catalog lifecycle owner only after Server has
     /// built every fallible role product. Until this point, Host cleanup keeps
     /// the same owner for startup rollback.

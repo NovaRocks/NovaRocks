@@ -789,3 +789,38 @@ fn worker_range_cache_requires_integer_bytes_and_rejects_retired_controls() {
     fe.write("novarocks.properties", format!("{KEY}=1\n"));
     fe.refuses("fe", DiagnosticKind::WrongBinding, Some(KEY));
 }
+
+#[test]
+fn mv_reconciliation_uses_positive_coordinator_milliseconds() {
+    const KEY: &str = "novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms";
+    let fe = Directory::role("fe");
+    for (text, expected) in [(String::new(), 600_000), (format!("{KEY}=1234\n"), 1234)] {
+        fe.write("novarocks.properties", text);
+        let ResolvedServerLaunch::Fe(launch) = fe.prepare("fe").unwrap() else {
+            panic!("expected coordinator")
+        };
+        assert_eq!(
+            launch
+                .config
+                .runtime
+                .mv_rewrite_index_reconciliation_interval_ms,
+            expected
+        );
+        assert!(fe.prepare_launch(true).is_ok());
+    }
+    for bad in ["0", "18446744073709551616", "1s"] {
+        fe.write("novarocks.properties", format!("{KEY}={bad}\n"));
+        for preview in [false, true] {
+            assert!(
+                fe.prepare_launch(preview).is_err(),
+                "{bad}, preview={preview}"
+            );
+        }
+    }
+    let be = Directory::role("be");
+    be.write(
+        "novarocks.properties",
+        format!("novarocks.internal-communication.control-port=19082\n{KEY}=1\n"),
+    );
+    assert!(be.prepare("be").is_err());
+}

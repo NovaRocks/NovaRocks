@@ -96,6 +96,8 @@ pub struct CoordinatorServingConfig {
     /// Executable-frozen version exposed by the Trino information endpoint.
     pub node_version: NodeVersion,
     pub client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
+    /// Delay from completion of one regular MV discovery round to the next.
+    pub mv_reconciliation_interval: Duration,
     /// Maximum time admitted FE workload leases may continue after drain starts.
     pub coordinator_drain_timeout: Duration,
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.

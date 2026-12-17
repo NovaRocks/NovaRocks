@@ -805,6 +805,9 @@ pub(crate) fn compose_coordinator_role_config(
         },
         serving: CoordinatorServingConfig {
             node_version,
+            mv_reconciliation_interval: Duration::from_millis(
+                runtime_config.mv_rewrite_index_reconciliation_interval_ms,
+            ),
             coordinator_drain_timeout: Duration::from_millis(
                 config.server.coordinator_drain_timeout_ms,
             ),

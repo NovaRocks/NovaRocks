@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 
 use super::auth::PersistentRestConfig;
@@ -333,8 +334,7 @@ impl SessionBinding {
         self.table_head_advertised
     }
 
-    /// Upstream's address algorithm (L30): a raw `/` join of `uri`, `v1`,
-    /// the optional prefix and the path segments, without normalization.
+    /// Keep the session's base URI and prefix, including their existing escaping.
     fn url(&self, parts: &[&str]) -> String {
         let mut url = [self.uri.as_str(), "v1"].join("/");
         for part in self
@@ -353,22 +353,74 @@ impl SessionBinding {
         self.url(&["namespaces"])
     }
 
-    /// A multi-level namespace is joined with U+001F, as upstream does.
-    pub(crate) fn namespace_url(&self, namespace: &NamespaceIdent) -> String {
-        self.url(&["namespaces", &namespace.to_url_string()])
+    /// URL parsers resolve dot segments before dispatch. An empty segment
+    /// cannot identify an Iceberg object on a collection route.
+    pub(crate) fn validate_name(name: &str) -> Result<(), ConnectorError> {
+        if matches!(name, "" | "." | "..") {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg identity cannot be represented as an exact REST path segment",
+            ));
+        }
+        Ok(())
     }
 
-    pub(crate) fn tables_url(&self, namespace: &NamespaceIdent) -> String {
-        self.url(&["namespaces", &namespace.to_url_string(), "tables"])
+    pub(crate) fn validate_namespace(namespace: &NamespaceIdent) -> Result<(), ConnectorError> {
+        let levels = namespace.as_ref();
+        if levels.is_empty() || levels.iter().any(|level| level.contains('\u{1f}')) {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "Iceberg REST namespace requires distinct levels without U+001F",
+            ));
+        }
+        if let [level] = levels.as_slice() {
+            Self::validate_name(level)?;
+        }
+        Ok(())
     }
 
-    pub(crate) fn table_url(&self, table: &TableIdent) -> String {
-        self.url(&[
-            "namespaces",
-            &table.namespace.to_url_string(),
-            "tables",
-            &table.name,
-        ])
+    /// Iceberg Java ResourcePaths / RESTUtil encode individual UTF-8
+    /// components with URLEncoder. A literal plus and a space must stay
+    /// distinguishable through the server's URLDecoder.
+    pub(crate) fn namespace_url(
+        &self,
+        namespace: &NamespaceIdent,
+    ) -> Result<String, ConnectorError> {
+        Self::validate_namespace(namespace)?;
+        let mut url = self.namespaces_url();
+        url.push('/');
+        for (i, level) in namespace.as_ref().iter().enumerate() {
+            if i != 0 {
+                url.push_str("%1F");
+            }
+            url.extend(url::form_urlencoded::byte_serialize(level.as_bytes()));
+        }
+        Ok(url)
+    }
+
+    fn relation_url(
+        &self,
+        namespace: &NamespaceIdent,
+        collection: &str,
+        name: Option<&str>,
+    ) -> Result<String, ConnectorError> {
+        let mut url = self.namespace_url(namespace)?;
+        url.push('/');
+        url.push_str(collection);
+        if let Some(name) = name {
+            Self::validate_name(name)?;
+            url.push('/');
+            url.extend(url::form_urlencoded::byte_serialize(name.as_bytes()));
+        }
+        Ok(url)
+    }
+
+    pub(crate) fn tables_url(&self, namespace: &NamespaceIdent) -> Result<String, ConnectorError> {
+        self.relation_url(namespace, "tables", None)
+    }
+
+    pub(crate) fn table_url(&self, table: &TableIdent) -> Result<String, ConnectorError> {
+        self.relation_url(table.namespace(), "tables", Some(table.name()))
     }
 
     /// A full load keeps the historical URL; refs loading asks the server to
@@ -377,25 +429,35 @@ impl SessionBinding {
         &self,
         table: &TableIdent,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> String {
-        let mut url = self.table_url(table);
-        if snapshots == crate::catalog::SnapshotLoading::Refs {
-            url.push_str("?snapshots=refs");
+    ) -> Result<String, ConnectorError> {
+        let url = self.table_url(table)?;
+        match snapshots {
+            crate::catalog::SnapshotLoading::All => Ok(url),
+            crate::catalog::SnapshotLoading::Refs => Self::with_query(url, "snapshots", "refs"),
         }
-        url
     }
 
-    pub(crate) fn views_url(&self, namespace: &NamespaceIdent) -> String {
-        self.url(&["namespaces", &namespace.to_url_string(), "views"])
+    pub(crate) fn with_query(
+        base: String,
+        key: &str,
+        value: &str,
+    ) -> Result<String, ConnectorError> {
+        let mut url = url::Url::parse(&base).map_err(|_| {
+            ConnectorError::new(
+                ConnectorErrorKind::Unavailable,
+                "Invalid Iceberg REST resource URL",
+            )
+        })?;
+        url.query_pairs_mut().append_pair(key, value);
+        Ok(url.into())
     }
 
-    pub(crate) fn view_url(&self, view: &TableIdent) -> String {
-        self.url(&[
-            "namespaces",
-            &view.namespace.to_url_string(),
-            "views",
-            &view.name,
-        ])
+    pub(crate) fn views_url(&self, namespace: &NamespaceIdent) -> Result<String, ConnectorError> {
+        self.relation_url(namespace, "views", None)
+    }
+
+    pub(crate) fn view_url(&self, view: &TableIdent) -> Result<String, ConnectorError> {
+        self.relation_url(view.namespace(), "views", Some(view.name()))
     }
 
     pub(crate) fn rename_view_url(&self) -> String {
@@ -589,11 +651,11 @@ mod tests {
         );
         let table = TableIdent::new(namespace.clone(), "orders".to_string());
         assert!(!fixture.endpoints.table_exists(&table).await.unwrap());
-        let namespace_path = Url::parse(&binding.namespace_url(&namespace))
+        let namespace_path = Url::parse(&binding.namespace_url(&namespace).unwrap())
             .unwrap()
             .path()
             .to_string();
-        let table_path = Url::parse(&binding.table_url(&table))
+        let table_path = Url::parse(&binding.table_url(&table).unwrap())
             .unwrap()
             .path()
             .to_string();
@@ -646,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn urls_join_raw_segments_like_upstream() {
+    fn resource_paths_preserve_prefix_and_encode_raw_identifiers_once() {
         let binding = SessionBinding {
             uri: "http://catalog:8181/api/".to_string(),
             prefix: Some("ws/main".to_string()),
@@ -668,32 +730,71 @@ mod tests {
             "http://catalog:8181/api//v1/ws/main/namespaces"
         );
         assert_eq!(
-            binding.tables_url(&namespace),
-            "http://catalog:8181/api//v1/ws/main/namespaces/a\u{1f}b/tables"
+            binding.tables_url(&namespace).unwrap(),
+            "http://catalog:8181/api//v1/ws/main/namespaces/a%1Fb/tables"
         );
         assert_eq!(
-            binding.views_url(&namespace),
-            "http://catalog:8181/api//v1/ws/main/namespaces/a\u{1f}b/views"
+            binding.views_url(&namespace).unwrap(),
+            "http://catalog:8181/api//v1/ws/main/namespaces/a%1Fb/views"
         );
         assert_eq!(
-            binding.view_url(&view),
-            "http://catalog:8181/api//v1/ws/main/namespaces/a\u{1f}b/views/v"
+            binding.view_url(&view).unwrap(),
+            "http://catalog:8181/api//v1/ws/main/namespaces/a%1Fb/views/v"
         );
         assert_eq!(
-            binding.load_table_url(&view, crate::catalog::SnapshotLoading::All),
-            binding.table_url(&view)
+            binding
+                .load_table_url(&view, crate::catalog::SnapshotLoading::All)
+                .unwrap(),
+            binding.table_url(&view).unwrap()
         );
         assert_eq!(
-            binding.load_table_url(&view, crate::catalog::SnapshotLoading::Refs),
-            "http://catalog:8181/api//v1/ws/main/namespaces/a\u{1f}b/tables/v?snapshots=refs"
+            binding
+                .load_table_url(&view, crate::catalog::SnapshotLoading::Refs)
+                .unwrap(),
+            "http://catalog:8181/api//v1/ws/main/namespaces/a%1Fb/tables/v?snapshots=refs"
+        );
+        for (raw, encoded) in [
+            ("a+b", "a%2Bb"),
+            ("a b", "a+b"),
+            ("a%2B", "a%252B"),
+            ("MiX/雪#?~", "MiX%2F%E9%9B%AA%23%3F%7E"),
+        ] {
+            let relation = TableIdent::new(
+                NamespaceIdent::from_strs(["A+B", raw]).unwrap(),
+                raw.to_owned(),
+            );
+            let base = format!("http://catalog:8181/api//v1/ws/main/namespaces/A%2BB%1F{encoded}");
+            assert_eq!(
+                binding.table_url(&relation).unwrap(),
+                format!("{base}/tables/{encoded}")
+            );
+            assert_eq!(
+                binding.view_url(&relation).unwrap(),
+                format!("{base}/views/{encoded}")
+            );
+        }
+        for raw in [".", ".."] {
+            let ident = TableIdent::new(namespace.clone(), raw.into());
+            assert!(binding.view_url(&ident).is_err());
+            assert!(binding.table_url(&ident).is_err());
+            assert!(
+                binding
+                    .namespace_url(&NamespaceIdent::new(raw.into()))
+                    .is_err()
+            );
+        }
+        assert!(
+            binding
+                .namespace_url(&NamespaceIdent::new("a\u{1f}b".into()))
+                .is_err()
         );
         let unprefixed = SessionBinding {
             prefix: None,
             ..binding
         };
         assert_eq!(
-            unprefixed.namespace_url(&namespace),
-            "http://catalog:8181/api//v1/namespaces/a\u{1f}b"
+            unprefixed.namespace_url(&namespace).unwrap(),
+            "http://catalog:8181/api//v1/namespaces/a%1Fb"
         );
     }
 

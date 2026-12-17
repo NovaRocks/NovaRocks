@@ -294,6 +294,25 @@ impl CatalogApplicationService {
         })
     }
 
+    /// Return the current authority's complete identity set, independent of
+    /// installed or draining generations. An enumeration error proves no absence.
+    pub fn desired_catalogs(
+        &self,
+    ) -> Result<BTreeMap<CatalogHandle, ConnectorProviderId>, CatalogApplicationError> {
+        let snapshot = self.source()?.enumerate()?;
+        let mode = snapshot.mode();
+        snapshot
+            .into_entries()
+            .map(|entry| {
+                let properties = entry.catalog_properties(mode)?;
+                Ok((
+                    properties.handle().clone(),
+                    properties.provider_id().clone(),
+                ))
+            })
+            .collect()
+    }
+
     /// A complete desired-state projection plus every still-draining local
     /// control generation. `None` means this coordinator has not completed a
     /// source enumeration, so pruning must skip the round.
@@ -1703,6 +1722,8 @@ mod tests {
     }
 
     use futures::FutureExt;
+
+    mod discovery;
 
     struct TestRuntimePublisher;
 
