@@ -154,7 +154,7 @@ pub mod domain {
     pub const WORKLOAD: NonZeroU16 = NonZeroU16::new(21).unwrap();
     pub const VALUE_ARRAYS: NonZeroU16 = NonZeroU16::new(22).unwrap();
     pub const STORAGE_AUTHORITY: NonZeroU16 = NonZeroU16::new(23).unwrap();
-    pub const STATE_STORE: NonZeroU16 = NonZeroU16::new(24).unwrap();
+    // Domain 24 is retired. Keep the number reserved for historical failures.
     pub const EXPRESSION_CONTRACT: NonZeroU16 = NonZeroU16::new(25).unwrap();
     pub const EXPRESSION: NonZeroU16 = NonZeroU16::new(26).unwrap();
 }

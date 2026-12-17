@@ -73,6 +73,52 @@ class Classification(unittest.TestCase):
         self.records[-1]['exit_code']=1
         self.assertEqual(self.evaluate()['status'],'FAIL')
 
+    def split_launches(self):
+        run, selection, a, b, suite, server, fixture, end = self.records
+        self.records = [dict(run, schema=3)]
+        for batch, case in enumerate((a, b), 1):
+            member = case['case']
+            lifecycle = f'launch-{batch}'
+            selected = dict(selection['suites'][0], cases=[{'case':member}])
+            self.records.extend([
+                dict(selection, batch=batch, suites=[selected]),
+                dict(case, batch=batch, lifecycle_id=lifecycle),
+                dict(suite, batch=batch, lifecycle_id=lifecycle, executed_cases=[member]),
+                dict(server, batch=batch), dict(fixture, batch=batch)])
+        self.records.append(end)
+
+    def test_all_launches_of_one_suite_contribute_their_own_lifecycle(self):
+        self.split_launches()
+        result = self.evaluate()
+        self.assertEqual(result['status'], 'PASS')
+        self.assertCountEqual([row['case'] for row in result['rows']], ['a', 'b'])
+        self.assertCountEqual([scope['accepted_execution']['lifecycle']
+                               for scope in result['composition']['scopes']],
+                              ['launch-1', 'launch-2'])
+
+    def test_known_failure_cannot_mask_later_batch_failure_or_cleanup(self):
+        self.known_a()
+        self.records[3].update(status='fail', failure={'class':'error_code','error_code':'NR-OTHER'})
+        self.split_launches()
+        result = self.evaluate()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertEqual({row['case']:row['status'] for row in result['rows']},
+                         {'a':'KNOWN_FAIL', 'b':'NEW_FAILURE'})
+        self.quarantine_a()
+        self.dispositions['quarantine'][0]['unit'] = 'sql-case:s/b'
+        self.assertEqual(self.evaluate(True)['status'], 'KNOWN_FAIL')
+        self.records[-3]['cleanup'] = {'status':'failed'}
+        self.assertEqual(self.evaluate(True)['status'], 'FAIL')
+
+    def test_duplicate_launch_does_not_supply_coverage(self):
+        self.split_launches()
+        for record in self.records:
+            if record.get('batch') == 2:
+                record['batch'] = 1
+        result = self.evaluate()
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertTrue(result['errors'])
+
     def test_bound_native_sql_remains_locally_classifiable(self):
         self.records[0]['verification_run'] = {
             'run_id':'dev-run','attempt_id':'dev-attempt','invocation_id':'0001-sql'}

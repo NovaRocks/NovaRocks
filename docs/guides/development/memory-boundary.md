@@ -80,7 +80,6 @@ TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、
 
 - `novarocks-memory` 的 normal closure 和 normal 声明表保持为空。
 - 核心 dev closure 不引入 `novarocks-*`、`arrow*` 或 `tokio`，中立测试工具可以进入；从 dev 根边进入后继续审查 helper 的 normal 传递闭包及可选能力。
-- byte-oriented `novarocks-state-store` 的 normal 声明与传递闭包不包含内存核心。
 - build dependency 只取得构建宿主能力；不要将它与产品 normal 能力或 dev 隔离混为一谈。
 
 边界由 crate 结构与 review 维持，CI 不做依赖边界检查。图本身也不能判断一个只用算术实现的策略是否属于核心，更不能代替生命周期、并发和地址安全验证。依赖治理的职责与取舍见 [ADR-0190](../../adr/ADR-0190-dependency-direction-by-structure-and-review.md)；crate 隔离原则见 [ADR-0058](../../adr/ADR-0058-crate-boundaries-enforce-isolation-not-source-shape-guards.md)。

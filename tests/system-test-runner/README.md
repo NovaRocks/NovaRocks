@@ -51,7 +51,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 借用 Iceberg 表驱动 SQL、执行或故障的场景按需启动运行独占的 REST 服务和仓库。需要静态目录的场景先启动 REST，再生成角色目录和启动角色。采用本地仓库的场景要求可用的 Docker 和准备好的 `image:iceberg-rest` fixture 输入。静态凭据和缓存隔离场景为两个有独立请求审计的 S3 域各启动一个 REST 服务。迁移后的 writer 场景查询 REST loadTable 返回的 `metadata-location`，从实际文件核对提交和统计。
 
-`coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
+`coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/dev-memory-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
 `catalog/real-rest-listing` 在首轮扫描等待时验证注册、前台分页请求和 SQL 计数，核对 CASCADE 在首个变更前取得两份无续页的完整清单。保持等待直到原 FE 正常退出，再确认观察器静默和独立余量。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
 
@@ -103,8 +103,7 @@ and MinIO fixture and require the prepared fixture inputs and Docker service.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
-The base runner config supplies inputs for its own FE/BE role directories and
-the FE SQLite StateStore. The fixture's generated
+The base runner config supplies inputs for its own FE/BE role directories. The fixture's generated
 `$NOVAROCKS_COORDINATOR_ETC_DIR` / `$NOVAROCKS_WORKER_ETC_DIR` pair also works
 when started through the exact `all-in-one --coordinator-etc-dir ... --worker-etc-dir
 ...` command; it adds object-store settings that local-filesystem scenarios
@@ -169,12 +168,6 @@ default scenarios through `--list-default` and runs each one with a single `--on
 invocation, so every scenario gets an independent summary row, log and
 artifact directory. It selects and reports only — `tools/ci/lib/system_scenarios.sh`
 holds no cluster lifecycle of its own.
-
-The same `task-lifecycle/distributed-baseline` scenario is reused by the
-FoundationDB and MySQL StateStore provider gates as a feature-binary
-coexistence smoke. Read it narrowly: it proves a feature-enabled binary still
-completes a standard FE/BE topology, query and cleanup, not that any query
-used that provider.
 
 The `rpc-ingress/*` scenarios require the real 1FE+3BE launch. They send
 authenticated raw gRPC requests to a BE to check header-stage refusal,
@@ -291,7 +284,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按provider/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
-常规 Rust 使用唯一 workspace/tests/bins/dev 主图和 nextest 逐测试进程；不再维护 normal/control 七包串行分图。实际开发 cfg 决定能力是否编入，准确有限授权继续逐角色生效。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行；外部 MySQL StateStore provider gate 与 fixture 保留。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
+常规 Rust 使用唯一 workspace/tests/bins/dev 主图和 nextest 逐测试进程；不再维护 normal/control 七包串行分图。实际开发 cfg 决定能力是否编入，准确有限授权继续逐角色生效。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
 
 ### MV 改写候选对账
 
@@ -302,6 +295,9 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 - `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
 
 ### MV 刷新与条件发布
+
+`mv/lake-restart` 从湖上读回 MV，重启 FE 后再次刷新并创建第二个 MV。
+显式重项 `catalog-state/drop-with-mv-reference` 在同一仓库核对目录移除前后的湖上对象和重建后的数据。
 
 使用私有 Iceberg REST、对象存储与 1FE+3BE。并发用例还会启动对端 FE。先取得精确请求或原语句授权命中，再触发后续操作。按表 UUID、父头、实际转发和提交、文件与独立查询核实效果，保留终页、Worker 和原 Action 退出证据。
 

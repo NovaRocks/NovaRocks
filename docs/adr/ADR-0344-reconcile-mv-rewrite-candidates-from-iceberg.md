@@ -1,5 +1,5 @@
 ---
-id: ADR-0343
+id: ADR-0344
 title: "Reconcile MV rewrite candidates from Iceberg"
 domain: [frontend-mv, provider-spi, configuration]
 status: active

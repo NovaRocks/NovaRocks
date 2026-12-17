@@ -62,7 +62,7 @@ novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms=600000
 `last_completed_timestamp_seconds`（同一前缀）。部分完成也会更新时间，需结合
 `running`、`catalogs_processed`、`catalog_retries_total`、`skipped_views_total` 与逐目录日志判断。
 `index_entries` 只统计当前准入分区中的候选数。再用 EXPLAIN 核对实际改写目标，确认查询开启改写、
-候选在前 16 个名字内，且发布可用。见 [改写候选对账](../../adr/ADR-0343-reconcile-mv-rewrite-candidates-from-iceberg.md)。
+候选在前 16 个名字内，且发布可用。见 [改写候选对账](../../adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
 
 ## 旧对象与名字重用
 

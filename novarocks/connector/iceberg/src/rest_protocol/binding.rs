@@ -379,7 +379,7 @@ impl SessionBinding {
         Ok(())
     }
 
-    // Design: ADR-0343 (docs/adr/ADR-0343-reconcile-mv-rewrite-candidates-from-iceberg.md)
+    // Design: ADR-0344 (docs/adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)
     /// Iceberg Java ResourcePaths / RESTUtil encode individual UTF-8
     /// components with URLEncoder. A literal plus and a space must stay
     /// distinguishable through the server's URLDecoder.

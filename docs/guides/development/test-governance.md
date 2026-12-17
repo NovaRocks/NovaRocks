@@ -224,7 +224,7 @@ SQL 的有效条件由原生列举逐例发布。`--suite` 默认选普通成员
 
 规范 helper 从 Cargo JSON 的真实 bin artifact 绑定 Server、SQL/System runner 和 error-manifest 的可执行路径与 SHA-256。最后一次相关 Cargo 后重新采集，并在消费前检查内容；缺路径、缺 required bin 或内容变化失败，不能回退旧程序。SQL 列举、执行和 error-manifest 检查直接使用已准备程序，不另起 `cargo run`。自报保存 stdout/stderr/实际退出；capabilities 据实际编译事实保留，`declared_profile=null` 与其它 unknown 不补造。自报不认证依赖最终 profile 或发布资格。
 
-普通 SQL 和有有限控制需求的 SQL/System 使用同一个显式主 Server。SQL 只接受 `NOVAROCKS_BIN`，System 使用 `--binary`。原生 owner 按本次实际选中动作冻结角色会话、statement、目标和授权，启动后控制仍需准确匹配；编入能力、debug/profile、`fault-scenario` 名称、旧环境或裸测试 CALL 均不授予动作权。非破坏观察也不授予 wipe。开发 cfg 使通用控制接缝可见；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择，运行时仍需准确授权。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出，不维护五变体构建。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行；列举准入资源上界由默认 connector 组件测试保护。外部 MySQL StateStore 专用 provider gate 及其 fixture 保留。外部 fixture、私有历史矩阵和 required-but-not-run 仍独立报告，主图单测通过不代替完整原输入。
+普通 SQL 和有有限控制需求的 SQL/System 使用同一个显式主 Server。SQL 只接受 `NOVAROCKS_BIN`，System 使用 `--binary`。原生 owner 按本次实际选中动作冻结角色会话、statement、目标和授权，启动后控制仍需准确匹配；编入能力、debug/profile、`fault-scenario` 名称、旧环境或裸测试 CALL 均不授予动作权。非破坏观察也不授予 wipe。开发 cfg 使通用控制接缝可见；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择，运行时仍需准确授权。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出，不维护五变体构建。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行；列举准入资源上界由默认 connector 组件测试保护。外部 fixture、私有历史矩阵和 required-but-not-run 仍独立报告，主图单测通过不代替完整原输入。
 
 ### 原生 Rust 执行、进程回收与原始结果
 
@@ -247,7 +247,7 @@ nextest 日常使用原生最低版本要求 **0.9.148**，兼容新版不因自
 
 正式材料不受普通 release/GC 影响，继续遵守上文正式保留/交接规则。运行锁及状态目录只支持经实际 FD 检查的本地 APFS/ext/XFS/Btrfs/tmpfs；容器显式 bind-mount 支持的本地状态目录，overlay/网络/未知文件系统不降级。完整范围、嵌套示例、平台验证缺口和 macOS 按需排查入口见 [test-support README](../../../tests/test-support/README.md)。当前 Linux x86_64 仍缺本轮生命周期/FD及真实消费者证据，文档和 macOS 定向通过不能替代该平台验收。
 
-Iceberg 单测用进程内 REST 服务建立目录与提交证据，SQL 和 System 测试用真实 REST 服务。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO、MySQL 和 FoundationDB 依赖由各自的专项入口准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
+Iceberg 单测用进程内 REST 服务建立目录与提交证据，SQL 和 System 测试用真实 REST 服务。默认 Rust 单测无需另行准备 Server、Docker 或外部服务。MinIO 由相应夹具准备，Paimon 暂停边界保留。Loom/Miri 保留专用工具链与 Tree Borrows 等条件。nextest 全量不自动扩展这些矩阵，也不接管 Docker、外部实例或所有 raw spawn 的生命周期。
 
 ### 原生集群验证
 
@@ -301,7 +301,7 @@ G2 的范围限于既有测试入口。RWM-10c 的 owner 交接与最终候选�
 |---|---|---|
 | result support、FS corpus、MV owner | 对应 Rust crate；本地、无集群 | 模块/helper/输入改动必跑，沿已有 Rust CI |
 | 慢端、并发结果与原查询期限 | system 精确 selector；1FE+3BE、显式 | writer/buffer/ACK/取消/helper 改动必跑；领域维护者每周手工轮次 |
-| 官方客户端、普通 Iceberg 视图与 MySQL 入口 | System 精确 selector；1FE+3BE、发行客户端，按场景使用 REST | 协议/结果呈现、客户端接线及相关 Provider 改动按影响运行；领域维护者每周手工轮次 |
+| 官方客户端与普通 Iceberg 视图 | System 精确 selector；1FE+3BE、发行客户端，按场景使用 REST | 协议/结果呈现、客户端接线及相关 Provider 改动按影响运行；领域维护者每周手工轮次 |
 | range/delete/planning/DOP | system 显式功能组；真实 fixture 和 1FE+3BE，成本较高 | provider/cache/delete/range/admission/fixture 改动必跑；每周相关领域轮次，缺输入如实记录 |
 | MV/OPTIMIZE | SQL correctness 的具体 case | publication/maintenance 改动必跑，沿既有 suite |
 | SSB/TPC-H/TPC-DS | 原生 SQL 三套 `explicit_only`，需独立供给 READY 输入 | 选择、分批和证据改动用 TPC-H `q2` 验证混合批次。READY 解析、publication/ETag、物理 warehouse/fixture 或原输入绑定作者改动须完整跑三套。维护者每周手工完整轮次 |

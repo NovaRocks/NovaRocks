@@ -21,6 +21,10 @@ partially-supersedes:
     scope: "Role-local properties replace the v3 snapshot renderer; the equivalent static listing scenario takes over the original evidence. Schema ownership and actual FE identity remain active"
     link: "ADR-0283-bind-test-catalogs-before-fe-startup.md"
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0343
+    scope: "References to other StateStore families in rule 6 and upgrade notes only."
+    link: "ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md"
 date: 2026-12-01
 provenance:
   - "discussion: 2026-11-30, catalog installation and private authority per native role"

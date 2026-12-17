@@ -355,22 +355,23 @@ impl MutationAction {
                     if self.preparation.poll_returned(cx).is_pending() {
                         return Poll::Pending;
                     }
-                    if self.preparation.result.as_ref().is_some_and(Result::is_err) {
-                        // The next poll of the decision records the first error before
-                        // abort. Project that exact cause now and retain its source.
-                        let failure = self
-                            .failure
-                            .insert(self.preparation.result.take().unwrap().err().unwrap());
-                        let error = project_failure(failure, &self.original.sql);
-                        self.fail(error);
-                        if self.provider.is_some() {
-                            self.phase = Phase::CloseProvider;
-                        } else {
-                            self.phase = Phase::Publication;
+                    let value = match self.preparation.result.take().unwrap() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // The next turn records the first failure before abort. Project
+                            // it now and keep the original source through residual handoff.
+                            let original = self.failure.insert(error);
+                            let projected = project_failure(original, &self.original.sql);
+                            self.fail(projected);
+                            self.phase = if self.provider.is_some() {
+                                Phase::CloseProvider
+                            } else {
+                                Phase::Publication
+                            };
+                            continue;
                         }
-                        continue;
-                    }
-                    match self.preparation.result.take().unwrap().unwrap() {
+                    };
+                    match value {
                         PhaseValue::Facts(facts) => {
                             self.facts = Some(facts);
                             if self.selected.is_some() || cancellation.reason().is_some() {

@@ -105,7 +105,7 @@ impl CatalogServiceMaterializer<'_> {
         let admission = self.original_catalog_admission(&relation.catalog).and_then(|current| {
             if current == observation { Ok(()) } else {
                 Err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error(
-                    "catalog attachment generation changed while acquiring its planning pin"))
+                    "catalog generation changed while acquiring its planning pin"))
             }
         });
         let fact = result.map_err(original_relation_error)?;
@@ -1037,7 +1037,7 @@ mod tests {
         ] {
             let expected = answer.clone().require_ready(&id).unwrap_err();
             let observation = CatalogRuntimeObservation {
-                attachment_id: uuid::Uuid::from_u128(1),
+                source_entry_id: uuid::Uuid::from_u128(1),
                 instance_id: id.clone(),
                 provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),

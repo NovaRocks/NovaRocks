@@ -31,8 +31,6 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod cancellation;
-#[cfg(target_os = "linux")]
-mod mysql;
 
 const S3_CREDENTIAL_ENV: [ScenarioEnv; 2] = [
     ScenarioEnv::new(
@@ -61,7 +59,6 @@ enum Mode {
     Jdbc,
     Python,
     View,
-    Mysql,
 }
 impl Mode {
     const fn selector(self) -> &'static str {
@@ -71,7 +68,6 @@ impl Mode {
             Self::Jdbc => "jdbc-probe",
             Self::Python => "python-dbapi",
             Self::View => "iceberg-view-roundtrip",
-            Self::Mysql => "mysql-client-refusal",
         }
     }
     const fn name(self) -> &'static str {
@@ -81,12 +77,11 @@ impl Mode {
             Self::Jdbc => "trino-interop/jdbc-probe",
             Self::Python => "trino-interop/python-dbapi",
             Self::View => "trino-interop/iceberg-view-roundtrip",
-            Self::Mysql => "trino-interop/mysql-client-refusal",
         }
     }
 
     const fn uses_rest(self) -> bool {
-        !matches!(self, Self::Python | Self::Mysql)
+        !matches!(self, Self::Python)
     }
 }
 
@@ -125,7 +120,6 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Mode::Jdbc,
         Mode::Python,
         Mode::View,
-        Mode::Mysql,
     ]
     .into_iter()
     .map(|mode| Box::new(TrinoInterop::new(mode)) as Box<dyn Scenario>)
@@ -308,9 +302,6 @@ impl Scenario for TrinoInterop {
             Mode::View => {
                 "Requires the declared Trino reference image, an ordinary Iceberg REST catalog with views, and 1FE+3BE."
             }
-            Mode::Mysql => {
-                "Requires the declared MySQL client image, Linux Docker host networking, Linux listener observation, and 1FE+3BE."
-            }
         };
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
@@ -368,18 +359,6 @@ impl Scenario for TrinoInterop {
                 "tests/system-test-runner/src/scenarios/trino_interop/python_dbapi.py"
             }
             Mode::View => "docker/iceberg-rest/trino_view_roundtrip.py",
-            Mode::Mysql => {
-                declaration = declaration
-                    .with_host(ScenarioHost::LINUX)
-                    .with_fixture(ScenarioFixture::Docker)
-                    .with_references(&[ReferenceInput::MysqlClientImage])
-                    .with_environment(DOCKER_ENVIRONMENT);
-                declaration.owned_inputs.push(OwnedInput {
-                    path: "docker/iceberg-rest/trino_fixture.py".into(),
-                    kind: InputKind::Container,
-                });
-                "tests/system-test-runner/src/scenarios/trino_interop/mysql_client_refusal.py"
-            }
         };
         declaration.owned_inputs.push(OwnedInput {
             path: source.into(),
@@ -564,9 +543,7 @@ impl Scenario for TrinoInterop {
             Err(anyhow::anyhow!(
                 "catalog cleanup awaits actual exit of the original cluster"
             ))
-        } else if owner.root.join("resource-intents.json").is_file()
-            || matches!(self.mode, Mode::Mysql)
-        {
+        } else if owner.root.join("resource-intents.json").is_file() {
             // The original probe owner settles its recorded resources. A retry
             // keeps the earlier cleanup and result files as prior materials.
             let captured = invoke(
@@ -646,12 +623,6 @@ fn run_client(
                 || run(Some(&path)),
             )
         }
-        #[cfg(target_os = "linux")]
-        Mode::Mysql => mysql::run(context, deadline, || run(None)),
-        #[cfg(not(target_os = "linux"))]
-        Mode::Mysql => Err(anyhow::anyhow!(
-            "MySQL listener observation requires native Linux"
-        )),
         _ => run(None),
     }
 }
@@ -730,26 +701,6 @@ fn invoke(
                     environment.abi.clone(),
                     "--interpreter".into(),
                     environment.path.display().to_string(),
-                ],
-            )
-        }
-        Mode::Mysql => {
-            let image = owner
-                .reference
-                .mysql_client_image
-                .as_ref()
-                .context("run entry omitted the declared MySQL client image")?;
-            (
-                generic.join("mysql_client_refusal.py"),
-                vec![
-                    mode.to_owned(),
-                    "--image".into(),
-                    image
-                        .image_id
-                        .clone()
-                        .unwrap_or_else(|| image.alias.clone()),
-                    "--image-alias".into(),
-                    image.alias.clone(),
                 ],
             )
         }

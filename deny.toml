@@ -98,12 +98,12 @@ wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "simplest-path"
 skip = [
-    # Connector and StateStore stacks resolve distinct encoding/crypto lines.
+    # Connector and storage stacks resolve distinct encoding/crypto lines.
     { crate = "asyncband@0.8.1", reason = "Reqsign core 3.3.4 requires asyncband 0.8; OpenDAL 0.59 retains asyncband 0.7" },
     { crate = "base64@0.23.1", reason = "transitive through Arrow/Parquet 60, OpenDAL 0.59 core/S3, and Reqsign 3" },
     { crate = "block-buffer@0.12.1", reason = "transitive through opendal-core and digest 0.11" },
     { crate = "const-oid@0.9.6", reason = "transitive through the current DER stack" },
-    { crate = "cpufeatures@0.3.0", reason = "transitive through foundationdb/mysql_async rand 0.10" },
+    { crate = "cpufeatures@0.3.0", reason = "transitive through aes 0.9, sha1 0.11 and sha2 0.11" },
     { crate = "crypto-common@0.2.2", reason = "transitive through opendal-core and digest 0.11" },
     { crate = "digest@0.11.3", reason = "transitive through opendal-core and md-5 0.11" },
     { crate = "jiff@1.1.0", reason = "Reqsign core 3.3.4 requires Jiff 1; OpenDAL 0.59 retains Jiff 0.2" },
@@ -118,7 +118,7 @@ skip = [
     { crate = "ctr@0.10.1", reason = "hdfs-native 0.14.6 requires ctr 0.10; Iceberg aes-gcm retains ctr 0.9" },
     { crate = "hmac@0.13.0", reason = "hdfs-native 0.14.6 and Reqsign 3 require hmac 0.13; RPC trust, cluster harness and Reqsign 0.16 retain hmac 0.12" },
     { crate = "inout@0.2.5", reason = "cipher 0.5 requires inout 0.2; the Iceberg cipher 0.4 family retains inout 0.1" },
-    { crate = "sha1@0.11.0", reason = "Reqsign 3 requires sha1 0.11; mysql_common 0.37 and Reqsign 0.16 retain sha1 0.10" },
+    { crate = "sha1@0.11.0", reason = "Reqsign 3 requires sha1 0.11; String functions and Reqsign 0.16 retain sha1 0.10" },
     { crate = "sha2@0.11.1", reason = "Reqsign 3 requires sha2 0.11; workspace consumers and retained SDKs use sha2 0.10" },
     { crate = "wasi@0.14.7+wasi-0.2.4", reason = "HDFS whoami 2 uses wasite 1 and WASI 0.13-0.14; mio and getrandom retain the WASI 0.11 ABI" },
 
@@ -131,22 +131,21 @@ skip = [
     { crate = "thiserror-impl@1.0.69", reason = "transitive through thiserror 1" },
 
     # Allocator, collection, and randomness lines are selected by different upstreams.
-    { crate = "getrandom@0.3.4", reason = "transitive through tempfile, mysql_common, and rand_core 0.9" },
+    { crate = "getrandom@0.3.4", reason = "transitive through tempfile and rand_core 0.9" },
     { crate = "getrandom@0.4.3", reason = "transitive through uuid and rand 0.10" },
     { crate = "hashbrown@0.12.3", reason = "transitive through indexmap 1" },
     { crate = "hashbrown@0.14.5", reason = "transitive through DashMap and execution collections" },
     { crate = "hashbrown@0.17.0", reason = "transitive through Arrow, Parquet, and lru 0.18" },
     { crate = "indexmap@1.9.3", reason = "transitive through tonic tower 0.4" },
-    { crate = "num-bigint@0.4.6", reason = "apache-avro 0.21, bigdecimal 0.4 and MySQL SDKs retain num-bigint 0.4 while Arrow/Parquet 60 require 0.5; remove when the last 0.4 consumer migrates" },
+    { crate = "num-bigint@0.4.6", reason = "apache-avro 0.21 and bigdecimal 0.4 retain num-bigint 0.4 while Arrow/Parquet 60 require 0.5; remove when the last 0.4 consumer migrates" },
     { crate = "r-efi@5.3.0", reason = "transitive through getrandom 0.3" },
     { crate = "rand@0.9.5", reason = "transitive through Iceberg, Avro, HDFS, and Volo" },
-    { crate = "rand@0.10.2", reason = "transitive through FoundationDB and mysql_async" },
+    { crate = "rand@0.10.2", reason = "transitive through hdfs-native 0.14.6" },
     { crate = "rand_chacha@0.9.0", reason = "transitive through rand 0.9" },
     { crate = "rand_core@0.9.3", reason = "transitive through rand 0.9" },
     { crate = "rand_core@0.10.1", reason = "transitive through rand 0.10" },
 
     # Storage and wire providers retain their upstream protocol/version families.
-    { crate = "libloading@0.9.0", reason = "transitive through hdfs-native 0.14.6; clang-sys retains libloading 0.8" },
     { crate = "prost@0.14.3", reason = "transitive through the HDFS provider" },
     { crate = "prost-derive@0.14.3", reason = "transitive through prost 0.14" },
     { crate = "prost-types@0.14.3", reason = "transitive through the HDFS provider" },

@@ -2,9 +2,9 @@
 id: ADR-0122
 title: "SQLite is the only production StateStore"
 domain: [crate-boundary, configuration]
-status: active
+status: superseded
 supersedes: [ADR-0093]
-superseded-by: null
+superseded-by: ADR-0343
 partially-superseded-by:
   - id: ADR-0338
     scope: "FE production database opening and configuration. Provider isolation remains in force."

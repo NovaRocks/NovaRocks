@@ -152,11 +152,11 @@ impl Fixture {
             resources,
             std::num::NonZeroUsize::new(1).unwrap(),
         );
-        let attachment_id = uuid::Uuid::now_v7();
+        let source_entry_id = uuid::Uuid::now_v7();
         let catalog = factory.open_catalog(CatalogScopeIdentity::new(
             provider.clone(),
             instance.clone(),
-            attachment_id,
+            source_entry_id,
         ));
         let binding = catalog
             .materialize(
@@ -172,7 +172,7 @@ impl Fixture {
             instance.clone(),
             CatalogConfigurationObservation {
                 runtime: CatalogRuntimeObservation {
-                    attachment_id,
+                    source_entry_id,
                     instance_id: instance.clone(),
                     provider_id: provider.clone(),
                     generation: 1,

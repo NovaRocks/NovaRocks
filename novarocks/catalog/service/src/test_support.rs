@@ -162,3 +162,61 @@ fn unsupported() -> ConnectorError {
         "test-only control capability",
     )
 }
+
+/// One statement publication. Count only completed, committed memory changes.
+pub fn memory_receipt(
+    allowed: bool,
+) -> (
+    crate::CatalogMutationReceipt,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use novarocks_connector_api::connector::{
+        ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
+        ConnectorStopOwner,
+    };
+    use novarocks_connector_types::LakePublicationDisposition;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct Gate {
+        allowed: bool,
+        commits: Arc<AtomicUsize>,
+    }
+    impl ConnectorPublicationAuthority for Gate {
+        fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+            Some(Arc::new(self.clone()))
+        }
+    }
+    impl ConnectorPublicationOperation for Gate {
+        fn authorize(&self) -> bool {
+            self.allowed
+        }
+        fn observe(
+            &self,
+            effect: Option<LakePublicationDisposition>,
+            deleted: bool,
+            finished: bool,
+        ) {
+            assert!(self.allowed && finished && !deleted);
+            assert_eq!(effect, Some(LakePublicationDisposition::KnownCommitted));
+            self.commits.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let commits = Arc::new(AtomicUsize::new(0));
+    let context = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        ConnectorStopOwner::new().view(),
+        1024,
+        4096,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_statement_publication(Some(Arc::new(Gate {
+        allowed,
+        commits: commits.clone(),
+    })));
+    let receipt =
+        crate::CatalogMutationReceipt::for_memory_publication(context.open_publication().unwrap());
+    (receipt, commits)
+}

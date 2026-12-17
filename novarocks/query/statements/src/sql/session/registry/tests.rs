@@ -646,7 +646,7 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
 fn identity(catalog: &str, generation: u64) -> CatalogPropertyIdentity {
     let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
     CatalogPropertyIdentity {
-        attachment_id: uuid::Uuid::from_u128(u128::from(generation)),
+        source_entry_id: uuid::Uuid::from_u128(u128::from(generation)),
         control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             u128::from(generation).to_be_bytes(),
         ),
