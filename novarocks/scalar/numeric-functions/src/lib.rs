@@ -100,6 +100,7 @@ impl RowFunction for BinaryMath {
 mod arithmetic;
 mod bitwise;
 mod classification;
+mod distributions;
 mod math;
 mod numeric_text;
 mod primitive;
@@ -113,6 +114,7 @@ fn contribute_ordinary(
     vector_distance::contribute(builder)?;
     math::contribute(builder)?;
     classification::contribute(builder)?;
+    distributions::contribute(builder)?;
     numeric_text::contribute(builder)?;
     bitwise::contribute(builder)?;
     rounding::contribute(builder)?;

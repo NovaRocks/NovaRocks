@@ -4126,6 +4126,7 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
  "rand 0.8.8",
+ "xsf",
 ]
 
 [[package]]
@@ -8049,6 +8050,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3a56132a0d6ecbe77352edc10232f788fc4ceefefff4cab784a98e0e16b6b51"
 dependencies = [
  "xml",
+]
+
+[[package]]
+name = "xsf"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a79ffbd60b1726955e20c8c01d055849164c739a10628c56e6cb557822e94f5"
+dependencies = [
+ "num-complex",
+ "num-traits",
 ]
 
 [[package]]
