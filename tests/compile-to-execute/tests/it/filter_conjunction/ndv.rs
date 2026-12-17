@@ -17,11 +17,11 @@
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_physical_plan::NodeKind;
-use novarocks_sql_testkit::ndv_sql_source;
+use novarocks_sql_testkit::ndv_sql_source_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 const HAVING: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(CAST(v AS BIGINT)) = 0 ORDER BY k;";
 fn permanent() {
-    let source = ndv_sql_source(HAVING);
+    let source = ndv_sql_source_in(crate::fixtures::product_functions(), HAVING);
     let mut filter_fragment = None;
     for (&id, fragment) in source.plan().fragments() {
         for node in fragment.nodes().values() {

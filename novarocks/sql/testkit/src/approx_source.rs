@@ -36,10 +36,18 @@ use novarocks_sql::compiler::{
     SqlSessionContext, SqlStatementInput,
 };
 
-pub fn approx_sql_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    approx_sql_source_with_semantics(sql, novarocks_sql::sql_mode::SqlSemanticSettings::default())
+pub fn approx_sql_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    approx_sql_source_with_semantics(
+        functions,
+        sql,
+        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+    )
 }
 fn approx_sql_source_with_semantics(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
@@ -60,10 +68,8 @@ fn approx_sql_source_with_semantics(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-        ),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(functions.metadata().clone()),
+        functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: 64,

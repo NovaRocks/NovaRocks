@@ -51,11 +51,13 @@ impl SystemTableSnapshotFactPort for CountSnapshots {
     }
 }
 pub(super) fn request(
+    bundles: &[&dyn novarocks_functions::FunctionBundleContributor],
     sql: &str,
     intent: SqlCompileIntent,
     control: SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+    let sealed = novarocks_functions::testkit::installed_bundles(bundles);
     SqlFinalPlanCompileRequest::new(
         novarocks_physical_plan::PlanVersionId::try_new([53; 16]).unwrap(),
         SqlStatementInput::parsed_query(Box::new(query)),
@@ -70,10 +72,8 @@ pub(super) fn request(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-        ),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+        sealed,
         crate::application::test_constant_policy(),
         control,
         novarocks_physical_plan::PipelineDopDomain {
@@ -146,7 +146,15 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
         let completed = tokio::time::timeout(
             Duration::from_secs(5),
             driver.complete(
-                request(sql, intent, compile),
+                request(
+                    &[
+                        &novarocks_aggregate_functions::AggregateFunctions,
+                        &novarocks_value_functions::ValueFunctions,
+                    ],
+                    sql,
+                    intent,
+                    compile,
+                ),
                 source.scope.capacity.scope(),
                 &taken,
                 cpu.as_ref(),
@@ -270,6 +278,7 @@ async fn original_fe_completion_rejects_a_provider_carrier_type_mismatch_as_inte
         Duration::from_secs(5),
         driver.complete(
             request(
+                &[&crate::fixtures::functions::Identity],
                 "SELECT table_name FROM system.information_schema.tables",
                 SqlCompileIntent::Query,
                 source.planning().unwrap().control.clone(),
@@ -348,11 +357,26 @@ async fn original_fe_completion_carries_typed_state_table_declaration_into_compi
     let control = source.scope.planning.as_ref().unwrap().control.clone();
     let taken = ReadAccessSink::new();
     let driver = FinalPlanCompletionDriver::new(facts.clone());
-    let completed=driver.complete(
-        request("SELECT data_eligibility, manageability_reason, target_uuid, last_refresh_time, base_tables, manageability FROM system.runtime.materialized_view_states",
-            SqlCompileIntent::Explain { level:ExplainLevel::Normal,analyze:false },control),
-        source.scope.capacity.scope(),&taken,cpu.as_ref(),
-    ).await.unwrap().unwrap();
+    let sql = "SELECT data_eligibility, manageability_reason, target_uuid, last_refresh_time, \
+                base_tables, manageability FROM system.runtime.materialized_view_states";
+    let completed = driver
+        .complete(
+            request(
+                &[&crate::fixtures::functions::Identity],
+                sql,
+                SqlCompileIntent::Explain {
+                    level: ExplainLevel::Normal,
+                    analyze: false,
+                },
+                control,
+            ),
+            source.scope.capacity.scope(),
+            &taken,
+            cpu.as_ref(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!completed.plan().fragments().is_empty());
     assert_eq!(counted.calls.load(Ordering::Relaxed), 0);
     assert!(taken.into_taken().is_empty());

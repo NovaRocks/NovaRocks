@@ -90,7 +90,7 @@ fn analyze(
         query,
         source,
         "default",
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Temporal, Value],
         &crate::sql_mode::SqlSemanticSettings::default(),
         policy,
         &crate::compiler::SqlCompileControl::unbounded(),
@@ -363,7 +363,7 @@ fn extract_binding_sole_canonical_helper_preserves_every_original_control_prefix
         let argument = project(&query, 0).clone();
         let good = Trace::default();
         let result = super::resolve_expr::bind_scalar_function_call_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Temporal],
             "year",
             vec![argument.clone()],
             DecimalOverflowPolicy::ReportError,
@@ -384,7 +384,7 @@ fn extract_binding_sole_canonical_helper_preserves_every_original_control_prefix
                     refusal: Some((at, cause.clone())),
                 };
                 let error = match super::resolve_expr::bind_scalar_function_call_with_catalog(
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Temporal],
                     "year",
                     vec![argument.clone()],
                     DecimalOverflowPolicy::ReportError,

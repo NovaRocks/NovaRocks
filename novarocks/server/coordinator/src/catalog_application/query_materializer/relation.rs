@@ -893,6 +893,7 @@ mod tests {
             .unwrap();
         assert!(source.needs().is_empty());
         let catalog = source.capture(&[]).unwrap();
+        let sealed = crate::fixtures::functions::identity_only();
         let result = SqlCompiler::analyze(SqlAnalyzeRequest::new(
             SqlStatementInput::parsed_query(Box::new(query)),
             SqlCompileIntent::AnalyzeOnly,
@@ -904,8 +905,8 @@ mod tests {
             },
             SqlPlanningEnvironment::NotApplicable,
             &catalog,
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed.metadata(),
+            sealed.clone(),
             None,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),

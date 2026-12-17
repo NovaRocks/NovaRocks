@@ -21,7 +21,7 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_functions::{FunctionArgumentType, json_sql::JsonFunction};
 use novarocks_scalar_types::ValueLogicalType;
 
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 fn declared_fields() -> Vec<Field> {
     [
@@ -112,7 +112,8 @@ fn json_object_sql_metadata_and_error_preservation() {
     }
     .function_id();
     for (query, sql) in SQL_CASES {
-        let source = sql_source_with_declared_fields(sql, &fields);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
         let plan = source.plan();
         let result = plan.result_port().unwrap();
         let live = ancestors(plan, (result.fragment, result.output.node));

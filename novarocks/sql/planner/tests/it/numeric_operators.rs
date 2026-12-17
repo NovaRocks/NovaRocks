@@ -21,13 +21,14 @@ use novarocks_physical_plan::{HashJoinCondition, NodeKind};
 use novarocks_scalar_types::{JoinKeyMatch, OperatorFunction, TrinoCastMode};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
-use novarocks_sql_testkit::{sql_source, try_sql_source_with_declared_fields};
+use novarocks_sql_testkit::{sql_source_in, try_sql_source_with_declared_fields_in};
 
 use super::fixtures::expression_sources;
 
 #[test]
 fn numeric_operators_preserve_explicit_selected_width_and_expression_identity() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Numeric, Value],
         "SELECT k + DECIMAL '1.25' AS sum, k IS DISTINCT FROM DECIMAL '0.00' AS different FROM fixture",
         DataType::Decimal128(7, 3),
     );
@@ -49,7 +50,8 @@ fn numeric_operators_preserve_explicit_selected_width_and_expression_identity() 
 
 #[test]
 fn numeric_comparison_requires_an_explicit_text_to_integer_cast() {
-    let rejected = try_sql_source_with_declared_fields(
+    let rejected = try_sql_source_with_declared_fields_in(
+        installed![Value],
         "SELECT k > 5 FROM fixture",
         &[Field::new("k", DataType::Utf8, true)],
     );
@@ -59,7 +61,11 @@ fn numeric_comparison_requires_an_explicit_text_to_integer_cast() {
             if error.kind() == AnalyzeErrorKind::TypeMismatch
     ));
 
-    let source = sql_source("SELECT CAST(k AS INTEGER) > 5 FROM fixture", DataType::Utf8);
+    let source = sql_source_in(
+        installed![Value],
+        "SELECT CAST(k AS INTEGER) > 5 FROM fixture",
+        DataType::Utf8,
+    );
     assert!(expression_sources(&source).any(|(_, node, expression)| {
         let ExprKind::FunctionCall { function, args } = &expression.kind else {
             return false;
@@ -90,7 +96,8 @@ fn numeric_operators_freeze_ordinary_and_null_safe_double_join_relations() {
         (JoinKeyMatch::IeeeFloat, false, "l.k = r.k"),
         (JoinKeyMatch::Grouping, true, "l.k IS NOT DISTINCT FROM r.k"),
     ] {
-        let source = sql_source(
+        let source = sql_source_in(
+            installed![Value],
             &format!("SELECT l.k, r.k FROM fixture l FULL JOIN fixture r ON {predicate}"),
             DataType::Float64,
         );
@@ -121,7 +128,8 @@ fn numeric_operators_freeze_ordinary_and_null_safe_double_join_relations() {
 
 #[test]
 fn numeric_operators_are_valid_distinct_aggregate_arguments() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Numeric, Aggregate],
         "SELECT COUNT(DISTINCT k % 3), SUM(DISTINCT k + 1), AVG(DISTINCT k * 2) FROM fixture",
         DataType::Int32,
     );

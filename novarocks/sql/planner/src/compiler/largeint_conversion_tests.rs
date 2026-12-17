@@ -26,6 +26,8 @@ fn analyze_largeint_cast(
     source_type: DataType,
     control: SqlCompileControl,
 ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
+    let installation = installation![Identity];
+
     let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
     catalog.create_database("db").unwrap();
     catalog
@@ -59,8 +61,8 @@ fn analyze_largeint_cast(
         },
         SqlPlanningEnvironment::Distributed,
         &snapshot,
-        crate::functions::builtin_sql_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installation.metadata(),
+        installation.clone(),
         None,
         crate::constant::test_constant_policy(),
         control,

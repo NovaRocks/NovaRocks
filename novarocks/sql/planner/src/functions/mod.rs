@@ -19,14 +19,10 @@
 //!
 //! Syntax admission, analyzer argument extraction and the SQL catalogue trait
 //! remain here. Declarations, overload selection and result type policies live
-//! in `novarocks_functions::builtin`; this adapter owns no second resolver.
+//! in the function bundles. This adapter owns no second resolver.
 
 #[cfg(test)]
 mod selected_preparation_tests;
-#[cfg(test)]
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
-#[cfg(test)]
-use novarocks_builtin_functions::builtin_engine_function_catalog;
 pub(crate) use novarocks_functions::resolve_bound_aggregate;
 
 use std::sync::Arc;
@@ -797,21 +793,6 @@ pub(crate) fn extend_aggregate_arguments<'a>(
 }
 
 #[cfg(test)]
-pub(crate) fn builtin_function_volatility(name: &str) -> FunctionVolatility {
-    builtin_sql_function_catalog().volatility(name)
-}
-
-#[cfg(test)]
-pub fn builtin_sql_function_catalog() -> &'static dyn crate::compiler::SqlFunctionCatalog {
-    builtin_engine_function_catalog()
-}
-
-#[cfg(test)]
-pub(crate) fn test_function_catalog_snapshot() -> Arc<dyn crate::compiler::SqlFunctionCatalog> {
-    builtin_sql_function_catalog().snapshot()
-}
-
-#[cfg(test)]
 pub(crate) fn test_resolved_aggregate(
     name: &str,
     argument_types: &[DataType],
@@ -832,7 +813,7 @@ pub(crate) fn test_resolved_aggregate(
         arguments: &arguments,
         logical_argument_count: arguments.len(),
     };
-    let catalog = builtin_engine_function_catalog();
+    let catalog = test_metadata![Aggregate];
     let exact = if distinct {
         catalog.resolve_distinct_aggregate(&name, request, &control)
     } else {
@@ -1002,7 +983,7 @@ pub(crate) fn test_installed_blob_aggregate_catalog() -> EngineFunctionCatalog {
 #[cfg(test)]
 pub(crate) fn test_installed_blob_aggregate_seal()
 -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
-    let builtin = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let builtin = installed![Identity];
     let builtin = builtin.metadata();
     let theta = test_installed_blob_aggregate_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
@@ -1171,7 +1152,7 @@ mod tests {
 
     #[test]
     fn json_output_domain_uses_bound_result_not_shadowed_function_spelling() {
-        let builtin = build_builtin_engine_function_catalog().unwrap();
+        let builtin = test_metadata![Json].clone();
         let args = [value_argument(DataType::Utf8, false, None)];
         let bound = resolve_exact_scalar(&builtin, "json_parse", &args);
         assert_eq!(
@@ -1222,7 +1203,7 @@ mod tests {
         };
         use novarocks_scalar_types::SemanticParameterKey as Key;
 
-        let catalog = builtin_sql_function_catalog();
+        let catalog = sql_catalog![Numeric, Text, Temporal, Value, System];
         for name in ["rand", "random", "uuid", "sleep"] {
             assert_eq!(
                 catalog.volatility(name),
@@ -1232,7 +1213,7 @@ mod tests {
         }
         assert_eq!(catalog.volatility("lower"), FunctionVolatility::Immutable);
 
-        let engine = builtin_engine_function_catalog();
+        let engine = test_metadata![Numeric, Text, Temporal, Value, System];
         for (name, clock) in [
             ("now", None),
             ("current_date", None),
@@ -1275,7 +1256,7 @@ mod tests {
 
     #[test]
     fn sqlx1_function_snapshot_resolves_registered_signature() {
-        let resolved = builtin_sql_function_catalog()
+        let resolved = sql_catalog![Text]
             .resolve_scalar_signature(
                 "lower",
                 &[DataType::Utf8],
@@ -1316,7 +1297,7 @@ mod tests {
 
     #[test]
     fn json_output_domain_uses_bound_identity_not_shadowed_function_spelling() {
-        let builtin = build_builtin_engine_function_catalog().unwrap();
+        let builtin = test_metadata![Json].clone();
         let args = [value_argument(DataType::Utf8, false, None)];
         let bound = resolve_exact_scalar(&builtin, "json_parse", &args);
         assert_eq!(
@@ -1375,19 +1356,8 @@ mod tests {
     }
 
     #[test]
-    fn builtin_bundle_is_canonical_and_reproducible() {
-        let first = build_builtin_engine_function_catalog().expect("first catalog");
-        let second = build_builtin_engine_function_catalog().expect("second catalog");
-        assert_eq!(first.digest(), second.digest());
-        assert!(!first.definitions().is_empty());
-        assert!(first.definitions().windows(2).all(|pair| {
-            (pair[0].canonical_name(), pair[0].kind()) < (pair[1].canonical_name(), pair[1].kind())
-        }));
-    }
-
-    #[test]
     fn exact_scalar_nullability_is_owned_by_the_binding() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Numeric, Value, Aggregate].clone();
         let nonnull = [value_argument(DataType::Int64, false, None)];
         let nullable = [value_argument(DataType::Int64, true, None)];
         assert!(!scalar_result(&resolve_exact_scalar(&catalog, "abs", &nonnull)).nullable());
@@ -1436,7 +1406,7 @@ mod tests {
 
     #[test]
     fn literal_dependent_dynamic_scalars_freeze_exact_result_shapes() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Numeric, Collection].clone();
         let named = [
             value_argument(DataType::Utf8, false, Some(test_utf8_constant("left"))),
             value_argument(DataType::Int64, false, None),
@@ -1478,61 +1448,9 @@ mod tests {
     }
 
     #[test]
-    fn exact_table_binding_freezes_unnest_relation_columns() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
-        let list = DataType::List(Arc::new(arrow::datatypes::Field::new(
-            "item",
-            DataType::Int64,
-            false,
-        )));
-        let arguments = [value_argument(list.clone(), false, None)];
-        let binding = catalog
-            .resolve_bound_user(
-                "unnest",
-                FunctionKind::Table,
-                FunctionBindingRequest {
-                    expected_result_type: None,
-                    arguments: &arguments,
-                    logical_argument_count: 1,
-                },
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .expect("UNNEST binding");
-        assert_eq!(binding.function_id.as_str(), "builtin.table/unnest/v1");
-        assert_eq!(binding.kind, FunctionKind::Table);
-        assert_eq!(
-            binding.semantics.intrinsic_row_error,
-            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
-        );
-        catalog
-            .validate_bound(
-                &binding,
-                FunctionBindingRequest {
-                    expected_result_type: None,
-                    arguments: &arguments,
-                    logical_argument_count: 1,
-                },
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .expect("exact installed table binding");
-        assert_eq!(
-            binding.selected.argument_types.as_ref(),
-            &[FunctionArgumentType::Value(FunctionValueType::new(
-                list, false
-            ))]
-        );
-        assert_eq!(
-            binding.selected.result_type,
-            FunctionResultType::Relation(novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
-                vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
-            ))
-        );
-    }
-
-    #[test]
     fn distinct_selection_preserves_logical_arity_and_ordered_channels() {
         use novarocks_functions::AggregateSemantics::*;
-        let catalog = builtin_sql_function_catalog();
+        let catalog = sql_catalog![Aggregate];
         let control = crate::compiler::SqlCompileControl::unbounded();
         let args = [
             value_argument(DataType::Int64, true, None),
@@ -1588,7 +1506,7 @@ mod tests {
 
     #[test]
     fn aggregate_resolution_is_catalog_backed_and_exact() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Aggregate].clone();
         let resolved = resolve_bound_aggregate(
             &catalog,
             "count",
@@ -1658,7 +1576,7 @@ mod tests {
 
     #[test]
     fn ordered_update_resolution_does_not_widen_logical_overloads() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Aggregate].clone();
         assert!(matches!(
             resolve_bound_aggregate(
                 &catalog,
@@ -1711,7 +1629,7 @@ mod tests {
 
     #[test]
     fn abs_exact_bindings_freeze_same_input_and_output_widths() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Numeric].clone();
         let control = crate::compiler::SqlCompileControl::unbounded();
         let negate = novarocks_scalar_types::OperatorFunction::Negation.function_id();
         for input in [
@@ -1754,7 +1672,7 @@ mod tests {
 
     #[test]
     fn abs_exact_binding_rejects_a_stale_promoted_integer_result() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let catalog = test_metadata![Numeric].clone();
         for (input, retired_result) in [
             (
                 DataType::Int8,
@@ -1801,7 +1719,7 @@ mod tests {
     #[test]
     fn selected_builtin_row_effects_follow_exact_implementation_contract() {
         use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
-        let catalog = build_builtin_engine_function_catalog().unwrap();
+        let catalog = test_metadata![Text, Json, System, Mv].clone();
         for (name, arguments, expected) in [
             (
                 "lower",
@@ -1856,7 +1774,7 @@ mod tests {
             TemporalPrecision, TemporalType, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
         };
 
-        let catalog = build_builtin_engine_function_catalog().unwrap();
+        let catalog = test_metadata![Collection].clone();
         let control = &crate::compiler::SqlCompileControl::unbounded();
         let list = |ty| DataType::List(Arc::new(Field::new_list_field(ty, true)));
         let row = |ty| DataType::Struct(vec![Field::new("x", ty, true)].into());
@@ -1951,7 +1869,7 @@ mod tests {
 
     #[test]
     fn selected_collection_shapes_preserve_recursive_equality() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
+        let catalog = test_metadata![Collection].clone();
         let list = |ty| DataType::List(Arc::new(arrow::datatypes::Field::new("item", ty, true)));
         for name in [
             "contains",
@@ -2035,58 +1953,6 @@ mod tests {
             bound.semantics.intrinsic_row_error,
             novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
         );
-    }
-
-    #[test]
-    fn selected_array_domain_is_checked_after_argument_widening() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow::datatypes::Field::new("item", ty, true)));
-        for name in ["contains", "array_position", "array_remove"] {
-            let arguments = [
-                value_argument(list(DataType::Int64), true, None),
-                value_argument(DataType::Decimal256(60, 2), true, None),
-            ];
-            assert!(
-                catalog
-                    .resolve_bound_user(
-                        name,
-                        FunctionKind::Scalar,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: 2
-                        },
-                        &crate::compiler::SqlCompileControl::unbounded(),
-                    )
-                    .is_err(),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn selected_array_ordering_retains_null_only_and_empty_profiles() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let list = |ty| DataType::List(Arc::new(arrow::datatypes::Field::new("item", ty, true)));
-        for name in ["array_sort", "array_min", "array_max"] {
-            let arguments = vec![value_argument(list(DataType::Null), true, None)];
-            let bound = resolve_exact_scalar(&catalog, name, &arguments);
-            catalog
-                .validate_bound(
-                    &bound,
-                    FunctionBindingRequest {
-                        expected_result_type: None,
-                        arguments: &arguments,
-                        logical_argument_count: arguments.len(),
-                    },
-                    &crate::compiler::SqlCompileControl::unbounded(),
-                )
-                .unwrap();
-            assert_eq!(
-                bound.semantics.intrinsic_row_error,
-                novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
-            );
-        }
     }
 }
 

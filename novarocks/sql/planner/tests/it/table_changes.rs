@@ -62,8 +62,13 @@ fn start(
     ));
     let mut session = super::fixtures::session(semantics, true);
     session.current_catalog = Some("ice".into());
-    let request = super::fixtures::table_free_request(sql, session, control)
-        .with_catalog_qualifications(qualifications(provider));
+    let request = super::fixtures::table_free_request(
+        crate::fixtures::without_builtins(),
+        sql,
+        session,
+        control,
+    )
+    .with_catalog_qualifications(qualifications(provider));
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
@@ -239,6 +244,7 @@ fn table_changes_types_selectors_from_the_original_execute_bindings() {
         )
         .unwrap();
         let request = super::fixtures::plan_request(
+            crate::fixtures::without_builtins(),
             SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql))
                 .with_prepared_parameters(Arc::new(parameters)),
             SqlCompileIntent::Query,

@@ -823,7 +823,9 @@ mod tests {
         snapshot: std::sync::Arc<crate::compiler::mv_rewrite::SqlImvRewriteSnapshot>,
     ) -> RewriteContext<'static> {
         let mut ctx = RewriteContext::for_mv_refresh(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(
+            sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
+        );
         ctx.set_scalar_arena(std::rc::Rc::new(
             std::cell::RefCell::new(ScalarArena::new()),
         ));

@@ -132,6 +132,7 @@ const UPPER: &str = "builtin.scalar/upper/v1";
 fn sql_fold_dependency_real_upper_removed_from_plan_keeps_exact_binding_and_cv() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile_table_free(
+        installed![Text],
         "SELECT upper('Straße') AS folded",
         session(Default::default(), true),
         &probe.control(),
@@ -165,6 +166,7 @@ fn sql_fold_dependency_real_upper_removed_from_plan_keeps_exact_binding_and_cv()
 fn sql_fold_dependency_keeps_actual_binary_between_decode_and_encode() {
     let probe = Arc::new(FoldProbe::default());
     compile_table_free(
+        installed![Text],
         "SELECT to_base64(from_base64('/wA='))",
         session(Default::default(), true),
         &probe.control(),
@@ -195,6 +197,7 @@ fn sql_fold_dependency_keeps_actual_binary_between_decode_and_encode() {
 fn sql_fold_preserves_raw_real_and_integer_word_types() {
     let probe = Arc::new(FoldProbe::default());
     compile_table_free(
+        installed![Text],
         "SELECT to_ieee754_32(from_ieee754_32(X'7FA00001')), from_big_endian_32(X'FFFFFFFE')",
         session(Default::default(), true),
         &probe.control(),
@@ -245,6 +248,7 @@ fn sql_fold_preserves_raw_real_and_integer_word_types() {
 fn sql_fold_dependency_two_actual_functions_both_recorded_before_replacement() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile_table_free(
+        installed![Text],
         "SELECT upper('first') AS a, upper('second') AS b",
         session(Default::default(), true),
         &probe.control(),
@@ -282,6 +286,7 @@ fn sql_fold_dependency_two_actual_functions_both_recorded_before_replacement() {
 fn sql_fold_dependency_cast_intrinsic_retains_exact_source_result_policy() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile_table_free(
+        crate::fixtures::without_builtins(),
         "SELECT CAST(12 AS VARCHAR) AS folded_cast",
         session(Default::default(), true),
         &probe.control(),
@@ -322,6 +327,7 @@ fn sql_fold_dependency_observation_refusal_keeps_cause_and_prevents_publication(
             ..FoldProbe::default()
         });
         let Err(SqlCompileProgressError::Compile(error)) = compile_table_free(
+            installed![Text],
             "SELECT upper('never')",
             session(Default::default(), true),
             &probe.control(),
@@ -344,6 +350,7 @@ fn sql_fold_dependency_query_owned_receipts_are_isolated_and_released() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             compile_table_free(
+                installed![Text],
                 "SELECT upper('left')",
                 session(Default::default(), true),
                 &left.control(),
@@ -352,6 +359,7 @@ fn sql_fold_dependency_query_owned_receipts_are_isolated_and_released() {
         });
         scope.spawn(|| {
             compile_table_free(
+                installed![Text],
                 "SELECT upper('right')",
                 session(Default::default(), true),
                 &right.control(),
@@ -381,6 +389,7 @@ fn sql_fold_dependency_query_owned_receipts_are_isolated_and_released() {
 fn sql_fold_dependency_original_unconstrained_binding_is_not_selected_result_constraint() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile_table_free(
+        installed![Text],
         "SELECT upper('unconstrained') AS folded",
         session(Default::default(), true),
         &probe.control(),

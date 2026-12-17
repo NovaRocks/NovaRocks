@@ -99,7 +99,7 @@ fn aggregate_with_modifiers(
         .chain(order.iter().map(|item| &item.expr))
         .map(|arg| crate::analysis::function_argument(arg, policy(), &control).unwrap())
         .collect::<Vec<_>>();
-    let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
+    let resolved = test_metadata![Aggregate]
         .resolve_aggregate_binding(name, arguments.len(), &request, &control)
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -159,10 +159,11 @@ fn authored(
     plan: &PhysicalPlanNode,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, ContractLoweringError> {
-    let installed =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
-    let functions =
-        crate::functions::builtin_sql_function_catalog().snapshot_with_execution(installed.clone());
+    let installation = installation![Aggregate];
+
+    let installed = installation.clone();
+    let functions = (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
+        .snapshot_with_execution(installed.clone());
     lower_final_physical_plan(
         plan,
         version(),
@@ -276,7 +277,7 @@ fn observe_original_aggregate(
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
+        sql_catalog![Aggregate].snapshot(),
         policy(),
         control,
         &mut observer,

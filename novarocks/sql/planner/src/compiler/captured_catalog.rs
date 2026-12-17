@@ -407,6 +407,8 @@ mod tests {
 
     #[test]
     fn captured_schema_catalog_feeds_real_mv_analysis_without_a_loader() {
+        let installation = installation![Identity];
+
         let source = SqlCapturedCatalogPreparation::try_new(
             query("SELECT 1 AS amount FROM ice.sales.orders"),
             Some("ice"),
@@ -446,18 +448,16 @@ mod tests {
         )
         .unwrap();
         let captured = source.capture(&[fact]).unwrap();
-        let actual = super::super::analyze_mv_refresh_input(
-            super::super::SqlMvRefreshAnalysisContext {
+        let actual =
+            super::super::analyze_mv_refresh_input(super::super::SqlMvRefreshAnalysisContext {
                 query: Box::new(query("SELECT 1 AS amount FROM ice.sales.orders")),
                 current_database: "sales".into(),
                 catalog: &captured,
-                functions: crate::functions::builtin_sql_function_catalog(),
-                sealed_functions:
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                functions: installation.metadata(),
+                sealed_functions: installation.clone(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
-            },
-        );
+            });
         assert!(actual.is_ok());
         // The same value-only provider cannot supply an unrequested namespace.
         assert!(
@@ -481,6 +481,8 @@ mod view_definition_tests {
     use novarocks_sql_parser::ast::TrinoStatement;
 
     fn definition(sql: &str) -> Result<Box<[crate::catalog::SqlViewColumn]>, SqlCompileError> {
+        let installation = installation![Numeric, Collection];
+
         let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
         let TrinoStatement::CreateView(create) = statement else {
             panic!("view definition fixture")
@@ -494,8 +496,8 @@ mod view_definition_tests {
         )?;
         assert!(source.needs().is_empty());
         source.analyze_view_definition(
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             None,
         )
@@ -602,6 +604,8 @@ mod view_definition_tests {
 
     #[test]
     fn definition_terminal_rejects_an_ordinary_shadowing_capture_context() {
+        let installation = installation![Identity];
+
         let source = SqlCapturedCatalogPreparation::try_new(
             {
                 let TrinoStatement::CreateView(create) =
@@ -619,8 +623,8 @@ mod view_definition_tests {
         .unwrap();
         assert!(matches!(
             source.analyze_view_definition(
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 None,
             ),

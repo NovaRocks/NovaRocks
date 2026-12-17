@@ -50,10 +50,11 @@ pub(super) fn analyze_local_definition(
             .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
         preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
     }
+    let functions = crate::completed_plan_fixture::identity_only();
     preparation
         .analyze_view_definition(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions.metadata(),
+            functions.clone(),
             crate::completed_plan_fixture::test_constant_policy(),
             None,
         )
@@ -295,6 +296,7 @@ pub(super) fn analyze_snapshot_query(
         SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
     };
     let (catalog, _) = capture_snapshot_query(snapshot, sql, database)?;
+    let functions = crate::completed_plan_fixture::identity_only();
     SqlCompiler::analyze(SqlAnalyzeRequest::new(
         SqlStatementInput::parsed_query(Box::new(parse_query(sql))),
         SqlCompileIntent::AnalyzeOnly,
@@ -306,8 +308,8 @@ pub(super) fn analyze_snapshot_query(
         },
         SqlPlanningEnvironment::Distributed,
         &catalog,
-        novarocks_builtin_functions::builtin_engine_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions.metadata(),
+        functions.clone(),
         None,
         crate::completed_plan_fixture::test_constant_policy(),
         SqlCompileControl::unbounded(),

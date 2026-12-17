@@ -121,8 +121,8 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
         let source = fixture.source();
         let catalog = CoordinatorCatalogFacts::new(source.owners.clone(), source.scope.clone());
         let control = source.scope.planning.as_ref().unwrap().control.clone();
-        let functions =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let sealed = crate::fixtures::functions::identity_only();
+        let functions = sealed.metadata();
         let policy = crate::application::test_constant_policy();
         let settings = SessionOptimizerSettings {
             enable_materialized_view_rewrite: Some(false),
@@ -156,12 +156,7 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                 .unwrap();
         }
         let analyzed = preparation
-            .analyze(
-                &[],
-                &functions,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                policy,
-            )
+            .analyze(&[], functions, sealed.clone(), policy)
             .unwrap();
         let statistics = DmlStatisticsSnapshot::empty();
         let optimize = SqlOptimizeRequest::new(analyzed, &statistics, control.clone());

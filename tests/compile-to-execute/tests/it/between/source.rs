@@ -19,7 +19,7 @@
 use arrow::datatypes::DataType;
 use novarocks_expression_types::ExprKind;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 
 const REQUIRED: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -27,7 +27,11 @@ const REQUIRED: &str = include_str!(concat!(
 ));
 #[test]
 fn between_sql_source_original_required_case_retains_actual_bound_decimal_domains() {
-    let source: SqlAuthoredPhysicalPlan = sql_source(REQUIRED, DataType::Int64);
+    let source: SqlAuthoredPhysicalPlan = sql_source_in(
+        crate::fixtures::product_functions(),
+        REQUIRED,
+        DataType::Int64,
+    );
     let mut count = 0;
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {

@@ -349,10 +349,12 @@ mod tests {
         source: SqlDmlCatalogPreparation,
         facts: &[CatalogRelationFact],
     ) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+        let installation = installation![Collection, Value];
+
         source.analyze(
             facts,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
         )
     }
@@ -402,6 +404,8 @@ mod tests {
 
     #[test]
     fn dml_table_sequence_computed_arguments_resume_the_same_write_source() {
+        let installation = installation![Numeric];
+
         let input = SqlStatementInput::parsed_query(Box::new(query(
             "SELECT n FROM TABLE(sequence(0, 1000 - 1)) AS src(n)",
         )));
@@ -413,11 +417,7 @@ mod tests {
             .unwrap();
         let policy = crate::constant::test_constant_policy();
         let progress = source
-            .begin_analysis(
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                policy,
-            )
+            .begin_analysis(installation.metadata(), installation.clone(), policy)
             .unwrap();
         let SqlDmlAnalysisProgress::TableSequence(pending) = progress else {
             panic!("computed sequence bound must use the original statement fact source");

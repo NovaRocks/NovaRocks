@@ -391,8 +391,13 @@ mod refresh_property_facade_tests {
 
     fn analyzed_refresh_input(sql: &str) -> SqlResolvedMvRefreshInput {
         let query = parse_query(sql);
-        let (resolved, _, _) =
-            crate::analyzer::analyze(&query, &TestIcebergCatalog, "sales").expect("analyze query");
+        let (resolved, _, _) = crate::analyzer::analyze(
+            sql_catalog![Numeric, Value, Aggregate],
+            &query,
+            &TestIcebergCatalog,
+            "sales",
+        )
+        .expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -452,8 +457,13 @@ mod refresh_property_facade_tests {
             ),
         ] {
             let query = parse_query(sql);
-            let (resolved, _, _) =
-                crate::analyzer::analyze(&query, &TestIcebergCatalog, "sales").unwrap();
+            let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Identity],
+                &query,
+                &TestIcebergCatalog,
+                "sales",
+            )
+            .unwrap();
             let error = SqlResolvedMvRefreshInput::checked_for_test(resolved).unwrap_err();
             assert_eq!(error.kind(), expected, "{sql}");
             assert!(
@@ -538,8 +548,9 @@ mod refresh_property_facade_tests {
                 write_default: None,
                 logical_type,
             });
-            let (resolved, _, factory) = crate::analyzer::analyze(&query, &catalog, "sales")
-                .expect("source declaration must analyze");
+            let (resolved, _, factory) =
+                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
+                    .expect("source declaration must analyze");
             assert_eq!(
                 validate_persistable_output(&resolved, &factory),
                 Err(
@@ -562,7 +573,8 @@ mod refresh_property_facade_tests {
                 logical_type,
             });
             let (resolved, _, factory) =
-                crate::analyzer::analyze(&query, &catalog, "sales").unwrap();
+                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "sales")
+                    .unwrap();
             validate_persistable_output(&resolved, &factory)
                 .expect("existing domains retain their existing persistence policy");
         }
@@ -805,7 +817,7 @@ mod refresh_property_facade_tests {
         let query = parse_query(sql);
         let input_types = analyzed_refresh_input(sql)
             .aggregate_layout_facts(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &query,
                 SqlMvAggregateLayoutScope::WholeQuery,
             )
@@ -825,7 +837,7 @@ mod refresh_property_facade_tests {
 
         let facts = analyzed_refresh_input(sql)
             .aggregate_layout_facts(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &query,
                 SqlMvAggregateLayoutScope::WholeQuery,
             )
@@ -848,7 +860,7 @@ mod refresh_property_facade_tests {
         let query = parse_query(sql);
         let facts = analyzed_refresh_input(sql)
             .aggregate_layout_facts(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &query,
                 SqlMvAggregateLayoutScope::WholeQuery,
             )
@@ -901,7 +913,7 @@ mod refresh_property_facade_tests {
 
         let facts = analyzed_refresh_input(sql)
             .aggregate_layout_facts(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &query,
                 SqlMvAggregateLayoutScope::FirstUnionBranch,
             )
@@ -3921,8 +3933,6 @@ mod tests {
     use super::*;
     use novarocks_sql_parser::Span;
 
-    use crate::functions::builtin_sql_function_catalog;
-
     const PARSE_REJECTION: &str = "SQL parser rejection: ";
 
     fn parse_query(sql: &str) -> Query {
@@ -3972,25 +3982,34 @@ mod tests {
         );
     }
 
-    fn classify_sql(sql: &str) -> Result<IncrementalMvShape, String> {
+    fn classify_sql(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
         let query = parse_query(sql);
-        classify_incremental_mv_query(builtin_sql_function_catalog(), &query)
+        classify_incremental_mv_query(authors, &query)
     }
 
     /// Like `classify_sql` but propagates parse errors instead of panicking.
-    fn try_classify_sql(sql: &str) -> Result<IncrementalMvShape, String> {
+    fn try_classify_sql(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
         let query = &novarocks_sql_parser::parser::parse_query(sql)
             .map_err(|e| format!("{PARSE_REJECTION}{e}"))?;
-        classify_incremental_mv_query(builtin_sql_function_catalog(), query)
+        classify_incremental_mv_query(authors, query)
     }
 
-    fn parse_shape(sql: &str) -> Result<IncrementalMvShape, String> {
-        classify_incremental_mv_query(builtin_sql_function_catalog(), &parse_query(sql))
+    fn parse_shape(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
+        classify_incremental_mv_query(authors, &parse_query(sql))
     }
 
     #[test]
     fn focused_aggregate_calls_ignore_join_from_clause() {
-        let calls = extract_aggregate_sql_calls(builtin_sql_function_catalog(), &parse_query(
+        let calls = extract_aggregate_sql_calls(sql_catalog![Aggregate], &parse_query(
             "SELECT a.k, sum(a.v) FROM ice.ns.fact a JOIN ice.ns.dim b ON a.id = b.id GROUP BY a.k",
         ))
         .expect("aggregate calls");
@@ -4020,8 +4039,12 @@ mod tests {
         assert!(error.contains("joins"), "unexpected error: {error}");
     }
 
-    fn assert_rejects_with(sql: &str, needle: &str) {
-        let err = try_classify_sql(sql).expect_err("query should be rejected");
+    fn assert_rejects_with(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+        needle: &str,
+    ) {
+        let err = try_classify_sql(authors, sql).expect_err("query should be rejected");
         // A parser rejection is an explicit fail-fast boundary; otherwise
         // the classifier must provide the expected semantic reason.
         assert!(
@@ -4054,7 +4077,7 @@ mod tests {
             })),
             Some(novarocks_sql_parser::build::ident("value", false)),
         );
-        assert!(classify_incremental_mv_query(builtin_sql_function_catalog(), &query).is_ok());
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &query).is_ok());
         let SetExpr::Select(select) = query.body.as_mut() else {
             panic!("SELECT")
         };
@@ -4076,8 +4099,7 @@ mod tests {
             .unwrap(),
             vec![],
         );
-        let error =
-            classify_incremental_mv_query(builtin_sql_function_catalog(), &query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap_err();
         assert!(error.contains("non-deterministic"), "{error}");
         let SetExpr::Select(select) = query.body.as_mut() else {
             panic!("SELECT")
@@ -4095,12 +4117,13 @@ mod tests {
             ))),
             Some(novarocks_sql_parser::build::ident("value", false)),
         );
-        assert!(classify_incremental_mv_query(builtin_sql_function_catalog(), &query).is_ok());
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &query).is_ok());
     }
 
     #[test]
     fn accepts_top_level_union_all_of_aggregate_branches() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) as s from ice.ns.t1 group by k1 \
              union all \
              select k1, sum(v2) as s from ice.ns.t2 group by k1",
@@ -4118,6 +4141,7 @@ mod tests {
     #[test]
     fn accepts_top_level_union_all_of_projection_branches() {
         let shape = classify_sql(
+            sql_catalog![Identity],
             "select k1, v2 from ice.ns.t1 where v2 > 0 \
              union all \
              select k1, v2 from ice.ns.t2 where v2 < 0",
@@ -4133,6 +4157,7 @@ mod tests {
     #[test]
     fn flattens_three_branch_union_all() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, sum(v2) s from ice.ns.t2 group by k1 \
              union all select k1, sum(v2) s from ice.ns.t3 group by k1",
@@ -4146,18 +4171,21 @@ mod tests {
 
     #[test]
     fn rejects_union_distinct() {
-        let err = classify_sql("select k1 from ice.ns.t1 union select k1 from ice.ns.t2")
-            .expect_err("UNION distinct must be rejected");
+        let err = classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 union select k1 from ice.ns.t2",
+        )
+        .expect_err("UNION distinct must be rejected");
         assert!(err.contains("UNION ALL"), "unexpected: {err}");
     }
 
     #[test]
     fn rejects_union_all_by_name() {
-        let err =
-            try_classify_sql("select k1 from ice.ns.t1 union all by name select k1 from ice.ns.t2")
-                .expect_err(
-                    "UNION ALL BY NAME must be rejected at the parse or classifier boundary",
-                );
+        let err = try_classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 union all by name select k1 from ice.ns.t2",
+        )
+        .expect_err("UNION ALL BY NAME must be rejected at the parse or classifier boundary");
         assert!(
             err.contains("UNION ALL")
                 || err.contains("BY NAME")
@@ -4177,8 +4205,7 @@ mod tests {
                 columns,
                 span: Span::new(0, 0),
             });
-            let error =
-                classify_incremental_mv_query(builtin_sql_function_catalog(), &query).unwrap_err();
+            let error = classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap_err();
             assert!(error.contains("CORRESPONDING"), "{error}");
             assert!(
                 first_union_branch_query(&query)
@@ -4190,8 +4217,11 @@ mod tests {
 
     #[test]
     fn rejects_intersect() {
-        let err = classify_sql("select k1 from ice.ns.t1 intersect select k1 from ice.ns.t2")
-            .expect_err("INTERSECT must be rejected");
+        let err = classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 intersect select k1 from ice.ns.t2",
+        )
+        .expect_err("INTERSECT must be rejected");
         assert!(
             err.contains("not supported") || err.contains("UNION ALL"),
             "unexpected: {err}"
@@ -4201,6 +4231,7 @@ mod tests {
     #[test]
     fn rejects_mixed_aggregate_and_projection_branches() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, v2 from ice.ns.t2",
         )
@@ -4211,6 +4242,7 @@ mod tests {
     #[test]
     fn rejects_branch_arity_mismatch() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, sum(v2) s, count(*) c from ice.ns.t2 group by k1",
         )
@@ -4233,7 +4265,8 @@ mod tests {
                 "(select k1, sum(v2) as s from ice.ns.t1 group by k1 {suffix}) \
                  union all select k1, sum(v2) as s from ice.ns.t2 group by k1"
             );
-            let err = classify_sql(&sql).expect_err("branch-local modifiers must be rejected");
+            let err = classify_sql(sql_catalog![Aggregate], &sql)
+                .expect_err("branch-local modifiers must be rejected");
             assert!(
                 err.contains("UNION ALL") || err.contains("incremental"),
                 "{suffix}: {err}"
@@ -4244,6 +4277,7 @@ mod tests {
     #[test]
     fn accepts_aggregate_over_union_all_fan_in() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 \
              ) u group by k",
@@ -4266,6 +4300,7 @@ mod tests {
     #[test]
     fn rejects_aggregate_over_union_all_fan_in_with_derived_limit() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 limit 1 \
              ) u group by k",
@@ -4280,6 +4315,7 @@ mod tests {
     #[test]
     fn rejects_aggregate_over_union_all_fan_in_with_derived_order_by() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 order by k \
              ) u group by k",
@@ -4293,8 +4329,11 @@ mod tests {
 
     #[test]
     fn accepts_single_table_projection_filter() {
-        let shape = classify_sql("select k1, v2 + 1 as v3 from ice.ns.orders where v2 > 10")
-            .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Identity],
+            "select k1, v2 + 1 as v3 from ice.ns.orders where v2 > 10",
+        )
+        .expect("query should be accepted");
         assert_eq!(
             printer::print_object_name(shape.base_table()),
             "ice.ns.orders"
@@ -4311,6 +4350,7 @@ mod tests {
     #[test]
     fn accepts_single_table_count_sum_group_by() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, count(*) as c, count(v2) as cv, sum(v2) as s \
              from ice.ns.orders where v2 > 0 group by k1",
         )
@@ -4361,7 +4401,11 @@ mod tests {
 
     #[test]
     fn admits_scalar_aggregate_without_group_by() {
-        let shape = classify_sql("select count(*) as c from ice.ns.orders").unwrap();
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select count(*) as c from ice.ns.orders",
+        )
+        .unwrap();
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected the global aggregate shape");
         };
@@ -4379,7 +4423,7 @@ mod tests {
             "select k1, sum(v2 order by k1) from ice.ns.orders group by k1",
             "select k1, sum(v2) over (partition by k1) from ice.ns.orders group by k1",
         ] {
-            assert_rejects_with(sql, "incremental aggregate MV");
+            assert_rejects_with(sql_catalog![Aggregate], sql, "incremental aggregate MV");
         }
     }
 
@@ -4392,7 +4436,9 @@ mod tests {
                 1,
             ),
         ] {
-            let IncrementalMvShape::Aggregate(shape) = classify_sql(sql).unwrap() else {
+            let IncrementalMvShape::Aggregate(shape) =
+                classify_sql(sql_catalog![Identity], sql).unwrap()
+            else {
                 panic!("expected aggregate shape for {sql}");
             };
             assert_eq!(shape.group_keys.len(), group_keys);
@@ -4406,6 +4452,7 @@ mod tests {
     #[test]
     fn classify_count_distinct_via_distinct_modifier() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select region, count(distinct user_id) from ice.ns.events group by region",
         )
         .unwrap();
@@ -4421,7 +4468,9 @@ mod tests {
     #[test]
     fn classify_approx_count_distinct_aliases() {
         let global = "select approx_count_distinct(user_id) from ice.ns.events";
-        let IncrementalMvShape::Aggregate(shape) = classify_sql(global).unwrap() else {
+        let IncrementalMvShape::Aggregate(shape) =
+            classify_sql(sql_catalog![Aggregate], global).unwrap()
+        else {
             panic!("expected aggregate shape for {global}");
         };
         assert!(shape.group_keys.is_empty());
@@ -4434,7 +4483,9 @@ mod tests {
             let sql = format!(
                 "select region, {function_name}(user_id) from ice.ns.events group by region"
             );
-            let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
+            let IncrementalMvShape::Aggregate(shape) =
+                classify_sql(sql_catalog![Aggregate], &sql).unwrap()
+            else {
                 panic!("expected aggregate shape for {sql}");
             };
             assert_eq!(shape.group_keys.len(), 1);
@@ -4448,6 +4499,7 @@ mod tests {
     #[test]
     fn classify_approx_count_distinct_hint_rejected() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select region, approx_count_distinct(user_id, 14) from ice.ns.events group by region",
         )
         .unwrap_err();
@@ -4458,6 +4510,7 @@ mod tests {
     #[test]
     fn classify_approx_count_distinct_star_rejected() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select region, approx_count_distinct(*) from ice.ns.events group by region",
         )
         .unwrap_err();
@@ -4470,7 +4523,7 @@ mod tests {
 
     #[test]
     fn classify_approx_count_distinct_distinct_modifier_rejected() {
-        let err = classify_sql(
+        let err = classify_sql(sql_catalog![Aggregate],
             "select region, approx_count_distinct(distinct user_id) from ice.ns.events group by region",
         )
         .unwrap_err();
@@ -4481,6 +4534,7 @@ mod tests {
     #[test]
     fn classify_count_distinct_multi_arg_rejected() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select region, count(distinct user_id, session_id) from ice.ns.events group by region",
         )
         .unwrap_err();
@@ -4490,18 +4544,22 @@ mod tests {
 
     #[test]
     fn classify_distinct_on_non_count_rejected() {
-        let err =
-            classify_sql("select region, sum(distinct amount) from ice.ns.events group by region")
-                .unwrap_err();
+        let err = classify_sql(
+            sql_catalog![Aggregate],
+            "select region, sum(distinct amount) from ice.ns.events group by region",
+        )
+        .unwrap_err();
 
         assert!(err.contains("DISTINCT"), "got: {err}");
     }
 
     #[test]
     fn accepts_min_max_aggregates() {
-        let shape =
-            classify_sql("select k1, min(v2) as mn, max(v2) as mx from ice.ns.orders group by k1")
-                .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select k1, min(v2) as mn, max(v2) as mx from ice.ns.orders group by k1",
+        )
+        .expect("query should be accepted");
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected aggregate shape");
         };
@@ -4513,6 +4571,7 @@ mod tests {
     #[test]
     fn join_projection_filter_accepts_two_table_inner_equi_join() {
         let shape = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on l.dim_id = r.id \
              where l.amount > 10",
@@ -4556,7 +4615,7 @@ mod tests {
             ]
         );
         let IncrementalMvShape::JoinProjectionFilter(shape) =
-            classify_incremental_mv_query(builtin_sql_function_catalog(), &query).unwrap()
+            classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap()
         else {
             panic!("join shape")
         };
@@ -4579,14 +4638,13 @@ mod tests {
             "SELECT l.k FROM ice.ns.left_table l JOIN ice.ns.right_table r ON l.a = r.x OR l.b = r.y",
         );
         assert!(extract_join_equality_predicates(&disjunction).is_err());
-        assert!(
-            classify_incremental_mv_query(builtin_sql_function_catalog(), &disjunction).is_err()
-        );
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &disjunction).is_err());
     }
 
     #[test]
     fn join_projection_filter_accepts_parenthesized_equi_join() {
         let shape = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on (l.dim_id = r.id)",
         )
@@ -4604,6 +4662,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_comma_join_as_join_shape() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l, ice.ns.dim r \
              where l.dim_id = r.id",
@@ -4619,6 +4678,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_duplicate_aliases() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select d.id, d.label \
              from ice.ns.orders d join ice.ns.dim d on d.dim_id = d.id",
         )
@@ -4632,6 +4692,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_outer_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l left join ice.ns.dim r on l.dim_id = r.id",
         )
@@ -4642,6 +4703,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_non_equi_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on l.dim_id > r.id",
         )
@@ -4652,6 +4714,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_three_table_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label, x.name \
              from ice.ns.orders l \
              join ice.ns.dim r on l.dim_id = r.id \
@@ -4672,6 +4735,7 @@ mod tests {
     fn join_aggregate_accepts_two_table_inner_equi_join() {
         let shape = as_join_aggregate_shape(
             classify_sql(
+                sql_catalog![Aggregate],
                 "select d.region, count(*) as c, sum(f.amount) as s \
                  from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
                  group by d.region",
@@ -4690,6 +4754,7 @@ mod tests {
     #[test]
     fn join_aggregate_does_not_fall_into_join_projection_shape() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4702,6 +4767,7 @@ mod tests {
     #[test]
     fn join_aggregate_rejects_outer_join() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f left join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4714,6 +4780,7 @@ mod tests {
     fn join_aggregate_keeps_an_unprojected_group_key_in_its_shape() {
         let shape = as_join_aggregate_shape(
             classify_sql(
+                sql_catalog![Aggregate],
                 "select count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4730,6 +4797,7 @@ mod tests {
     #[test]
     fn join_aggregate_rejects_three_table_join() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f \
              join ice.ns.dim d on f.dim_id = d.id \
@@ -4743,10 +4811,12 @@ mod tests {
     #[test]
     fn rejects_min_max_star() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, min(*) from ice.ns.orders group by k1",
             "MIN/MAX aggregate requires a column expression argument",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, max(*) from ice.ns.orders group by k1",
             "MIN/MAX aggregate requires a column expression argument",
         );
@@ -4754,8 +4824,11 @@ mod tests {
 
     #[test]
     fn accepts_avg_aggregate() {
-        let shape = classify_sql("select k1, avg(v2) as a from ice.ns.orders group by k1")
-            .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select k1, avg(v2) as a from ice.ns.orders group by k1",
+        )
+        .expect("query should be accepted");
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected aggregate shape");
         };
@@ -4771,10 +4844,12 @@ mod tests {
     #[test]
     fn rejects_avg_star_and_avg_distinct() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, avg(*) from ice.ns.orders group by k1",
             "AVG aggregate requires a column expression argument",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, avg(distinct v2) from ice.ns.orders group by k1",
             "incremental aggregate MV",
         );
@@ -4782,14 +4857,19 @@ mod tests {
 
     #[test]
     fn accepts_projection_filter_string_literals_containing_keywords() {
-        classify_sql("select 'select' from ice.ns.orders").expect("query should be accepted");
-        classify_sql("select k1 from ice.ns.orders where k1 = 'over'")
+        classify_sql(sql_catalog![Identity], "select 'select' from ice.ns.orders")
             .expect("query should be accepted");
+        classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.orders where k1 = 'over'",
+        )
+        .expect("query should be accepted");
     }
 
     #[test]
     fn rejects_three_table_join_for_single_table_projection_filter() {
         assert_rejects_with(
+            sql_catalog![Identity],
             "select o.k1 from ice.ns.orders o \
              join ice.ns.items i on o.k1 = i.k1 \
              join ice.ns.extra e on e.k1 = i.k1",
@@ -4800,10 +4880,12 @@ mod tests {
     #[test]
     fn rejects_aggregation() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select stddev(v2) from ice.ns.orders",
             "incremental aggregate MV",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select array_agg(k1) from ice.ns.orders",
             "incremental aggregate MV",
         );
@@ -4812,14 +4894,17 @@ mod tests {
             "select max_by_v2(k1, v2) from ice.ns.orders",
             "select sum(distinct v2) from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "incremental aggregate MV");
+            assert_rejects_with(sql_catalog![Aggregate], sql, "incremental aggregate MV");
         }
     }
 
     #[test]
     fn rejects_group_by_all() {
-        let err = try_classify_sql("select k1 from ice.ns.orders group by all")
-            .expect_err("GROUP BY ALL must be rejected at the parse or classifier boundary");
+        let err = try_classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.orders group by all",
+        )
+        .expect_err("GROUP BY ALL must be rejected at the parse or classifier boundary");
         assert!(
             err.contains("GROUP BY ALL") || err.contains("GROUP") || err.contains("ALL"),
             "unexpected: {err}"
@@ -4828,8 +4913,13 @@ mod tests {
 
     #[test]
     fn rejects_distinct_window_limit_and_subquery() {
-        assert_rejects_with("select distinct k1 from ice.ns.orders", "projection/filter");
         assert_rejects_with(
+            sql_catalog![Window],
+            "select distinct k1 from ice.ns.orders",
+            "projection/filter",
+        );
+        assert_rejects_with(
+            sql_catalog![Window],
             "select k1, row_number() over (partition by k1) from ice.ns.orders",
             "projection/filter",
         );
@@ -4845,10 +4935,15 @@ mod tests {
             "select first_value(k1) from ice.ns.orders",
             "select last_value(k1) from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "projection/filter");
+            assert_rejects_with(sql_catalog![Window], sql, "projection/filter");
         }
-        assert_rejects_with("select k1 from ice.ns.orders limit 1", "projection/filter");
         assert_rejects_with(
+            sql_catalog![Window],
+            "select k1 from ice.ns.orders limit 1",
+            "projection/filter",
+        );
+        assert_rejects_with(
+            sql_catalog![Window],
             "select k1 from (select k1 from ice.ns.orders) t",
             "projection/filter",
         );
@@ -4857,6 +4952,7 @@ mod tests {
     #[test]
     fn rejects_grouping_functions() {
         assert_rejects_with(
+            sql_catalog![Identity],
             "select grouping(k1) from ice.ns.orders",
             "projection/filter",
         );
@@ -4871,19 +4967,19 @@ mod tests {
             "select user() from ice.ns.orders",
             "select current_groups() from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "projection/filter");
+            assert_rejects_with(sql_catalog![System], sql, "projection/filter");
         }
         let query =
             novarocks_sql_parser::parser::parse_query("select current_user from ice.ns.orders")
                 .unwrap();
-        let error =
-            classify_incremental_mv_query(builtin_sql_function_catalog(), &query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![System], &query).unwrap_err();
         assert!(error.contains("projection/filter"));
     }
 
     #[test]
     fn rejects_unsupported_function_arguments_and_match_against() {
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select abs(distinct v2) from ice.ns.orders",
             "projection/filter",
         );
@@ -4908,22 +5004,25 @@ mod tests {
             panic!("expected the scalar call");
         };
         call.window = None;
-        let error =
-            classify_incremental_mv_query(builtin_sql_function_catalog(), &query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![Numeric, Text], &query).unwrap_err();
         assert!(error.contains("projection/filter"));
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select {fn abs(k1)} from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select lower(k1 order by v2) from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select lower(k1 limit 1) from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select match(k1) against ('x') from ice.ns.orders",
             "projection/filter",
         );
@@ -4934,11 +5033,19 @@ mod tests {
         // A qualified column keeps its original atomic name eligibility even
         // when the table alias spells a nondeterministic bare identifier.
         assert!(
-            parse_shape("select \"current_date\".k1 from ice.ns.orders as \"current_date\"",)
-                .is_ok()
+            parse_shape(
+                sql_catalog![Temporal],
+                "select \"current_date\".k1 from ice.ns.orders as \"current_date\"",
+            )
+            .is_ok()
         );
-        assert_rejects_with("select k1, now() from ice.ns.orders", "non-deterministic");
         assert_rejects_with(
+            sql_catalog![Temporal],
+            "select k1, now() from ice.ns.orders",
+            "non-deterministic",
+        );
+        assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1, \"current_timestamp\" from ice.ns.orders",
             "non-deterministic",
         );
@@ -4948,9 +5055,10 @@ mod tests {
             "select \"localtime\" from ice.ns.orders",
             "select \"localtimestamp\" from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "non-deterministic");
+            assert_rejects_with(sql_catalog![Temporal], sql, "non-deterministic");
         }
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select CURRENT_DATE from ice.ns.orders",
             "projection/filter",
         );
@@ -4959,10 +5067,12 @@ mod tests {
     #[test]
     fn rejects_non_deterministic_is_distinct_from_rhs() {
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1 from ice.ns.orders where k1 is distinct from now()",
             "non-deterministic",
         );
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1 from ice.ns.orders where k1 is not distinct from \"current_timestamp\"",
             "non-deterministic",
         );
@@ -4970,8 +5080,11 @@ mod tests {
 
     #[test]
     fn accepts_to_unixtime_with_explicit_zoned_argument() {
-        classify_sql("select to_unixtime(TIMESTAMP '2024-03-01 00:00:00 UTC') from ice.ns.orders")
-            .expect("query should be accepted");
+        classify_sql(
+            sql_catalog![Temporal],
+            "select to_unixtime(TIMESTAMP '2024-03-01 00:00:00 UTC') from ice.ns.orders",
+        )
+        .expect("query should be accepted");
     }
 }
 

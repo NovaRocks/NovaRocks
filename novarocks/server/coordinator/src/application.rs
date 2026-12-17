@@ -2439,7 +2439,9 @@ mod tests {
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
                 std::sync::Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
+                    crate::fixtures::functions::identity_only()
+                        .metadata()
+                        .clone(),
                 ),
                 crate::application::test_constant_policy(),
             ),
@@ -2545,8 +2547,9 @@ mod tests {
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 std::sync::Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                        .expect("builtin function catalog"),
+                    crate::fixtures::functions::identity_only()
+                        .metadata()
+                        .clone(),
                 ),
                 crate::application::test_constant_policy(),
             ),

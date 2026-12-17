@@ -103,6 +103,11 @@ impl Fixture {
             },
             _ => panic!("SET SESSION or RESET SESSION fixture"),
         };
+        use crate::fixtures::functions::{Numeric, Value};
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &Numeric, &Value,
+            ]);
         SessionPropertyCpuInput {
             source: Arc::from(sql),
             mutation: SessionPropertyMutation {
@@ -113,17 +118,12 @@ impl Fixture {
             staged,
             statement_time: crate::application::test_statement_time(),
             registry,
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
+            interpreter: Arc::new(interpreter),
             control: SqlCompileControl::unbounded(),
             scope: self.root.owner.scope(),
             window: self.window.clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
+            functions,
             policy: crate::application::test_constant_policy(),
         }
     }
@@ -166,33 +166,33 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
         ),
     );
     let run = |phase, original, statement| {
+        use crate::fixtures::functions::{Numeric, Text};
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &Numeric, &Text,
+            ]);
         QuerySessionPropertyCpuInput {
-        phase,
-        source: Arc::from(source),
-        parameters: None,
-        statement,
-        original,
-        registry: registry.clone(),
-        catalogs: catalogs.clone(),
-        context: PropertyCpuContext {
-            current_database: live.current_database().to_owned(),
-            sql_semantics: live.sql_semantics().clone(),
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
-            control: SqlCompileControl::unbounded(),
-            scope: root.owner.scope(),
-            window: window.clone(),
-            catalog: Arc::new(RwLock::new(Default::default())),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
-            policy: crate::application::test_constant_policy(),
-        },
-    }
-    .run()
-    .unwrap()
+            phase,
+            source: Arc::from(source),
+            parameters: None,
+            statement,
+            original,
+            registry: registry.clone(),
+            catalogs: catalogs.clone(),
+            context: PropertyCpuContext {
+                current_database: live.current_database().to_owned(),
+                sql_semantics: live.sql_semantics().clone(),
+                interpreter: Arc::new(interpreter),
+                control: SqlCompileControl::unbounded(),
+                scope: root.owner.scope(),
+                window: window.clone(),
+                catalog: Arc::new(RwLock::new(Default::default())),
+                functions,
+                policy: crate::application::test_constant_policy(),
+            },
+        }
+        .run()
+        .unwrap()
     };
     let deadline = run(
         super::PropertyPhase::Deadline,
@@ -338,11 +338,12 @@ pub(crate) fn capture_catalog_read_settings(
         .collect(),
     ));
     let fixture = Fixture::new();
-    let interpreter =
-        crate::query_execution::required_constant_eval::test_required_constant_interpreter();
+    let (interpreter, metadata) =
+        crate::query_execution::required_constant_eval::test_constant_functions(&[
+            &crate::fixtures::functions::Identity,
+        ]);
     let catalog = Arc::new(RwLock::new(Default::default()));
-    let functions: Arc<dyn SqlFunctionCatalog> =
-        Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
+    let functions: Arc<dyn SqlFunctionCatalog> = metadata;
     let control = SqlCompileControl::unbounded();
     let scope = fixture.root.owner.scope();
     let prepare_query = |source: &str, live: &SessionSqlState| {

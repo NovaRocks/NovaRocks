@@ -31,7 +31,7 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use novarocks_sql_testkit::signed_inlist_source;
+use novarocks_sql_testkit::signed_inlist_source_in;
 use novarocks_test_compile_to_execute::programs::{compiled_signed_inlist_root, membership_use};
 
 use novarocks_scalar_types::ControlShape;
@@ -130,7 +130,7 @@ fn inlist_signed_actual_all_widths_value_truthonly_null_sparse_sliced_empty() {
             ),
         ] {
             let (program, site) = compiled_signed_inlist_root(
-                &signed_inlist_source(sql, ty.clone()),
+                &signed_inlist_source_in(crate::fixtures::product_functions(), sql, ty.clone()),
                 &installed_builtin_owner_catalogue(),
             );
             let unit = program.unit(site.unit).unwrap();
@@ -191,7 +191,7 @@ fn inlist_signed_actual_match_never_masks_later_data_error_and_sparse_isolates_i
     ] {
         let negated = sql.contains("NOT IN");
         let (program, site) = compiled_signed_inlist_root(
-            &signed_inlist_source(sql, DataType::Int64),
+            &signed_inlist_source_in(crate::fixtures::product_functions(), sql, DataType::Int64),
             &installed_builtin_owner_catalogue(),
         );
         let data = batch(
@@ -261,7 +261,7 @@ fn first_failed_candidate_follows_the_original_order_even_after_a_match() {
     ] {
         let sql = format!("SELECT k IN (k, {first}, {second}) FROM t0");
         let (program, site) = compiled_signed_inlist_root(
-            &signed_inlist_source(&sql, DataType::Int64),
+            &signed_inlist_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64),
             &installed_builtin_owner_catalogue(),
         );
         let data = batch(
@@ -323,7 +323,11 @@ fn inlist_signed_actual_match_or_null_candidate_keeps_required_case_child_error_
                 "SELECT {source} {operator} ({prefix},CASE WHEN k < 0 THEN -k ELSE k END) FROM t0"
             );
             let (program, site) = compiled_signed_inlist_root(
-                &signed_inlist_source(&sql, DataType::Int64),
+                &signed_inlist_source_in(
+                    crate::fixtures::product_functions(),
+                    &sql,
+                    DataType::Int64,
+                ),
                 &installed_builtin_owner_catalogue(),
             );
             let unit = program.unit(site.unit).unwrap();
@@ -502,7 +506,7 @@ fn wide_dynamic_candidates_refund_group_work_on_success_refusal_and_cancellation
         .join(",");
     let sql = format!("SELECT k IN ({candidates}) FROM t0");
     let (program, site) = compiled_signed_inlist_root(
-        &signed_inlist_source(&sql, DataType::Int64),
+        &signed_inlist_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64),
         &installed_builtin_owner_catalogue(),
     );
     let data = batch(

@@ -504,10 +504,9 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
+            let sealed = crate::fixtures::functions::identity_only();
             IcebergMvCorePorts::new(
-                Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-                ),
+                Arc::new(sealed.metadata().clone()),
                 trc_catalog.clone(),
                 None,
                 trc_controls.clone(),
@@ -517,7 +516,7 @@ mod tests {
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed,
             )
         };
         let sql = "SELECT 1 AS id FROM ice.db.orders";

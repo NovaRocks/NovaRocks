@@ -16,7 +16,7 @@
 // under the License.
 //! Public SQL completion inputs for owner and compile-to-execute tests.
 use arrow::datatypes::DataType;
-use novarocks_sql_testkit::ndv_sql_source;
+use novarocks_sql_testkit::ndv_sql_source_in;
 const HAVING: &str = "SELECT k FROM fixture.ndv_null_contract GROUP BY k\nHAVING approx_distinct(v) = 0 AND approx_distinct(k) = 1 ORDER BY k;";
 const EMPTY_WHERE: &str = "SELECT approx_distinct(v) AS ndv_empty, approx_distinct(v) AS approx_empty,\n       count(DISTINCT v) AS exact_empty\nFROM fixture.ndv_null_contract WHERE k = 999;";
 const NULL_WHERE: &str = "SELECT approx_distinct(v) AS ndv_null, approx_distinct(v) AS approx_null,\n       count(DISTINCT v) AS exact_null\nFROM fixture.ndv_null_contract WHERE k = 1;";
@@ -24,7 +24,7 @@ const NULL_WHERE: &str = "SELECT approx_distinct(v) AS ndv_null, approx_distinct
 fn source_probe() {
     use novarocks_physical_plan::NodeKind;
     for (query, sql) in [(3, EMPTY_WHERE), (4, NULL_WHERE), (7, HAVING)] {
-        let source = ndv_sql_source(sql);
+        let source = ndv_sql_source_in(crate::fixtures::product_functions(), sql);
         let mut filters = 0;
         let mut multi_predicate_filters = 0;
         let mut aggregate_calls = 0;

@@ -4206,16 +4206,17 @@ mod tests {
         }
     }
 
-    fn analyze_projection_expr(sql: &str) -> Result<crate::analysis::TypedExpr, String> {
-        analyze_projection_expr_with_function_catalog(
-            sql,
-            crate::functions::builtin_sql_function_catalog(),
-        )
+    fn analyze_projection_expr(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<crate::analysis::TypedExpr, String> {
+        analyze_projection_expr_with_function_catalog(sql, authors)
     }
 
-    fn logical_context(
-        control: &crate::compiler::SqlCompileControl,
-    ) -> super::super::AnalyzerContext<'_> {
+    fn logical_context<'a>(
+        authors: &'static dyn crate::compiler::SqlFunctionCatalog,
+        control: &'a crate::compiler::SqlCompileControl,
+    ) -> super::super::AnalyzerContext<'a> {
         super::super::AnalyzerContext {
             purpose: super::super::QueryAnalysisPurpose::Ordinary,
             effects: Default::default(),
@@ -4229,7 +4230,7 @@ mod tests {
             table_sequence: None,
             catalog: &EmptyCatalog,
             current_database: "default",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: authors,
             sql_semantics: Default::default(),
             factory: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::column_id::ColumnRefFactory::new(),
@@ -4259,7 +4260,7 @@ mod tests {
     #[test]
     fn dedicated_trim_profiles_keep_original_binding_and_name_unavailable_overloads() {
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let ctx = logical_context(&control);
+        let ctx = logical_context(sql_catalog![Text, Temporal, Value], &control);
         let scope = ctx.new_scope();
         for (specification, name) in [
             (ast::TrimSpecification::Both, "trim"),
@@ -4275,7 +4276,11 @@ mod tests {
             let actual = ctx
                 .analyze_expr(&ast::Expr::Trim(ast::AstBox::new(node.clone())), &scope)
                 .unwrap();
-            let expected = analyze_projection_expr(&format!("SELECT {name}('  x  ')")).unwrap();
+            let expected = analyze_projection_expr(
+                sql_catalog![Text, Temporal, Value],
+                &format!("SELECT {name}('  x  ')"),
+            )
+            .unwrap();
             assert_eq!(actual.value_type, expected.value_type);
             let (
                 ExprKind::FunctionCall {
@@ -4318,7 +4323,11 @@ mod tests {
             "Temporal clock precision must be in range [0, 12]: -17"
         );
         assert!(
-            analyze_projection_expr("SELECT typeof(CAST(CURRENT_TIMESTAMP AS INTEGER))").is_err()
+            analyze_projection_expr(
+                sql_catalog![Text, Temporal, Value],
+                "SELECT typeof(CAST(CURRENT_TIMESTAMP AS INTEGER))"
+            )
+            .is_err()
         );
         let query =
             &mut novarocks_sql_parser::parser::parse_query("SELECT typeof(CAST(NULL AS INTEGER))")
@@ -4374,7 +4383,7 @@ mod tests {
             let sql = format!(
                 "SELECT 1 = 10 {keyword} 2 = 20 {keyword} 3 = 30 {keyword} 4 = 40 {keyword} 5 = 50"
             );
-            let actual = analyze_projection_expr(&sql).unwrap();
+            let actual = analyze_projection_expr(sql_catalog![Value], &sql).unwrap();
             assert_eq!(actual.value_type.data_type(), &DataType::Boolean);
             assert!(!actual.value_type.nullable());
             let mut operands = Vec::new();
@@ -4401,9 +4410,11 @@ mod tests {
                 original_order,
                 vec![(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)]
             );
-            let nullable =
-                analyze_projection_expr(&format!("SELECT TRUE {keyword} NULL {keyword} FALSE"))
-                    .unwrap();
+            let nullable = analyze_projection_expr(
+                sql_catalog![Value],
+                &format!("SELECT TRUE {keyword} NULL {keyword} FALSE"),
+            )
+            .unwrap();
             assert!(nullable.value_type.nullable());
             let mut operands = Vec::new();
             leaves(&nullable, op, &mut operands);
@@ -4435,7 +4446,7 @@ mod tests {
             panic!("logical projection")
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let ctx = logical_context(&control);
+        let ctx = logical_context(sql_catalog![Value], &control);
         let scope = ctx.new_scope();
         let expected: Vec<_> = logical
             .terms
@@ -4508,20 +4519,22 @@ mod tests {
                 DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
             ),
         ] {
-            let result =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let result = analyze_projection_expr(sql_catalog![Identity], sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             assert_eq!(result.value_type.data_type(), &expected, "{sql}");
             assert!(!result.value_type.nullable(), "{sql}");
         }
-        let decimal = analyze_projection_expr("SELECT DECIMAL '001.200'").unwrap();
+        let decimal =
+            analyze_projection_expr(sql_catalog![Identity], "SELECT DECIMAL '001.200'").unwrap();
         assert!(
             matches!(decimal.kind, ExprKind::Literal(LiteralValue::Decimal(value)) if value == "001.200")
         );
-        let binary = analyze_projection_expr("SELECT X'00ff'").unwrap();
+        let binary = analyze_projection_expr(sql_catalog![Identity], "SELECT X'00ff'").unwrap();
         assert!(
             matches!(binary.kind, ExprKind::Literal(LiteralValue::Binary(value)) if value == vec![0, 255])
         );
-        let json = analyze_projection_expr("SELECT JSON '{\"a\": 1}'").unwrap();
+        let json =
+            analyze_projection_expr(sql_catalog![Identity], "SELECT JSON '{\"a\": 1}'").unwrap();
         assert_eq!(
             json.value_type.logical_type(),
             novarocks_scalar_types::ValueLogicalType::Json
@@ -4543,7 +4556,8 @@ mod tests {
             "SELECT [1.0, NULL, 123]",
             "SELECT [NULL, 123, 1.0]",
         ] {
-            let expression = analyze_projection_expr(sql).expect("analyze mixed array literal");
+            let expression = analyze_projection_expr(sql_catalog![Collection, Conversion], sql)
+                .expect("analyze mixed array literal");
             let DataType::List(element) = &expression.value_type.data_type() else {
                 panic!("mixed array literal must produce a list");
             };
@@ -4585,8 +4599,16 @@ mod tests {
             "CAST(NULL AS VARCHAR(5))",
             "CAST(NULL AS VARCHAR(2147483647))",
         ] {
-            let direct = analyze_projection_expr(&format!("SELECT {argument}")).unwrap();
-            let inspected = analyze_projection_expr(&format!("SELECT typeof({argument})")).unwrap();
+            let direct = analyze_projection_expr(
+                sql_catalog![Collection, Value, Conversion],
+                &format!("SELECT {argument}"),
+            )
+            .unwrap();
+            let inspected = analyze_projection_expr(
+                sql_catalog![Collection, Value, Conversion],
+                &format!("SELECT typeof({argument})"),
+            )
+            .unwrap();
             assert_eq!(
                 typeof_argument(&inspected).value_type,
                 direct.value_type,
@@ -4630,7 +4652,8 @@ mod tests {
             "SELECT typeof((json_parse(only_missing_child)))",
         ] {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![Value, Json], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
@@ -4694,8 +4717,9 @@ mod tests {
             );
             let query = &novarocks_sql_parser::parser::parse_query(&sql)
                 .unwrap_or_else(|error| panic!("{profile}: {sql}: {error:?}"));
-            let (resolved, registry, _) = super::super::analyze(query, &catalog, "default")
-                .unwrap_or_else(|error| panic!("{profile}: {sql}: {error:?}"));
+            let (resolved, registry, _) =
+                super::super::analyze(sql_catalog![Value], query, &catalog, "default")
+                    .unwrap_or_else(|error| panic!("{profile}: {sql}: {error:?}"));
             let QueryBody::Select(select) = &resolved.body else {
                 panic!("actual SELECT");
             };
@@ -4920,7 +4944,7 @@ mod tests {
                 .is_none()
         );
         assert!(owned.view().constant_at(expression).is_none());
-        let mut context = logical_context(&control);
+        let mut context = logical_context(sql_catalog![Identity], &control);
         context.materialized_values = Some(owned.view());
         let scope = context.new_scope();
         let actual = context.analyze_expr(expression, &scope).unwrap();
@@ -5008,7 +5032,7 @@ mod tests {
                             query,
                             &catalog,
                             "default",
-                            crate::functions::builtin_sql_function_catalog(),
+                            sql_catalog![Numeric],
                             &settings,
                             crate::constant::test_constant_policy(),
                             &control,
@@ -5155,7 +5179,13 @@ mod tests {
             ),
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = super::super::analyze(query, &EmptyCatalog, "default").unwrap_err();
+            let error = super::super::analyze(
+                sql_catalog![Numeric, Collection],
+                query,
+                &EmptyCatalog,
+                "default",
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), kind, "{sql}: {error}");
             assert_eq!(error.span(), Some(span), "{sql}: {error}");
             if let Some(name) = name {
@@ -5213,7 +5243,7 @@ mod tests {
             .insert_context_constant(source, pool.value(1).unwrap(), &control)
             .unwrap();
         assert!(owned.view().constant_at(&clone).is_none());
-        let mut context = logical_context(&control);
+        let mut context = logical_context(sql_catalog![Numeric], &control);
         context.materialized_values = Some(owned.view());
         let scope = context.new_scope();
         let actual = context.analyze_expr(&column.expression, &scope).unwrap();
@@ -5253,7 +5283,8 @@ mod tests {
             "select TRY_CAST('DHL' AS BOOLEAN) OR TRY_CAST(',' AS BOOLEAN) OR TRY_CAST('BARIAN' AS BOOLEAN)",
             "select TRY_CAST(coalesce(NULL, '') AS BOOLEAN) OR TRY_CAST(', ' AS BOOLEAN) OR TRY_CAST(coalesce(NULL, '') AS BOOLEAN)",
         ] {
-            let expression = analyze_projection_expr(sql).expect("analyze string boolean coercion");
+            let expression = analyze_projection_expr(sql_catalog![Value], sql)
+                .expect("analyze string boolean coercion");
             assert_eq!(
                 expression.value_type,
                 novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
@@ -5265,7 +5296,7 @@ mod tests {
             "SELECT CAST(1 AS BOOLEAN) OR CAST(0 AS BOOLEAN)",
             "SELECT CAST('DHL' AS BOOLEAN) OR CAST(',' AS BOOLEAN)",
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Value], sql).unwrap();
             assert_eq!(
                 expression.value_type,
                 novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
@@ -5279,7 +5310,7 @@ mod tests {
         use crate::analyze_error::AnalyzeErrorKind;
         use novarocks_sql_parser::build;
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let ctx = logical_context(&control);
+        let ctx = logical_context(sql_catalog![Text, Value], &control);
         let scope = ctx.new_scope();
         let missing = build::identifier(build::ident("only_missing_child", false));
         let missing_kind = ctx.analyze_expr(&missing, &scope).unwrap_err().kind();
@@ -5382,7 +5413,9 @@ mod tests {
             ),
         ] {
             let selected = |source| {
-                let typed = analyze_projection_expr(&format!("SELECT {source}")).unwrap();
+                let typed =
+                    analyze_projection_expr(sql_catalog![Text], &format!("SELECT {source}"))
+                        .unwrap();
                 assert_eq!(typed.value_type.data_type(), &result_type);
                 let ExprKind::FunctionCall { binding, .. } = typed.kind else {
                     panic!("expected catalogue binding: {source}");
@@ -5421,7 +5454,7 @@ mod tests {
             aggregate: bool,
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-            let functions = crate::functions::builtin_sql_function_catalog();
+            let functions = sql_catalog![Window, Aggregate];
             let mut binding = if aggregate {
                 functions.resolve_aggregate_binding("count", 0, &[], control)?
             } else {
@@ -5446,8 +5479,7 @@ mod tests {
             args: &[DataType],
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
-            crate::functions::builtin_sql_function_catalog()
-                .resolve_scalar_signature(name, args, control)
+            sql_catalog![Text, Value].resolve_scalar_signature(name, args, control)
         }
         fn resolve_scalar_binding(
             &self,
@@ -5455,8 +5487,7 @@ mod tests {
             args: &[FunctionArgument],
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-            crate::functions::builtin_sql_function_catalog()
-                .resolve_scalar_binding(name, args, control)
+            sql_catalog![Text, Value].resolve_scalar_binding(name, args, control)
         }
         fn resolve_value_conversion_binding(
             &self,
@@ -5464,8 +5495,7 @@ mod tests {
             target: &FunctionValueType,
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-            crate::functions::builtin_sql_function_catalog()
-                .resolve_value_conversion_binding(arg, target, control)
+            sql_catalog![Conversion].resolve_value_conversion_binding(arg, target, control)
         }
 
         fn contains_aggregate(&self, name: &str) -> bool {
@@ -5523,8 +5553,7 @@ mod tests {
             args: &[DataType],
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-            crate::functions::builtin_sql_function_catalog()
-                .resolve_aggregate_signature(name, args, control)
+            sql_catalog![Aggregate].resolve_aggregate_signature(name, args, control)
         }
         fn resolve_aggregate_trusted(
             &self,
@@ -5532,11 +5561,10 @@ mod tests {
             args: &[DataType],
             control: &dyn PureCompileControl,
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-            crate::functions::builtin_sql_function_catalog()
-                .resolve_aggregate_trusted(name, args, control)
+            sql_catalog![Aggregate].resolve_aggregate_trusted(name, args, control)
         }
         fn volatility(&self, name: &str) -> FunctionVolatility {
-            crate::functions::builtin_sql_function_catalog().volatility(name)
+            sql_catalog![Text, Value].volatility(name)
         }
     }
     #[test]
@@ -5560,7 +5588,7 @@ mod tests {
             ("many_win", "1", " OVER ()"),
         ] {
             let catalog: &dyn SqlFunctionCatalog = if name == "concat" {
-                crate::functions::builtin_sql_function_catalog()
+                sql_catalog![Text, Collection, Window, Aggregate]
             } else {
                 &Variadic
             };
@@ -5607,7 +5635,7 @@ mod tests {
             let query = format!(
                 "SELECT typeof(concat(CAST({left} AS CHAR(32768)), CAST({right} AS CHAR(32768))))"
             );
-            let expression = analyze_projection_expr(&query).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Text, Value], &query).unwrap();
             let novarocks_scalar_types::ValueKind::BoundedCharacter(character) =
                 typeof_argument(&expression).value_type.value_type().kind()
             else {
@@ -5619,7 +5647,8 @@ mod tests {
                 "SELECT typeof(concat(CAST({left} AS CHAR(32768)), CAST({right} AS CHAR(32769))))"
             ))
             .unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![Text, Value], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnknownType);
             assert_eq!(error.code().as_str(), "sql.analyze.unknown_type");
             assert_eq!(error.message(), "Unknown type: char(65537)");
@@ -5673,7 +5702,7 @@ mod tests {
         ] {
             let query =
                 novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error = analyze(sql_catalog![Text], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
             assert_eq!(
                 error.message(),
@@ -5706,7 +5735,7 @@ mod tests {
         ] {
             let query =
                 novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error = analyze(sql_catalog![Text], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 AnalyzeErrorKind::UnknownFunction,
@@ -5716,7 +5745,7 @@ mod tests {
         for expression in ["format(7, 'text')", "format(CAST('x' AS CHAR(1)), 'text')"] {
             let query =
                 novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error = analyze(sql_catalog![Text], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 AnalyzeErrorKind::TypeMismatch,
@@ -5773,8 +5802,8 @@ mod tests {
             ("'{}'", None),
         ] {
             let sql = format!("SELECT map(ARRAY[1], ARRAY[{input}])");
-            let expression =
-                analyze_projection_expr(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let expression = analyze_projection_expr(sql_catalog![Collection, Json], &sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let ExprKind::FunctionCall { binding, .. } = &expression.kind else {
                 panic!("selected MAP call")
             };
@@ -5816,8 +5845,14 @@ mod tests {
     fn map_selector_preserves_row_children_and_nested_nulls() {
         let row = "CAST(ROW(json_parse('{}'), CAST(NULL AS VARCHAR)) AS ROW(j JSON, s VARCHAR))";
         let map = format!("map(ARRAY[1], ARRAY[{row}])");
-        let source = analyze_projection_expr(&format!("SELECT {map}")).unwrap();
-        let output = analyze_projection_expr(&format!("SELECT element_at({map}, 1)")).unwrap();
+        let source =
+            analyze_projection_expr(sql_catalog![Collection, Json], &format!("SELECT {map}"))
+                .unwrap();
+        let output = analyze_projection_expr(
+            sql_catalog![Collection, Json],
+            &format!("SELECT element_at({map}, 1)"),
+        )
+        .unwrap();
         let expected = super::container_child_value_type_observed(
             &source.value_type,
             1,
@@ -5856,9 +5891,12 @@ mod tests {
                 self.cancel_at.is_some_and(|at| poll >= at)
             }
         }
-        let source = analyze_projection_expr("select map(ARRAY[1], ARRAY[json_parse('{}')])")
-            .unwrap()
-            .value_type;
+        let source = analyze_projection_expr(
+            sql_catalog![Collection, Json],
+            "select map(ARRAY[1], ARRAY[json_parse('{}')])",
+        )
+        .unwrap()
+        .value_type;
         let observation = Arc::new(Observation {
             polls: AtomicUsize::new(0),
             cancel_at: None,
@@ -5943,7 +5981,7 @@ mod tests {
     #[test]
     fn json_array_literal_and_concat_keep_complete_exact_owner_bindings() {
         let expression =
-            analyze_projection_expr("select [JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON), null]")
+            analyze_projection_expr(sql_catalog![Text, Collection, Conversion, Json], "select [JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON), null]")
                 .unwrap();
         assert_json_list_scalar_owner(&expression, "builtin.scalar/__array_literal/v1");
         for (sql, source_carrier, source_domain) in [
@@ -5963,7 +6001,9 @@ mod tests {
                 novarocks_scalar_types::ValueLogicalType::Physical,
             ),
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression =
+                analyze_projection_expr(sql_catalog![Text, Collection, Conversion, Json], sql)
+                    .unwrap();
             assert_json_list_declaration(&expression);
             let ExprKind::Cast {
                 expr, cast_mode, ..
@@ -5995,7 +6035,8 @@ mod tests {
             "select concat(case when true then [JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)] else null end, CAST(ARRAY[] AS ARRAY(JSON)))",
         ] {
             let expression =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+                analyze_projection_expr(sql_catalog![Text, Collection, Conversion, Json], sql)
+                    .unwrap_or_else(|error| panic!("{sql}: {error}"));
             assert_json_list_scalar_owner(&expression, "builtin.scalar/concat/v1");
         }
         for (sql, cast_boundary, owner_id) in [
@@ -6020,7 +6061,9 @@ mod tests {
                 "builtin.scalar/concat/v1",
             ),
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression =
+                analyze_projection_expr(sql_catalog![Text, Collection, Conversion, Json], sql)
+                    .unwrap();
             let DataType::List(item) = expression.value_type.data_type() else {
                 panic!("expected List")
             };
@@ -6053,6 +6096,7 @@ mod tests {
     #[test]
     fn array_agg_distinct_preserves_the_scalar_json_owner() {
         let error = analyze_projection_expr(
+            sql_catalog![Collection, Json, Aggregate],
             "select array_agg(distinct ARRAY[JSON_OBJECT('2' VALUE 3 RETURNING JSON)])",
         )
         .unwrap_err();
@@ -6061,6 +6105,7 @@ mod tests {
             "{error}"
         );
         let expression = analyze_projection_expr(
+            sql_catalog![Collection, Json, Aggregate],
             "select array_agg(distinct JSON_OBJECT('2' VALUE 3 RETURNING JSON))",
         )
         .unwrap();
@@ -6143,7 +6188,7 @@ mod tests {
         for name in ["lag", "lead"] {
             let statement =
                 format!("SELECT {name}(CAST(1 AS INTEGER), 0, BIGINT '2') OVER (ORDER BY 1)");
-            let expression = analyze_projection_expr(&statement).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Window], &statement).unwrap();
             assert_eq!(expression.value_type.data_type(), &DataType::Int64);
             let ExprKind::WindowCall { args, .. } = expression.kind else {
                 panic!("window selection");
@@ -6153,21 +6198,27 @@ mod tests {
                     .all(|argument| argument.value_type.data_type() == &DataType::Int64)
             );
             let missing_order =
-                analyze_projection_expr(&format!("SELECT {name}(1) OVER ()")).unwrap_err();
+                analyze_projection_expr(sql_catalog![Window], &format!("SELECT {name}(1) OVER ()"))
+                    .unwrap_err();
             assert!(missing_order.contains("requires an ORDER BY window clause"));
-            let explicit_frame = analyze_projection_expr(&format!(
+            let explicit_frame = analyze_projection_expr(sql_catalog![Window], &format!(
                 "SELECT {name}(1) OVER (ORDER BY 1 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
             )).unwrap_err();
             assert!(explicit_frame.contains("Cannot specify a window frame"));
             assert!(
-                analyze_projection_expr(&format!("SELECT {name}('a', 1, 2) OVER (ORDER BY 1)"))
-                    .is_err()
+                analyze_projection_expr(
+                    sql_catalog![Window],
+                    &format!("SELECT {name}('a', 1, 2) OVER (ORDER BY 1)")
+                )
+                .is_err()
             );
         }
     }
 
     #[test]
     fn approximate_aggregate_sql_selects_exact_supported_and_declared_overloads() {
+        let installation = installation![Collection, Aggregate];
+
         for (sql, expected) in [
             ("SELECT approx_distinct(TRUE)", DataType::Int64),
             ("SELECT approx_percentile(2, 0.5)", DataType::Int64),
@@ -6177,19 +6228,28 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                analyze_projection_expr(sql).unwrap().value_type.data_type(),
+                analyze_projection_expr(sql_catalog![Collection, Aggregate], sql)
+                    .unwrap()
+                    .value_type
+                    .data_type(),
                 &expected
             );
         }
-        let output = analyze_projection_expr("SELECT approx_percentile(2, ARRAY[0, 1])")
-            .unwrap()
-            .value_type;
+        let output = analyze_projection_expr(
+            sql_catalog![Collection, Aggregate],
+            "SELECT approx_percentile(2, ARRAY[0, 1])",
+        )
+        .unwrap()
+        .value_type;
         assert!(
             matches!(output.data_type(), DataType::List(item) if item.data_type() == &DataType::Int64)
         );
-        let output = analyze_projection_expr("SELECT approx_most_frequent(2, 'a', 100001)")
-            .unwrap()
-            .value_type;
+        let output = analyze_projection_expr(
+            sql_catalog![Collection, Aggregate],
+            "SELECT approx_most_frequent(2, 'a', 100001)",
+        )
+        .unwrap()
+        .value_type;
         assert!(matches!(output.data_type(), DataType::Map(..)));
         for (sql, missing) in [
             ("SELECT approx_distinct(TRUE, 0.02)", "(bool,f64)->i64"),
@@ -6198,15 +6258,15 @@ mod tests {
                 "(i64,f64,f64,f64)->i64",
             ),
         ] {
-            let resolved = analyze_projection_expr(sql).unwrap();
+            let resolved =
+                analyze_projection_expr(sql_catalog![Collection, Aggregate], sql).unwrap();
             let ExprKind::AggregateCall { resolved, .. } = resolved.kind else {
                 panic!("expected typed aggregate");
             };
             assert!(resolved.selected.overload.as_str().ends_with(missing));
         }
-        let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        );
+        let functions = (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
+            .snapshot_with_execution(installation.clone());
         let error = analyze_projection_expr_with_function_catalog(
             "SELECT approx_most_frequent(DISTINCT 2, 'a', 100001)",
             functions.as_ref(),
@@ -6238,15 +6298,15 @@ mod tests {
             "with s as (select JSON_OBJECT('k' VALUE 1 RETURNING JSON) as j) select array_agg(a.j) from s a, s b",
             "select array_agg(j) from (select JSON_OBJECT('k' VALUE 1 RETURNING JSON) as j union all select JSON_OBJECT('k' VALUE 2 RETURNING JSON)) s",
         ] {
-            let expression =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let expression = analyze_projection_expr(sql_catalog![Json, Aggregate], sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             assert_array_agg_json_owner(&expression);
         }
         for sql in [
             "select array_agg(JSON_ARRAY(1 NULL ON NULL RETURNING JSON))",
             "select array_agg(JSON_ARRAY(1 NULL ON NULL RETURNING JSON)) where false",
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Json, Aggregate], sql).unwrap();
             assert_array_agg_json_owner(&expression);
         }
     }
@@ -6265,8 +6325,8 @@ mod tests {
             "select array_agg(j) from (select cast(JSON_OBJECT('k' VALUE 1) as varchar) as j) s",
             "with s as (select cast(JSON_OBJECT('k' VALUE 1) as varchar) as j) select array_agg(j) from s",
         ] {
-            let expression =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let expression = analyze_projection_expr(sql_catalog![Json, Aggregate], sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let ValueKind::List(item) = expression.value_type.value_type().kind() else {
                 panic!("expected List");
             };
@@ -6279,13 +6339,16 @@ mod tests {
             );
             assert!(matches!(expression.kind, ExprKind::AggregateCall { .. }));
         }
-        let typed_json =
-            analyze_projection_expr("select array_agg(cast('not JSON' as json))").unwrap();
+        let typed_json = analyze_projection_expr(
+            sql_catalog![Json, Aggregate],
+            "select array_agg(cast('not JSON' as json))",
+        )
+        .unwrap();
         assert_eq!(
             typed_json.value_type.child_at(0).unwrap().logical_type(),
             ValueLogicalType::Json
         );
-        let mixed = analyze_projection_expr(
+        let mixed = analyze_projection_expr(sql_catalog![Json, Aggregate],
             "select array_agg(j) from (values (cast(JSON_OBJECT('k' VALUE 1 RETURNING JSON) as json)), ('{\"k\":2}')) q(j)",
         ).unwrap_err();
         assert!(mixed.contains("do not have a common Trino type"), "{mixed}");
@@ -6354,7 +6417,7 @@ mod tests {
             let expression = analyze_projection_expr_with_catalog(
                 sql,
                 &JsonCatalog,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Aggregate],
             )
             .unwrap();
             assert_array_agg_json_owner(&expression);
@@ -6367,7 +6430,7 @@ mod tests {
             let expression = analyze_projection_expr_with_catalog(
                 sql,
                 &JsonCatalog,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Aggregate],
             )
             .unwrap();
             assert_json_list_scalar_owner(&expression, "builtin.scalar/concat/v1");
@@ -6439,8 +6502,8 @@ mod tests {
                 DataType::Date32,
             ),
         ] {
-            let selected =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let selected = analyze_projection_expr(sql_catalog![Collection], sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let ExprKind::FunctionCall { binding, .. } = &selected.kind else {
                 panic!("selected sequence call")
             };
@@ -6455,7 +6518,10 @@ mod tests {
             "SELECT sequence(1)",
             "SELECT array_generate(1, 3)",
         ] {
-            assert!(analyze_projection_expr(sql).is_err(), "{sql}");
+            assert!(
+                analyze_projection_expr(sql_catalog![Collection], sql).is_err(),
+                "{sql}"
+            );
         }
     }
 
@@ -6476,7 +6542,7 @@ mod tests {
                 let expression = analyze_projection_expr_with_catalog(
                     "select -k from unary_input",
                     &catalog,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric],
                 )
                 .unwrap();
                 assert_eq!(expression.value_type.data_type().clone(), key_type);
@@ -6497,7 +6563,7 @@ mod tests {
             let expression = analyze_projection_expr_with_catalog(
                 "select bitwise_not(k) from unary_input",
                 &catalog,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric],
             )
             .unwrap();
             assert_eq!(expression.value_type.data_type().clone(), DataType::Int64);
@@ -6532,7 +6598,8 @@ mod tests {
 
     #[test]
     fn unknown_arguments_keep_operator_specific_ambiguity_and_width() {
-        let error = analyze_projection_expr("select NULL+NULL").unwrap_err();
+        let error = analyze_projection_expr(sql_catalog![Numeric, Temporal], "select NULL+NULL")
+            .unwrap_err();
         assert!(
             error.contains(
                 "arguments (unknown, unknown). Add explicit type casts. Candidates are: "
@@ -6541,7 +6608,8 @@ mod tests {
         );
         assert!(error.contains("(tinyint, tinyint) -> tinyint"), "{error}");
         assert!(error.contains("interval day"), "{error}");
-        let result = analyze_projection_expr("select NULL%NULL").unwrap();
+        let result =
+            analyze_projection_expr(sql_catalog![Numeric, Temporal], "select NULL%NULL").unwrap();
         assert_eq!(
             result.value_type,
             novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true)
@@ -6605,13 +6673,8 @@ mod tests {
                 nullable,
                 logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
             };
-            let analyze = |sql| {
-                analyze_projection_expr_with_catalog(
-                    sql,
-                    &catalog,
-                    crate::functions::builtin_sql_function_catalog(),
-                )
-            };
+            let analyze =
+                |sql| analyze_projection_expr_with_catalog(sql, &catalog, sql_catalog![Value]);
             let expected_largeint = FunctionValueType::try_with_logical_type(
                 DataType::FixedSizeBinary(16),
                 nullable,
@@ -6626,7 +6689,8 @@ mod tests {
                 "SELECT CASE k WHEN 1 THEN 7 WHEN CAST(2 AS INTEGER) THEN 8 ELSE 9 END FROM unary_input",
             ] {
                 let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-                let error = super::super::analyze(&query, &catalog, "default").unwrap_err();
+                let error = super::super::analyze(sql_catalog![Value], &query, &catalog, "default")
+                    .unwrap_err();
                 assert_eq!(
                     error.kind(),
                     crate::analyze_error::AnalyzeErrorKind::TypeMismatch,
@@ -6686,7 +6750,9 @@ mod tests {
         let target_type = original_type.with_nullable(true).unwrap();
         let unknown = FunctionValueType::new(DataType::Null, true);
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let computed_null = analyze_projection_expr("select element_at([],1)").unwrap();
+        let computed_null =
+            analyze_projection_expr(sql_catalog![Collection, Value], "select element_at([],1)")
+                .unwrap();
         assert!(matches!(computed_null.kind, ExprKind::FunctionCall { .. }));
 
         for (sql, null_count, computed) in [
@@ -6703,7 +6769,7 @@ mod tests {
             let expression = analyze_projection_expr_with_catalog(
                 sql,
                 &catalog,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Value],
             )
             .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let operands = comparison_operands(&expression);
@@ -6762,7 +6828,7 @@ mod tests {
         let expression = analyze_projection_expr_with_catalog(
             "SELECT k = CASE WHEN TRUE THEN NULL ELSE k END FROM unary_input",
             &catalog,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value],
         )
         .unwrap();
         let operands = comparison_operands(&expression);
@@ -6785,12 +6851,8 @@ mod tests {
             "select CAST(k AS VARCHAR) BETWEEN 'a' AND 'z' from unary_input",
             "select CASE CAST(k AS VARCHAR) WHEN 'text' THEN 7 ELSE 9 END from unary_input",
         ] {
-            let expression = analyze_projection_expr_with_catalog(
-                sql,
-                &catalog,
-                crate::functions::builtin_sql_function_catalog(),
-            )
-            .unwrap();
+            let expression =
+                analyze_projection_expr_with_catalog(sql, &catalog, sql_catalog![Value]).unwrap();
             let operands = comparison_operands(&expression);
             for (ordinal, operand) in operands.iter().enumerate() {
                 assert_eq!(
@@ -6852,12 +6914,8 @@ mod tests {
             "select k BETWEEN 'a' AND 'z' from unary_input",
             "select CASE k WHEN 'text' THEN 7 ELSE 9 END from unary_input",
         ] {
-            let error = analyze_projection_expr_with_catalog(
-                sql,
-                &catalog,
-                crate::functions::builtin_sql_function_catalog(),
-            )
-            .unwrap_err();
+            let error = analyze_projection_expr_with_catalog(sql, &catalog, sql_catalog![Value])
+                .unwrap_err();
             assert!(
                 error.contains("Cannot apply operator: json"),
                 "{sql}: {error}"
@@ -6874,7 +6932,7 @@ mod tests {
                 &query,
                 &EmptyCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Collection, Temporal],
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -6895,8 +6953,16 @@ mod tests {
             "cast(NULL as smallint)",
             "cast(element_at([],1) as smallint)",
         ] {
-            let original = analyze_projection_expr(&format!("select {sql_operand}")).unwrap();
-            let expression = analyze_projection_expr(&format!("select -{sql_operand}")).unwrap();
+            let original = analyze_projection_expr(
+                sql_catalog![Numeric, Collection, Temporal],
+                &format!("select {sql_operand}"),
+            )
+            .unwrap();
+            let expression = analyze_projection_expr(
+                sql_catalog![Numeric, Collection, Temporal],
+                &format!("select -{sql_operand}"),
+            )
+            .unwrap();
             let operand = crate::common::negation::typed_operand(&expression)
                 .expect("strict negation retains its exact binding and operand");
             assert_eq!(expression.value_type, expected);
@@ -6916,7 +6982,11 @@ mod tests {
         use novarocks_scalar_types::FunctionValueType;
 
         let expected = FunctionValueType::new(DataType::Int64, true);
-        let literal = analyze_projection_expr("select bitwise_not(NULL)").unwrap();
+        let literal = analyze_projection_expr(
+            sql_catalog![Numeric, Collection],
+            "select bitwise_not(NULL)",
+        )
+        .unwrap();
         assert_eq!(literal.value_type, expected);
         let operand = named_bitwise_not_operand(&literal);
         assert_eq!(operand.value_type, expected);
@@ -6925,7 +6995,11 @@ mod tests {
             ExprKind::Literal(LiteralValue::Null)
         ));
 
-        let nonliteral = analyze_projection_expr("select bitwise_not(element_at([],1))").unwrap();
+        let nonliteral = analyze_projection_expr(
+            sql_catalog![Numeric, Collection],
+            "select bitwise_not(element_at([],1))",
+        )
+        .unwrap();
         assert_eq!(nonliteral.value_type, expected);
         let operand = named_bitwise_not_operand(&nonliteral);
         assert_eq!(operand.value_type, expected);
@@ -6946,8 +7020,16 @@ mod tests {
 
         let control = crate::compiler::SqlCompileControl::unbounded();
         for sql in ["CAST(NULL AS BIGINT)", "CAST(element_at([], 1) AS BIGINT)"] {
-            let original = analyze_projection_expr(&format!("SELECT {sql}")).unwrap();
-            let bound = analyze_projection_expr(&format!("SELECT bitwise_not({sql})")).unwrap();
+            let original = analyze_projection_expr(
+                sql_catalog![Numeric, Collection],
+                &format!("SELECT {sql}"),
+            )
+            .unwrap();
+            let bound = analyze_projection_expr(
+                sql_catalog![Numeric, Collection],
+                &format!("SELECT bitwise_not({sql})"),
+            )
+            .unwrap();
             assert_eq!(bound.value_type, expected);
             assert!(
                 crate::analysis::expr_identity::typed_expr_semantically_eq(
@@ -6993,7 +7075,7 @@ mod tests {
             table_sequence: None,
             catalog: &EmptyCatalog,
             current_database: "default",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: sql_catalog![Numeric],
             control: &control,
             constant_policy: crate::constant::test_constant_policy(),
             sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
@@ -7044,7 +7126,7 @@ mod tests {
             nullable: false,
             logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
-        let registry = crate::functions::builtin_sql_function_catalog();
+        let registry = sql_catalog![Numeric];
         let negate =
             analyze_projection_expr_with_catalog("select -k from unary_input", &catalog, registry)
                 .unwrap();
@@ -7080,9 +7162,12 @@ mod tests {
             ("SELECT +CAST(NULL AS INTEGER)", DataType::Int32),
             ("SELECT +CAST(NULL AS BIGINT)", DataType::Int64),
         ] {
-            let expected =
-                analyze_projection_expr(&sql.replacen("SELECT +", "SELECT ", 1)).unwrap();
-            let actual = analyze_projection_expr(sql).unwrap();
+            let expected = analyze_projection_expr(
+                sql_catalog![Numeric],
+                &sql.replacen("SELECT +", "SELECT ", 1),
+            )
+            .unwrap();
+            let actual = analyze_projection_expr(sql_catalog![Numeric], sql).unwrap();
             assert_eq!(actual.value_type, expected.value_type, "{sql}");
             assert_eq!(actual.value_type.data_type(), &carrier, "{sql}");
             assert!(
@@ -7095,7 +7180,8 @@ mod tests {
                 "original expression identity: {sql}"
             );
         }
-        let expression = analyze_projection_expr("SELECT + - -2147483648").unwrap();
+        let expression =
+            analyze_projection_expr(sql_catalog![Numeric], "SELECT + - -2147483648").unwrap();
         assert_eq!(expression.value_type.data_type(), &DataType::Int32);
         assert!(
             matches!(
@@ -7125,7 +7211,8 @@ mod tests {
                     &novarocks_sql_parser::parser::parse_query("SELECT k, +k FROM unary_input")
                         .unwrap();
                 let (resolved, ctes, mut factory) =
-                    super::super::analyze(query, &catalog, "default").unwrap();
+                    super::super::analyze(sql_catalog![Numeric], query, &catalog, "default")
+                        .unwrap();
                 let fields = resolved.output_columns.clone();
                 assert_eq!(fields[0].field_name.as_deref(), Some("k"));
                 assert_eq!(
@@ -7175,7 +7262,9 @@ mod tests {
                     "SELECT k FROM (SELECT +k FROM unary_input) p",
                 )
                 .unwrap();
-                let error = super::super::analyze(query, &catalog, "default").unwrap_err();
+                let error =
+                    super::super::analyze(sql_catalog![Numeric], query, &catalog, "default")
+                        .unwrap_err();
                 assert_eq!(
                     error.kind(),
                     crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
@@ -7215,7 +7304,7 @@ mod tests {
                 value_type: value_type.clone(),
             };
             let (_, mut operands) = super::super::expression_typing::type_value_node_with_catalog(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric],
                 novarocks_expression::typing::NodeShape::UnaryPlus,
                 vec![source],
                 novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -7248,7 +7337,9 @@ mod tests {
     fn unary_plus_rejects_unsupported_domains() {
         for sql in ["SELECT +1.5", "SELECT +'x'", "SELECT +true", "SELECT +NULL"] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = super::super::analyze(query, &EmptyCatalog, "default").unwrap_err();
+            let error =
+                super::super::analyze(sql_catalog![Numeric], query, &EmptyCatalog, "default")
+                    .unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::TypeMismatch,
@@ -7265,7 +7356,8 @@ mod tests {
         }
         let sql = "SELECT +CAST(1 AS LARGEINT)";
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let error = super::super::analyze(&query, &EmptyCatalog, "default").unwrap_err();
+        let error = super::super::analyze(sql_catalog![Numeric], &query, &EmptyCatalog, "default")
+            .unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::TypeMismatch
@@ -7282,7 +7374,7 @@ mod tests {
             analyze_projection_expr_with_catalog(
                 "SELECT +k FROM unary_input",
                 &catalog,
-                crate::functions::builtin_sql_function_catalog()
+                sql_catalog![Numeric]
             )
             .unwrap_err()
             .contains("unary plus requires")
@@ -7306,7 +7398,7 @@ mod tests {
             ("select -1.25e2", DataType::Float64, false),
             ("select bitwise_not(1)", DataType::Int64, true),
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Numeric], sql).unwrap();
             assert_eq!(
                 expression.value_type.data_type().clone(),
                 data_type,
@@ -7333,7 +7425,7 @@ mod tests {
                 let expression = analyze_projection_expr_with_catalog(
                     sql,
                     &catalog,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric, Aggregate],
                 )
                 .unwrap();
                 let ExprKind::AggregateCall {
@@ -7368,8 +7460,9 @@ mod tests {
         use crate::analysis::{ExprKind, LiteralValue};
 
         for value in [i64::MIN, i64::MAX] {
-            let expr = analyze_projection_expr(&format!("select {value}"))
-                .expect("signed BIGINT boundary should analyze");
+            let expr =
+                analyze_projection_expr(sql_catalog![Conversion], &format!("select {value}"))
+                    .expect("signed BIGINT boundary should analyze");
             assert_eq!(expr.value_type.data_type().clone(), DataType::Int64);
             assert!(!expr.value_type.nullable());
             assert!(
@@ -7377,7 +7470,9 @@ mod tests {
             );
         }
 
-        let error = analyze_projection_expr("select cast('1' as largeint)").unwrap_err();
+        let error =
+            analyze_projection_expr(sql_catalog![Conversion], "select cast('1' as largeint)")
+                .unwrap_err();
         assert_eq!(error, "Unknown type: largeint");
         for value in [
             i128::MIN,
@@ -7389,14 +7484,16 @@ mod tests {
 
             let retired = format!("SELECT CAST('{value}' AS LARGEINT)");
             assert!(
-                analyze_projection_expr(&retired)
+                analyze_projection_expr(sql_catalog![Conversion], &retired)
                     .unwrap_err()
                     .contains("Unknown type: largeint")
             );
 
             let control = crate::compiler::SqlCompileControl::unbounded();
-            let ctx = logical_context(&control);
-            let source = analyze_projection_expr(&format!("SELECT '{value}'")).unwrap();
+            let ctx = logical_context(sql_catalog![Conversion], &control);
+            let source =
+                analyze_projection_expr(sql_catalog![Conversion], &format!("SELECT '{value}'"))
+                    .unwrap();
             let target = FunctionValueType::try_with_logical_type(
                 DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
                 true,
@@ -7430,15 +7527,26 @@ mod tests {
             ("-(2147483648)", DataType::Int64),
             ("-(-2147483648)", DataType::Int32),
         ] {
-            let expression = analyze_projection_expr(&format!("select {literal}")).unwrap();
+            let expression = analyze_projection_expr(
+                sql_catalog![Numeric, Collection, Value],
+                &format!("select {literal}"),
+            )
+            .unwrap();
             assert_eq!(expression.value_type.data_type(), &expected, "{literal}");
-            let array = analyze_projection_expr(&format!("select [{literal}]")).unwrap();
+            let array = analyze_projection_expr(
+                sql_catalog![Numeric, Collection, Value],
+                &format!("select [{literal}]"),
+            )
+            .unwrap();
             let DataType::List(item) = array.value_type.data_type() else {
                 panic!("list");
             };
             assert_eq!(item.data_type(), &expected, "{literal}");
-            let typeof_expression =
-                analyze_projection_expr(&format!("select typeof({literal})")).unwrap();
+            let typeof_expression = analyze_projection_expr(
+                sql_catalog![Numeric, Collection, Value],
+                &format!("select typeof({literal})"),
+            )
+            .unwrap();
             assert_eq!(
                 typeof_argument(&typeof_expression).value_type.data_type(),
                 &expected
@@ -7454,7 +7562,7 @@ mod tests {
     #[test]
     fn sql_decimal_type_producer_freezes_standard_cast_before_explicit_string_output() {
         use crate::analysis::ExprKind;
-        let expression = analyze_projection_expr("SELECT CAST(CAST('100000000000000000000000000000000000.00' AS DECIMAL(38,2)) AS VARCHAR)").unwrap();
+        let expression = analyze_projection_expr(sql_catalog![Aggregate], "SELECT CAST(CAST('100000000000000000000000000000000000.00' AS DECIMAL(38,2)) AS VARCHAR)").unwrap();
         assert_eq!(
             expression.value_type.data_type().clone(),
             DataType::Utf8View
@@ -7478,8 +7586,11 @@ mod tests {
                 ..
             }
         ));
-        let expression =
-            analyze_projection_expr("SELECT array_agg(CAST('1.00' AS DECIMAL(38,2)))").unwrap();
+        let expression = analyze_projection_expr(
+            sql_catalog![Aggregate],
+            "SELECT array_agg(CAST('1.00' AS DECIMAL(38,2)))",
+        )
+        .unwrap();
         let ExprKind::AggregateCall { args, resolved, .. } = expression.kind else {
             panic!("expected aggregate");
         };
@@ -7500,7 +7611,7 @@ mod tests {
     fn negative_decimal_and_exponent_literals_keep_existing_numeric_types() {
         use crate::analysis::{ExprKind, LiteralValue};
 
-        let decimal = analyze_projection_expr("select -123456789.123456789")
+        let decimal = analyze_projection_expr(sql_catalog![Numeric], "select -123456789.123456789")
             .expect("negative decimal should analyze");
         assert_eq!(
             decimal.value_type.data_type().clone(),
@@ -7513,7 +7624,8 @@ mod tests {
         ));
 
         for sql in ["select -1.25e2", "select -1.25E2"] {
-            let exponent = analyze_projection_expr(sql).expect("negative exponent should analyze");
+            let exponent = analyze_projection_expr(sql_catalog![Numeric], sql)
+                .expect("negative exponent should analyze");
             assert_eq!(exponent.value_type.data_type().clone(), DataType::Float64);
             assert!(matches!(
                 exponent.kind,
@@ -7529,7 +7641,8 @@ mod tests {
             "SELECT assert_true(FALSE, 'failure')",
         ] {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![System], &query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownFunction,
@@ -7573,18 +7686,20 @@ mod tests {
 
     #[test]
     fn scalar_and_unknown_over_errors_remain_distinct() {
-        let scalar = analyze_projection_expr("select abs(1) over ()")
+        let scalar = analyze_projection_expr(sql_catalog![Numeric], "select abs(1) over ()")
             .expect_err("known scalar OVER must be rejected");
         assert!(scalar.contains("function abs is not supported with OVER clause"));
 
-        let unknown = analyze_projection_expr("select sqlp8_unknown(1) over ()")
-            .expect_err("unknown function OVER must remain unknown");
+        let unknown =
+            analyze_projection_expr(sql_catalog![Numeric], "select sqlp8_unknown(1) over ()")
+                .expect_err("unknown function OVER must remain unknown");
         assert!(unknown.contains("Unknown function: sqlp8_unknown"));
     }
 
     #[test]
     fn every_normalizes_to_the_executable_bool_and_aggregate() {
-        let expr = analyze_projection_expr("select every(true)").expect("EVERY should analyze");
+        let expr = analyze_projection_expr(sql_catalog![Aggregate], "select every(true)")
+            .expect("EVERY should analyze");
         let crate::analysis::ExprKind::AggregateCall { name, .. } = expr.kind else {
             panic!("expected aggregate call, got {:?}", expr.kind);
         };
@@ -7618,7 +7733,7 @@ mod tests {
                 &query,
                 &EmptyCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Temporal, Value],
                 &settings,
                 crate::constant::test_constant_policy(),
                 &control,
@@ -7644,7 +7759,13 @@ mod tests {
         for body in ["NULL", "BIGINT '0'", "true"] {
             let sql = format!("SELECT array_sort(ARRAY[2, 1], (x, y) -> {body})");
             let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-            let error = super::super::analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error = super::super::analyze(
+                sql_catalog![Collection, Temporal, Value],
+                &query,
+                &EmptyCatalog,
+                "default",
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{sql}");
         }
     }
@@ -7655,7 +7776,13 @@ mod tests {
                           transform(t.a, x -> transform(t.a, x -> x + t.x)) \
                    FROM (VALUES (ARRAY[1, 2], 10)) AS t(a, x)";
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let (resolved, _, _) = super::super::analyze(&query, &EmptyCatalog, "default").unwrap();
+        let (resolved, _, _) = super::super::analyze(
+            sql_catalog![Numeric, Collection],
+            &query,
+            &EmptyCatalog,
+            "default",
+        )
+        .unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT projection");
         };
@@ -7750,7 +7877,13 @@ mod tests {
             ),
         ] {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = super::super::analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error = super::super::analyze(
+                sql_catalog![Collection, Window, Aggregate],
+                &query,
+                &EmptyCatalog,
+                "default",
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), expected, "{sql}: {error}");
             assert!(error.span().is_some(), "{sql}");
         }
@@ -7779,7 +7912,8 @@ mod tests {
         last_name_part.value = name.to_string();
 
         let (resolved, _registry, _factory) =
-            analyze(query, &EmptyCatalog, "default").map_err(|error| error.to_string())?;
+            analyze(sql_catalog![Text], query, &EmptyCatalog, "default")
+                .map_err(|error| error.to_string())?;
         let QueryBody::Select(select) = resolved.body else {
             return Err("expected select".to_string());
         };
@@ -7792,7 +7926,8 @@ mod tests {
     }
 
     fn assert_substring_bigint_arguments(sql: &str, expected_name: &str, expected_arity: usize) {
-        let expr = analyze_projection_expr(sql).expect("substring should analyze");
+        let expr =
+            analyze_projection_expr(sql_catalog![Text], sql).expect("substring should analyze");
         let crate::analysis::ExprKind::FunctionCall { name, args, .. } = expr.kind else {
             panic!("expected FunctionCall, got {:?}", expr.kind);
         };
@@ -7853,7 +7988,7 @@ mod tests {
                 &query,
                 &EmptyCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Temporal],
                 &settings,
                 crate::constant::test_constant_policy(),
                 &control,
@@ -7899,7 +8034,8 @@ mod tests {
                 &[i64::MAX][..],
             ),
         ] {
-            let expr = analyze_projection_expr(sql).expect("in-range literals should analyze");
+            let expr = analyze_projection_expr(sql_catalog![Text], sql)
+                .expect("in-range literals should analyze");
             let crate::analysis::ExprKind::FunctionCall { args, .. } = expr.kind else {
                 panic!("expected FunctionCall, got {:?}", expr.kind);
             };
@@ -7914,8 +8050,11 @@ mod tests {
     fn substring_normal_and_special_syntax_bind_identical_arguments() {
         use novarocks_scalar_types::{CharacterKind, ValueKind};
 
-        let ordinary = analyze_projection_expr("SELECT substring('x', 2, 3)").unwrap();
-        let special = analyze_projection_expr("SELECT substring('x' FROM 2 FOR 3)").unwrap();
+        let ordinary =
+            analyze_projection_expr(sql_catalog![Text], "SELECT substring('x', 2, 3)").unwrap();
+        let special =
+            analyze_projection_expr(sql_catalog![Text], "SELECT substring('x' FROM 2 FOR 3)")
+                .unwrap();
         assert_eq!(ordinary.value_type, special.value_type);
         for (expression, expected_name) in [(ordinary, "substring"), (special, "substr")] {
             let ExprKind::FunctionCall { name, args, .. } = &expression.kind else {
@@ -7954,7 +8093,7 @@ mod tests {
     #[test]
     fn substring_and_substr_reject_wrong_arity_during_analysis() {
         for name in ["substring", "substr"] {
-            let err = analyze_projection_expr(&format!("select {name}('x')"))
+            let err = analyze_projection_expr(sql_catalog![Text], &format!("select {name}('x')"))
                 .expect_err("wrong arity must fail during analysis");
             assert!(
                 err.contains("no matching declared overload"),
@@ -7968,7 +8107,7 @@ mod tests {
         let query = &novarocks_sql_parser::parser::parse_query("select sqlp7_not_a_function(1)")
             .expect("test query should parse");
 
-        let error = analyze(query, &EmptyCatalog, "default")
+        let error = analyze(sql_catalog![Identity], query, &EmptyCatalog, "default")
             .expect_err("an unregistered scalar function must fail during analysis");
         assert_eq!(error.code().as_str(), "sql.analyze.unknown_function");
         assert!(
@@ -7998,7 +8137,7 @@ mod tests {
                 -2147483649,
             ),
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Text], sql).unwrap();
             let ExprKind::FunctionCall { args, .. } = &expression.kind else {
                 panic!("expected substring: {sql}");
             };
@@ -8033,7 +8172,7 @@ mod tests {
 
         let analyze_error = |sql| {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            analyze(&query, &EmptyCatalog, "default").unwrap_err()
+            analyze(sql_catalog![Aggregate], &query, &EmptyCatalog, "default").unwrap_err()
         };
         for sql in [
             "SELECT LISTAGG(NULL) WITHIN GROUP (ORDER BY 1)",
@@ -8051,7 +8190,10 @@ mod tests {
             r#"SELECT "listagg"(DISTINCT 'a', '|', true, '...', false ORDER BY '|')"#,
         ] {
             assert_eq!(
-                analyze_projection_expr(sql).unwrap().value_type.data_type(),
+                analyze_projection_expr(sql_catalog![Aggregate], sql)
+                    .unwrap()
+                    .value_type
+                    .data_type(),
                 &DataType::Utf8View
             );
         }
@@ -8062,7 +8204,7 @@ mod tests {
         let expression = analyze_projection_expr_with_catalog(
             "SELECT substring('x', offset) FROM offsets",
             &BigintOffsetCatalog,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Text],
         )
         .unwrap();
         let ExprKind::FunctionCall { args, .. } = expression.kind else {
@@ -8078,8 +8220,10 @@ mod tests {
             "SELECT substring('x', CAST(offset AS INTEGER)) FROM offsets",
         )
         .expect("substring query should parse");
-        let (resolved, _registry, _factory) = analyze(query, &BigintOffsetCatalog, "default")
-            .expect("the explicit CAST supplies the INTEGER expression for the BIGINT parameter");
+        let (resolved, _registry, _factory) =
+            analyze(sql_catalog![Text], query, &BigintOffsetCatalog, "default").expect(
+                "the explicit CAST supplies the INTEGER expression for the BIGINT parameter",
+            );
         let QueryBody::Select(select) = resolved.body else {
             panic!("expected select");
         };
@@ -8125,6 +8269,7 @@ mod tests {
     #[test]
     fn ordered_aggregate_binding_freezes_every_update_channel() {
         let expr = analyze_projection_expr(
+            sql_catalog![Aggregate],
             "SELECT LISTAGG('v', '|') WITHIN GROUP (ORDER BY 1, BIGINT '7')",
         )
         .expect("ordered LISTAGG should analyze");
@@ -8153,8 +8298,11 @@ mod tests {
 
     #[test]
     fn generic_fixed_offset_binding_preserves_the_literal_and_its_widening() {
-        let expression =
-            analyze_projection_expr("SELECT lead('a', 1, 'b') OVER (ORDER BY 1)").unwrap();
+        let expression = analyze_projection_expr(
+            sql_catalog![Window],
+            "SELECT lead('a', 1, 'b') OVER (ORDER BY 1)",
+        )
+        .unwrap();
         let ExprKind::WindowCall { args, binding, .. } = expression.kind else {
             panic!("window");
         };
@@ -8200,7 +8348,7 @@ mod tests {
         let target = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
         let converted = super::coerce_selected_function_argument(
             &super::super::BindingFinalizer::ordinary(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Window],
                 novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 &control,
             ),
@@ -8231,8 +8379,11 @@ mod tests {
 
     #[test]
     fn fixed_wide_parameters_do_not_erase_original_unary_integer_overflow() {
-        let safe =
-            analyze_projection_expr("SELECT lead('a', - -1, 'b') OVER (ORDER BY 1)").unwrap();
+        let safe = analyze_projection_expr(
+            sql_catalog![Numeric, Window],
+            "SELECT lead('a', - -1, 'b') OVER (ORDER BY 1)",
+        )
+        .unwrap();
         let ExprKind::WindowCall { args, .. } = safe.kind else {
             panic!("window");
         };
@@ -8245,7 +8396,7 @@ mod tests {
             "SELECT lead('a', - -2147483648, 'b') OVER (ORDER BY 1)",
             "SELECT lead('a', -(-2147483648), 'b') OVER (ORDER BY 1)",
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Numeric, Window], sql).unwrap();
             let ExprKind::WindowCall { args, .. } = expression.kind else {
                 panic!("window");
             };
@@ -8287,7 +8438,7 @@ mod tests {
                 value_type: novarocks_scalar_types::FunctionValueType::new(carrier.clone(), false),
             };
             let unary = crate::analyzer::negation_for_test(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Window],
                 literal,
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -8298,8 +8449,11 @@ mod tests {
 
     #[test]
     fn substring_does_not_constant_fold_arithmetic_for_literal_range_checking() {
-        let expr = analyze_projection_expr("select substring('x', 2147483647 + 1)")
-            .expect("arithmetic expression should retain its runtime INTEGER arithmetic");
+        let expr = analyze_projection_expr(
+            sql_catalog![Numeric, Text],
+            "select substring('x', 2147483647 + 1)",
+        )
+        .expect("arithmetic expression should retain its runtime INTEGER arithmetic");
         let crate::analysis::ExprKind::FunctionCall { args, .. } = expr.kind else {
             panic!("expected FunctionCall, got {:?}", expr.kind);
         };
@@ -8334,8 +8488,8 @@ mod tests {
             "select substring('x', NULL)",
             "select substring('x' FROM NULL)",
         ] {
-            let expr =
-                analyze_projection_expr(sql).expect("NULL should bind to the signature target");
+            let expr = analyze_projection_expr(sql_catalog![Text], sql)
+                .expect("NULL should bind to the signature target");
             let crate::analysis::ExprKind::FunctionCall { args, .. } = expr.kind else {
                 panic!("expected FunctionCall, got {:?}", expr.kind);
             };
@@ -8351,8 +8505,11 @@ mod tests {
         // comparison, so a mixed-type equi-join key carries matching types into
         // runtime-filter planning. (casts stand in for differently-typed columns,
         // since the test catalog has no tables.)
-        let expr = analyze_projection_expr("select cast(1 as int) = cast(1 as bigint)")
-            .expect("comparison should analyze");
+        let expr = analyze_projection_expr(
+            sql_catalog![Value],
+            "select cast(1 as int) = cast(1 as bigint)",
+        )
+        .expect("comparison should analyze");
         assert_eq!(expr.value_type.data_type().clone(), DataType::Boolean);
         match crate::common::binary_operator::typed_comparison(&expr) {
             Some((_, [left, right])) => {
@@ -8378,7 +8535,7 @@ mod tests {
             "SELECT 5 + DATE '1999-01-01'",
             "SELECT DATE '1999-01-01' - 5",
         ] {
-            let error = analyze_projection_expr(sql).unwrap_err();
+            let error = analyze_projection_expr(sql_catalog![Numeric, Temporal], sql).unwrap_err();
             assert!(
                 error.contains("does not accept")
                     && error.contains("date")
@@ -8391,6 +8548,7 @@ mod tests {
     #[test]
     fn date_plus_day_interval_comparison_keeps_date_operands() {
         let expr = analyze_projection_expr(
+            sql_catalog![Numeric, Temporal, Value, Conversion],
             "SELECT DATE '1999-01-06' > DATE '1999-01-01' + INTERVAL '5' DAY",
         )
         .expect("date comparison should analyze");
@@ -8423,7 +8581,9 @@ mod tests {
         ] {
             let sql = format!("SELECT {call}");
             let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-            let error = super::super::analyze(&query, &EmptyCatalog, "default").unwrap_err();
+            let error =
+                super::super::analyze(sql_catalog![Value], &query, &EmptyCatalog, "default")
+                    .unwrap_err();
             assert_eq!(
                 error.kind(),
                 AnalyzeErrorKind::UnknownFunction,
@@ -8453,7 +8613,7 @@ mod tests {
                 let expression = analyze_projection_expr_with_catalog(
                     "select abs(k) from unary_input",
                     &catalog,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric],
                 )
                 .unwrap();
                 assert_eq!(expression.value_type.data_type(), &input);
@@ -8502,8 +8662,11 @@ mod tests {
             ("int", DataType::Int32),
             ("bigint", DataType::Int64),
         ] {
-            let expression =
-                analyze_projection_expr(&format!("select abs(cast(null as {spelling}))")).unwrap();
+            let expression = analyze_projection_expr(
+                sql_catalog![Numeric],
+                &format!("select abs(cast(null as {spelling}))"),
+            )
+            .unwrap();
             assert_eq!(expression.value_type.data_type(), &input);
             assert!(expression.value_type.nullable());
             let ExprKind::FunctionCall { args, .. } = expression.kind else {
@@ -8517,7 +8680,7 @@ mod tests {
             nullable: false,
             logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
-        let registry = crate::functions::builtin_sql_function_catalog();
+        let registry = sql_catalog![Numeric];
         let nominal = analyze_projection_expr_with_catalog(
             "SELECT CASE WHEN TRUE THEN NULL ELSE k END FROM unary_input",
             &catalog,
@@ -8559,7 +8722,7 @@ mod tests {
         materialized
             .insert_context_constant(&call.arguments[0].value, null.clone(), &control)
             .unwrap();
-        let mut context = logical_context(&control);
+        let mut context = logical_context(sql_catalog![Numeric], &control);
         context.materialized_values = Some(materialized.view());
         let error = context
             .analyze_expr(&column.expression, &context.new_scope())
@@ -8569,9 +8732,11 @@ mod tests {
             crate::analyze_error::AnalyzeErrorKind::UnknownFunction
         );
 
-        let expression =
-            analyze_projection_expr("select cast(abs(cast(-127 as tinyint)) as decimal(38,15))")
-                .unwrap();
+        let expression = analyze_projection_expr(
+            sql_catalog![Numeric],
+            "select cast(abs(cast(-127 as tinyint)) as decimal(38,15))",
+        )
+        .unwrap();
         assert_eq!(
             expression.value_type.data_type().clone(),
             DataType::Decimal128(38, 15)
@@ -8609,7 +8774,8 @@ mod tests {
             ("SELECT concat(1, ARRAY[2147483648])", &[false, true][..]),
         ] {
             let expression =
-                analyze_projection_expr(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+                analyze_projection_expr(sql_catalog![Text, Collection, Conversion], sql)
+                    .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let ExprKind::FunctionCall {
                 name,
                 args,
@@ -8658,16 +8824,24 @@ mod tests {
             "SELECT concat(ARRAY['a'], 1)",
             "SELECT concat(1, ARRAY['a'])",
         ] {
-            let error = analyze_projection_expr(sql)
+            let error = analyze_projection_expr(sql_catalog![Text, Collection], sql)
                 .expect_err("incompatible array item shapes must fail during binding");
             assert_eq!(error, "no matching declared overload", "{sql}");
         }
-        assert!(analyze_projection_expr("SELECT concat('a', ARRAY['b'], 'c')").is_err());
+        assert!(
+            analyze_projection_expr(
+                sql_catalog![Text, Collection],
+                "SELECT concat('a', ARRAY['b'], 'c')"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn concat_without_an_array_retains_string_binding() {
-        let expression = analyze_projection_expr("select concat('a','b')").expect("string concat");
+        let expression =
+            analyze_projection_expr(sql_catalog![Text, Collection], "select concat('a','b')")
+                .expect("string concat");
         assert_eq!(
             expression.value_type.data_type().clone(),
             DataType::Utf8View
@@ -8695,15 +8869,18 @@ mod tests {
                 DataType::Decimal128(38, 19),
             ),
         ] {
-            let expression = analyze_projection_expr(sql).unwrap();
+            let expression = analyze_projection_expr(sql_catalog![Numeric], sql).unwrap();
             assert_eq!(expression.value_type.data_type(), &expected, "{sql}");
             let (operator, _) = crate::common::binary_operator::typed_operands(&expression)
                 .expect("original selected multiplication");
             assert_eq!(operator, novarocks_scalar_types::OperatorFunction::Multiply);
         }
         assert!(
-            analyze_projection_expr("SELECT CAST(1 AS DECIMAL(76,0))*CAST(1 AS DECIMAL(76,0))")
-                .is_err()
+            analyze_projection_expr(
+                sql_catalog![Numeric],
+                "SELECT CAST(1 AS DECIMAL(76,0))*CAST(1 AS DECIMAL(76,0))"
+            )
+            .is_err()
         );
     }
 
@@ -8723,7 +8900,7 @@ mod tests {
                     query,
                     &EmptyCatalog,
                     "default",
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric, Value, Aggregate],
                     settings,
                     crate::constant::test_constant_policy(),
                     &crate::compiler::SqlCompileControl::unbounded(),
@@ -8872,7 +9049,7 @@ mod tests {
                     query,
                     &EmptyCatalog,
                     "default",
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric],
                     settings,
                     crate::constant::test_constant_policy(),
                     &crate::compiler::SqlCompileControl::unbounded(),
@@ -8965,7 +9142,7 @@ mod tests {
             query,
             &EmptyCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Collection],
             &crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -9026,7 +9203,7 @@ mod tests {
                 ),
             ] {
                 let sql = format!("SELECT {name}({source} AS {target})");
-                let expression = analyze_projection_expr(&sql).unwrap();
+                let expression = analyze_projection_expr(sql_catalog![Collection], &sql).unwrap();
                 assert!(
                     matches!(expression.kind, ExprKind::Cast { cast_mode: Some(actual), .. } if actual == mode),
                     "{sql}"
@@ -9063,7 +9240,8 @@ mod tests {
             "select cast(1 as decimal(38,15)) % k from unary_input",
         ] {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let error = super::super::analyze(&query, &catalog, "default").unwrap_err();
+            let error = super::super::analyze(sql_catalog![Numeric], &query, &catalog, "default")
+                .unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::TypeMismatch,
@@ -9080,10 +9258,22 @@ mod tests {
 
     #[test]
     fn unavailable_builtin_is_explicitly_rejected_before_false_filter_pruning() {
-        analyze_projection_expr("select reverse(ARRAY[1,2]) where false").unwrap();
-        let isnull = analyze_projection_expr("select isnull(1) where false").unwrap_err();
+        analyze_projection_expr(
+            sql_catalog![Numeric, Text, Collection],
+            "select reverse(ARRAY[1,2]) where false",
+        )
+        .unwrap();
+        let isnull = analyze_projection_expr(
+            sql_catalog![Numeric, Text, Collection],
+            "select isnull(1) where false",
+        )
+        .unwrap_err();
         assert!(isnull.contains("Unknown function"), "{isnull}");
-        let cosh = analyze_projection_expr("select cosh(1) where false").unwrap_err();
+        let cosh = analyze_projection_expr(
+            sql_catalog![Numeric, Text, Collection],
+            "select cosh(1) where false",
+        )
+        .unwrap_err();
         assert!(cosh.contains("builtin.scalar/cosh/(f64)->f64"), "{cosh}");
         assert!(cosh.contains("has no installed implementation"), "{cosh}");
         for sql in [
@@ -9092,11 +9282,15 @@ mod tests {
             "select next_day('2020-01-01') where false",
             "select next_day(cast('2020-01-01' as date), 'Monday') where false",
         ] {
-            let error = analyze_projection_expr(sql).unwrap_err();
+            let error =
+                analyze_projection_expr(sql_catalog![Numeric, Text, Collection], sql).unwrap_err();
             assert!(error.contains("Unknown function"), "{sql}: {error}");
         }
-        let unknown =
-            analyze_projection_expr("select not_an_advertised_builtin(1) where false").unwrap_err();
+        let unknown = analyze_projection_expr(
+            sql_catalog![Numeric, Text, Collection],
+            "select not_an_advertised_builtin(1) where false",
+        )
+        .unwrap_err();
         assert!(unknown.contains("Unknown function"), "{unknown}");
     }
 
@@ -9106,7 +9300,9 @@ mod tests {
             ("select every(true)", "bool_and"),
             ("select max_by(1,2)", "max_by"),
         ] {
-            let typed = analyze_projection_expr(sql).unwrap();
+            let typed =
+                analyze_projection_expr(sql_catalog![Numeric, Value, Window, Aggregate], sql)
+                    .unwrap();
             let ExprKind::AggregateCall { name, resolved, .. } = typed.kind else {
                 panic!("{sql}: expected aggregate boundary")
             };
@@ -9117,7 +9313,11 @@ mod tests {
                 novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
             );
         }
-        let typed = analyze_projection_expr("select row_number() over ()").unwrap();
+        let typed = analyze_projection_expr(
+            sql_catalog![Numeric, Value, Window, Aggregate],
+            "select row_number() over ()",
+        )
+        .unwrap();
         let ExprKind::WindowCall { binding, .. } = typed.kind else {
             panic!("expected window boundary")
         };
@@ -9126,12 +9326,20 @@ mod tests {
             binding.semantics.intrinsic_row_error,
             novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
         );
-        let typeof_call = analyze_projection_expr("select typeof(cast(1 as tinyint))").unwrap();
+        let typeof_call = analyze_projection_expr(
+            sql_catalog![Numeric, Value, Window, Aggregate],
+            "select typeof(cast(1 as tinyint))",
+        )
+        .unwrap();
         assert_eq!(
             typeof_argument(&typeof_call).value_type.data_type(),
             &DataType::Int8
         );
-        let negation = analyze_projection_expr("select -cast(1 as smallint)").unwrap();
+        let negation = analyze_projection_expr(
+            sql_catalog![Numeric, Value, Window, Aggregate],
+            "select -cast(1 as smallint)",
+        )
+        .unwrap();
         let operand = crate::common::negation::typed_operand(&negation)
             .expect("unary minus selects the dedicated scalar operator");
         assert_eq!(negation.value_type, operand.value_type);
@@ -9143,9 +9351,12 @@ mod tests {
             }
         ));
         assert!(matches!(
-            analyze_projection_expr("select case when true then 1 else 2 end")
-                .unwrap()
-                .kind,
+            analyze_projection_expr(
+                sql_catalog![Numeric, Value, Window, Aggregate],
+                "select case when true then 1 else 2 end"
+            )
+            .unwrap()
+            .kind,
             ExprKind::Case { .. }
         ));
         // Existing grouping-marker tests prove GROUPING is replaced by exact ColumnId.
@@ -9157,7 +9368,7 @@ mod tests {
         use novarocks_scalar_types::TrinoCastMode;
 
         let sql = "SELECT k AS merged FROM (SELECT CAST(1 AS DECIMAL(3,0)) k) l FULL OUTER JOIN (SELECT CAST(1000 AS BIGINT) k) r USING(k)";
-        let typed = analyze_projection_expr(sql).unwrap();
+        let typed = analyze_projection_expr(sql_catalog![Value], sql).unwrap();
         let common_type = DataType::Decimal128(19, 0);
         assert_eq!(typed.value_type.data_type(), &common_type);
         let ExprKind::FunctionCall {
@@ -9206,7 +9417,7 @@ mod tests {
             query,
             &EmptyCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Numeric, Collection, Value, Window, Aggregate],
             &crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),

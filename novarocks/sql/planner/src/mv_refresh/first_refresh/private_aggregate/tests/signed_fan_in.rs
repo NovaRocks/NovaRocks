@@ -27,7 +27,7 @@ const FAN_IN: &str = "SELECT region, count(*) AS n, sum(value) AS total FROM
 fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
     let (query, catalog, layout) = fixture_with_sql(FAN_IN);
     assert!(fan_in::private_aggregate_fan_in_incremental_available(
-        builtin_sql_function_catalog(),
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &layout
     ));
@@ -46,7 +46,7 @@ fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let analyze = |windows: &[join_delta_source::SqlMvPrivateAggregateSourceWindow]| {
         let artifact = prepare_private_aggregate_state_build(
-            builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &query,
             &pin,
             &layout,

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 use super::extract_checked_packages;
+use crate::fixtures::functions::{Aggregate, Collection, Numeric, Value};
 use crate::query_execution::tests::complete_dependency_fixture;
 use novarocks_expression_types::ExprKind;
 use novarocks_scalar_types::FunctionValueType;
@@ -54,6 +55,7 @@ fn decimal_array_and_temporal_literal_compile_sources_remain_valid() {
         ),
     ] {
         let owner = complete_dependency_fixture(
+            &[&Numeric, &Collection, &Value, &Aggregate],
             sql,
             SessionOptimizerSettings {
                 enable_materialized_view_rewrite: Some(false),
@@ -129,6 +131,7 @@ fn assert_real_null_list_cast(
         .collect::<Vec<_>>();
     // Keep the declared runtime conversion and its independent ARRAY source.
     let owner = complete_dependency_fixture(
+        &[&Collection],
         sql,
         SessionOptimizerSettings {
             disabled_rules: vec!["FoldConstant".into()],

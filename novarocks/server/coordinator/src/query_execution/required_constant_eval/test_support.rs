@@ -15,35 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The explicit, small first-party catalogue used by FE test compositions.
+//! SQL preparation and constant evaluation share each fixture's checked authors.
 use super::*;
-use novarocks_functions::EngineFunctionCatalog;
-use novarocks_scalar_types::OperatorFunction;
+use novarocks_functions::{EngineFunctionCatalog, FunctionBundleContributor, testkit};
 
 pub(crate) fn test_required_constant_interpreter() -> RequiredConstantInterpreter {
-    test_product().0
+    RequiredConstantInterpreter::new(
+        crate::fixtures::functions::identity_only(),
+        crate::application::test_constant_policy(),
+    )
 }
 
-pub(super) fn test_product() -> (RequiredConstantInterpreter, Arc<EngineFunctionCatalog>) {
-    let metadata =
-        Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
-    // A small real catalogue fixture, not a second production seal.
-    let pure = Arc::new(novarocks_builtin_functions::testkit::scalar_subset(&[
-        "lower",
-        "concat",
-        "slice",
-        "if",
-        "coalesce",
-        "rand",
-        "map",
-        "__array_literal",
-        novarocks_functions::value_conversion::VALUE_CONVERSION_NAME,
-        OperatorFunction::Add.catalog_name(),
-        OperatorFunction::Divide.catalog_name(),
-        OperatorFunction::Equal.catalog_name(),
-        OperatorFunction::InList.catalog_name(),
-    ]));
+pub(crate) fn test_constant_functions(
+    bundles: &[&dyn FunctionBundleContributor],
+) -> (RequiredConstantInterpreter, Arc<EngineFunctionCatalog>) {
+    let sealed = testkit::installed_bundles(bundles);
+    let metadata = Arc::new(sealed.metadata().clone());
     let interpreter =
-        RequiredConstantInterpreter::new(pure, crate::application::test_constant_policy());
+        RequiredConstantInterpreter::new(sealed, crate::application::test_constant_policy());
     (interpreter, metadata)
 }

@@ -229,18 +229,24 @@ impl ScalarArena {
 
     #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn new() -> Self {
-        let arena = Self::with_constant_policy(crate::constant::test_constant_policy());
+        // Match the arithmetic, comparison and predicate fixtures in
+        // common::binary_operator. Other calls name their own effect authors.
         #[cfg(test)]
-        let arena = {
-            let mut arena = arena;
-            arena
-                .bind_effect_environment(
-                    crate::functions::test_function_catalog_snapshot(),
-                    crate::optimizer::test_optimizer_control(),
-                )
-                .expect("test scalar effect environment");
-            arena
-        };
+        let arena = Self::with_test_catalog(sql_catalog![Numeric, Text, Value]);
+        #[cfg(not(test))]
+        let arena = Self::with_constant_policy(crate::constant::test_constant_policy());
+        arena
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_catalog(functions: &dyn crate::compiler::SqlFunctionCatalog) -> Self {
+        let mut arena = Self::with_constant_policy(crate::constant::test_constant_policy());
+        arena
+            .bind_effect_environment(
+                functions.snapshot(),
+                crate::optimizer::test_optimizer_control(),
+            )
+            .expect("test scalar effect environment");
         arena
     }
 
@@ -878,7 +884,7 @@ mod tests {
             ScalarNode::ColumnRef(ColumnId(1)),
             FunctionValueType::new(DataType::Utf8, false),
         );
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = sql_catalog![Numeric, Text];
         let control = crate::optimizer::test_optimizer_control();
         for (name, args, expected) in [
             ("rand", Vec::new(), FunctionVolatility::Volatile),
@@ -1782,7 +1788,7 @@ mod call_policy_tests {
         let mut arena = ScalarArena::new();
         let value_type = FunctionValueType::new(DataType::Int64, false);
         let argument = arena.intern(ScalarNode::ColumnRef(ColumnId(911)), value_type);
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = sql_catalog![Numeric];
         let control = crate::optimizer::test_optimizer_control();
         let binding =
             resolve_function_binding(catalog, &arena, "abs", &[argument], ReportError, control)
@@ -1827,7 +1833,7 @@ mod call_policy_tests {
             ScalarNode::ColumnRef(ColumnId(912)),
             FunctionValueType::new(DataType::Int32, false),
         );
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = sql_catalog![Aggregate];
         let control = crate::optimizer::test_optimizer_control();
         let original = resolve_aggregate_binding(
             catalog,

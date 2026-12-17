@@ -23,6 +23,10 @@
     )
 )]
 
+#[cfg(test)]
+#[macro_use]
+mod test_catalogue;
+
 pub mod admission;
 pub(crate) mod agg_mergeability;
 pub mod analyze_error;

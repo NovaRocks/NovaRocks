@@ -18,7 +18,7 @@ mod substring {
     //! The actual SQL case with no-op folding retains the original emitted call and request authors.
     //! Prior PASS alone does not establish that a call survived real constant folding.
     use arrow::datatypes::DataType;
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
     use {
         novarocks_expression_types::ExprKind,
         novarocks_physical_plan::{FunctionArgumentType, StaticFunctionArgument},
@@ -37,7 +37,7 @@ mod substring {
             .split_once("-- query 2\n")
             .expect("next query block");
         let query = query.trim().strip_suffix(';').expect("terminated query");
-        let owner = sql_source(query, DataType::Int64);
+        let owner = sql_source_in(installed![Text], query, DataType::Int64);
         let mut count = 0;
         for fragment in owner.plan().fragments().values() {
             for (unit, node) in fragment
@@ -113,11 +113,12 @@ mod substring {
 mod canonical_calls {
     use arrow::datatypes::DataType;
     use novarocks_sql::compiler::{SqlCompileControl, check_pure_call_definitions_observed};
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
     #[test]
     fn e08s1_late_actual_source_same_journal_supported_canonical_calls_and_over_are_accepted() {
         {
-            let source = sql_source(
+            let source = sql_source_in(
+                installed![Text, Aggregate],
                 "SELECT reverse(CAST(k AS VARCHAR)), count(k) OVER () FROM fixture",
                 DataType::Int32,
             );
@@ -130,9 +131,10 @@ mod canonical_calls {
 fn deterministic_aggregate_filter_occurrences_share_the_original_update() {
     use arrow::datatypes::DataType;
     use novarocks_physical_plan::NodeKind;
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
 
-    let authored = sql_source(
+    let authored = sql_source_in(
+        installed![Value, Aggregate],
         "SELECT count(*) FILTER (WHERE k > 0) AS a,
                 count(*) FILTER (WHERE k > 0) AS b FROM fixture.source",
         DataType::Int64,

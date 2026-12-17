@@ -1511,7 +1511,7 @@ mod tests {
             &mut receiving,
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
             .try_with_empty_provider_read_profile_for_test()
@@ -1636,7 +1636,7 @@ mod tests {
             &mut host_receiving_7,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
             .with_termination_timeout(termination_timeout)
@@ -1721,10 +1721,11 @@ mod tests {
         ))
     }
 
-    fn builtin_function_catalog() -> Arc<novarocks_functions::EngineFunctionCatalog> {
-        Arc::new(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin function catalog"),
+    fn identity_function_catalog() -> Arc<novarocks_functions::EngineFunctionCatalog> {
+        std::sync::Arc::new(
+            crate::fixtures::functions::identity_only()
+                .metadata()
+                .clone(),
         )
     }
 
@@ -1847,7 +1848,7 @@ mod tests {
             &mut host_receiving_9,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
             .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
@@ -2030,7 +2031,7 @@ mod tests {
             &mut host_receiving_7,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
             coordinator_backend_open_config(),
@@ -2101,7 +2102,7 @@ mod tests {
             &mut host_receiving_6,
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
             coordinator_backend_open_config(),
@@ -2234,7 +2235,7 @@ mod tests {
             &mut host_receiving_5,
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
             coordinator_backend_open_config(),
@@ -2305,7 +2306,7 @@ mod tests {
             &mut receiving,
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
             coordinator_backend_open_config(),
@@ -2532,7 +2533,7 @@ mod tests {
         fn complete_empty_provider_execution_config() -> Result<CoordinatorExecutionConfig> {
             CoordinatorExecutionConfig::new_for_test(
                 NonZeroUsize::new(1).unwrap(),
-                builtin_function_catalog(),
+                identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
             .try_with_empty_provider_read_profile_for_test()

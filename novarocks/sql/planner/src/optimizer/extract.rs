@@ -1400,6 +1400,8 @@ mod tests {
 
     #[test]
     fn extracted_singleton_outer_expression_join_reaches_one_final_finish() {
+        let installation = installation![Identity];
+
         for (seed, join_type, build_side) in [
             (
                 51_u8,
@@ -1560,8 +1562,8 @@ mod tests {
                     max: 8,
                     requires_power_of_two: true,
                 },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(), // This test authors a statement with throwing disabled.
                 &control,
             )

@@ -474,13 +474,13 @@ async fn original_system_gate_resolves_declarations_without_provider_data_work()
             };
             assert_eq!(first_data, second_data);
             assert_eq!(first_data.binding.catalog_name(), "default_catalog");
+            let sealed = crate::fixtures::functions::identity_only();
             let columns = preparation
                 .continue_catalog(vec![first].into_boxed_slice())
                 .unwrap()
                 .analyze_view_definition(
-                    novarocks_builtin_functions::builtin_engine_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    sealed.metadata(),
+                    sealed.clone(),
                     crate::application::test_constant_policy(),
                     None,
                 )

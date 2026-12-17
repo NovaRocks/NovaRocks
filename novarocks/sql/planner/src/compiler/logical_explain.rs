@@ -289,7 +289,9 @@ mod tests {
 
     #[test]
     fn logical_catalog_terminal_keeps_the_original_logical_analysis_result() {
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let installation = installation![Identity];
+
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let control = SqlCompileControl::unbounded();
         let source =
             SqlLogicalExplainCatalog::try_new(query("SELECT 1 AS a"), session(), control.clone())
@@ -299,7 +301,7 @@ mod tests {
             .finish(
                 &[],
                 functions,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -314,7 +316,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &snapshot,
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control.clone(),
@@ -330,6 +332,8 @@ mod tests {
 
     #[test]
     fn logical_explain_carries_admitted_session_through_catalog_and_final_analysis() {
+        let installation = installation![Text];
+
         let sql = "WITH SESSION sql_mode = concat('3', '2') SELECT 1 AS a";
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let mut effective = session();
@@ -346,8 +350,8 @@ mod tests {
         let lines = logical
             .finish(
                 &[],
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -358,7 +362,9 @@ mod tests {
 
     #[test]
     fn logical_catalog_terminal_requires_the_exact_declared_observation() {
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let installation = installation![Identity];
+
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let source = SqlLogicalExplainCatalog::try_new(
             query("SELECT * FROM orders"),
             session(),
@@ -371,8 +377,7 @@ mod tests {
                 .finish(
                     &[],
                     functions,
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.clone(),
                     crate::constant::test_constant_policy(),
                     SqlPlanningEnvironment::Distributed,
                     ExplainLevel::Normal

@@ -14,7 +14,6 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_constant_types::ConstantValidation;
 use novarocks_function_types::json_path::{
     JsonPathDataFailure, JsonPathDispatch, JsonPathDispatchRules, JsonPathDynamicDispatch,
@@ -82,7 +81,7 @@ fn bind<'a>(
         ),
         other => panic!("expected a scalar path call, got {other:?}"),
     };
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Identity].clone();
     let typing = TypingContext {
         catalog: &catalog,
         constant_policy: ConstantValidation::INPUT_DERIVED,

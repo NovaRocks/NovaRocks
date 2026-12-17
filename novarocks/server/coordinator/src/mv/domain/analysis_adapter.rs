@@ -124,13 +124,15 @@ mod compile_control_tests {
                 deadline.then(std::time::Instant::now),
                 Arc::new(Cancelled(!deadline)),
             );
+            use crate::fixtures::functions::{Aggregate, installed};
+            let sealed = installed(&[&Aggregate]);
             let result = analyze_mv_select_with_provider(
                 Some("default_catalog"),
                 &provider,
                 "default_db",
                 &query,
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed.metadata(),
+                sealed.clone(),
                 crate::application::test_constant_policy(),
                 control,
             );
@@ -197,13 +199,15 @@ mod captured_create_analysis_tests {
         .unwrap();
         let fact = CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap();
         let captured = preparation.capture(&[fact]).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         let analysis = analyze_mv_select_with_captured_catalog(
             Some("ice"),
             &captured,
             "sales",
             &query,
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed.metadata(),
+            sealed.clone(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
         )

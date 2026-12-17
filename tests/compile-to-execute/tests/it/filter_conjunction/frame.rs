@@ -20,7 +20,7 @@ use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_physical_plan::NodeKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql_testkit::ndv_sql_source;
+use novarocks_sql_testkit::ndv_sql_source_in;
 use novarocks_test_compile_to_execute::compiler_results::{
     compile_options, source_packages, validate_package,
 };
@@ -44,7 +44,7 @@ impl PureCompileControl for CompileStop {
 }
 #[test]
 fn filter_conjunction_actual_local_compile_three_causes_sampled_prefix() {
-    let source = ndv_sql_source(NOVA_QUERY);
+    let source = ndv_sql_source_in(crate::fixtures::product_functions(), NOVA_QUERY);
     let functions = installed_builtin_owner_catalogue();
     let (fragment, _) = source
         .plan()

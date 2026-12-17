@@ -18,9 +18,9 @@
 //! Ordered original Scan residuals use the existing conjunction consumer.
 //! This isolated required predicate preserves an explicit optimizer variant;
 //! it does not claim whole-case or provider execution acceptance.
-use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source};
+use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source_in};
 
 #[test]
 fn scan_ordered_required_source_keeps_original_nullable_field_and_residuals() {
-    inspect_ordered_scan_source(&ordered_scan_source());
+    inspect_ordered_scan_source(&ordered_scan_source_in(crate::fixtures::product_functions()));
 }

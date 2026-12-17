@@ -28,7 +28,7 @@ fn c12_p2_concat_real_sql_calls_keep_ordered_child_type_correspondence_for_compi
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::FunctionArgumentType;
     use novarocks_physical_plan::StaticFunctionArgument;
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
     {
         for name in CONCAT_NAMES {
@@ -38,7 +38,11 @@ fn c12_p2_concat_real_sql_calls_keep_ordered_child_type_correspondence_for_compi
             } else {
                 "SELECT concat_ws(sep,a,b,c) FROM t"
             };
-            let owner = sql_source_with_declared_fields(sql, &fields);
+            let owner = sql_source_with_declared_fields_in(
+                crate::fixtures::product_functions(),
+                sql,
+                &fields,
+            );
             let mut count = 0;
             for f in owner.plan().fragments().values() {
                 for (_source_node, unit, id, node) in novarocks_sql_testkit::unit_definitions(f) {
@@ -92,11 +96,12 @@ fn c12_p1_trim_real_sql_column_calls_keep_ordered_requests_for_compiled() {
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::FunctionArgumentType;
     use novarocks_physical_plan::StaticFunctionArgument;
-    use novarocks_sql_testkit::sql_source_with_single_field;
+    use novarocks_sql_testkit::sql_source_with_single_field_in;
 
     {
         for name in TRIM_NAMES {
-            let owner = sql_source_with_single_field(
+            let owner = sql_source_with_single_field_in(
+                crate::fixtures::product_functions(),
                 &format!("SELECT {name}(k) FROM t"),
                 Field::new("k", DataType::Utf8, true),
             );

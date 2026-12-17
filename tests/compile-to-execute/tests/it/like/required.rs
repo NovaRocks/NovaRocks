@@ -18,7 +18,7 @@
 //! Actual original LIKE source FVT and permanent Frame success oracles.
 //! Before preparation these are RED at UnsupportedExpression(Like).
 use arrow::datatypes::{DataType, Field};
-use novarocks_sql_testkit::{inspect_like_source, sql_source_with_single_field};
+use novarocks_sql_testkit::{inspect_like_source, sql_source_with_single_field_in};
 
 #[test]
 fn like_sql_source_original_required_name_pattern_full_fvt() {
@@ -31,7 +31,11 @@ fn like_sql_source_original_required_name_pattern_full_fvt() {
     ] {
         // Exact original required column declaration; isolated LIKE subtree.
         // This does not claim the multi-column plan was reproduced.
-        let source = sql_source_with_single_field(sql, Field::new("name", DataType::Utf8, true));
+        let source = sql_source_with_single_field_in(
+            crate::fixtures::product_functions(),
+            sql,
+            Field::new("name", DataType::Utf8, true),
+        );
         assert!(inspect_like_source(&source) > 0);
     }
 }

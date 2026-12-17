@@ -38,13 +38,14 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             format_version.default_value(),
             &DdlPropertyValue::Integer(2)
         );
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &crate::fixtures::functions::Identity,
+            ]);
         let context = PropertyCpuContext {
             current_database: "atomic".into(),
             sql_semantics: Default::default(),
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
+            interpreter: Arc::new(interpreter),
             control: SqlCompileControl::new(
                 None,
                 Arc::new(CpuWitness {
@@ -55,9 +56,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             scope: fixture.scope.clone(),
             window: fixture.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
+            functions,
             policy: crate::application::test_constant_policy(),
         };
         for (source, expected) in [

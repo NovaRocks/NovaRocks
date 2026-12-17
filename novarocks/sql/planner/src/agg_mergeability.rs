@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn unknown_function_cannot_enter_the_aggregate_plan() {
-        let error = crate::functions::builtin_sql_function_catalog()
+        let error = sql_catalog![Identity]
             .resolve_aggregate_trusted(
                 "my_udaf",
                 &[DataType::Int64],
@@ -271,9 +271,7 @@ mod tests {
         // overload with a concrete intermediate carrier. This remains a
         // necessary-not-sufficient guard: adding another family still requires
         // result-equality tests for its merge semantics.
-        let catalog: EngineFunctionCatalog =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin catalog");
+        let catalog: EngineFunctionCatalog = test_metadata![Aggregate].clone();
         for name in ["sum", "min", "max", "count", "avg"] {
             let args: &[DataType] = if name == "count" {
                 &[]

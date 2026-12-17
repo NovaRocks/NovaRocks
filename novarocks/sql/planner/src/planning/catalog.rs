@@ -894,7 +894,7 @@ mod tests {
         )
         .unwrap();
         let query = &novarocks_sql_parser::parser::parse_query("SELECT state FROM nested").unwrap();
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let functions = sql_catalog![Identity];
         assert_eq!(
             analyze_view_query(
                 query,

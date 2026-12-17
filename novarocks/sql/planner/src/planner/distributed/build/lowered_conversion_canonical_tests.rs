@@ -174,6 +174,8 @@ fn canonical_conversion_constant_none_intermediate_target_and_following_cast_are
 
 #[test]
 fn canonical_conversion_raw_lambda_uses_original_lexical_scope_and_none_request() {
+    let installation = installation![Conversion];
+
     // Actual direct visitor fixture. No complete fragment publication or
     // installed HOF/lifecycle capability is inferred from this lexical test.
     let input = TypedExpr {
@@ -203,8 +205,8 @@ fn canonical_conversion_raw_lambda_uses_original_lexical_scope_and_none_request(
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )

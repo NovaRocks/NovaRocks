@@ -105,9 +105,14 @@ impl PlannerTableProvider for SourceCatalog {
     }
 }
 
-fn analyze(sql: &str) -> crate::analysis::ResolvedQuery {
+fn analyze(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
+    sql: &str,
+) -> crate::analysis::ResolvedQuery {
     let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-    super::analyze(query, &SourceCatalog, "default").unwrap().0
+    super::analyze(authors, query, &SourceCatalog, "default")
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -115,6 +120,7 @@ fn values_retain_temporal_assignment_domains() {
     use novarocks_scalar_types::{TemporalPrecision, TemporalType};
 
     let nested = analyze(
+        sql_catalog![Collection, Conversion],
         "VALUES ARRAY[TIMESTAMP '2024-01-01 00:00:00.123456789012 UTC'], \
          ARRAY[TIMESTAMP '2024-01-01 08:00:00.123456789012 Asia/Shanghai']",
     );
@@ -127,6 +133,7 @@ fn values_retain_temporal_assignment_domains() {
     );
 
     let scalar = analyze(
+        sql_catalog![Collection, Conversion],
         "VALUES TIMESTAMP '2024-01-01 00:00:00.123456', \
          TIMESTAMP '2024-01-01 00:00:00.123456789012'",
     );
@@ -160,7 +167,7 @@ fn catalog_root_identity_survives_projection_alias_derived_cte_and_outer_padding
         "WITH q AS (SELECT j,h,b,v,i,raw FROM source) SELECT j,h,b,v,i,raw FROM q",
         "SELECT r.j,r.h,r.b,r.v,r.i,r.raw FROM source l LEFT JOIN source r ON 1=1",
     ] {
-        let resolved = analyze(sql);
+        let resolved = analyze(sql_catalog![Value], sql);
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select");
         };
@@ -181,7 +188,10 @@ fn catalog_root_identity_survives_projection_alias_derived_cte_and_outer_padding
 
 #[test]
 fn actual_field_domain_reaches_concat_arguments_and_bound_result() {
-    let resolved = analyze("SELECT concat(ja, CAST(ARRAY[] AS ARRAY(JSON))) FROM source");
+    let resolved = analyze(
+        sql_catalog![Collection],
+        "SELECT concat(ja, CAST(ARRAY[] AS ARRAY(JSON))) FROM source",
+    );
     let QueryBody::Select(select) = resolved.body else {
         panic!("expected select")
     };
@@ -210,7 +220,10 @@ fn actual_field_domain_reaches_concat_arguments_and_bound_result() {
 
 #[test]
 fn unnest_uses_complete_selected_relation_domain() {
-    let resolved = analyze("SELECT u.* FROM source, UNNEST(ja) u");
+    let resolved = analyze(
+        sql_catalog![Collection],
+        "SELECT u.* FROM source, UNNEST(ja) u",
+    );
     assert_eq!(
         resolved.output_columns[0].value_type.logical_type(),
         ValueLogicalType::Json
@@ -225,7 +238,8 @@ fn retired_largeint_syntax_does_not_redeclare_an_ordinary_fixed_carrier() {
         "SELECT CAST(NULL AS ARRAY(LARGEINT))",
     ] {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
+        let error =
+            super::analyze(sql_catalog![Identity], &query, &SourceCatalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::TypeMismatch
@@ -233,25 +247,29 @@ fn retired_largeint_syntax_does_not_redeclare_an_ordinary_fixed_carrier() {
         assert_eq!(error.message(), "Unknown type: largeint");
     }
     assert_eq!(
-        analyze("SELECT CAST('9223372036854775808' AS DECIMAL(38,0))").output_columns[0]
+        analyze(
+            sql_catalog![Identity],
+            "SELECT CAST('9223372036854775808' AS DECIMAL(38,0))"
+        )
+        .output_columns[0]
             .value_type
             .data_type(),
         &DataType::Decimal128(38, 0)
     );
     assert_eq!(
-        analyze("SELECT raw FROM source").output_columns[0]
+        analyze(sql_catalog![Identity], "SELECT raw FROM source").output_columns[0]
             .value_type
             .logical_type(),
         ValueLogicalType::Physical
     );
     assert_eq!(
-        analyze("SELECT CAST(NULL AS JSON)").output_columns[0]
+        analyze(sql_catalog![Identity], "SELECT CAST(NULL AS JSON)").output_columns[0]
             .value_type
             .logical_type(),
         ValueLogicalType::Json
     );
     assert_eq!(
-        analyze("SELECT CAST('not JSON' AS JSON)").output_columns[0]
+        analyze(sql_catalog![Identity], "SELECT CAST('not JSON' AS JSON)").output_columns[0]
             .value_type
             .logical_type(),
         ValueLogicalType::Json
@@ -264,7 +282,7 @@ fn typed_empty_array_uses_the_original_unknown_constructor_and_complete_json_cas
         "SELECT CAST([] AS ARRAY<JSON>)",
         "SELECT CAST(ARRAY[] AS ARRAY(JSON))",
     ] {
-        let resolved = analyze(sql);
+        let resolved = analyze(sql_catalog![Collection], sql);
         let QueryBody::Select(select) = resolved.body else {
             panic!("expected select");
         };
@@ -456,7 +474,9 @@ fn case_union_and_values_use_the_same_authored_source_domains() {
         "VALUES (json_parse('{}')),(NULL)",
     ] {
         assert_eq!(
-            analyze(sql).output_columns[0].value_type.logical_type(),
+            analyze(sql_catalog![Json], sql).output_columns[0]
+                .value_type
+                .logical_type(),
             ValueLogicalType::Json,
             "{sql}"
         );
@@ -470,7 +490,7 @@ fn scalar_aggregate_and_window_outputs_are_complete_selected_owner_facts() {
         "SELECT array_agg(j) FROM source",
         "SELECT first_value(j) OVER () FROM source",
     ] {
-        let query = analyze(sql);
+        let query = analyze(sql_catalog![Json, Window, Aggregate], sql);
         let QueryBody::Select(select) = query.body else {
             panic!("expected select");
         };
@@ -492,7 +512,12 @@ fn scalar_aggregate_and_window_outputs_are_complete_selected_owner_facts() {
 }
 
 fn projection(sql: &str) -> crate::analysis::TypedExpr {
-    let QueryBody::Select(mut select) = analyze(sql).body else {
+    let QueryBody::Select(mut select) = analyze(
+        sql_catalog![Numeric, Text, Collection, Value, Conversion, Json],
+        sql,
+    )
+    .body
+    else {
         panic!("expected select");
     };
     select.projection.remove(0).expr
@@ -569,7 +594,8 @@ fn round_and_truncate_decimal_result_is_the_exact_selected_binding() {
         "SELECT dround(1e0)",
     ] {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
+        let error =
+            super::analyze(sql_catalog![Numeric], &query, &SourceCatalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnknownFunction,
@@ -834,7 +860,8 @@ fn mixed_case_requires_explicit_conversion_and_arrays_keep_the_original_json_sou
         "SELECT CASE WHEN TRUE THEN j ELSE 'text' END FROM source",
     )
     .unwrap();
-    let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
+    let error =
+        super::analyze(sql_catalog![Collection], &query, &SourceCatalog, "default").unwrap_err();
     assert_eq!(
         error.kind(),
         crate::analyze_error::AnalyzeErrorKind::TypeMismatch
@@ -904,7 +931,7 @@ fn hidden_conversion_cannot_be_selected_as_a_user_function() {
         "SELECT __value_domain_conversion(j) FROM source",
     )
     .unwrap();
-    assert!(super::analyze(query, &SourceCatalog, "default").is_err());
+    assert!(super::analyze(sql_catalog![Conversion], query, &SourceCatalog, "default").is_err());
 }
 
 #[derive(Debug)]
@@ -922,11 +949,10 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         novarocks_functions::ResolvedFunctionSignature,
         novarocks_functions::FunctionResolutionError,
     > {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_signature(name, args, control)
+        sql_catalog![Collection].resolve_scalar_signature(name, args, control)
     }
     fn contains_aggregate(&self, name: &str) -> bool {
-        crate::functions::builtin_sql_function_catalog().contains_aggregate(name)
+        sql_catalog![Aggregate].contains_aggregate(name)
     }
     fn resolve_aggregate_signature(
         &self,
@@ -937,8 +963,7 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
     > {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_signature(name, args, control)
+        sql_catalog![Aggregate].resolve_aggregate_signature(name, args, control)
     }
     fn resolve_aggregate_trusted(
         &self,
@@ -949,11 +974,10 @@ impl crate::compiler::SqlFunctionCatalog for MissingConversionPort {
         novarocks_functions::ResolvedAggregateSignature,
         novarocks_functions::FunctionResolutionError,
     > {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_trusted(name, args, control)
+        sql_catalog![Aggregate].resolve_aggregate_trusted(name, args, control)
     }
     fn volatility(&self, name: &str) -> novarocks_functions::FunctionVolatility {
-        crate::functions::builtin_sql_function_catalog().volatility(name)
+        sql_catalog![Collection].volatility(name)
     }
 }
 
@@ -970,7 +994,7 @@ fn internal_value_conversion_preserves_the_supplied_catalog_boundary() {
             &control,
         )
     };
-    let builtin = crate::functions::builtin_sql_function_catalog();
+    let builtin = sql_catalog![Conversion];
     let converted = convert(builtin, "SELECT i FROM source").unwrap();
     let ExprKind::FunctionCall { binding, args, .. } = &converted.kind else {
         panic!("expected the installed value-domain conversion");
@@ -1001,7 +1025,8 @@ fn scalar_text_arguments_require_explicit_json_conversion() {
         let query =
             novarocks_sql_parser::parser::parse_query(&format!("SELECT {name}(j) FROM source"))
                 .unwrap();
-        let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
+        let error = super::analyze(sql_catalog![Text, Json], &query, &SourceCatalog, "default")
+            .unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnknownFunction
@@ -1113,7 +1138,7 @@ fn control_binding_arguments(count: usize) -> Vec<crate::analysis::TypedExpr> {
 
 #[test]
 fn function_binding_adapters_preserve_control_at_entry_and_inside_actual_arguments() {
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Value];
     let arguments = control_binding_arguments(320);
     for error in [
         CompileControlError::Cancelled,
@@ -1176,7 +1201,7 @@ fn function_binding_adapters_preserve_control_at_entry_and_inside_actual_argumen
 #[test]
 fn scalar_selection_preserves_request_control_even_for_unmatched_calls() {
     use novarocks_functions::{FunctionArgument, FunctionBindingError};
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Identity];
     let arguments = [FunctionArgument::Value {
         value_type: FunctionValueType::new(DataType::Int64, false),
         constant: None,
@@ -1214,7 +1239,7 @@ fn scalar_selection_preserves_request_control_even_for_unmatched_calls() {
 
 #[test]
 fn aggregate_and_value_conversion_adapters_preserve_binding_control() {
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Identity];
     let source = crate::analysis::TypedExpr {
         kind: ExprKind::ColumnRef {
             column_id: crate::column_id::ColumnId::UNSET,
@@ -1270,7 +1295,7 @@ fn explicit_cast_preserves_the_original_json_source_across_legacy_sql_modes() {
         let sql = format!(
             "{settings} SELECT CAST(q.j AS VARCHAR) AS x FROM (SELECT j,CAST(j AS VARCHAR) AS y FROM source) q"
         );
-        let query = analyze(&sql);
+        let query = analyze(sql_catalog![Identity], &sql);
         let QueryBody::Select(select) = &query.body else {
             panic!("select");
         };
@@ -1310,7 +1335,7 @@ fn variant_subscript_preserves_json_union_operand_and_exact_cast_result() {
             UNION ALL SELECT 6, json_parse('{"a":"abc"}')
         ) SELECT id, CAST(CAST(v AS VARIANT)['a'] AS BIGINT) FROM source_values ORDER BY id"#,
     ] {
-        let query = analyze(sql);
+        let query = analyze(sql_catalog![Value, Json], sql);
         let QueryBody::Select(select) = &query.body else {
             panic!("original outer SELECT");
         };

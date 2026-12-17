@@ -645,7 +645,6 @@ fn validate_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_builtin_functions::build_builtin_engine_function_catalog;
     use novarocks_connector_api::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation,
     };
@@ -727,7 +726,7 @@ mod tests {
                 input_columns: &input_columns(),
                 requirements: &required,
             }],
-            &build_builtin_engine_function_catalog().expect("builtin function catalog"),
+            &test_metadata![Aggregate].clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),

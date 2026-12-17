@@ -37,7 +37,7 @@ use novarocks_scalar_types::{
     FunctionValueType, OperatorFunction, TrinoCastMode, ValueLogicalType,
 };
 
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 const JSON_OBJECT: &str = "builtin.scalar/__json_object_null/v1";
 
@@ -105,7 +105,11 @@ fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_ro
                 }
                 _ => unreachable!(),
             };
-            let source = sql_source_with_declared_fields(sql, &fields);
+            let source = sql_source_with_declared_fields_in(
+                crate::fixtures::product_functions(),
+                sql,
+                &fields,
+            );
             let mut authored = 0;
             for fragment in source.plan().fragments().values() {
                 for (_source_node, unit, id, expression) in

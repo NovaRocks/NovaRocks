@@ -2483,9 +2483,13 @@ mod tests {
 
     fn input_with_layout(sql: &str, carrier: DataType) -> SqlResolvedMvRefreshInput {
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
-        let (resolved, _, _) =
-            crate::analyzer::analyze(query, &TestCatalog(carrier, false), "sales")
-                .expect("analyze query");
+        let (resolved, _, _) = crate::analyzer::analyze(
+            sql_catalog![Numeric, Collection, Value, Aggregate],
+            query,
+            &TestCatalog(carrier, false),
+            "sales",
+        )
+        .expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -2499,9 +2503,13 @@ mod tests {
     fn same_sql_retains_argument_order_after_source_ordinal_rebinding() {
         fn predicate_source_names(sql: &str, reordered: bool) -> Vec<String> {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let (resolved, _, _) =
-                crate::analyzer::analyze(&query, &TestCatalog(DataType::Utf8, reordered), "sales")
-                    .unwrap();
+            let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Value],
+                &query,
+                &TestCatalog(DataType::Utf8, reordered),
+                "sales",
+            )
+            .unwrap();
             let proof =
                 project_create_persistence_facts(&resolved, &["output".to_string()], &[]).unwrap();
             let filter = proof
@@ -3061,7 +3069,7 @@ mod tests {
     #[test]
     fn aggregate_binding_keeps_every_byte_of_a_long_selected_key() {
         use novarocks_functions::{FunctionBindingRequest, FunctionKind, binding_test_control};
-        let mut bound = novarocks_builtin_functions::builtin_engine_function_catalog()
+        let mut bound = test_metadata![Aggregate]
             .resolve_bound_user(
                 "count",
                 FunctionKind::Aggregate,

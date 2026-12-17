@@ -22,7 +22,6 @@ use arrow::{
     array::{Array, StringViewArray},
     datatypes::{DataType, Field},
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{
     CallEffectInput, ConstantPool, EngineFunctionCatalog, FunctionArgumentType,
     FunctionSpecializationFailure, KernelFailure, PureCallPreparation, PureCallSpecialization,
@@ -310,7 +309,7 @@ fn prefixes(
 #[test]
 fn scalar_requests_actual_lower_coalesce_if_preserve_order_repetition_sparse_ids_and_same_selected_arc()
  {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text, Value].clone();
     let text = ty(DataType::Utf8View, true);
     let boolean = ty(DataType::Boolean, true);
     // The accepted unit contract assigns dense ExprIds. Sparse external value
@@ -420,7 +419,7 @@ fn reference(ordinal: u32) -> ConstantReference {
 }
 #[test]
 fn scalar_requests_checked_constants_keep_nonzero_ordinal_typed_null_original_field_and_backing() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text, Value].clone();
     let (pools, pool, text) = string_pool();
     let expressions = vec![
         node(0, text.clone(), ExprKind::Constant(reference(2))),
@@ -479,7 +478,7 @@ fn scalar_requests_checked_constants_keep_nonzero_ordinal_typed_null_original_fi
 
 #[test]
 fn scalar_requests_keep_actual_nullable_covariance_separate_from_selected_owner_validation() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text].clone();
     let actual = ty(DataType::Utf8, false);
     let selected = ty(DataType::Utf8, true);
     let expressions = vec![node(
@@ -540,7 +539,7 @@ fn scalar_requests_keep_actual_nullable_covariance_separate_from_selected_owner_
 #[test]
 fn scalar_requests_legacy_effect_fields_do_not_author_effects_and_real_owner_rejects_type_result_substitution()
  {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text].clone();
     let text = ty(DataType::Utf8, true);
     let expressions = vec![value(0, text.clone())];
     let mut source = call(
@@ -648,7 +647,7 @@ fn scalar_requests_legacy_effect_fields_do_not_author_effects_and_real_owner_rej
 
 #[test]
 fn scalar_requests_reject_wrong_kind_shape_missing_argument_and_excess_before_expansion() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text].clone();
     let text = ty(DataType::Utf8, true);
     let expressions = vec![value(0, text.clone())];
     let ordinary = SourceDefinition {
@@ -752,7 +751,7 @@ fn declared_json_list(nullable: bool, child_nullable: bool) -> FunctionValueType
 }
 #[test]
 fn scalar_requests_lambda_preserves_full_static_signature_and_observes_actual_parameter_quantum() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text].clone();
     let item = Arc::new(
         Field::new("json item", DataType::LargeBinary, true).with_metadata(HashMap::from([
             ("nr_logical_type".into(), "json".into()),
@@ -862,7 +861,7 @@ fn scalar_requests_lambda_preserves_full_static_signature_and_observes_actual_pa
 #[test]
 fn scalar_requests_every_small_source_and_installed_owner_callback_preserves_original_three_causes()
 {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text].clone();
     let text = ty(DataType::Utf8, true);
     let expressions = vec![value(0, text.clone())];
     let source = call(
@@ -933,7 +932,7 @@ fn scalar_requests_every_small_source_and_installed_owner_callback_preserves_ori
 
 #[test]
 fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and_source_order() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Value].clone();
     let text = ty(DataType::Utf8View, true);
     let nodes: Vec<_> = (0..320)
         .map(|id| value(id, ty(DataType::Utf8View, id % 2 == 0)))

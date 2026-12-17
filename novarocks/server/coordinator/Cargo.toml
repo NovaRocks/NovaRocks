@@ -83,7 +83,13 @@ uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
 loom.workspace = true
-novarocks-builtin-functions.workspace = true
+novarocks-aggregate-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-attempt = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec = { workspace = true }

@@ -233,7 +233,7 @@ mod tests {
 
     fn ctx_with_arena() -> RewriteContext<'static> {
         let mut ctx = RewriteContext::for_query(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(sql_catalog![Value].snapshot());
         ctx.set_scalar_arena(Rc::new(RefCell::new(ScalarArena::new())));
         ctx
     }

@@ -39,7 +39,12 @@ fn assert_analyzer_rejection(
     kind: AnalyzeErrorKind,
     descriptor: &str,
 ) -> (AnalyzeError, Span) {
-    let error = match analyze(query, &NoCatalog, "default") {
+    let error = match analyze(
+        sql_catalog![Numeric, Collection, Temporal, Value, Conversion, Json],
+        query,
+        &NoCatalog,
+        "default",
+    ) {
         Ok(_) => panic!("{owner}: query reached analysis success: {source}"),
         Err(error) => error,
     };
@@ -109,8 +114,13 @@ fn assert_row_field_dereference(source: &str) {
         "VALUES (CAST(NULL AS ROW(x INTEGER))) . \"x\"",
     ] {
         let query = parse_query(sql).unwrap();
-        let (resolved, _, _) =
-            analyze(&query, &NoCatalog, "default").unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let (resolved, _, _) = analyze(
+            sql_catalog![Numeric, Collection, Temporal, Conversion, Json],
+            &query,
+            &NoCatalog,
+            "default",
+        )
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
         let [field] = resolved.output_columns.as_slice() else {
             panic!("expected one resolved ROW field: {sql}");
         };
@@ -147,7 +157,7 @@ fn temporal_sql_reaches_its_selected_types_after_query_preanalysis() {
     ];
     for (source, expected) in cases {
         let query = super::query_prepass::preanalyze(parse_query(source).unwrap()).unwrap();
-        let (resolved, _, _) = analyze(&query, &NoCatalog, "default")
+        let (resolved, _, _) = analyze(sql_catalog![Conversion], &query, &NoCatalog, "default")
             .unwrap_or_else(|error| panic!("{source}: {error}"));
         let [column] = resolved.output_columns.as_slice() else {
             panic!("expected one temporal column for {source}");
@@ -258,8 +268,13 @@ fn parsed_trino_queries_reach_their_declared_analyzer_capability_gate() {
 
 fn assert_interval_type(source: &str) {
     let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
-    let (resolved, _, _) =
-        analyze(&query, &NoCatalog, "default").unwrap_or_else(|error| panic!("{source}: {error}"));
+    let (resolved, _, _) = analyze(
+        sql_catalog![Numeric, Collection, Temporal, Conversion, Json],
+        &query,
+        &NoCatalog,
+        "default",
+    )
+    .unwrap_or_else(|error| panic!("{source}: {error}"));
     let [field] = resolved.output_columns.as_slice() else {
         panic!("{source}: expected one interval output");
     };
@@ -358,8 +373,13 @@ fn assert_unknown_table_function(source: &str, owner: &str) {
 
 fn assert_single_analyzed_type(source: &str, value_type: FunctionValueType) {
     let query = parse_query(source).unwrap_or_else(|error| panic!("{source}: {error:?}"));
-    let (resolved, _, _) =
-        analyze(&query, &NoCatalog, "default").unwrap_or_else(|error| panic!("{source}: {error}"));
+    let (resolved, _, _) = analyze(
+        sql_catalog![Numeric, Collection, Temporal, Value, Conversion, Json],
+        &query,
+        &NoCatalog,
+        "default",
+    )
+    .unwrap_or_else(|error| panic!("{source}: {error}"));
     let [field] = resolved.output_columns.as_slice() else {
         panic!("{source}: expected one resolved field");
     };
@@ -452,7 +472,10 @@ fn adjacent_values_with_supported_type_and_plain_window_still_analyze() {
         "SELECT SUM(x) OVER (ROWS CURRENT ROW) FROM (VALUES 1) AS facts(x)",
     ] {
         let query = parse_query(source).unwrap();
-        assert!(analyze(&query, &NoCatalog, "default").is_ok(), "{source}");
+        assert!(
+            analyze(sql_catalog![Aggregate], &query, &NoCatalog, "default").is_ok(),
+            "{source}"
+        );
     }
 }
 

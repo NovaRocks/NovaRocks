@@ -42,6 +42,7 @@ use crate::planner::distributed::build::{
 
 fn completed_min() -> crate::compiler::SqlCompletedPlan {
     complete_with_exact_statistics(
+        installed![Aggregate],
         "SELECT MIN(order_key) AS lo FROM orders",
         SqlCompileIntent::Query,
         13,

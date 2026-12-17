@@ -20,7 +20,7 @@ use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeKind};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 #[test]
@@ -37,7 +37,7 @@ fn partition_topn_preserves_actual_sql_rank_limit_and_key_roots() {
              (PARTITION BY k ORDER BY k DESC NULLS LAST) AS r \
              FROM fixture.source) AS ranked WHERE r <= {keep}"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let catalogue = installed_builtin_owner_catalogue();
         let programs = programs_with_catalogue(&source, &catalogue);
         let mut found = 0;

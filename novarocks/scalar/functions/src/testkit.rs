@@ -102,7 +102,9 @@ pub fn installed_functions(
     install_pure_definitions(&builder.seal_bound().unwrap())
 }
 
-fn install_pure_definitions(
+/// Seal the executable definitions of this exact input. Retain the original
+/// metadata separately for analysis of calls without an installed owner.
+pub fn install_pure_definitions(
     metadata: &crate::EngineFunctionCatalog,
 ) -> crate::PureEngineFunctionCatalog {
     let mut builder = crate::EngineFunctionCatalogBuilder::with_session_scalars(metadata);
@@ -195,6 +197,18 @@ pub fn identity_scalar(
         },
         refuse_preparation,
     )
+}
+
+/// A nonempty input for fixtures that need no product names or operators.
+pub struct TextIdentity;
+
+impl crate::FunctionBundleContributor for TextIdentity {
+    fn contribute(
+        &self,
+        builder: &mut crate::EngineFunctionCatalogBuilder,
+    ) -> Result<(), crate::FunctionCatalogError> {
+        builder.register(text_identity_definition())
+    }
 }
 
 /// A strict scalar for framework tests that need both offset and View carriers.

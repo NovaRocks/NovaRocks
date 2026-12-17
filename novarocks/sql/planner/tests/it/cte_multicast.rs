@@ -18,7 +18,7 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{
     CteDeliveryMode, Distribution, Edge, EdgeKind, LimitPhase, NodeKind, StagePlacementPolicy,
 };
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 fn fixture_fields() -> [Field; 1] {
     [Field::new("k", DataType::Int64, false)]
@@ -32,7 +32,8 @@ fn cte_edges(plan: &novarocks_physical_plan::PhysicalPlan) -> impl Iterator<Item
 
 #[test]
 fn a_retained_projection_keeps_the_limit_gather_after_the_cte_receiver() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "WITH c AS (SELECT k FROM t)
          SELECT k FROM (SELECT k FROM c LIMIT 1) AS limited UNION ALL SELECT k FROM c",
         &fixture_fields(),
@@ -92,7 +93,8 @@ fn a_retained_projection_keeps_the_limit_gather_after_the_cte_receiver() {
 
 #[test]
 fn a_filter_stays_before_the_gather_and_follows_the_cte_width() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Value],
         "WITH c AS (SELECT k FROM t)
          SELECT k FROM (SELECT k FROM c WHERE k > 7 LIMIT 1) AS limited UNION ALL SELECT k FROM c",
         &fixture_fields(),
@@ -126,7 +128,8 @@ fn a_filter_stays_before_the_gather_and_follows_the_cte_width() {
 
 #[test]
 fn a_partitioned_semi_join_hashes_directly_from_the_cte_producer() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Value],
         "WITH c AS (SELECT k FROM t)
          SELECT k FROM c WHERE k IN (SELECT k FROM t) UNION ALL SELECT k FROM c",
         &fixture_fields(),
@@ -174,7 +177,8 @@ fn a_partitioned_semi_join_hashes_directly_from_the_cte_producer() {
 
 #[test]
 fn an_independent_join_can_broadcast_a_reused_small_cte_directly() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Value],
         "WITH c AS (SELECT k FROM t LIMIT 1)
          SELECT c.k FROM t AS probe LEFT JOIN c ON probe.k IS NOT DISTINCT FROM c.k
          UNION ALL SELECT k FROM c",
@@ -193,7 +197,8 @@ fn an_independent_join_can_broadcast_a_reused_small_cte_directly() {
 
 #[test]
 fn a_shared_cte_self_join_uses_one_retained_edge() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Value],
         "WITH c AS (SELECT k FROM t) SELECT l.k FROM c AS l JOIN c AS r ON l.k = r.k",
         &fixture_fields(),
     );
@@ -208,7 +213,8 @@ fn a_shared_cte_self_join_uses_one_retained_edge() {
 
 #[test]
 fn a_single_reference_is_inlined() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "WITH c AS (SELECT k FROM t) SELECT k FROM c",
         &fixture_fields(),
     );

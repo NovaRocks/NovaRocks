@@ -192,7 +192,7 @@ fn window_canonical_lead_lag_offsets_preserve_original_sources_and_policy() {
                 &SourceCatalog {
                     offset_nullable: nullable,
                 },
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Window],
             )
             .unwrap();
             for (index, name) in [(0, "lead"), (1, "lag")] {
@@ -251,7 +251,7 @@ fn window_canonical_default_parameter_keeps_common_domain_and_original_refusal()
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = crate::functions::builtin_sql_function_catalog();
+    let functions = sql_catalog![Window];
     let query = analyze("SELECT lead(v,off64,d) OVER (ORDER BY v), lag(v,off64,NULL) OVER (ORDER BY v), lag(v,off64,CAST(NULL AS BIGINT)) OVER (ORDER BY v), d FROM source", &source, functions).unwrap();
     let default = &args(projection(&query, 0))[2];
     assert_eq!(
@@ -287,7 +287,7 @@ fn window_canonical_arithmetic_default_retains_the_selected_shape_and_refusals()
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = crate::functions::builtin_sql_function_catalog();
+    let functions = sql_catalog![Numeric, Window];
     let query = analyze(
         "SELECT lag(d, 5, 1+2+3) OVER (ORDER BY v) FROM source",
         &source,
@@ -327,7 +327,7 @@ fn window_frame_ast_const_i64_keeps_signed_literal_and_arithmetic_offsets() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = crate::functions::builtin_sql_function_catalog();
+    let functions = sql_catalog![Window];
     for (bound, expected) in [
         (
             "-9223372036854775808 PRECEDING",
@@ -359,7 +359,7 @@ fn window_frame_ast_const_i64_preserves_the_original_diagnostic() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = crate::functions::builtin_sql_function_catalog();
+    let functions = sql_catalog![Window];
     for bound in [
         "-(-9223372036854775808) PRECEDING",
         "-9223372036854775808 / -1 FOLLOWING",
@@ -383,7 +383,7 @@ fn window_frame_ast_const_i64_preserves_the_original_diagnostic() {
 #[test]
 fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
     let query = analyze("SELECT first_value(j) IGNORE NULLS OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), last_value(nested) OVER (ORDER BY v DESC NULLS FIRST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), nested FROM source",
-        &SourceCatalog { offset_nullable: false }, crate::functions::builtin_sql_function_catalog()).unwrap();
+        &SourceCatalog { offset_nullable: false }, sql_catalog![Conversion, Window]).unwrap();
     for (index, expected_name, expected_asc, expected_nulls) in [
         (0, "last_value", false, true),
         (1, "first_value", true, false),
@@ -504,7 +504,7 @@ fn window_canonical_sole_helper_keeps_success_and_ordinary_control_prefixes() {
         &SourceCatalog {
             offset_nullable: true,
         },
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Window],
     )
     .unwrap();
     for (name, count, succeeds) in [("lead", 2, true), ("lag", 3, true), ("lead", 0, false)] {
@@ -512,12 +512,7 @@ fn window_canonical_sole_helper_keeps_success_and_ordinary_control_prefixes() {
             .map(|index| projection(&query, index).clone())
             .collect::<Vec<_>>();
         let control = Trace::default();
-        let result = bind(
-            crate::functions::builtin_sql_function_catalog(),
-            name,
-            arguments.clone(),
-            &control,
-        );
+        let result = bind(sql_catalog![Window], name, arguments.clone(), &control);
         assert_eq!(result.is_ok(), succeeds);
         if let Ok((actual, binding)) = result {
             assert_eq!(
@@ -583,13 +578,8 @@ fn window_canonical_sole_helper_keeps_success_and_ordinary_control_prefixes() {
                     refusal: Some((at, cause.clone())),
                     ..Trace::default()
                 };
-                let error = bind(
-                    crate::functions::builtin_sql_function_catalog(),
-                    name,
-                    arguments.clone(),
-                    &control,
-                )
-                .unwrap_err();
+                let error =
+                    bind(sql_catalog![Window], name, arguments.clone(), &control).unwrap_err();
                 assert_eq!(error.control_error(), Some(cause));
                 assert_eq!(error.span(), None);
                 assert_eq!(control.recorded(), trace[..=at]);
@@ -638,8 +628,7 @@ impl SqlFunctionCatalog for FaultCatalog {
         args: &[DataType],
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_signature(name, args, control)
+        sql_catalog![Numeric, Value].resolve_scalar_signature(name, args, control)
     }
     fn resolve_scalar_binding(
         &self,
@@ -647,7 +636,7 @@ impl SqlFunctionCatalog for FaultCatalog {
         args: &[FunctionArgument],
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        crate::functions::builtin_sql_function_catalog().resolve_scalar_binding(name, args, control)
+        sql_catalog![Numeric, Value].resolve_scalar_binding(name, args, control)
     }
     fn resolve_value_conversion_binding(
         &self,
@@ -655,8 +644,7 @@ impl SqlFunctionCatalog for FaultCatalog {
         target: &FunctionValueType,
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_value_conversion_binding(arg, target, control)
+        sql_catalog![Numeric, Value].resolve_value_conversion_binding(arg, target, control)
     }
     fn resolve_window_binding(
         &self,
@@ -666,7 +654,7 @@ impl SqlFunctionCatalog for FaultCatalog {
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         let at = self.check_window_binding()?;
         assert_eq!(at, 0, "called the window name resolver after selection");
-        crate::functions::builtin_sql_function_catalog().resolve_window_binding(name, args, control)
+        sql_catalog![Window].resolve_window_binding(name, args, control)
     }
     fn finish_window_binding(
         &self,
@@ -676,8 +664,7 @@ impl SqlFunctionCatalog for FaultCatalog {
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         let at = self.check_window_binding()?;
         assert_eq!(at, 1, "called the window finish before selection");
-        let mut binding = crate::functions::builtin_sql_function_catalog()
-            .finish_window_binding(original, args, control)?;
+        let mut binding = sql_catalog![Window].finish_window_binding(original, args, control)?;
         if at == 1 {
             match self.fault {
                 WindowFault::StaleRebound => {
@@ -710,10 +697,10 @@ impl SqlFunctionCatalog for FaultCatalog {
         Ok(binding)
     }
     fn contains_aggregate(&self, name: &str) -> bool {
-        crate::functions::builtin_sql_function_catalog().contains_aggregate(name)
+        sql_catalog![Numeric, Value].contains_aggregate(name)
     }
     fn contains_window(&self, name: &str) -> bool {
-        crate::functions::builtin_sql_function_catalog().contains_window(name)
+        sql_catalog![Window].contains_window(name)
     }
     fn resolve_aggregate_signature(
         &self,
@@ -721,8 +708,7 @@ impl SqlFunctionCatalog for FaultCatalog {
         args: &[DataType],
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_signature(name, args, control)
+        sql_catalog![Numeric, Value].resolve_aggregate_signature(name, args, control)
     }
     fn resolve_aggregate_trusted(
         &self,
@@ -730,11 +716,10 @@ impl SqlFunctionCatalog for FaultCatalog {
         args: &[DataType],
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_trusted(name, args, control)
+        sql_catalog![Numeric, Value].resolve_aggregate_trusted(name, args, control)
     }
     fn volatility(&self, name: &str) -> FunctionVolatility {
-        crate::functions::builtin_sql_function_catalog().volatility(name)
+        sql_catalog![Numeric, Value].volatility(name)
     }
 }
 
@@ -791,7 +776,7 @@ fn window_builtin_narrow_offsets_keep_original_columns_and_nullable_canonical_ca
             &SourceCatalog {
                 offset_nullable: true,
             },
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Window],
         )
         .unwrap();
         let expr = projection(&query, 0);
@@ -844,7 +829,7 @@ fn window_builtin_bare_null_offset_selects_and_materializes_exact_i64_domain() {
         &SourceCatalog {
             offset_nullable: false,
         },
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Window],
     )
     .unwrap();
     for index in 0..2 {
@@ -871,7 +856,7 @@ fn window_builtin_bare_null_offset_selects_and_materializes_exact_i64_domain() {
         &SourceCatalog {
             offset_nullable: false,
         },
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Window],
     )
     .unwrap();
     let original = [projection(&source, 0), projection(&source, 1)]
@@ -885,7 +870,7 @@ fn window_builtin_bare_null_offset_selects_and_materializes_exact_i64_domain() {
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let selected = crate::functions::builtin_sql_function_catalog()
+    let selected = sql_catalog![Window]
         .resolve_window_binding("lead", &original, &Trace::default())
         .unwrap();
     assert_eq!(
@@ -905,7 +890,7 @@ fn window_wide_rebound_gate_observes_original_nested_source_and_terminal_control
         &SourceCatalog {
             offset_nullable: false,
         },
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Window],
     )
     .unwrap();
     let original = projection(&source, 0);
@@ -920,13 +905,8 @@ fn window_wide_rebound_gate_observes_original_nested_source_and_terminal_control
     }
     for name in ["first_value", "last_value"] {
         let control = Trace::default();
-        let (actual, binding) = bind(
-            crate::functions::builtin_sql_function_catalog(),
-            name,
-            vec![original.clone()],
-            &control,
-        )
-        .unwrap();
+        let (actual, binding) =
+            bind(sql_catalog![Window], name, vec![original.clone()], &control).unwrap();
         assert_eq!(actual[0].value_type, original.value_type);
         assert_eq!(source_column(&actual[0]), source_column(original));
         assert_eq!(
@@ -975,13 +955,8 @@ fn window_wide_rebound_gate_observes_original_nested_source_and_terminal_control
                     refusal: Some((at, cause.clone())),
                     ..Trace::default()
                 };
-                let error = bind(
-                    crate::functions::builtin_sql_function_catalog(),
-                    name,
-                    vec![original.clone()],
-                    &refused,
-                )
-                .unwrap_err();
+                let error =
+                    bind(sql_catalog![Window], name, vec![original.clone()], &refused).unwrap_err();
                 assert_eq!(error.control_error(), Some(cause));
                 assert_eq!(error.span(), None);
                 assert_eq!(refused.recorded(), trace[..=at]);
@@ -993,7 +968,7 @@ fn window_wide_rebound_gate_observes_original_nested_source_and_terminal_control
 #[test]
 fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
     use novarocks_sql_parser::{ast::*, build};
-    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Window].clone();
     let source = crate::planning::catalog::PlannerMemoryCatalog::default();
     let control = crate::compiler::SqlCompileControl::unbounded();
     for profile in 0..11 {
@@ -1119,7 +1094,7 @@ fn typeof_keeps_original_window_resolution() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Value, Window].clone();
     for window in ["missing_window", "(missing_window)", "(GROUPS CURRENT ROW)"] {
         let direct = format!("SELECT CAST(row_number() OVER {window} AS INT)");
         let inspected = format!("SELECT typeof(CAST(row_number() OVER {window} AS INT))");

@@ -18,8 +18,8 @@
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::{
     SessionOptimizerSettings, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCatalogSnapshot,
-    SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlOptimizeRequest,
-    SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+    SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlanningEnvironment,
+    SqlSessionContext, SqlStatementInput,
 };
 use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -91,11 +91,6 @@ impl SqlCatalogSnapshot for EmptyCatalog {
     }
 }
 
-fn scoped_builtin_functions(scope: &mut ()) -> &dyn SqlFunctionCatalog {
-    let _ = scope;
-    novarocks_builtin_functions::builtin_engine_function_catalog()
-}
-
 fn test_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
     Box::new(novarocks_sql_parser::parser::parse_query(sql).expect("test query parses"))
 }
@@ -104,8 +99,9 @@ fn test_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
 fn external_sql_contract_analyzes_and_optimizes_query() {
     let analyzed = {
         let catalog = EmptyCatalog;
-        let mut function_scope = ();
-        let functions = scoped_builtin_functions(&mut function_scope);
+        let functions = novarocks_functions::testkit::installed_bundles(&[
+            &novarocks_functions::testkit::TextIdentity,
+        ]);
         let request = SqlAnalyzeRequest::new(
             SqlStatementInput::parsed_query(test_query("SELECT 1")),
             SqlCompileIntent::Query,
@@ -117,8 +113,8 @@ fn external_sql_contract_analyzes_and_optimizes_query() {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog,
-            functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions.metadata(),
+            functions.clone(),
             None,
             novarocks_constant_types::ConstantValidation::bounded(
                 novarocks_constant_types::ConstantPolicy {

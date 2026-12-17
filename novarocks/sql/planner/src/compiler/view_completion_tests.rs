@@ -45,7 +45,11 @@ fn definition(need: &crate::compiler::CatalogRelationNeed, sql: &str) -> Arc<Sql
     })
 }
 fn start(limits: CompletionLimits) -> SqlCompilation {
-    let mut request = super::tests::request("SELECT x FROM v0", SqlCompileIntent::Query);
+    let mut request = super::tests::request(
+        installed![Identity],
+        "SELECT x FROM v0",
+        SqlCompileIntent::Query,
+    );
     request.limits = limits;
     match SqlCompiler::start(
         request.try_into_completion().unwrap(),
@@ -225,6 +229,7 @@ fn immutable_version_cannot_change_body_when_revisited_by_exact_lookup() {
 #[test]
 fn expression_subquery_dependencies_use_saved_context_without_caller_ctes() {
     let request = super::tests::request(
+        installed![Identity],
         "WITH leaf AS (SELECT 'caller' AS x) SELECT x FROM v0",
         SqlCompileIntent::Query,
     );
@@ -268,6 +273,7 @@ fn query(sql: &str) -> novarocks_sql_parser::ast::Query {
 #[test]
 fn implicit_local_and_explicit_external_view_facts_keep_distinct_actual_identities() {
     let request = super::tests::request(
+        installed![Identity],
         "SELECT a.x, b.x FROM v0 a CROSS JOIN iceberg.db.v0 b",
         SqlCompileIntent::Query,
     );
@@ -305,6 +311,7 @@ fn implicit_local_and_explicit_external_view_facts_keep_distinct_actual_identiti
 #[test]
 fn one_statement_cannot_mix_versions_of_one_actual_view_through_different_qualifications() {
     let request = super::tests::request(
+        installed![Identity],
         "SELECT a.x, b.x FROM v0 a CROSS JOIN iceberg.db.v0 b",
         SqlCompileIntent::Query,
     );
@@ -397,6 +404,8 @@ fn legacy_schema_only_terminal_cannot_bypass_incoming_fact_bytes() {
 
 #[test]
 fn definition_capture_freezes_exact_context_and_recognizes_replacement_before_old_body_io() {
+    let installation = installation![Identity];
+
     use super::super::SqlCapturedCatalogPreparation;
     let target = novarocks_catalog_types::naming::TableIdentity {
         catalog: "iceberg".into(),
@@ -423,8 +432,8 @@ fn definition_capture_freezes_exact_context_and_recognizes_replacement_before_ol
     let source = source.continue_catalog(vec![fact].into()).unwrap();
     assert!(source.needs().is_empty());
     let result = source.analyze_view_definition(
-        crate::functions::builtin_sql_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installation.metadata(),
+        installation.clone(),
         crate::constant::test_constant_policy(),
         None,
     );
@@ -469,6 +478,8 @@ fn unsupported_saved_quoted_identifier_is_not_an_unrequested_fact_protocol_error
 
 #[test]
 fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
+    let installation = installation![Identity];
+
     let session = || super::super::SqlSessionContext {
         current_catalog: Some("iceberg".into()),
         current_database: "db".into(),
@@ -502,8 +513,8 @@ fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
     assert!(logical.needs().is_empty());
     dml.analyze(
         &[],
-        crate::functions::builtin_sql_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installation.metadata(),
+        installation.clone(),
         crate::constant::test_constant_policy(),
     )
     .unwrap();
@@ -511,8 +522,8 @@ fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
         !logical
             .finish(
                 &[],
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 super::super::SqlPlanningEnvironment::Distributed,
                 crate::explain::ExplainLevel::Normal,
@@ -791,7 +802,8 @@ fn historical_schemas_keep_physical_names_aliases_and_separate_occurrence_ids() 
     let source = source.continue_catalog(facts.into_boxed_slice()).unwrap();
     let captured = source.capture(&[]).unwrap();
     let (analyzed, _, _) =
-        crate::analyzer::analyze(&query(sql), captured.provider(), "db").unwrap();
+        crate::analyzer::analyze(sql_catalog![Value], &query(sql), captured.provider(), "db")
+            .unwrap();
     assert_eq!(
         analyzed
             .output_columns
@@ -820,7 +832,8 @@ fn historical_schemas_keep_physical_names_aliases_and_separate_occurrence_ids() 
         let source = source.continue_catalog(vec![fact].into()).unwrap();
         let captured = source.capture(&[]).unwrap();
         let (analyzed, _, _) =
-            crate::analyzer::analyze(&query(sql), captured.provider(), "db").unwrap();
+            crate::analyzer::analyze(sql_catalog![Value], &query(sql), captured.provider(), "db")
+                .unwrap();
         assert_eq!(analyzed.output_columns[0].value_type.data_type(), &D::Int32);
     }
 }
@@ -873,7 +886,12 @@ fn saved_view_selection_uses_saved_context_and_preserves_semantic_refusal_layers
         };
         let source = source.continue_catalog(vec![fact].into()).unwrap();
         let captured = source.capture(&[]).unwrap();
-        let result = crate::analyzer::analyze(&query(sql), captured.provider(), "outside");
+        let result = crate::analyzer::analyze(
+            sql_catalog![Identity],
+            &query(sql),
+            captured.provider(),
+            "outside",
+        );
         if body.contains("'backup'") {
             use crate::analysis::{QueryBody, Relation};
             use crate::planner::table::{ScanSource, SqlMvReadSelection};
@@ -977,7 +995,13 @@ fn reused_selection_refusal_keeps_the_current_saved_body_coordinates() {
     let source = source.continue_catalog(vec![saved].into()).unwrap();
     assert!(source.needs().is_empty());
     let captured = source.capture(&[]).unwrap();
-    let error = crate::analyzer::analyze(&query(sql), captured.provider(), "outside").unwrap_err();
+    let error = crate::analyzer::analyze(
+        sql_catalog![Value],
+        &query(sql),
+        captured.provider(),
+        "outside",
+    )
+    .unwrap_err();
     assert_eq!(
         error.kind(),
         crate::analyze_error::AnalyzeErrorKind::InvalidView
@@ -1017,7 +1041,8 @@ fn unsupported_version_consumers_never_silently_use_current_or_cte_facts() {
         "SELECT x FROM orders FOR VERSION AS OF 10",
         "WITH orders AS (SELECT 1 AS x) SELECT x FROM orders FOR VERSION AS OF 10",
     ] {
-        let error = crate::analyzer::analyze(&query(sql), &catalog, "db").unwrap_err();
+        let error = crate::analyzer::analyze(sql_catalog![Identity], &query(sql), &catalog, "db")
+            .unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape

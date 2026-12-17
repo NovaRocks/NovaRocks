@@ -14821,6 +14821,8 @@ mod tests {
 
     #[test]
     fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
+        let installation = installation![Collection, Window];
+
         use novarocks_failure_types::{FailureClass, FailureProjection, domain};
         use novarocks_functions::{ConstantError, FunctionArgument, FunctionResultType};
         use std::sync::Mutex;
@@ -14849,7 +14851,7 @@ mod tests {
                 }
             }
         }
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let active = crate::compiler::SqlCompileControl::unbounded();
         let literal = literal_int(7);
         let list_type = ValueType::new(
@@ -14997,7 +14999,7 @@ mod tests {
                         version(),
                         dop(),
                         catalog.snapshot(),
-                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        installation.clone(),
                         policy.into(),
                         control,
                     ) {
@@ -15013,8 +15015,7 @@ mod tests {
                     dop(),
                     None,
                     catalog.snapshot(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.clone(),
                     policy.into(),
                     control,
                 )?;
@@ -15084,6 +15085,8 @@ mod tests {
 
     #[test]
     fn physical_lowering_refuses_control_before_work_and_preserves_outer_categories() {
+        let installation = installation![Identity];
+
         let source = values(
             vec![column(1, "k", DataType::Int64, false)],
             vec![vec![literal_int(7)]],
@@ -15111,8 +15114,8 @@ mod tests {
                 &source,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control,
             ));
@@ -15130,6 +15133,8 @@ mod tests {
 
     #[test]
     fn physical_lowering_observes_actual_expression_work_at_256() {
+        let installation = installation![Identity];
+
         struct QuantumControl {
             cause: CompileControlError,
             observations: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
@@ -15169,9 +15174,9 @@ mod tests {
                     &source,
                     version(),
                     dop(),
-                    crate::functions::builtin_sql_function_catalog().snapshot(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
+                        .snapshot(),
+                    installation.clone(),
                     crate::constant::test_constant_policy(),
                     &control
                 )),
@@ -15189,6 +15194,8 @@ mod tests {
 
     #[test]
     fn physical_lowering_observes_pending_work_before_publishing_a_small_builder() {
+        let installation = installation![Identity];
+
         let source = values(
             vec![column(1, "k", DataType::Int64, false)],
             vec![vec![literal_int(7)]],
@@ -15203,8 +15210,8 @@ mod tests {
                 &source,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control
             )),
@@ -15225,6 +15232,8 @@ mod tests {
 
     #[test]
     fn physical_lowering_products_do_not_retain_request_control() {
+        let installation = installation![Identity];
+
         struct Active;
         impl crate::compiler::SqlCancellationObservation for Active {
             fn is_cancelled(&self) -> bool {
@@ -15242,8 +15251,8 @@ mod tests {
             &source,
             version(),
             dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -15544,7 +15553,7 @@ mod tests {
             })
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        let resolved = crate::functions::builtin_sql_function_catalog()
+        let resolved = sql_catalog![Numeric, Collection]
             .resolve_scalar_binding(name, &arguments, &control)
             .unwrap();
         let novarocks_functions::FunctionResultType::Scalar(result) =
@@ -15664,12 +15673,14 @@ mod tests {
     }
 
     fn finish_for_test(plan: &PhysicalPlanNode) -> Result<PhysicalPlan, ContractLoweringError> {
+        let installation = installation![Numeric, Value, Collection, Window, Aggregate];
+
         Ok(lower_final_physical_plan(
             plan,
             version(),
             dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )?
@@ -15716,6 +15727,8 @@ mod tests {
 
     #[test]
     fn partition_affine_write_exchanges_the_key_without_exposing_it_to_the_writer() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         let input = column(1, "order_id", DataType::Int64, false);
         let source = values(vec![input], vec![vec![literal_int(7)]]);
@@ -15737,8 +15750,8 @@ mod tests {
                 auxiliary: &auxiliary,
                 targets,
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -15783,6 +15796,8 @@ mod tests {
 
     #[test]
     fn ordinary_write_lowers_to_writer_stream_finish_and_result_port() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
 
         let input = column(1, "order_id", DataType::Int64, false);
@@ -15801,8 +15816,8 @@ mod tests {
                 auxiliary: &auxiliary,
                 targets,
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -15856,6 +15871,8 @@ mod tests {
 
     #[test]
     fn writer_edge_alone_does_not_author_local_join_draining() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use novarocks_physical_plan::{FragmentInputCompletion, OutputRole};
 
@@ -15892,8 +15909,8 @@ mod tests {
                     auxiliary: &auxiliary,
                     targets,
                 },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -15922,6 +15939,8 @@ mod tests {
 
     #[test]
     fn ordinary_writer_does_not_require_the_hash_layout_of_a_grouped_source() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use crate::planner::physical::{
             AggregateOutputLayout, HashSource, PhysicalHashAggregateNode,
@@ -15963,8 +15982,8 @@ mod tests {
                 auxiliary: &WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap(),
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -16002,6 +16021,8 @@ mod tests {
 
     #[test]
     fn ordinary_write_preserves_repeated_source_output_occurrences() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::contract::test_support::repeated_source_sql_write_plan_input;
 
         let source = values(
@@ -16021,8 +16042,8 @@ mod tests {
                 auxiliary: &auxiliary,
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -16223,6 +16244,8 @@ mod tests {
 
     #[test]
     fn change_stream_aggregates_two_position_routes_before_the_singleton_writer() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
         use crate::planner::distributed::write::contract::{
             SqlWriteSinkContract, SqlWriteSinkMode, SqlWriteTargetField,
@@ -16431,8 +16454,8 @@ mod tests {
                 auxiliary: &auxiliary,
                 targets,
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -16542,6 +16565,8 @@ mod tests {
 
     #[test]
     fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use crate::planner::physical::{
@@ -16637,8 +16662,8 @@ mod tests {
                     auxiliary: &auxiliary,
                     targets,
                 },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -16846,6 +16871,8 @@ mod tests {
 
     #[test]
     fn change_stream_preserves_licensed_value_until_direct_writer_assignment() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
         use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
         use crate::planner::physical::{
@@ -16917,8 +16944,8 @@ mod tests {
                     auxiliary: &auxiliary,
                     targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
                 },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -16957,6 +16984,8 @@ mod tests {
 
     #[test]
     fn change_stream_preserves_independent_repeated_target_occurrences() {
+        let installation = installation![Identity];
+
         use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
         use crate::planner::distributed::write::contract::test_support::repeated_source_sql_write_plan_input;
         use crate::planner::physical::{
@@ -17018,8 +17047,8 @@ mod tests {
                 auxiliary: &auxiliary,
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -17107,7 +17136,7 @@ mod tests {
                 .unwrap()
             })
             .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
+        let resolved = sql_catalog![Aggregate]
             .resolve_aggregate_binding("sum", arguments.len(), &request, &control)
             .unwrap();
         let novarocks_functions::FunctionResultType::Scalar(result) =
@@ -17513,7 +17542,7 @@ mod tests {
                 Ok(())
             }
         }
-        let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+        let functions = sql_catalog![Identity].snapshot();
         let capture = |control: &dyn PureCompileControl, bucket: bool| {
             let mut observer = ScanEmission { calls: 0, bucket };
             let reads = FinalizedProviderReadSet::single_for_test(
@@ -17570,6 +17599,8 @@ mod tests {
 
     #[test]
     fn provider_partition_tokens_are_isolated_from_sql_exchange_and_definition_drift() {
+        let installation = installation![Identity];
+
         let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
         let instance_id = ConnectorInstanceId::parse("lakehouse").unwrap();
         let binding = ConnectorReadBinding::new(
@@ -17610,8 +17641,8 @@ mod tests {
             version(),
             dop(),
             None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -18304,7 +18335,7 @@ mod tests {
                 .unwrap()
             })
             .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
+        let resolved = sql_catalog![Collection]
             .resolve_table_binding("unnest", &arguments, &control)
             .unwrap();
         let binding = SqlFunctionBinding::from_plan(
@@ -18355,7 +18386,7 @@ mod tests {
     fn window_preserves_exact_function_order_and_frame() {
         let input = column(1, "k", DataType::Int64, false);
         let result = column(2, "rn", DataType::Int64, true);
-        let resolved = crate::functions::builtin_sql_function_catalog()
+        let resolved = sql_catalog![Window]
             .resolve_window_binding(
                 "row_number",
                 &[],
@@ -18432,6 +18463,8 @@ mod tests {
 
     #[test]
     fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
+        let installation = installation![Identity];
+
         let input = column(1, "k", DataType::Int64, false);
 
         let unpivot_output = column(2, "value", DataType::Int64, false);
@@ -18458,8 +18491,8 @@ mod tests {
                 &unpivot,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18489,8 +18522,8 @@ mod tests {
                 &repeat,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18524,8 +18557,8 @@ mod tests {
                 &table_function,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18562,8 +18595,8 @@ mod tests {
                 &window,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18573,6 +18606,8 @@ mod tests {
 
     #[test]
     fn malformed_change_event_expand_fails_closed() {
+        let installation = installation![Identity];
+
         let unsupported = PhysicalPlanNode {
             kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
                 events: Vec::new(),
@@ -18590,8 +18625,8 @@ mod tests {
                 &unsupported,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -18601,6 +18636,8 @@ mod tests {
 
     #[test]
     fn hash_join_unknown_distribution_fails_closed() {
+        let installation = installation![Identity];
+
         let left = column(1, "left_key", DataType::Int64, false);
         let right = column(2, "right_key", DataType::Int64, false);
         let hash_join = hash_join(
@@ -18617,8 +18654,8 @@ mod tests {
                 &hash_join,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -18633,6 +18670,8 @@ mod tests {
 
     #[test]
     fn json_join_rejects_raw_and_unprepared_frozen_key_positions() {
+        let installation = installation![Identity];
+
         use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
 
         for (carrier, domain, match_relation, reason) in [
@@ -18672,8 +18711,8 @@ mod tests {
                 &plan,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -18685,6 +18724,8 @@ mod tests {
 
     #[test]
     fn colocated_hash_join_requires_matching_bucket_proof() {
+        let installation = installation![Numeric];
+
         let left = column(1, "left_key", DataType::Int64, false);
         let right = column(2, "right_key", DataType::Int64, false);
         let hash_join = hash_join(
@@ -18701,8 +18742,8 @@ mod tests {
                 &hash_join,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -19754,6 +19795,8 @@ mod tests {
 
     #[test]
     fn limit_gather_preserves_replica_rejection_and_skips_split_on_overflow() {
+        let installation = installation![Identity];
+
         let input = column(1, "number", DataType::Int64, false);
         let replicate = values(vec![input], vec![vec![literal_int(7)]]);
         let replicate = redistribute(replicate, RedistributeMode::Broadcast);
@@ -19772,8 +19815,8 @@ mod tests {
             version(),
             dop(),
             None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -20007,6 +20050,8 @@ mod tests {
 
     #[test]
     fn partition_sort_fails_without_exact_ordering_facts() {
+        let installation = installation![Identity];
+
         let input = column(1, "number", DataType::Int64, false);
 
         let partition_sort = PhysicalPlanNode {
@@ -20028,8 +20073,8 @@ mod tests {
                 &partition_sort,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -20131,6 +20176,8 @@ mod tests {
 
     #[test]
     fn broadcast_project_and_filter_require_replica_deterministic_expressions() {
+        let installation = installation![Numeric, Value];
+
         let input = column(1, "number", DataType::Int32, false);
         let broadcast = || {
             redistribute(
@@ -20193,8 +20240,8 @@ mod tests {
                 version(),
                 dop(),
                 None,
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -20217,6 +20264,8 @@ mod tests {
 
     #[test]
     fn project_drops_incomplete_hash_keys_and_keeps_the_ordering_prefix() {
+        let installation = installation![Identity];
+
         let first = column(1, "first", DataType::Int64, false);
         let second = column(2, "second", DataType::Int64, false);
         let project_first = |child| PhysicalPlanNode {
@@ -20248,8 +20297,8 @@ mod tests {
             version(),
             dop(),
             None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -20285,8 +20334,8 @@ mod tests {
             version(),
             dop(),
             None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -21035,6 +21084,7 @@ mod tests {
             "SELECT CAST(7 AS BIGINT) = 7, CASE CAST(7 AS BIGINT) WHEN 7 THEN true ELSE false END";
         let parsed = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let (query, _, _) = crate::analyzer::analyze(
+            sql_catalog![Value],
             &parsed,
             &crate::catalog::memory::PlannerMemoryCatalog::default(),
             "default",
@@ -21181,6 +21231,8 @@ mod tests {
 
     #[test]
     fn large_nullable_literal_values_fit_without_redundant_case_expressions() {
+        let installation = installation![Identity];
+
         let columns = (1..=4)
             .map(|id| column(id, &format!("text_{id}"), DataType::Utf8, true))
             .collect();
@@ -21206,8 +21258,8 @@ mod tests {
             &values(columns, rows),
             version(),
             dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
             &control,
         )
@@ -21260,6 +21312,8 @@ mod tests {
     }
     #[test]
     fn physical_values_first_literal_author_keeps_original_typed_refusals() {
+        let installation = installation![Identity];
+
         use std::sync::atomic::{AtomicBool, Ordering};
         struct Control {
             cause: CompileControlError,
@@ -21310,8 +21364,8 @@ mod tests {
                 &input,
                 version(),
                 dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -21434,7 +21488,9 @@ mod tests {
         ] {
             let sql = format!("SELECT {literal}");
             let query = &novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-            let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
+            let (resolved, _, _) =
+                crate::analyzer::analyze(sql_catalog![Identity], query, &catalog, "default")
+                    .unwrap();
             let crate::analysis::QueryBody::Select(select) = resolved.body else {
                 panic!("select");
             };

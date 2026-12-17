@@ -3588,7 +3588,7 @@ mod tests {
             true,
             &control,
             file_metadata,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
         )
         .unwrap();
         for expanded in [update, merge] {
@@ -3705,7 +3705,7 @@ mod tests {
                     false,
                     &crate::compiler::SqlCompileControl::unbounded(),
                     None,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Value],
                 )
                 .unwrap()
                 .0
@@ -3802,7 +3802,7 @@ mod tests {
             true,
             &crate::compiler::SqlCompileControl::unbounded(),
             None,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
         )
         .unwrap();
         assert_replace_inherits_sequence_and_preserves_row_id(&producer);
@@ -3923,7 +3923,7 @@ mod tests {
                 true,
                 &control,
                 None,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value],
             )
             .unwrap();
             let Operator::PhysicalProject(project) = &producer.children[0].op else {
@@ -4055,7 +4055,7 @@ mod tests {
             false,
             &crate::compiler::SqlCompileControl::unbounded(),
             None,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
         )
         .unwrap();
         assert_replace_inherits_sequence_and_preserves_row_id(&expanded);
@@ -4204,8 +4204,7 @@ mod tests {
             StatisticsArtifactIdentity::try_new(vec![7], "test/blob").unwrap(),
         )
         .unwrap();
-        let functions =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let functions = test_metadata![Identity].clone();
         let error = super::build_statistics_connector_physical(
             scan,
             &[requirement],
@@ -4322,6 +4321,8 @@ mod tests {
 
     #[test]
     fn frozen_cohort_gathers_distributed_scans_into_one_streaming_writer() {
+        let installation = installation![Identity];
+
         use super::*;
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_connector_types::{
@@ -4382,8 +4383,8 @@ mod tests {
             sink,
             ordinal,
             &[],
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             &SessionOptimizerSettings::default(),
             DmlFinalWritePlanContext::new(
                 statistics_final_context(),
@@ -5133,7 +5134,7 @@ mod tests {
 
     #[test]
     fn change_stream_statistics_requires_exact_target_membership() {
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let functions = sql_catalog![Identity];
 
         let missing = plan_change_stream_writer_statistics(
             &[statistics_route(0), statistics_route(1)],
@@ -5185,7 +5186,7 @@ mod tests {
         let auxiliary = plan_change_stream_writer_statistics(
             &[statistics_route(0), statistics_route(1)],
             vec![empty_statistics_target(0), empty_statistics_target(1)],
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5474,6 +5475,8 @@ mod tests {
 
     #[test]
     fn ctas_keeps_constant_policy_across_move_handoffs() {
+        let installation = installation![Value];
+
         use crate::compiler::{
             SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
             SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
@@ -5521,9 +5524,8 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &catalog,
-                    crate::functions::builtin_sql_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.metadata(),
+                    installation.clone(),
                     None,
                     constant_policy,
                     SqlCompileControl::unbounded(),
@@ -5543,6 +5545,8 @@ mod tests {
     fn ctas_definition_uses_original_names_and_ordinal_error_priority() {
         use crate::compiler::*;
         fn compile(sql: &str) -> Result<super::DmlCtasSourcePlan, SqlCompileError> {
+            let installation = installation![Identity];
+
             let memory = crate::planning::catalog::PlannerMemoryCatalog::default();
             let catalog = SqlPlannerTableSnapshot::new(&memory);
             let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
@@ -5556,8 +5560,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &catalog,
-                builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 SqlCompileControl::unbounded(),
@@ -5594,6 +5598,8 @@ mod tests {
 
     #[test]
     fn ctas_capture_fingerprint_ignores_retired_legacy_mode() {
+        let installation = installation![Identity];
+
         use crate::compiler::{
             SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
             SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
@@ -5615,8 +5621,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &catalog,
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 SqlCompileControl::unbounded(),
@@ -5649,6 +5655,8 @@ mod tests {
 
     #[test]
     fn m07_ctas_source_keeps_exact_producer_domains_until_target_admission() {
+        let installation = installation![Json];
+
         // CTAS carries the selected SQL output domain into target admission.
         use crate::compiler::*;
         use novarocks_physical_plan::ResultValueDomain as Domain;
@@ -5677,8 +5685,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &snapshot,
-                builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 control.clone(),
@@ -5727,6 +5735,8 @@ mod tests {
 
     #[test]
     fn m07_ctas_complete_private_declaration_survives_unmarked_multi_column_source() {
+        let installation = installation![Identity];
+
         use crate::compiler::*;
         use arrow::datatypes::{DataType as D, Field};
         use novarocks_catalog_types::schema::{ColumnDef, SqlType as T};
@@ -5763,8 +5773,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &snapshot,
-                builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 control.clone(),

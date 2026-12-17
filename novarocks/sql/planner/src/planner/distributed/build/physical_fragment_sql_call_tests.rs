@@ -299,6 +299,7 @@ fn sql_call_fresh_composer_refuses_foreign_constant_parameter_sources_and_change
 #[test]
 fn sql_window_fresh_composer_uses_real_row_number_source_journal() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Window],
         "SELECT ROW_NUMBER() OVER (ORDER BY order_key) FROM orders",
     );
     let mut total = 0;
@@ -386,6 +387,7 @@ fn sql_table_fresh_composer_borrows_selected_list_and_whole_relation() {
 #[test]
 fn sql_if_fresh_composer_keeps_distinct_guarded_branch_domains_from_original_sources() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Numeric, Value],
         "SELECT IF(order_key > 0, ABS(order_key), ABS(order_key + 1)) FROM orders",
     );
     let mut branches = 0;

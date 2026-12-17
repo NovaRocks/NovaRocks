@@ -4156,7 +4156,6 @@ mod tests {
         SqlCompilation, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
         SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlFinalPlanCompileRequest,
         SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput, StatisticsFact,
-        builtin_sql_function_catalog,
     };
     use crate::planner::table::{
         ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
@@ -4168,6 +4167,8 @@ mod tests {
         intent: SqlCompileIntent,
         version_byte: u8,
     ) -> SqlFinalPlanCompileRequest {
+        let installation = installation![Numeric, Value, Aggregate];
+
         SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([version_byte; 16]).expect("plan version"),
             SqlStatementInput::parsed_query(crate::compiler::test_query(sql)),
@@ -4182,8 +4183,8 @@ mod tests {
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

@@ -28,7 +28,6 @@ uuid = { workspace = true, features = ["serde", "v7"] }
 [dev-dependencies]
 novarocks-aggregate-functions.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-builtin-functions.workspace = true
 arrow-schema.workspace = true
 novarocks-catalog = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

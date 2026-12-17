@@ -32,13 +32,13 @@ fn private_scoped_extrema_replays_signed_apply_and_the_required_to_probe() {
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
         assert!(private_aggregate_scoped_extrema_available(
-            builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &query,
             &layout
         ));
         let target = state_target(&catalog);
         let artifact = prepare_private_aggregate_state_build(
-            builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

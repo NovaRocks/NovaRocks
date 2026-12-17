@@ -153,7 +153,7 @@ fn non_signed_coercion_respects_cast_nullability_and_target_metadata() {
 #[test]
 fn implicit_decimal_function_coercion_uses_the_original_cast_null_contract() {
     let control = crate::compiler::SqlCompileControl::unbounded();
-    let catalog = crate::functions::builtin_sql_function_catalog().snapshot();
+    let catalog = sql_catalog![Identity].snapshot();
     for policy in [
         DecimalOverflowPolicy::OutputNull,
         DecimalOverflowPolicy::ReportError,
@@ -237,7 +237,7 @@ fn comparisons_refuse_implicit_varchar_to_date_or_timestamp() {
 #[test]
 fn primitive_null_fact_does_not_redeclare_a_nominal_largeint_conversion() {
     let control = crate::compiler::SqlCompileControl::unbounded();
-    let catalog = crate::functions::builtin_sql_function_catalog().snapshot();
+    let catalog = sql_catalog![Conversion].snapshot();
     let input = source(FunctionValueType::new(DataType::Int32, false));
     let target = FunctionValueType::try_with_logical_type(
         DataType::FixedSizeBinary(16),

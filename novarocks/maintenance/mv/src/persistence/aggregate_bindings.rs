@@ -739,15 +739,15 @@ mod tests {
             logical_type: None,
         });
         register_test_connector_read_table(&mut tables, "sales", "t", columns.into()).unwrap();
-        let functions = testkit::bundle_metadata(&[&AggregateFunctions]);
+        let functions = testkit::installed_bundles(&[&AggregateFunctions]);
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
             query: novarocks_sql_testkit::parse_query(
                 "SELECT count(*) AS n, count(amount) AS nz FROM t GROUP BY id",
             ),
             current_database: "sales".into(),
             catalog: &SqlPlannerTableSnapshot::new(&tables),
-            functions: &functions,
-            sealed_functions: testkit::installed_bundles(&[&AggregateFunctions]),
+            functions: functions.metadata(),
+            sealed_functions: functions.clone(),
             constant_policy: novarocks_sql_testkit::sql_fixture_constant_policy(),
             control: SqlCompileControl::unbounded(),
         })
@@ -843,7 +843,7 @@ mod tests {
         let interpretation = InterpretationDocument::try_from(document).unwrap();
         let bytes = keyed::encode_view_interpretation(&interpretation).unwrap();
         let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
-        validate_published_aggregate_contracts(&decoded, &functions).unwrap();
+        validate_published_aggregate_contracts(&decoded, functions.metadata()).unwrap();
         assert_eq!(decoded.aggregates.len(), 2);
         for (expected, published) in sql.aggregates().iter().zip(&interpretation.aggregates) {
             let actual = decoded
@@ -885,7 +885,7 @@ mod tests {
         let wire = keyed::encode_view_interpretation(&foreign).unwrap();
         let round_trip = keyed::decode_view_interpretation(wire.as_bytes()).unwrap();
         assert_eq!(round_trip, foreign);
-        assert!(validate_published_aggregate_contracts(&round_trip, &functions).is_err());
+        assert!(validate_published_aggregate_contracts(&round_trip, functions.metadata()).is_err());
     }
 
     #[test]

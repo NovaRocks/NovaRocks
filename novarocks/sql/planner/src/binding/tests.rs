@@ -52,7 +52,8 @@ fn json_path_observed_binding_identity_retains_source_and_policies() {
     fn binding(sql: &str) -> SqlFunctionBinding {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-        let (analyzed, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
+        let (analyzed, _, _) =
+            crate::analyzer::analyze(sql_catalog![Json], &query, &catalog, "default").unwrap();
         let crate::analysis::QueryBody::Select(select) = analyzed.body else {
             panic!("expected a scalar SELECT");
         };

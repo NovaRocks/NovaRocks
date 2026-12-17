@@ -28,7 +28,7 @@ use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::ProgramNodeKind;
-use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source};
+use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source_in};
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::{sync::Arc, time::Duration};
 struct Control;
@@ -43,7 +43,7 @@ impl KernelEvaluationControl for Control {
 }
 #[test]
 fn scan_ordered_required_compiler_conjunction_preserves_true_only_null_and_boundaries() {
-    let source = ordered_scan_source();
+    let source = ordered_scan_source_in(crate::fixtures::product_functions());
     inspect_ordered_scan_source(&source);
     let functions = installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
@@ -122,7 +122,7 @@ fn prepared_scan() -> (
     Arc<novarocks_local_program::LocalProgram>,
     novarocks_local_program::ProgramNodeId,
 ) {
-    let original = ordered_scan_source();
+    let original = ordered_scan_source_in(crate::fixtures::product_functions());
     let count = inspect_ordered_scan_source(&original);
     let functions = installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&original, &functions);
@@ -212,11 +212,12 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
     use novarocks_scalar_types::OperatorFunction;
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
 
     let decimal = DataType::Decimal128(2, 1);
-    let source = sql_source_with_declared_fields(
+    let source = sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
         "SELECT l.id AS left_id, r.id AS right_id \
          FROM (SELECT id, k FROM fixture WHERE id = 0) l \
          JOIN fixture r ON l.k = r.n / r.d",
@@ -316,7 +317,7 @@ fn scan_and_filter(
     expected_scan_residuals: usize,
 ) -> ScanAndFilter {
     use arrow::datatypes::{DataType, Field};
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
     use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 
     let mut fields = vec![
@@ -328,7 +329,8 @@ fn scan_and_filter(
         fields.push(Field::new("second_delay", DataType::Int16, false));
     }
     fields.push(Field::new("enabled", DataType::Boolean, true));
-    let source = sql_source_with_declared_fields(sql, &fields);
+    let source =
+        sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
     let functions = installed_builtin_owner_catalogue();
     let programs = compiler_results_with_declared_read_fields(&source, &fields, &functions);
     let mut scan = None;

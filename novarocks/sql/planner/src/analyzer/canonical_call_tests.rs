@@ -89,7 +89,7 @@ fn analyze(
         query,
         source,
         "default",
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Collection, Temporal, Conversion],
         &crate::sql_mode::SqlSemanticSettings::default(),
         policy,
         &crate::compiler::SqlCompileControl::unbounded(),
@@ -440,7 +440,7 @@ fn canonical_resolved_helper_materializes_text_and_preserves_success_error_contr
         let execute = |control: &dyn PureCompileControl| {
             super::resolve_expr::resolved_scalar_call_at(
                 &super::BindingFinalizer::ordinary(
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Temporal],
                     DecimalOverflowPolicy::ReportError,
                     control,
                 ),

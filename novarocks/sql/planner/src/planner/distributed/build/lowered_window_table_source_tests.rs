@@ -116,13 +116,15 @@ fn argument(source: &TypedExpr) -> FunctionArgument {
 pub(in crate::planner::distributed::build) fn finish(
     source: &PhysicalPlanNode,
 ) -> SqlAuthoredPhysicalPlan {
+    let installation = installation![Collection, Window, Aggregate];
+
     let control = Control::default();
     lower_final_physical_plan(
         source,
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )
@@ -167,7 +169,7 @@ where
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
+        sql_catalog![Collection, Aggregate].snapshot(),
         policy(),
         control,
         &mut observer,
@@ -332,7 +334,7 @@ pub(in crate::planner::distributed::build) fn table_fixture(
     left: bool,
 ) -> (PhysicalPlanNode, SqlFunctionBinding) {
     let arguments = args.iter().map(argument).collect::<Vec<_>>();
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Text, Collection]
         .resolve_table_binding("unnest", &arguments, &Control::default())
         .unwrap();
     let FunctionResultType::Relation(results) = &resolved.selected.result_type else {
@@ -389,7 +391,7 @@ pub(in crate::planner::distributed::build) fn window_fixture(
     } else {
         "array_agg"
     };
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Window, Aggregate]
         .resolve_aggregate_binding(name, args.len(), &inputs, &Control::default())
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -472,7 +474,10 @@ fn window_journal_real_completion_keeps_row_number_and_min_requests() {
             FunctionKind::Aggregate,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Window, Aggregate],
+            sql,
+        );
         let clone = owner.clone();
         let (fragment, unit_node, window_site, source) = window_source(&owner);
         let original = window_loan(
@@ -534,6 +539,7 @@ fn window_journal_real_completion_keeps_row_number_and_min_requests() {
 #[test]
 fn table_journal_real_parser_completion_keeps_whole_relation_request() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Collection],
         "SELECT u.* FROM orders, UNNEST([order_key]) u",
     );
     let clone = owner.clone();
@@ -928,6 +934,8 @@ fn window_and_table_journal_foreign_missing_and_all_small_control_prefixes_are_e
 
 #[test]
 fn window_and_table_actual_capture_recording_preserve_every_lowering_control_prefix() {
+    let installation = installation![Collection, Aggregate];
+
     let (window, _) = window_fixture(
         vec![integer(7)],
         vec![SortItem {
@@ -975,14 +983,14 @@ fn window_and_table_actual_capture_recording_preserve_every_lowering_control_pre
         }
     }
     // The supported table branch still completes the original driver.
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+    let functions = crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata());
     let invoke_table = |control: &Control| {
         lower_final_physical_plan(
             &table,
             version(),
             dop(),
             functions.clone(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             policy(),
             control,
         )
@@ -1015,6 +1023,8 @@ fn window_and_table_actual_capture_recording_preserve_every_lowering_control_pre
 
 #[test]
 fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
+    let installation = installation![Aggregate];
+
     // Deliberately overlong selected/emission metadata exercises admission;
     // it is not an installed call selection or a source capability certificate.
     let key = SortItem {
@@ -1048,8 +1058,8 @@ fn aggregate_window_argument_limit_refuses_before_any_channel_emission() {
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )

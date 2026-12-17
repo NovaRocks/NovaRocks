@@ -1203,6 +1203,11 @@ fn completed_plan_write_targets(plan: &PhysicalPlan) -> Vec<WriteTargetOrdinal> 
 pub(crate) use tests::original_mv_assembly;
 #[cfg(test)]
 mod tests {
+    use crate::fixtures::functions::{
+        Aggregate, Collection, Json, Numeric, Text, Value, bundle_metadata, identity_only,
+        installed, scalar_subset,
+    };
+    use novarocks_functions::PureEngineFunctionCatalog;
     use std::sync::Arc;
 
     #[test]
@@ -1321,11 +1326,12 @@ mod tests {
     /// returning the plan's fragment ids beside them.
     fn frozen_packages(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
     ) -> (
         Vec<novarocks_physical_plan::FragmentId>,
         std::collections::BTreeMap<novarocks_physical_plan::FragmentId, Vec<u8>>,
     ) {
-        frozen_packages_with_request(sql, request_for(sql))
+        frozen_packages_with_request(sql, request_for(sql, sealed))
     }
 
     fn frozen_packages_with_request(
@@ -1382,6 +1388,7 @@ mod tests {
             JOIN TABLE(sequence(1, 4096)) AS r(id) ON l.id = r.id";
         let request = request_with_settings(
             sql,
+            installed(&[&Value, &Aggregate]),
             SessionOptimizerSettings {
                 cbo_broadcast_node_mem_budget_bytes: Some(0.0),
                 ..SessionOptimizerSettings::default()
@@ -1521,7 +1528,7 @@ mod tests {
             ) p
             ORDER BY p.id
         "#;
-        let (_, packages) = frozen_packages(sql);
+        let (_, packages) = frozen_packages(sql, installed(&[&Text, &Value, &Json]));
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
         let mut mark = false;
@@ -1569,7 +1576,7 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use prost::Message;
 
-        let (fragments, packages) = frozen_packages("SELECT 1");
+        let (fragments, packages) = frozen_packages("SELECT 1", identity_only());
         let control = SqlCompileControl::unbounded();
         assert_eq!(packages.keys().copied().collect::<Vec<_>>(), fragments);
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
@@ -1604,7 +1611,10 @@ mod tests {
 
     /// Complete one table-free statement with the production Coordinator
     /// constant evaluator.
-    fn completed_for(sql: &str) -> CompletedPlanWithAccess<FrozenProviderRead> {
+    fn completed_for(
+        sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
+    ) -> CompletedPlanWithAccess<FrozenProviderRead> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1613,19 +1623,20 @@ mod tests {
         runtime
             .block_on(
                 FinalPlanCompletionDriver::new(Arc::new(NoFacts))
-                    .complete_for_test(request_for(sql), &scope),
+                    .complete_for_test(request_for(sql, sealed), &scope),
             )
             .unwrap_or_else(|error| panic!("{sql}: completes without facts: {error}"))
     }
 
     fn encode_with(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
         carrier: &CompiledPackageCarrier,
     ) -> (
         Arc<PhysicalPlan>,
         Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError>,
     ) {
-        let completed = completed_for(sql);
+        let completed = completed_for(sql, sealed);
         let plan = Arc::clone(completed.candidate().plan());
         let encoded = encode_completed_plan_for_test(
             completed,
@@ -1653,7 +1664,7 @@ mod tests {
             "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t ORDER BY a",
         ] {
             let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
-            let (plan, encoded) = encode_with(sql, &compiled_carrier());
+            let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
             let encoded = encoded
                 .unwrap_or_else(|error| panic!("{sql}: the compiled carrier encodes: {error}"));
             assert_eq!(
@@ -1683,7 +1694,7 @@ mod tests {
                 encoded.plan_facts.scheduling().order,
                 encoded.topology.order
             );
-            let (_, packages) = frozen_packages(sql);
+            let (_, packages) = frozen_packages(sql, identity_only());
             for fragment in plan.fragments().values() {
                 let id = fragment.id().get();
                 let artifact = encoded.compiled_fragments.get(id).expect("artifact");
@@ -1750,7 +1761,7 @@ mod tests {
         use novarocks_physical_plan::EdgeKind;
 
         let sql = "WITH t AS (SELECT 1 AS a) SELECT a FROM t UNION ALL SELECT a FROM t";
-        let (plan, encoded) = encode_with(sql, &compiled_carrier());
+        let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
         let encoded = encoded.expect("compiled multicast carrier");
         let (source, branch_ids) = plan
             .fragments()
@@ -1808,60 +1819,11 @@ mod tests {
         ));
     }
 
-    // A narrow test catalogue retains the actual ARRAY owner and installed
-    // overloads. It makes no claim about the Server's production manifest.
-    fn sealed_array_literal_subset() -> novarocks_functions::PureEngineFunctionCatalog {
-        use novarocks_functions::{
-            EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
-        };
-        let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-        let definition = actual
-            .definition("__array_literal", FunctionKind::Scalar)
-            .unwrap();
-        let declaration = definition.binding_declaration().unwrap();
-        let control = SqlCompileControl::unbounded();
-        let installed = declaration
-            .overloads()
-            .iter()
-            .map(|overload| {
-                let owner = actual
-                    .pure_overload_declaration_observed(
-                        declaration.function_id(),
-                        declaration.kind(),
-                        &overload.identity,
-                        &control,
-                    )
-                    .unwrap();
-                InstalledPureKernel {
-                    function: declaration.function_id().clone(),
-                    kind: declaration.kind(),
-                    implementation: owner.implementation().clone(),
-                    aggregate_state_format: None,
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut builder = EngineFunctionCatalogBuilder::new();
-        builder.register(definition.clone()).unwrap();
-        builder.seal_pure(installed).unwrap()
-    }
-
     /// Decode the FE's own v2 bytes and compile every fragment with the
     /// independent local compiler, as a BE host would.
     fn compiled_programs(
         sql: &str,
-    ) -> std::collections::BTreeMap<
-        novarocks_physical_plan::FragmentId,
-        novarocks_local_program::LocalProgram,
-    > {
-        compiled_programs_with_functions(
-            sql,
-            &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        )
-    }
-
-    fn compiled_programs_with_functions(
-        sql: &str,
-        functions: &novarocks_functions::PureEngineFunctionCatalog,
+        functions: Arc<PureEngineFunctionCatalog>,
     ) -> std::collections::BTreeMap<
         novarocks_physical_plan::FragmentId,
         novarocks_local_program::LocalProgram,
@@ -1875,7 +1837,7 @@ mod tests {
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use std::num::NonZeroUsize;
 
-        let (_, packages) = frozen_packages(sql);
+        let (_, packages) = frozen_packages(sql, functions.clone());
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
         let providers =
@@ -1899,7 +1861,7 @@ mod tests {
                     kernel_abi: novarocks_local_program::KernelAbiVersion::CURRENT,
                     constants: crate::application::test_constant_policy(),
                 };
-                let program = compile_fragment(validated, functions, options, &control)
+                let program = compile_fragment(validated, &functions, options, &control)
                     .unwrap_or_else(|error| panic!("{sql}: fragment {id:?} compiles: {error}"));
                 (*id, program)
             })
@@ -1910,7 +1872,10 @@ mod tests {
     // LocalProgram type author. Exercise that same complete receiver chain.
     #[test]
     fn null_list_json_and_varchar_casts_compile_through_the_actual_package_receiver() {
-        let functions = sealed_array_literal_subset();
+        let functions = Arc::new(scalar_subset(
+            &bundle_metadata(&[&Collection]),
+            &["__array_literal"],
+        ));
         for sql in [
             "SELECT CAST([] AS ARRAY<JSON>) AS json_values",
             "SELECT CAST([NULL,NULL] AS ARRAY<JSON>) AS json_values",
@@ -1918,7 +1883,7 @@ mod tests {
             "SELECT CAST([NULL,NULL] AS ARRAY<VARCHAR>) AS string_values",
             "SELECT CAST([] AS ARRAY<JSON>) AS json_values, CAST([] AS ARRAY<VARCHAR>) AS string_values",
         ] {
-            let programs = compiled_programs_with_functions(sql, &functions);
+            let programs = compiled_programs(sql, functions.clone());
             assert_eq!(programs.len(), 2, "producer and gather both compile: {sql}");
         }
     }
@@ -1929,7 +1894,7 @@ mod tests {
     fn a_completed_statement_compiles_through_the_independent_local_compiler() {
         use novarocks_local_program::StaticSinkProgram;
 
-        let programs = compiled_programs("SELECT 1");
+        let programs = compiled_programs("SELECT 1", identity_only());
         assert_eq!(programs.len(), 2, "SELECT 1 plans a producer and a gather");
         let mut routes = Vec::new();
         let mut receivers = Vec::new();
@@ -1972,7 +1937,11 @@ mod tests {
             "SELECT 'x' AS b UNION ALL SELECT 'yy'",
             "SELECT b FROM (VALUES ('x'), ('yy')) AS t(b)",
         ] {
-            assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+            assert_eq!(
+                compiled_programs(sql, installed(&[&Numeric, &Value])).len(),
+                2,
+                "{sql}"
+            );
         }
     }
 
@@ -1982,7 +1951,7 @@ mod tests {
     #[test]
     fn values_with_common_type_cast_cells_compile_as_runtime_cells() {
         let sql = "SELECT a FROM (VALUES (1), (2), (3)) AS t(a)";
-        assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+        assert_eq!(compiled_programs(sql, identity_only()).len(), 2, "{sql}");
     }
 
     // Every literal cell of a multi-row VALUES adds type roots to the sender's
@@ -1999,7 +1968,7 @@ mod tests {
             "SELECT a, b FROM (VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), \
              (7, 7), (8, 8), (9, 9), (10, 10), (11, 11), (12, 12)) AS t(a, b)",
         ] {
-            assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+            assert_eq!(compiled_programs(sql, identity_only()).len(), 2, "{sql}");
         }
     }
 
@@ -2021,6 +1990,7 @@ mod tests {
             .join(", ");
         let sql = format!("SELECT {projection} FROM TABLE(sequence(1, 4))");
         let control = SqlCompileControl::unbounded();
+        let sealed = installed(&[&Numeric]);
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([19; 16]).expect("plan version"),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2032,10 +2002,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-            ),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2093,7 +2061,10 @@ mod tests {
         };
         use prost::Message;
         let control = SqlCompileControl::unbounded();
-        let completed = completed_for("SELECT a FROM (VALUES (1),(2),(3)) t(a) ORDER BY a");
+        let completed = completed_for(
+            "SELECT a FROM (VALUES (1),(2),(3)) t(a) ORDER BY a",
+            identity_only(),
+        );
         let packages = crate::query_execution::package_freeze::extract_checked_packages(
             completed.candidate(),
             &BTreeMap::new(),
@@ -2191,7 +2162,7 @@ mod tests {
                 novarocks_functions::ComparisonPrepareError::Unsupported,
             )),
         ] {
-            let completed = completed_for("SELECT a FROM (VALUES (1),(2)) t(a)");
+            let completed = completed_for("SELECT a FROM (VALUES (1),(2)) t(a)", identity_only());
             let before = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let error = match encode_completed_plan_for_test(
                 completed,
@@ -2236,6 +2207,7 @@ mod tests {
             "SELECT COUNT(*) FROM (VALUES {rows}) t(table_catalog,table_schema,table_name,table_type) WHERE table_catalog='cl_normal' AND table_schema LIKE 'cl_ns_%'"
         );
         let control = SqlCompileControl::unbounded();
+        let sealed = installed(&[&Text, &Value, &Aggregate]);
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([23; 16]).unwrap(),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2247,10 +2219,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-            ),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2337,6 +2307,7 @@ mod tests {
         // the existing 65,536 expression-use boundary.
         let sql = format!("VALUES {rows}");
         let control = SqlCompileControl::unbounded();
+        let sealed = identity_only();
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([24; 16]).unwrap(),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2348,10 +2319,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-            ),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2516,8 +2485,7 @@ mod tests {
         let settings = SessionOptimizerSettings::default();
         let planner_catalog = PlannerMemoryCatalog::default();
         let snapshot = SqlPlannerTableSnapshot::new(&planner_catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("real builtin SQL catalogue");
+        let sealed = installed(&[&Numeric]);
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
         let decimal = semantics.sql_mode().decimal_overflow_policy();
         let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
@@ -2533,8 +2501,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &snapshot,
-            &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed.metadata(),
+            sealed.clone(),
             None,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -2799,10 +2767,10 @@ mod tests {
             "SELECT a, b, c, d FROM (VALUES (1, NULL, 'x', 1.5), (2, 3, NULL, NULL), \
              (NULL, 4, 'y', 2.5)) AS t(a, b, c, d)",
         ] {
-            let (plan, encoded) = encode_with(sql, &compiled_carrier());
+            let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
             encoded.unwrap_or_else(|error| panic!("{sql}: the compiled package encodes: {error}"));
             assert_eq!(
-                compiled_programs(sql).len(),
+                compiled_programs(sql, identity_only()).len(),
                 plan.fragments().len(),
                 "{sql}"
             );
@@ -2818,7 +2786,7 @@ mod tests {
                 v BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)), \
                 v NOT BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)) \
             FROM t ORDER BY v";
-        let (_, encoded) = encode_with(sql, &compiled_carrier());
+        let (_, encoded) = encode_with(sql, installed(&[&Text, &Value]), &compiled_carrier());
         encoded.unwrap_or_else(|error| panic!("decimal comparison and BETWEEN package: {error}"));
     }
 
@@ -2830,7 +2798,11 @@ mod tests {
         let source = "WITH l(x) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE)), \
             r(y) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE))";
         let has_key = |sql: &str, kind, relation| {
-            let (plan, encoded) = encode_with(&format!("{source} {sql}"), &compiled_carrier());
+            let (plan, encoded) = encode_with(
+                &format!("{source} {sql}"),
+                installed(&[&Value]),
+                &compiled_carrier(),
+            );
             encoded.unwrap_or_else(|error| panic!("{sql}: {error}"));
             assert!(
                 plan.fragments().values().any(|fragment| {
@@ -3245,9 +3217,14 @@ mod tests {
             .build()
             .unwrap();
         let (_root, scope) = query_scope();
-        let completed = runtime.block_on(FinalPlanCompletionDriver::new(Arc::new(NoFacts)).complete_for_test(
-            request_for("SELECT CAST(NULL AS UUID) AS u, CAST(JSON '7' AS VARCHAR(8)) AS text_value, json_parse('{}') AS j, CAST(NULL AS VARBINARY) AS raw"), &scope,
-        )).unwrap();
+        let sql = "SELECT CAST(NULL AS UUID) AS u, CAST(JSON '7' AS VARCHAR(8)) AS text_value, \
+                    json_parse('{}') AS j, CAST(NULL AS VARBINARY) AS raw";
+        let completed = runtime
+            .block_on(
+                FinalPlanCompletionDriver::new(Arc::new(NoFacts))
+                    .complete_for_test(request_for(sql, installed(&[&Json])), &scope),
+            )
+            .unwrap();
         let plan = completed.candidate().plan();
         let result = plan.result_port().unwrap();
         let outputs = completed_fragment_output_columns(
@@ -3277,6 +3254,7 @@ mod tests {
     fn request() -> SqlFinalPlanCompileRequest {
         request_with_settings(
             "SELECT 1",
+            identity_only(),
             SessionOptimizerSettings {
                 disabled_rules: vec!["FoldConstant".into()],
                 ..Default::default()
@@ -3284,12 +3262,16 @@ mod tests {
         )
     }
 
-    fn request_for(sql: &str) -> SqlFinalPlanCompileRequest {
-        request_with_settings(sql, SessionOptimizerSettings::default())
+    fn request_for(
+        sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
+    ) -> SqlFinalPlanCompileRequest {
+        request_with_settings(sql, sealed, SessionOptimizerSettings::default())
     }
 
     fn request_with_settings(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
         optimizer_settings: SessionOptimizerSettings,
     ) -> SqlFinalPlanCompileRequest {
         SqlFinalPlanCompileRequest::new(
@@ -3303,10 +3285,8 @@ mod tests {
                 optimizer_settings,
             },
             SqlPlanningEnvironment::Distributed,
-            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-            ),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

@@ -18,7 +18,6 @@
 use super::*;
 use crate::test_constants::{self as checked, Fragment, FragmentBuilder};
 use arrow::datatypes::{DataType, Field};
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::EngineFunctionCatalog;
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::FunctionBindingError;
@@ -345,7 +344,7 @@ fn seal_function_node(
         builder,
         node,
         pools,
-        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &installed![Text, Aggregate],
         checked::policy(),
         &mut work,
     )
@@ -404,7 +403,7 @@ impl SqlFunctionCatalog for MetadataOnly {
 
 #[test]
 fn relational_rootless_count_star_has_its_own_value_use_and_unguarded_domain() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Aggregate].clone();
     let fragment = count_fragment(&catalog, 1, |_| {});
     assert!(
         fragment
@@ -459,7 +458,7 @@ fn relational_rootless_count_star_has_its_own_value_use_and_unguarded_domain() {
 #[test]
 fn relational_count_value_and_scalar_argument_uses_stay_disjoint_and_frozen_collision_is_rejected()
 {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Text, Aggregate].clone();
     let (mut builder, input) = empty();
     let owner = NodeId::new(901);
     let text = ty(DataType::Utf8, false);
@@ -558,7 +557,7 @@ fn relational_count_value_and_scalar_argument_uses_stay_disjoint_and_frozen_coll
 }
 #[test]
 fn relational_unnest_keeps_real_argument_root_separate_from_table_context_and_original_source() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let mut builder = FragmentBuilder::new(FragmentId::new(71));
     let leaf = NodeId::new(7);
     let owner = NodeId::new(901);
@@ -700,7 +699,7 @@ fn relational_unnest_keeps_real_argument_root_separate_from_table_context_and_or
 #[test]
 fn relational_metadata_only_missing_owner_and_unknown_overload_preserve_ordinary_tails_and_controls()
  {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Aggregate].clone();
     let fragment = count_fragment(&catalog, 1, |_| {});
     assert!(matches!(
         run(&fragment, &MetadataOnly, &Control::default()),
@@ -722,7 +721,7 @@ fn relational_metadata_only_missing_owner_and_unknown_overload_preserve_ordinary
 }
 #[test]
 fn relational_exact_owner_kind_mismatch_refuses_without_an_eager_fallback() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Numeric, Aggregate].clone();
     let abs = catalog
         .definition("abs", FunctionKind::Scalar)
         .unwrap()
@@ -747,7 +746,7 @@ fn relational_exact_owner_kind_mismatch_refuses_without_an_eager_fallback() {
 }
 #[test]
 fn relational_320_real_count_calls_observe_source_quantum_and_distinct_actual_contexts() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Aggregate].clone();
     let fragment = count_fragment(&catalog, 320, |_| {});
     let authored = run(&fragment, &catalog, &Control::default()).unwrap();
     assert!(

@@ -83,8 +83,7 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_signature(name, args, control)
+        sql_catalog![Collection].resolve_scalar_signature(name, args, control)
     }
     fn resolve_scalar_binding(
         &self,
@@ -99,7 +98,7 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         }
         // A retry deliberately succeeds, so the fixture exposes a swallowed
         // first refusal instead of merely failing again for the same reason.
-        crate::functions::builtin_sql_function_catalog().resolve_scalar_binding(name, args, control)
+        sql_catalog![Collection].resolve_scalar_binding(name, args, control)
     }
     fn resolve_scalar_binding_with_expected_result(
         &self,
@@ -109,7 +108,7 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog()
+        sql_catalog![Collection]
             .resolve_scalar_binding_with_expected_result(name, args, expected, control)
     }
     fn resolve_value_conversion_binding(
@@ -119,12 +118,11 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_value_conversion_binding(arg, target, control)
+        sql_catalog![Conversion].resolve_value_conversion_binding(arg, target, control)
     }
     fn contains_aggregate(&self, name: &str) -> bool {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog().contains_aggregate(name)
+        sql_catalog![Aggregate].contains_aggregate(name)
     }
     fn resolve_aggregate_signature(
         &self,
@@ -133,8 +131,7 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_signature(name, args, control)
+        sql_catalog![Aggregate].resolve_aggregate_signature(name, args, control)
     }
     fn resolve_aggregate_trusted(
         &self,
@@ -143,12 +140,11 @@ impl SqlFunctionCatalog for OneShotArrayControl {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_trusted(name, args, control)
+        sql_catalog![Aggregate].resolve_aggregate_trusted(name, args, control)
     }
     fn volatility(&self, name: &str) -> FunctionVolatility {
         self.observe_delegate();
-        crate::functions::builtin_sql_function_catalog().volatility(name)
+        sql_catalog![Collection].volatility(name)
     }
 }
 
@@ -254,7 +250,7 @@ fn element_at_type_probe_keeps_real_zero_row_constant_policy_author() {
     for sql in ["SELECT [1,2]", "SELECT element_at([1,2],1)"] {
         let error = analyze_with_policy_and_control(
             sql,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Collection],
             policy,
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -376,7 +372,7 @@ fn element_at_type_probe_routes_actual_array_and_map_sources_without_overload_gu
     let query = analyze(
         "SELECT element_at([1,2],1), [1,2][1], \
          element_at(map(ARRAY[1], ARRAY[2]),1), map(ARRAY[1], ARRAY[2])[1]",
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Collection],
     )
     .unwrap();
     let QueryBody::Select(select) = query.body else {

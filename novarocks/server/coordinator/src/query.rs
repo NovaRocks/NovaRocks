@@ -2543,15 +2543,16 @@ mod tests {
             StatementToken::new(SessionToken::new(ClientSessionKey::new(71).unwrap()), 1),
             "dispatcher-ddl-test",
         );
+        let sealed = crate::fixtures::functions::identity_only();
         let view = ViewCommandExecutor::new(ViewExecutionKernel::new(
-            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
+            Arc::new(sealed.metadata().clone()),
             Arc::new(new_query_catalog_service()),
             None,
             Arc::new(novarocks_catalog::ConnectorControlHost::new()),
             Arc::new(QueryViewService::new()),
             crate::application::test_constant_policy(),
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed,
         ));
         let source = "DROP VIEW IF EXISTS dispatch_test";
         let ast::TrinoStatement::DropView(node) =

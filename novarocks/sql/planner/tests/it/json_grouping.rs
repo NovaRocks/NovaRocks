@@ -18,11 +18,12 @@
 use arrow::datatypes::DataType;
 use novarocks_physical_plan::NodeKind;
 use novarocks_scalar_types::{JSON_GROUP_REPRESENTATIVE_ID, ValueLogicalType};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 
 #[test]
 fn json_grouping_freezes_identity_keys_and_publishes_original_value_types() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Collection, Json, Aggregate],
         "WITH input AS (SELECT json_parse(k) AS j FROM fixture)
          SELECT j, count(*) AS n FROM input GROUP BY j",
         DataType::Utf8,
@@ -72,7 +73,7 @@ fn json_grouping_freezes_identity_keys_and_publishes_original_value_types() {
 
 #[test]
 fn json_grouping_uses_a_single_representative_with_two_same_type_fields() {
-    let source = sql_source(
+    let source = sql_source_in(installed![Text, Collection, Json, Aggregate],
         "WITH input AS (SELECT json_parse(k) AS a, json_parse(concat('[', k, ']')) AS b FROM fixture)
          SELECT b, a FROM input GROUP BY a, b",
         DataType::Utf8,

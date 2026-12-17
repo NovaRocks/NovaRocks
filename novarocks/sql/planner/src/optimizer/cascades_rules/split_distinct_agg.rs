@@ -1092,7 +1092,7 @@ mod tests {
 
         let control = crate::compiler::SqlCompileControl::unbounded();
         let mut memo = Memo::new();
-        memo.function_catalog = Some(crate::functions::test_function_catalog_snapshot());
+        memo.function_catalog = Some(sql_catalog![Json, Aggregate].snapshot());
         let json = FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,
@@ -2064,7 +2064,7 @@ mod tests {
                 value_type: source.clone(),
                 constant: None,
             }];
-            let resolved = crate::functions::builtin_sql_function_catalog()
+            let resolved = sql_catalog![Aggregate]
                 .resolve_aggregate_binding_trusted(
                     name,
                     1,

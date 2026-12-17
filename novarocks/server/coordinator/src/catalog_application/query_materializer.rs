@@ -1694,6 +1694,8 @@ mod tests {
                 );
                 let control = SqlCompileControl::unbounded();
                 let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+                use crate::fixtures::functions::{Aggregate, Value, installed};
+                let sealed = installed(&[&Aggregate, &Value]);
                 let request = SqlFinalPlanCompileRequest::new(
                     novarocks_physical_plan::PlanVersionId::try_new([71; 16]).unwrap(),
                     SqlStatementInput::parsed_query(Box::new(query)),
@@ -1708,11 +1710,8 @@ mod tests {
                         },
                     },
                     SqlPlanningEnvironment::Distributed,
-                    novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                        novarocks_builtin_functions::builtin_engine_function_catalog(),
-                    ),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+                    sealed,
                     crate::application::test_constant_policy(),
                     control.clone(),
                     novarocks_physical_plan::PipelineDopDomain {

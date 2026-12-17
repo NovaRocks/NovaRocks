@@ -47,14 +47,23 @@ use novarocks_sql::compiler::{
     SqlSessionContext, SqlStatementInput,
 };
 
-pub fn ndv_sql_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    ndv_sql_source_with_semantics(sql, novarocks_sql::sql_mode::SqlSemanticSettings::default())
+pub fn ndv_sql_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    ndv_sql_source_with_semantics(
+        functions,
+        sql,
+        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+    )
 }
 fn ndv_sql_source_with_semantics(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_columns_and_semantics(
+    compile_columns(
+        functions,
         sql,
         sql_semantics,
         &[
@@ -65,54 +74,24 @@ fn ndv_sql_source_with_semantics(
     )
 }
 
-pub fn sql_source_with_columns(
-    sql: &str,
-    columns: &[(&str, DataType)],
-) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_columns_and_semantics(
-        sql,
-        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-        columns,
-    )
-}
-
-fn sql_source_with_columns_and_semantics(
-    sql: &str,
-    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-    columns: &[(&str, DataType)],
-) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    compile_columns(
-        sql,
-        sql_semantics,
-        columns,
-        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-        ),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-    )
-}
-
-/// Preserve the NDV read layout but bind only the supplied component functions.
 pub fn sql_source_with_columns_in(
-    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     columns: &[(&str, DataType)],
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     compile_columns(
+        functions,
         sql,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
         columns,
-        Arc::new(functions.metadata().clone()),
-        functions,
     )
 }
 
 fn compile_columns(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     columns: &[(&str, DataType)],
-    bindings: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog>,
-    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let control = SqlCompileControl::unbounded();
     let request = SqlFinalPlanCompileRequest::new(
@@ -131,7 +110,7 @@ fn compile_columns(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        bindings,
+        Arc::new(functions.metadata().clone()),
         functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {

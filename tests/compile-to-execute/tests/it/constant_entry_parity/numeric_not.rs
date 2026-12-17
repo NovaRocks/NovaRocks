@@ -20,7 +20,7 @@ use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,
     compiler::{SqlCompileError, SqlCompileProgressError},
 };
-use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
 #[test]
 fn numeric_not_rejects_dynamic_values_and_scalar_constants_during_typing() {
@@ -44,7 +44,11 @@ fn numeric_not_rejects_dynamic_values_and_scalar_constants_during_typing() {
             .chain(constants.iter().map(String::as_str))
         {
             let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
-                try_sql_source_with_declared_fields(sql, &fields)
+                try_sql_source_with_declared_fields_in(
+                    crate::fixtures::product_functions(),
+                    sql,
+                    &fields,
+                )
             else {
                 panic!("numeric NOT must fail during SQL typing: {sql}");
             };

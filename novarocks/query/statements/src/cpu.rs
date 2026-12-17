@@ -1603,6 +1603,10 @@ mod tests {
             .submitter()
             .run_job(|| {
                 assert!(std::thread::current().name().unwrap().starts_with("dispatcher-query-"));
+                let functions = novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_numeric_functions::NumericFunctions,
+                    &novarocks_value_functions::ValueFunctions,
+                ]);
                 let request = SqlAnalyzeRequest::new(
                     SqlStatementInput::parsed_query(crate::completed_plan_fixture::parse_query(
                         "WITH RECURSIVE numbers AS (\n                        SELECT CAST(1 AS BIGINT) AS n, CAST(1 AS BIGINT) AS category\n                        UNION SELECT n + 1, 1 FROM numbers WHERE n < 5\n                        UNION SELECT n, 2 FROM numbers\n                    ) SELECT DISTINCT n, category\n                      FROM numbers ORDER BY n, category",
@@ -1618,8 +1622,8 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &EmptyCatalog,
-                    novarocks_builtin_functions::builtin_engine_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    functions.metadata(),
+                    functions.clone(),
                     None,
                     crate::completed_plan_fixture::test_constant_policy(),
                     SqlCompileControl::unbounded(),

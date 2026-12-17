@@ -44,8 +44,9 @@ fn execution_config() -> CoordinatorExecutionConfig {
     CoordinatorExecutionConfig::new_for_test(
         std::num::NonZeroUsize::new(1).unwrap(),
         std::sync::Arc::new(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin function catalog"),
+            crate::fixtures::functions::identity_only()
+                .metadata()
+                .clone(),
         ),
         crate::application::test_constant_policy(),
     )
@@ -131,10 +132,11 @@ impl ViewEngine for SessionViewEngine {
                 novarocks_sql::compiler::SqlCompileControl::unbounded(),
             )?;
         assert!(preparation.needs().is_empty(), "literal definition fixture");
+        let sealed = crate::fixtures::functions::identity_only();
         preparation
             .analyze_view_definition(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed.metadata(),
+                sealed.clone(),
                 crate::application::test_constant_policy(),
                 request.statement_session,
             )

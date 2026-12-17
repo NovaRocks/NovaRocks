@@ -511,8 +511,14 @@ mod tests {
             ("select cast(null as varbinary) as value", T::Physical),
             ("select cast(JSON '7' as varchar(8)) as value", T::Physical),
         ] {
-            let completed =
-                crate::completed_plan_fixture::completed_literal_query([41; 16], sql).await;
+            let completed = crate::completed_plan_fixture::completed_literal_query(
+                [41; 16],
+                sql,
+                novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_json_functions::JsonFunctions,
+                ]),
+            )
+            .await;
             let port = completed.candidate().plan().result_port().unwrap();
             assert_eq!(
                 port.fields[0].ty.logical_type(),
@@ -538,6 +544,10 @@ mod tests {
         let completed = crate::completed_plan_fixture::completed_literal_query(
             [42; 16],
             "select [json_parse('{}')] as nested",
+            novarocks_functions::testkit::installed_bundles(&[
+                &novarocks_json_functions::JsonFunctions,
+                &novarocks_collection_functions::CollectionFunctions,
+            ]),
         )
         .await;
         let output = OutputContract::from_completed_plan(

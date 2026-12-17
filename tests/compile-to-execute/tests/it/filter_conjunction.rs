@@ -29,7 +29,7 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{FragmentId, NodeKind};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::ndv_sql_source;
+use novarocks_sql_testkit::ndv_sql_source_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::{sync::Arc, time::Duration};
 struct Control;
@@ -50,7 +50,7 @@ struct Fixture {
     node: ProgramNodeId,
 }
 fn fixture(sql: &str) -> Fixture {
-    let source = ndv_sql_source(sql);
+    let source = ndv_sql_source_in(crate::fixtures::product_functions(), sql);
     let functions = installed_builtin_owner_catalogue();
     let mut results = compiler_results(&source, &functions);
     let mut found = None;

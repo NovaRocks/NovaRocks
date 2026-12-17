@@ -149,7 +149,7 @@ fn assert_original_cause(error: &FunctionSpecializationFailure, cause: CompileCo
 
 #[test]
 fn sql_snapshot_selected_port_preserves_actual_installed_owner_and_direct_trace() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let control = Control::default();
     let arguments = arguments();
     let bound =
@@ -192,7 +192,7 @@ fn sql_snapshot_selected_port_preserves_actual_installed_owner_and_direct_trace(
 
 #[test]
 fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment() {
-    let original = build_builtin_engine_function_catalog().unwrap();
+    let original = test_metadata![Numeric, Collection].clone();
     let definition = original
         .definition("cardinality", FunctionKind::Scalar)
         .unwrap();
@@ -227,8 +227,7 @@ fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment(
         ),
         Err(FunctionSpecializationFailure::MissingPureImplementation(_))
     ));
-    let installed =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let installed = installed![Numeric, Collection];
     let selected = Arc::new(source.selected.clone());
     let uses = [Some(ExpressionUseId::new(0))];
     let parameters = SemanticParameters::try_new([]).unwrap();
@@ -269,8 +268,9 @@ fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment(
         assert_eq!(fresh.effects(), direct.effects());
     }
 
-    let absent = original
-        .snapshot_with_execution(Arc::new(novarocks_builtin_functions::testkit::rng_subset()));
+    let absent = original.snapshot_with_execution(Arc::new(
+        novarocks_functions::testkit::scalar_subset(test_metadata![Numeric], &["rand"]),
+    ));
     let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
         functions: Some(absent.as_ref()),
         control: &control,
@@ -284,7 +284,7 @@ fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment(
 
 #[test]
 fn sql_selected_port_rejects_substituted_owner_full_type_and_prepares_table_lifecycle() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let control = Control::default();
     let arguments = arguments();
     let bound =
@@ -347,7 +347,7 @@ fn sql_selected_port_rejects_substituted_owner_full_type_and_prepares_table_life
 
 #[test]
 fn sql_selected_port_checks_exact_result_environment_and_lifecycle_without_rebinding() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let control = Control::default();
     let arguments = arguments();
     let bound =
@@ -451,7 +451,7 @@ fn sql_selected_port_checks_exact_result_environment_and_lifecycle_without_rebin
 
 #[test]
 fn sql_selected_port_preserves_every_original_compile_failure_prefix() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let control = Control::default();
     let arguments = arguments();
     let bound =
@@ -500,7 +500,7 @@ struct DeclarationOnly;
 
 #[test]
 fn sql_missing_selected_implementation_keeps_ordinary_tail_and_every_control_prefix() {
-    let builtin = build_builtin_engine_function_catalog().unwrap();
+    let builtin = test_metadata![Collection].clone();
     let original = builtin
         .definition("cardinality", FunctionKind::Scalar)
         .unwrap();
@@ -644,7 +644,7 @@ impl SqlFunctionCatalog for DeclarationOnly {
 
 #[test]
 fn sql_declaration_only_snapshot_refuses_without_fabricating_effects() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Collection].clone();
     let control = Control::default();
     let arguments = arguments();
     let bound =
@@ -681,7 +681,7 @@ fn sql_selected_snapshot_prepares_real_window_and_aggregate_owners_without_an_ad
         WindowCallOptions,
     };
 
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window, Aggregate].clone();
     let snapshot = catalog.snapshot();
     let control = Control::default();
     let arguments = [];

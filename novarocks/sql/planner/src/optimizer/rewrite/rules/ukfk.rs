@@ -1034,7 +1034,7 @@ mod tests {
         let left_names = HashMap::from([(ColumnId::new_for_test(1), "left_key".to_string())]);
         let right_names = HashMap::from([(ColumnId::new_for_test(2), "right_key".to_string())]);
         let control = crate::optimizer::test_optimizer_control();
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = sql_catalog![Value];
         for (operator, original_left, original_right, selected, accepted) in [
             (
                 OperatorFunction::Equal,

@@ -40,7 +40,9 @@ use novarocks_functions::{
 };
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_sql_testkit::{sql_source_with_folding_and_semantics, sql_source_with_semantics};
+use novarocks_sql_testkit::{
+    sql_source_with_folding_and_semantics_in, sql_source_with_semantics_in,
+};
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 use novarocks_scalar_types::{
@@ -128,7 +130,12 @@ impl Fixture {
         let sql = format!("SELECT {expression} AS entry_parity");
         let semantics =
             SqlSemanticSettings::default().with_sql_mode(SqlMode::from_assignment(mode));
-        let source = sql_source_with_semantics(&sql, DataType::Int64, semantics.clone());
+        let source = sql_source_with_semantics_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            DataType::Int64,
+            semantics.clone(),
+        );
         Self::find_root(source, family, sql, semantics, functions)
     }
 
@@ -286,7 +293,8 @@ impl Fixture {
         outcome: FoldOutcome,
         expected: Expected,
     ) {
-        let enabled_source = sql_source_with_folding_and_semantics(
+        let enabled_source = sql_source_with_folding_and_semantics_in(
+            crate::fixtures::product_functions(),
             &self.sql,
             DataType::Int64,
             self.semantics.clone(),

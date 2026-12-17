@@ -38,7 +38,11 @@ fn source(full: bool) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
                 approx_most_frequent(3, v, 100001) AS b,
                 approx_most_frequent(3, txt, 10) AS c FROM fixture"
     };
-    novarocks_sql_testkit::sql_source_with_declared_fields(sql, &fields)
+    novarocks_sql_testkit::sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
+        sql,
+        &fields,
+    )
 }
 #[test]
 fn approx_most_frequent_actual_sql_retains_exact_map_binding() {

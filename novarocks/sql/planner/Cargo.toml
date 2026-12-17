@@ -56,7 +56,17 @@ sha2.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-novarocks-builtin-functions.workspace = true
+novarocks-aggregate-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-mv-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-system-functions.workspace = true
+novarocks-temporal-functions.workspace = true
+novarocks-value-functions.workspace = true
+novarocks-window-functions.workspace = true
 novarocks-sql-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
 

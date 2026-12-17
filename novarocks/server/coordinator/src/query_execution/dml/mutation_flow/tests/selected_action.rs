@@ -51,6 +51,8 @@ fn compile_selected_action(
     );
     let sql = novarocks_sql_parser::printer::print_query(&query).unwrap();
     let control = SqlCompileControl::unbounded();
+    use crate::fixtures::functions::{Numeric, Value, installed};
+    let sealed = installed(&[&Numeric, &Value]);
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([61; 16]).unwrap(),
         SqlStatementInput::parsed_query(Box::new(query)),
@@ -62,10 +64,8 @@ fn compile_selected_action(
             sql_semantics: Default::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-        ),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+        sealed,
         crate::application::test_constant_policy(),
         control.clone(),
         PipelineDopDomain {

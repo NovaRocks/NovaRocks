@@ -107,7 +107,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
             true,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(installed![Text, Collection, Json, Aggregate],sql);
         assert!(calls(&owner, CONVERSION).is_empty());
         if nested {
             // Explicit array CAST owns JSON conversion; the scalar None-mode
@@ -275,6 +275,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
     }
 
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Text],
         "SELECT LOWER(CAST(order_key AS VARCHAR)) AS s FROM orders",
     );
     let ordinary = calls(&owner, "builtin.scalar/lower/v1");
@@ -293,6 +294,7 @@ fn explicit_json_text_casts_keep_their_target_and_original_scalar_sources() {
 fn typed_empty_array_retains_independent_unknown_owner_and_outer_json_cast() {
     {
         let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Collection],
             "SELECT CAST(ARRAY[] AS ARRAY(JSON)) AS a FROM orders",
         );
         let arrays = calls(&owner, ARRAY_LITERAL);

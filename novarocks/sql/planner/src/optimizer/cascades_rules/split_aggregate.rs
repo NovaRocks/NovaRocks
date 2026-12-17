@@ -784,7 +784,7 @@ mod tests {
                 value_type: source.clone(),
                 constant: None,
             }];
-            let resolved = crate::functions::builtin_sql_function_catalog()
+            let resolved = sql_catalog![Aggregate]
                 .resolve_aggregate_binding_trusted(
                     name,
                     1,

@@ -41,7 +41,7 @@ fn offered_for(
     )
     .unwrap();
     let effects = ScalarEffectQuery {
-        functions: Some(crate::functions::builtin_sql_function_catalog()),
+        functions: Some(sql_catalog![Numeric, Text, Value]),
         control: &control,
     };
     let result = lower_provider_predicates(scan, columns, mutation, &effects, &mut work).unwrap();
@@ -66,7 +66,8 @@ fn provider_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
         ("SELECT CAST(NULL AS BIGINT)", None),
     ] {
         let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
+        let (resolved, _, _) =
+            crate::analyzer::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap();
         let crate::analysis::QueryBody::Select(select) = resolved.body else {
             panic!("select");
         };

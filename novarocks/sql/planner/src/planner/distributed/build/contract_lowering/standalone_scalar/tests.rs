@@ -57,17 +57,15 @@ impl PureCompileControl for Control {
         }
     }
 }
-fn functions() -> Arc<dyn crate::compiler::SqlFunctionCatalog> {
-    crate::functions::builtin_sql_function_catalog().snapshot()
-}
 fn emit(
     expression: &TypedExpr,
     control: &dyn PureCompileControl,
 ) -> Result<StandaloneScalarEmission, ContractLoweringError> {
+    let installation = installation![Numeric, Text];
     lower_required_constant_unit(
         expression,
-        functions(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         control,
     )
@@ -160,6 +158,8 @@ fn standalone_original_brands_definition_journal_and_canonical_sources_are_exact
 
 #[test]
 fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_prefix() {
+    let installation = installation![Numeric, Text];
+
     let control = Control::default();
     let ty = ValueType::new(DataType::Utf8, true);
     let field = Arc::new(ty.try_to_field("selected_standalone_source").unwrap());
@@ -252,7 +252,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
         value_type: ValueType::new(DataType::Int64, true),
     };
     let negate = crate::analyzer::negation_for_test(
-        crate::functions::builtin_sql_function_catalog(),
+        installation.metadata(),
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Decimal("7".into())),
             value_type: ValueType::new(DataType::Decimal128(2, 0), false),
@@ -299,8 +299,8 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
     let baseline_control = Control::default();
     let result = lower_required_constant_unit(
         &expression,
-        functions(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         small,
         &baseline_control,
     );
@@ -318,8 +318,8 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
         };
         match lower_required_constant_unit(
             &expression,
-            functions(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             small,
             &control,
         ) {
@@ -338,6 +338,8 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
 /// foreign environment loans without widening any production API.
 #[test]
 fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
+    let installation = installation![Collection];
+
     use crate::compiler::SqlFunctionCatalog;
     use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionDefinition, FunctionKind};
 
@@ -349,6 +351,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
     )
     .unwrap();
     let (query, _, _) = crate::analyzer::analyze(
+        installation.metadata(),
         &query,
         &crate::catalog::memory::PlannerMemoryCatalog::default(),
         "default",
@@ -369,7 +372,10 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
 
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let mut source = StandaloneDraft::new(functions(), policy());
+    let mut source = StandaloneDraft::new(
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        policy(),
+    );
     let definition = source
         .emission(&control, &mut work)
         .lower_expression(&expression, &BTreeMap::new())
@@ -420,7 +426,14 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
         &mut work,
     )
     .unwrap();
-    let admitted = emit(&expression, &Control::default()).unwrap();
+    let admitted = lower_required_constant_unit(
+        &expression,
+        installation.metadata().snapshot(),
+        installation.clone(),
+        policy(),
+        &Control::default(),
+    )
+    .unwrap();
     assert!(admitted.unit().definitions().iter().any(|definition| {
         matches!(&definition.kind, ContractExprKind::FunctionCall { function, .. }
             if function.function_id.as_str() == "builtin.scalar/sequence/v1"
@@ -429,7 +442,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
 
     // Keep the real declaration and resolver, withhold just its installed
     // implementation, and leave the rest of the original catalogue intact.
-    let installed = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let installed = installation.metadata();
     let mut builder = EngineFunctionCatalogBuilder::new();
     for original in installed.definitions() {
         let definition =
@@ -463,7 +476,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
         lower_required_constant_unit(
             &expression,
             declared.snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             policy(),
             &Control::default(),
         ),

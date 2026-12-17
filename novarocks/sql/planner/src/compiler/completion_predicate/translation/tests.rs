@@ -821,7 +821,9 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
          FROM (VALUES TIMESTAMP '1970-01-01 00:00:00.000000', CAST(NULL AS timestamp(6))) AS t(ts)",
     )
     .unwrap();
-    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
+    let (resolved, _, _) =
+        crate::analyzer::analyze(sql_catalog![Value, Conversion], &query, &catalog, "default")
+            .unwrap();
     let crate::analysis::QueryBody::Select(select) = resolved.body else {
         panic!("expected a projection");
     };

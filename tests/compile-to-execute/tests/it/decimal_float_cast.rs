@@ -29,7 +29,7 @@ use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 use novarocks_test_compile_to_execute::programs::{
     batch, producer_root, programs, programs_with_catalogue,
 };
@@ -86,7 +86,7 @@ fn same_source_case(scale: i8) {
     let dtype = DataType::Decimal128(38, scale);
     let sql = "SELECT CAST(k AS REAL) AS original_cast FROM fixture";
     // ColumnDef and Arrow Field are authored false by the existing real connector seam.
-    let source = sql_source(sql, dtype.clone());
+    let source = sql_source_in(crate::fixtures::product_functions(), sql, dtype.clone());
     let mut casts = 0;
     for fragment in source.plan().fragments().values() {
         for physical in fragment.nodes().values() {
@@ -198,7 +198,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
             "SELECT CAST({}{literal} AS REAL) AS boundary_literal",
             if negative { "-" } else { "" }
         );
-        let source = sql_source(&sql, DataType::Int8);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int8);
         let mut actual_decimal = 0;
         for fragment in source.plan().fragments().values() {
             for node in fragment.nodes().values() {

@@ -149,7 +149,7 @@ fn run(
                 decimal_overflow_policy: policy,
                 proof_scope: CallProofScope::Unconditional,
             },
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Aggregate],
             &mut work,
         )?;
         assert!(Arc::ptr_eq(
@@ -195,7 +195,10 @@ fn prefixes(
 
 #[test]
 fn merge_genuine_count_star_keeps_logical_zero_and_physical_state_one() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let control = Control::default();
     let entry = loan(&owner, &control);
     let mut work =
@@ -271,9 +274,10 @@ fn merge_genuine_count_star_keeps_logical_zero_and_physical_state_one() {
 #[test]
 fn merge_genuine_count_min_max_keep_original_complete_logical_signature() {
     for name in ["COUNT", "MIN", "MAX"] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(&format!(
-            "SELECT {name}(order_key) FROM orders"
-        ));
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate],
+            &format!("SELECT {name}(order_key) FROM orders"),
+        );
         let entry = loan(&owner, &Control::default());
         let (occurrences, children) = setup(&entry, &owner);
         let result = run(
@@ -317,7 +321,10 @@ fn merge_genuine_count_min_max_keep_original_complete_logical_signature() {
 
 #[test]
 fn merge_genuine_journal_request_and_fresh_success_have_every_original_control_prefix() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (occurrences, children) = setup(&entry, &owner);
     prefixes(
@@ -337,8 +344,10 @@ fn merge_genuine_journal_request_and_fresh_success_have_every_original_control_p
 
 #[test]
 fn merge_original_policy_refusal_keeps_ordinary_tail_and_every_control_prefix() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (occurrences, children) = setup(&entry, &owner);
     let wrong = match entry.captured().binding().decimal_overflow_policy() {
@@ -377,7 +386,10 @@ fn merge_original_policy_refusal_keeps_ordinary_tail_and_every_control_prefix() 
 
 #[test]
 fn merge_missing_actual_state_effects_refuses_instead_of_using_pure_default() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (occurrences, _) = setup(&entry, &owner);
     let children = node_effects_with_test_summaries(
@@ -414,8 +426,10 @@ fn merge_missing_actual_state_effects_refuses_instead_of_using_pure_default() {
 
 #[test]
 fn merge_state_summary_context_preserves_conservative_child_row_error() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (occurrences, mut children) = setup(&entry, &owner);
     let unit = entry.node().expressions.as_ref().unwrap();
@@ -457,7 +471,7 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
         PureImplementationId,
     };
     use novarocks_scalar_types::{AggregateStateFormatId, FunctionId, FunctionOverloadId};
-    let original = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let original = test_metadata![Aggregate];
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(
@@ -487,7 +501,10 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
             ),
         }])
         .unwrap();
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (occurrences, children) = setup(&entry, &owner);
     let control = Control::default();
@@ -550,9 +567,14 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
 
 #[test]
 fn merge_foreign_equal_sql_owner_cannot_replace_the_original_checked_journal_loan() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
-    let foreign =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
+    let foreign = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let entry = loan(&owner, &Control::default());
     let (fragment, node, _, source) = final_call(&foreign);
     let (occurrences, children) = setup(&entry, &owner);
@@ -582,7 +604,7 @@ fn merge_foreign_equal_sql_owner_cannot_replace_the_original_checked_journal_loa
                     decimal_overflow_policy: request.decimal_overflow_policy(),
                     proof_scope: CallProofScope::Unconditional,
                 },
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &mut work,
             )
         })();

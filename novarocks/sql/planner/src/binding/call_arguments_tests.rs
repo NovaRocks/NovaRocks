@@ -401,7 +401,7 @@ fn logical_capture_result_loan_and_order_channels_preserve_original_request_spli
     ));
     let direct = crate::analysis::function_argument(&list, policy(), &Control::default()).unwrap();
     let resolved = crate::compiler::SqlFunctionCatalog::resolve_table_binding(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Collection],
         "unnest",
         &[direct],
         &Control::default(),

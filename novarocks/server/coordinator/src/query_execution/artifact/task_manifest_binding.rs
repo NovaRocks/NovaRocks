@@ -2148,6 +2148,7 @@ mod tests {
 
         let version = PlanVersionId::try_new([83; 16]).expect("finite component plan version");
         let query = novarocks_sql_parser::parser::parse_query("SELECT 7 AS payload").unwrap();
+        let sealed = crate::fixtures::functions::identity_only();
         let request = SqlFinalPlanCompileRequest::new(
             version,
             SqlStatementInput::parsed_query(Box::new(query)),
@@ -2159,10 +2160,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
-                novarocks_builtin_functions::builtin_engine_function_catalog(),
-            ),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

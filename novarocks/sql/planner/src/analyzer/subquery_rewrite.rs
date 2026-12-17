@@ -6288,7 +6288,7 @@ mod tests {
             query,
             &catalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Numeric, Collection, Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -6340,7 +6340,7 @@ mod tests {
                 &query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Text, Value],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -6381,7 +6381,7 @@ mod tests {
                 &query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Text, Collection, Value],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -6435,7 +6435,7 @@ mod tests {
             &query,
             &catalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -6467,7 +6467,7 @@ mod tests {
                 query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Value, Aggregate],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

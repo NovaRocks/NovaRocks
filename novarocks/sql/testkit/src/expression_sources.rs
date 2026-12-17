@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Public SQL completion inputs for owner and compile-to-execute tests.
-use crate::sql_source_with_single_field_and_core_residuals;
+use crate::sql_source_with_single_field_and_core_residuals_in;
 use arrow::datatypes::{DataType, Field};
 use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::NodeKind;
@@ -42,8 +42,12 @@ pub fn unit_definitions(
 }
 
 /// Original single-column SQL author for the signed membership fixtures.
-pub fn signed_inlist_source(sql: &str, dtype: DataType) -> SqlAuthoredPhysicalPlan {
-    sql_source_with_single_field_and_core_residuals(sql, Field::new("k", dtype, true))
+pub fn signed_inlist_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    dtype: DataType,
+) -> SqlAuthoredPhysicalPlan {
+    sql_source_with_single_field_and_core_residuals_in(functions, sql, Field::new("k", dtype, true))
 }
 
 /// Check the original membership definitions and report their cardinality.
@@ -106,8 +110,11 @@ pub fn inspect_like_source(source: &SqlAuthoredPhysicalPlan) -> usize {
 }
 
 /// Author the original single-column ordered scan with core residuals.
-pub fn ordered_scan_source() -> SqlAuthoredPhysicalPlan {
-    sql_source_with_single_field_and_core_residuals(
+pub fn ordered_scan_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> SqlAuthoredPhysicalPlan {
+    sql_source_with_single_field_and_core_residuals_in(
+        functions,
         "SELECT k FROM t_filter_is_not_null_and_range WHERE k IS NOT NULL AND k >= 10 AND k < 20",
         Field::new("k", DataType::Int32, true),
     )
@@ -146,4 +153,12 @@ pub fn inspect_ordered_scan_source(source: &SqlAuthoredPhysicalPlan) -> usize {
         "original optimizer must retain multiple residuals"
     );
     counts[0]
+}
+
+pub fn signed_inlist_source(sql: &str, dtype: DataType) -> SqlAuthoredPhysicalPlan {
+    signed_inlist_source_in(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sql,
+        dtype,
+    )
 }

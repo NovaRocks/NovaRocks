@@ -225,6 +225,8 @@ fn repeat(input: OutputColumn, row: TypedExpr) -> PhysicalPlanNode {
 
 #[test]
 fn canonical_window_real_row_number_and_min_over_use_one_emitted_selection() {
+    let installation = installation![Window, Aggregate];
+
     for (sql, kind, args) in [
         (
             "SELECT ROW_NUMBER() OVER (ORDER BY order_key) AS w FROM orders",
@@ -237,7 +239,10 @@ fn canonical_window_real_row_number_and_min_over_use_one_emitted_selection() {
             1,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Window, Aggregate],
+            sql,
+        );
         let (fragment, unit_node, window_site, source) = window_source(&owner);
         let receipt = checked_window(&owner, fragment, unit_node, window_site, source);
         assert_eq!(receipt.captured().binding().kind, kind);
@@ -266,8 +271,8 @@ fn canonical_window_real_row_number_and_min_over_use_one_emitted_selection() {
             &malformed,
             version(),
             dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             policy(),
             &Control::default(),
         ),
@@ -513,6 +518,7 @@ fn canonical_window_table_none_and_null_keep_original_operational_presence() {
 #[test]
 fn canonical_table_real_unnest_and_left_cv_keep_whole_relation_and_ordinals() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Collection],
         "SELECT u.* FROM orders, UNNEST([order_key]) u",
     );
     let (fragment, node) = table_source(&owner);

@@ -30,9 +30,12 @@ use crate::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 
 // A table-free statement completes on its first step: it has no catalog,
 // statistics or provider observation need.
-fn table_free_owner(sql: &str) -> SqlAuthoredPhysicalPlan {
+fn table_free_owner(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> SqlAuthoredPhysicalPlan {
     crate::compiler::SqlCompiler::start(
-        super::tests::request(sql, SqlCompileIntent::Query)
+        super::tests::request(authors, sql, SqlCompileIntent::Query)
             .try_into_completion()
             .expect("completion seed"),
         &SqlCompileControl::unbounded(),
@@ -45,7 +48,7 @@ fn table_free_owner(sql: &str) -> SqlAuthoredPhysicalPlan {
 }
 
 fn owner(sql: &str) -> SqlAuthoredPhysicalPlan {
-    complete_with_exact_statistics(sql, SqlCompileIntent::Query, 13)
+    complete_with_exact_statistics(installed![Aggregate], sql, SqlCompileIntent::Query, 13)
         .into_parts()
         .0
 }
@@ -83,7 +86,7 @@ fn aggregate_scan_statement_authors_every_fragment_and_covers_each_aggregate_cal
 // original extraction law with the authored uses, calls and pruning.
 #[test]
 fn provider_free_statement_publishes_checked_packages_through_extraction() {
-    let owner = table_free_owner("SELECT 1 + 2 AS x, abs(-5) AS y");
+    let owner = table_free_owner(installed![Numeric], "SELECT 1 + 2 AS x, abs(-5) AS y");
     let control = SqlCompileControl::unbounded();
     let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
@@ -138,7 +141,7 @@ fn recursive_cte_authors_a_closed_probe_for_empty_and_filtered_rounds() {
             2,
         ),
     ] {
-        let complete = table_free_owner(sql);
+        let complete = table_free_owner(installed![Numeric, Value], sql);
         novarocks_physical_plan::validate_plan(complete.plan()).unwrap();
         let mut probes = complete
             .plan()
@@ -178,6 +181,7 @@ fn recursive_cte_authors_a_closed_probe_for_empty_and_filtered_rounds() {
 fn json_in_subquery_authors_a_null_aware_hash_mark_with_canonical_keys() {
     use novarocks_physical_plan::{JoinDistribution, JoinKind, ValueOrigin};
     let owner = table_free_owner(
+        installed![Json, Value],
         "SELECT JSON '{\"a\":1,\"b\":2}' IN (SELECT JSON '{\"b\":2,\"a\":1}') AS present",
     );
     let mut count = 0;

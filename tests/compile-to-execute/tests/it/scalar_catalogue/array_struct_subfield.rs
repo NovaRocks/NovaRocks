@@ -42,7 +42,13 @@ fn sources() -> [novarocks_sql::compiler::SqlAuthoredPhysicalPlan; 2] {
         "SELECT __array_struct_subfield(entries, 'item') FROM fixture.source",
         "SELECT grp, __array_struct_subfield(entries, 'item') FROM fixture.source ORDER BY grp",
     ]
-    .map(|sql| novarocks_sql_testkit::sql_source_with_declared_fields(sql, &fields))
+    .map(|sql| {
+        novarocks_sql_testkit::sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            sql,
+            &fields,
+        )
+    })
 }
 #[test]
 fn array_struct_subfield_actual_required_sql_full_binding_source() {

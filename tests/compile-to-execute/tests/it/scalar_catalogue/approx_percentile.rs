@@ -16,7 +16,7 @@
 // under the License.
 //! Public SQL completion inputs for owner and compile-to-execute tests.
 use arrow::datatypes::{DataType, Field};
-use novarocks_sql_testkit::approx_sql_source;
+use novarocks_sql_testkit::approx_sql_source_in;
 use std::sync::Arc;
 fn check_actual_approx() {
     use novarocks_physical_plan::{
@@ -28,7 +28,7 @@ fn check_actual_approx() {
         "SELECT CAST(approx_percentile(v, w, 0.5) AS INT) AS weighted50, CAST(approx_percentile(v, w, 0.9) AS INT) AS weighted90, approx_percentile(v, w, ARRAY[DOUBLE '0.25', DOUBLE '0.5', DOUBLE '0.75']) AS weighted_quartiles FROM fixture.t_agg_percentile_semantics",
     ];
     for sql in statements {
-        let source = approx_sql_source(sql);
+        let source = approx_sql_source_in(crate::fixtures::product_functions(), sql);
         let mut seen = 0;
         for fragment in source.plan().fragments().values() {
             for node in fragment.nodes().values() {

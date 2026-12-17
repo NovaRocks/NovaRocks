@@ -21,7 +21,7 @@ use arrow::datatypes::DataType;
 use novarocks_expression_types::ExprKind;
 use novarocks_physical_plan::FunctionArgumentType;
 use novarocks_physical_plan::StaticFunctionArgument;
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 
 use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
 const SQL: &str = include_str!(concat!(
@@ -29,7 +29,11 @@ const SQL: &str = include_str!(concat!(
     "/../sql/correctness/project/sql/project_string_int_argument_semantics.sql"
 ));
 fn check() {
-    let owner = sql_source(first_corpus_query(SQL), DataType::Int64);
+    let owner = sql_source_in(
+        crate::fixtures::product_functions(),
+        first_corpus_query(SQL),
+        DataType::Int64,
+    );
     let mut text_widths = Vec::new();
     for fragment in owner.plan().fragments().values() {
         for (_source_node, unit, id, node) in novarocks_sql_testkit::unit_definitions(fragment) {
