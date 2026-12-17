@@ -63,8 +63,6 @@ pub use server::{
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
 
-#[cfg(test)]
-mod state_family;
 pub(crate) mod statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;

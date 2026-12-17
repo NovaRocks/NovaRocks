@@ -204,7 +204,7 @@ impl CatalogRuntimeProjection {
             Some(current) if current == observation => Ok(()),
             Some(_) => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
-                "catalog runtime publication does not match the admitted attachment generation",
+                "catalog runtime publication does not match the admitted catalog generation",
             )),
             None => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
@@ -387,7 +387,7 @@ mod tests {
 
     fn observation() -> CatalogRuntimeObservation {
         CatalogRuntimeObservation {
-            attachment_id: Uuid::now_v7(),
+            source_entry_id: Uuid::now_v7(),
             instance_id: ConnectorInstanceId::parse("warehouse").expect("instance"),
             provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
             generation: 7,
@@ -524,7 +524,7 @@ mod tests {
         assert!(matches!(
             bound.admit_catalog_configuration(&current.instance_id),
             CatalogConfigurationAdmission::Unavailable { reason }
-                if reason.contains("does not match the admitted attachment generation")
+                if reason.contains("does not match the admitted catalog generation")
         ));
 
         let unavailable = CatalogConfigurationAdmission::Unavailable {

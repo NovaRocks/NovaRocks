@@ -156,7 +156,7 @@ fn property_inputs(
         .bind_catalog(
             &catalog,
             CatalogPropertyIdentity {
-                attachment_id: uuid::Uuid::nil(),
+                source_entry_id: uuid::Uuid::nil(),
                 control_runtime_id: runtime,
                 binding_key: binding.clone(),
                 instance_id,

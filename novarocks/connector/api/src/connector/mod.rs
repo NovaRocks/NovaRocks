@@ -85,10 +85,9 @@ pub use context::{
 };
 pub use control::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
-    ConnectorControlFactoryRequest, ConnectorControlFactoryResolver, ConnectorControlPlanningPin,
-    ConnectorControlRegistry, ConnectorControlResolver, ConnectorExecutionDistribution,
-    ConnectorScanPlanning, ConnectorSessionDefault, ConnectorSessionDefaultValue,
-    ConnectorSessionDefaults,
+    ConnectorControlFactoryRequest, ConnectorControlPlanningPin, ConnectorControlRegistry,
+    ConnectorControlResolver, ConnectorExecutionDistribution, ConnectorScanPlanning,
+    ConnectorSessionDefault, ConnectorSessionDefaultValue, ConnectorSessionDefaults,
 };
 pub use credential_lease::{
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,

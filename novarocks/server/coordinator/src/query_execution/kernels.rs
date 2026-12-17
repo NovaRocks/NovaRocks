@@ -637,7 +637,7 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
             CatalogConfigurationAdmission::Ready(facts) => {
                 let runtime = facts.runtime;
                 let identity = CatalogPropertyIdentity {
-                    attachment_id: runtime.attachment_id,
+                    source_entry_id: runtime.source_entry_id,
                     control_runtime_id: facts.control_runtime_id,
                     instance_id: runtime.instance_id,
                     provider_id: runtime.provider_id,

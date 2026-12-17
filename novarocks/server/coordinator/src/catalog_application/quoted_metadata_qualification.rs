@@ -185,7 +185,7 @@ impl QualifiedCatalogRead {
         if &current != self {
             return Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Conflict,
-                "catalog attachment generation changed while resolving a metadata alias",
+                "catalog generation changed while resolving a metadata alias",
             ));
         }
         Ok(())

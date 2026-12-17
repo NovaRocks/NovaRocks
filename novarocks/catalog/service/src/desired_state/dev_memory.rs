@@ -73,7 +73,7 @@ impl PreparedDevMemoryCatalog {
 }
 
 /// The process-local desired authority used by development dynamic catalogs.
-/// Construction always starts empty and takes no StateStore repository.
+/// Construction always starts empty.
 pub struct DevMemoryCatalogSource {
     coordinator: CoordinatorProcessId,
     entries: Mutex<BTreeMap<ConnectorInstanceId, Arc<DevMemoryCatalogEntry>>>,
@@ -102,7 +102,7 @@ impl DevMemoryCatalogSource {
         let canonical = canonical_dev_memory_catalog_properties(
             config.provider_id(),
             config
-                .durable_properties()
+                .non_secret_properties()
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         )
@@ -119,7 +119,7 @@ impl DevMemoryCatalogSource {
         let version = version(self.coordinator, creation, &config)?;
         let handle = CatalogHandle::new(config.instance_id().clone(), version);
         let properties = config
-            .durable_properties()
+            .non_secret_properties()
             .iter()
             .map(|(key, value)| CatalogProperty::new(key, value))
             .collect::<Result<Vec<_>, _>>()

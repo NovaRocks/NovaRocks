@@ -3824,7 +3824,7 @@ impl Scenario for MvLakeRestart {
     }
 
     fn name(&self) -> &'static str {
-        "mv/state-store-restart"
+        "mv/lake-restart"
     }
 
     fn launch_config_until(

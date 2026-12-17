@@ -30,7 +30,6 @@ pub enum ReferenceInput {
     TrinoJdbcDriver,
     TrinoHelmDirectories,
     TrinoPythonClient,
-    MysqlClientImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,13 +67,6 @@ pub struct PythonEnvironmentRef {
     pub abi: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MysqlClientImageRef {
-    pub alias: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,8 +77,6 @@ pub struct ResolvedReference {
     pub trino_helm_directories: Option<TrinoHelmDirectoriesRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_python_client: Option<PythonEnvironmentRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql_client_image: Option<MysqlClientImageRef>,
 }
 
 impl ResolvedReference {
@@ -107,10 +97,6 @@ impl ResolvedReference {
             trino_python_client: inputs
                 .contains(&ReferenceInput::TrinoPythonClient)
                 .then(|| self.trino_python_client.clone())
-                .flatten(),
-            mysql_client_image: inputs
-                .contains(&ReferenceInput::MysqlClientImage)
-                .then(|| self.mysql_client_image.clone())
                 .flatten(),
         }
     }
@@ -165,14 +151,7 @@ pub fn resolve_with_config(
         serde_json::from_slice(&bytes)
             .with_context(|| format!("decode reference_inputs.{key} at {}", path.display()))
     };
-    let lock = if inputs
-        .iter()
-        .any(|input| *input != ReferenceInput::MysqlClientImage)
-    {
-        reference_lock(repo_root)?
-    } else {
-        serde_json::Value::Null
-    };
+    let lock = reference_lock(repo_root)?;
     let mut resolved = ResolvedReference::default();
     for input in inputs {
         match input {
@@ -255,38 +234,9 @@ pub fn resolve_with_config(
                     abi: required_string(environment, "abi")?.into(),
                 });
             }
-            ReferenceInput::MysqlClientImage => {
-                resolved.mysql_client_image = Some(MysqlClientImageRef {
-                    alias: declared_mysql_image(repo_root)?,
-                    image_id: None,
-                });
-            }
         }
     }
     Ok(resolved)
-}
-
-fn declared_mysql_image(repo_root: &Path) -> Result<String> {
-    let path = repo_root.join("docker/mysql-state-store/compose.yml");
-    let compose = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let service = compose
-        .lines()
-        .skip_while(|line| *line != "  mysql:")
-        .skip(1);
-    let mut images = service
-        .take_while(|line| line.is_empty() || line.starts_with("    "))
-        .filter_map(|line| line.trim().strip_prefix("image: "));
-    let alias = images
-        .next()
-        .context("MySQL service has no declared image")?;
-    ensure!(
-        images.next().is_none()
-            && alias
-                .rsplit_once("@sha256:")
-                .is_some_and(|(name, digest)| !name.is_empty() && is_lower_hex(digest, 64)),
-        "MySQL service must declare an exact digest-pinned image"
-    );
-    Ok(alias.into())
 }
 
 fn reference_lock(repo_root: &Path) -> Result<serde_json::Value> {
@@ -306,12 +256,6 @@ fn reference_lock(repo_root: &Path) -> Result<serde_json::Value> {
 pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
     if inputs.is_empty() {
         return Ok(());
-    }
-    if inputs.contains(&ReferenceInput::MysqlClientImage) {
-        declared_mysql_image(repo_root)?;
-        if inputs.len() == 1 {
-            return Ok(());
-        }
     }
     let lock = reference_lock(repo_root)?;
     for input in inputs {
@@ -342,7 +286,6 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
                     "missing locked Trino Python client recipe for linux/amd64"
                 );
             }
-            ReferenceInput::MysqlClientImage => {}
         }
     }
     Ok(())

@@ -90,19 +90,14 @@ impl CatalogDesiredStateSourceMode {
 
 /// One catalog's logical configuration, exactly as its source declares it.
 ///
-/// The field set is closed and deliberately narrow.  A resolved secret, the
-/// attachment identity, a CAS version, a runtime generation, a Ready or
-/// Unavailable state, and a background cursor are all absent — not omitted for
-/// brevity, but excluded because each names a fact about *one* deployment's
-/// current process or store rather than what the operator asked for.  That
-/// exclusion is what makes this type the unit a `SemanticRebind` clone carries
-/// across a deployment boundary.
+/// Source identity, runtime generation, readiness and resolved secrets
+/// belong to the source and the local runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogLogicalConfig {
     instance_id: ConnectorInstanceId,
     provider_id: ConnectorProviderId,
     display_name: String,
-    durable_properties: Vec<(String, String)>,
+    non_secret_properties: Vec<(String, String)>,
     credential_bindings: Vec<CatalogCredentialBinding>,
     config_format_version: u8,
     deployment_version: Option<CatalogVersion>,
@@ -113,7 +108,7 @@ impl CatalogLogicalConfig {
         instance_id: ConnectorInstanceId,
         provider_id: ConnectorProviderId,
         display_name: impl Into<String>,
-        durable_properties: Vec<(String, String)>,
+        non_secret_properties: Vec<(String, String)>,
         credential_bindings: Vec<CatalogCredentialBinding>,
         config_format_version: u8,
     ) -> Result<Self, CatalogApplicationError> {
@@ -122,12 +117,12 @@ impl CatalogLogicalConfig {
                 "config format version must be non-zero",
             ));
         }
-        if durable_properties.len() > MAX_CATALOG_NON_SECRET_PROPERTIES {
+        if non_secret_properties.len() > MAX_CATALOG_NON_SECRET_PROPERTIES {
             return Err(invalid_logical_config(format!(
                 "catalog declares more than {MAX_CATALOG_NON_SECRET_PROPERTIES} non-secret properties"
             )));
         }
-        let mut durable_properties = durable_properties
+        let mut non_secret_properties = non_secret_properties
             .into_iter()
             .map(|(key, value)| {
                 let property = CatalogNonSecretProperty::try_new(&key, &value)
@@ -135,8 +130,8 @@ impl CatalogLogicalConfig {
                 Ok((property.key().to_string(), property.value().to_string()))
             })
             .collect::<Result<Vec<_>, CatalogApplicationError>>()?;
-        durable_properties.sort_by(|left, right| left.0.cmp(&right.0));
-        if durable_properties
+        non_secret_properties.sort_by(|left, right| left.0.cmp(&right.0));
+        if non_secret_properties
             .windows(2)
             .any(|pair| pair[0].0 == pair[1].0)
         {
@@ -152,7 +147,7 @@ impl CatalogLogicalConfig {
             instance_id,
             provider_id,
             display_name: display_name.into(),
-            durable_properties,
+            non_secret_properties,
             credential_bindings,
             config_format_version,
             deployment_version: None,
@@ -174,8 +169,8 @@ impl CatalogLogicalConfig {
     }
 
     /// The connector properties the source declares, sorted by key.
-    pub fn durable_properties(&self) -> &[(String, String)] {
-        &self.durable_properties
+    pub fn non_secret_properties(&self) -> &[(String, String)] {
+        &self.non_secret_properties
     }
 
     pub fn credential_bindings(&self) -> &[CatalogCredentialBinding] {
@@ -194,8 +189,8 @@ impl CatalogLogicalConfig {
         update_framed(hasher, self.instance_id.as_str().as_bytes());
         update_framed(hasher, self.provider_id.as_str().as_bytes());
         update_framed(hasher, self.display_name.as_bytes());
-        hasher.update((self.durable_properties.len() as u64).to_be_bytes());
-        for (key, value) in &self.durable_properties {
+        hasher.update((self.non_secret_properties.len() as u64).to_be_bytes());
+        for (key, value) in &self.non_secret_properties {
             update_framed(hasher, key.as_bytes());
             update_framed(hasher, value.as_bytes());
         }
@@ -215,11 +210,8 @@ impl CatalogLogicalConfig {
 
 /// The identity the selected source gives one located desired-state entry.
 ///
-/// Carried beside the logical config instead of inside it: under the dynamic
-/// StateStore mode this is the durable attachment id, which names a record in
-/// *this* deployment's store.  A `SemanticRebind` clone re-establishes it
-/// rather than copying it, which is exactly why
-/// [`CatalogLogicalConfig`] must not contain it.
+/// It can outlive a configuration change. Recreating a development catalog
+/// assigns a fresh identity even if the logical configuration is identical.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogSourceEntryIdentity(Uuid);
 
@@ -306,7 +298,7 @@ impl CatalogDesiredStateEntry {
         let config = self.config();
         let provider_id = config.provider_id().clone();
         let mut execution_properties = config
-            .durable_properties()
+            .non_secret_properties()
             .iter()
             .map(|(key, value)| CatalogProperty::new(key, value))
             .collect::<Result<Vec<_>, _>>()
@@ -374,11 +366,8 @@ impl CatalogDesiredStateEntry {
 
 /// A content identity for one snapshot, for diagnostics and logical export.
 ///
-/// The digest covers the logical configs and nothing else, so it is stable
-/// across a `SemanticRebind` clone and across a source re-minting entry
-/// identities: two deployments that want the same catalogs report the same
-/// snapshot identity.  It deliberately does not identify the *store* the
-/// snapshot came from — the mode does that.
+/// The digest covers logical configurations independently of entry
+/// identities. The mode records which source supplied the snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogDesiredStateSnapshotIdentity {
     mode: CatalogDesiredStateSourceMode,
@@ -519,7 +508,7 @@ impl CatalogDesiredStateSnapshot {
         self.entries.contains_key(instance_id)
     }
 
-    /// The logical export: what a `SemanticRebind` clone carries.
+    /// Export the logical definitions independently of source identities.
     pub fn logical_configs(&self) -> impl Iterator<Item = &CatalogLogicalConfig> {
         self.entries.values().map(CatalogDesiredStateEntry::config)
     }
@@ -861,8 +850,7 @@ mod tests {
         )
         .expect("snapshot");
         // Same logical configuration, freshly minted entry identities and the
-        // opposite enumeration order: a `SemanticRebind` clone must report the
-        // same snapshot identity as its source.
+        // opposite enumeration order must yield the same snapshot identity.
         let second = CatalogDesiredStateSnapshot::try_new(
             CatalogDesiredStateSourceMode::StaticFile,
             [

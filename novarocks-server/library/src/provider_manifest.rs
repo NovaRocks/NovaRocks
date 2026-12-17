@@ -625,7 +625,7 @@ mod tests {
         let identity = |catalog, provider| {
             let instance_id = ConnectorInstanceId::parse(catalog).unwrap();
             CatalogPropertyIdentity {
-                attachment_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+                source_entry_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
                 control_runtime_id:
                     novarocks_connector_types::testkit::connector_control_runtime_id(),
                 binding_key: ConnectorProviderBindingKey {
@@ -1354,7 +1354,7 @@ mod iceberg_session_properties_tests {
             .bind_catalog_with_defaults(
                 "lake",
                 CatalogPropertyIdentity {
-                    attachment_id: Default::default(),
+                    source_entry_id: Default::default(),
                     control_runtime_id:
                         novarocks_connector_types::testkit::connector_control_runtime_id(),
                     instance_id: ConnectorInstanceId::parse("lake").unwrap(),
@@ -1439,7 +1439,7 @@ mod iceberg_session_properties_tests {
                 .bind_catalog_with_defaults(
                     "lake",
                     CatalogPropertyIdentity {
-                        attachment_id: Default::default(),
+                        source_entry_id: Default::default(),
                         control_runtime_id:
                             novarocks_connector_types::testkit::connector_control_runtime_id(),
                         instance_id,
