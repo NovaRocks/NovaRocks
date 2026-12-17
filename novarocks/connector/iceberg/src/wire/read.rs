@@ -2505,6 +2505,19 @@ fn decode_delete(
     finish_decode(result, context)
 }
 
+fn encode_split_deletes(
+    deletes: &crate::typed_read::split::IcebergSplitDeletes,
+) -> Result<Vec<dto::IcebergDeleteFile>, ConnectorCodecError> {
+    deletes
+        .iter()
+        .map(|member| {
+            member
+                .map(|member| encode_delete(&member))
+                .map_err(|e| domain_error("iceberg_split.deletes", e))
+        })
+        .collect()
+}
+
 fn encode_data_split(value: &IcebergSplit) -> Result<dto::IcebergSplit, ConnectorCodecError> {
     Ok(dto::IcebergSplit {
         read_domain: Some(encode_read_domain(value.read_domain())),
@@ -2516,15 +2529,7 @@ fn encode_data_split(value: &IcebergSplit) -> Result<dto::IcebergSplit, Connecto
         file_format: encode_file_format(value.file_format()),
         partition_spec_id: value.partition_spec_id(),
         partition_data_json: value.partition_data_json().to_string(),
-        deletes: value
-            .deletes()
-            .iter()
-            .map(|member| {
-                member
-                    .map(|member| encode_delete(&member))
-                    .map_err(|e| domain_error("iceberg_split.deletes", e))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
+        deletes: encode_split_deletes(value.deletes())?,
         file_statistics_domain: Some(encode_tuple_domain(value.file_statistics_domain())),
         data_sequence_number: value.data_sequence_number(),
         file_first_row_id: value.file_first_row_id(),
@@ -2664,8 +2669,8 @@ fn encode_change_split(
         IcebergChangeSplit::VisibilityDifference(rows) => {
             Rows::VisibilityDifference(dto::IcebergVisibilityDifference {
                 data: Some(encode_data_split(rows.data())?),
-                from_deletes: rows.from_deletes().iter().map(encode_delete).collect(),
-                to_deletes: rows.to_deletes().iter().map(encode_delete).collect(),
+                from_deletes: encode_split_deletes(rows.from_deletes())?,
+                to_deletes: encode_split_deletes(rows.to_deletes())?,
             })
         }
         IcebergChangeSplit::DeletedDataFileRows(rows) => {

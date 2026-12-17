@@ -693,6 +693,29 @@ impl IcebergSplitDeletes {
             .map(|member| member.map(std::borrow::Cow::into_owned))
             .collect()
     }
+    /// Both window endpoints and ordinary data splits advertise the
+    /// expanded descriptor footprint, even for shared planning views.
+    pub(crate) fn expanded_descriptor_bytes(&self) -> usize {
+        match self {
+            IcebergSplitDeletes::Planned(view) => {
+                view.expanded_descriptor_bytes(size_of::<IcebergDeleteFile>())
+            }
+            IcebergSplitDeletes::Decoded(members) => members
+                .iter()
+                .map(IcebergDeleteFile::retained_size_in_bytes)
+                .sum(),
+        }
+    }
+
+    pub(super) fn decoded_members(&self) -> Result<Arc<[IcebergDeleteFile]>, ConnectorError> {
+        match self {
+            Self::Decoded(members) => Ok(Arc::clone(members)),
+            Self::Planned(_) => Err(invalid(
+                "Iceberg page source requires decoded delete descriptors",
+            )),
+        }
+    }
+
     fn cost_shape(&self) -> (bool, usize) {
         match self {
             Self::Planned(view) => (
@@ -937,15 +960,7 @@ impl IcebergSplit {
                 .map_or(0, ParquetFileDecryptionData::retained_size_in_bytes);
         // This public scheduling charge is the canonical expanded descriptor
         // footprint. FE's shared suffix representation may retain less memory.
-        retained += match &self.deletes {
-            IcebergSplitDeletes::Planned(view) => {
-                view.expanded_descriptor_bytes(size_of::<IcebergDeleteFile>())
-            }
-            IcebergSplitDeletes::Decoded(members) => members
-                .iter()
-                .map(IcebergDeleteFile::retained_size_in_bytes)
-                .sum(),
-        };
+        retained += self.deletes.expanded_descriptor_bytes();
         if let Some(domains) = self.file_statistics_domain.domains() {
             for (column, domain) in domains {
                 retained += size_of::<IcebergColumnHandle>()

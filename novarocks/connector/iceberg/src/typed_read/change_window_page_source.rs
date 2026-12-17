@@ -199,11 +199,11 @@ fn delete_mode_of(
             Ok(DeleteEvaluationMode::VisibleDifference {
                 from: EndpointDeleteClosure {
                     read_domain: handle.from_read_domain().clone(),
-                    deletes: rows.shared_from_deletes(),
+                    deletes: rows.from_deletes().decoded_members()?,
                 },
                 to: EndpointDeleteClosure {
                     read_domain: handle.to_read_domain().clone(),
-                    deletes: rows.shared_to_deletes(),
+                    deletes: rows.to_deletes().decoded_members()?,
                 },
             })
         }

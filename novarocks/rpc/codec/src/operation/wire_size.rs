@@ -455,7 +455,45 @@ pub fn split_assignment(value: &novarocks_execution_types::SplitAssignmentIntent
         value.payload().as_ref(),
     )
     .ok_or(WireSizeError::NotCodecProduced)?;
-    message(1, message(1, original.encoded_len())?)
+    split_domain(original.encoded_len())
+}
+
+fn split_domain(assignment: usize) -> SizeResult {
+    message(1, message(1, assignment)?)
+}
+
+/// Cumulative length of one assignment, before the optional terminal flag.
+/// Adding a split recomputes only the enclosing protobuf length prefixes.
+#[derive(Clone, Copy)]
+pub(crate) struct SplitPrefix {
+    identity: TaskIdentity,
+    assignment: usize,
+}
+
+impl SplitPrefix {
+    pub(crate) fn new(identity: TaskIdentity, node: novarocks_execution_types::PlanNodeId) -> Self {
+        Self {
+            identity,
+            assignment: uint(1, node.get() as u64),
+        }
+    }
+
+    pub(crate) fn append(self, scheduled: usize) -> Result<Self, WireSizeError> {
+        Ok(Self {
+            assignment: add(self.assignment, message(2, scheduled)?)?,
+            ..self
+        })
+    }
+
+    pub(crate) fn price(self, terminal: bool) -> SizeResult {
+        let len = self.assignment_len(terminal)?;
+        let body = update_fields(self.identity, [split_domain(len)])?;
+        pending_update_item(body, false)
+    }
+
+    pub(crate) fn assignment_len(self, terminal: bool) -> SizeResult {
+        add(self.assignment, uint(3, u64::from(terminal)))
+    }
 }
 /// Borrowed domains already quoted by this codec author. The result excludes
 /// the outer batch item, just like `update`.
@@ -465,11 +503,22 @@ pub fn update_parts(
     domains: impl IntoIterator<Item = SizeResult>,
     control: bool,
 ) -> SizeResult {
+    operation(
+        value,
+        if control { 7 } else { 3 },
+        update_fields(identity, domains)?,
+    )
+}
+
+fn update_fields(
+    identity: TaskIdentity,
+    domains: impl IntoIterator<Item = SizeResult>,
+) -> SizeResult {
     let mut body = message(1, task(identity)?)?;
     for domain in domains {
         body = add(body, message(2, domain?)?)?;
     }
-    operation(value, if control { 7 } else { 3 }, body)
+    Ok(body)
 }
 
 pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
@@ -536,6 +585,10 @@ pub fn update(value: &UpdateTask, control: bool) -> SizeResult {
 pub fn pending_update(identity: TaskIdentity, domain: &TaskDomainUpdate) -> SizeResult {
     let control = matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. });
     let body = update_body(identity, std::slice::from_ref(domain), control)?;
+    pending_update_item(body, control)
+}
+
+fn pending_update_item(body: usize, control: bool) -> SizeResult {
     let operation = add(
         message(
             1,

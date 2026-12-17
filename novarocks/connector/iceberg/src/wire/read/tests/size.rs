@@ -361,3 +361,76 @@ fn change_window_both_domains_and_column_comment_keep_the_large_schema() {
     assert_eq!(window.columns()[0].comment(), column.comment());
     assert_eq!(column.comment().unwrap().len(), 9 << 20);
 }
+
+#[test]
+fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
+    let schema = crate::typed_read::split::tests::read_domain()
+        .endpoint()
+        .schema()
+        .unwrap();
+    let partition = format!("{}{}", partition_json(), " ".repeat(16_384));
+    let target = format!("s3://warehouse/{}", "x".repeat(8192));
+    let make_delete = |path: &str| {
+        IcebergDeleteFile::try_new(IcebergDeleteFileParams {
+            partition_spec_id: 0,
+            partition_data_json: partition.clone(),
+            content: IcebergDeleteFileContent::PositionDeletes,
+            path: path.to_owned(),
+            format: IcebergFileFormat::Parquet,
+            record_count: 1,
+            file_size_in_bytes: 32,
+            equality_field_ids: vec![],
+            row_position_lower_bound: None,
+            row_position_upper_bound: None,
+            data_sequence_number: 2,
+            content_offset: None,
+            content_size_in_bytes: None,
+            referenced_data_file: Some(target.clone()),
+            decryption_data: None,
+        })
+        .unwrap()
+    };
+    let from = make_delete("from.parquet");
+    let to = make_delete("next.parquet");
+    let IcebergReadSplit::Data(data) = data(&schema, vec![to.clone()], partition_json()) else {
+        unreachable!()
+    };
+    let mut raw = data.to_proto().unwrap();
+    raw.path.clone_from(&target);
+    let data = IcebergSplit::from_proto(&raw, SplitWeight::STANDARD, None).unwrap();
+    let ordinary = data.retained_size_in_bytes();
+    let (decoded, _) = read_split(IcebergReadSplit::Data(data.clone()));
+    assert_eq!(ordinary, decoded.retained_size_in_bytes());
+    let expected =
+        size_of::<IcebergDeleteFile>() + partition.len() + target.len() + to.path().len();
+    assert_eq!(data.deletes().expanded_descriptor_bytes(), expected);
+    let rows = IcebergVisibilityDifferenceRows::try_new(data, vec![from.clone()], vec![to.clone()])
+        .unwrap();
+    let split = IcebergChangeSplit::VisibilityDifference(rows);
+    let expected = ordinary + (size_of::<IcebergChangeSplit>() + 2 * expected) as u64;
+    assert_eq!(split.retained_size_in_bytes(), expected);
+    let mut wire = encode_change_split(&split).unwrap();
+    let (decoded, _) = read_split(IcebergReadSplit::ChangeWindow(split));
+    assert_eq!(decoded.retained_size_in_bytes(), expected);
+    let IcebergReadSplit::ChangeWindow(IcebergChangeSplit::VisibilityDifference(rows)) = decoded
+    else {
+        panic!("window")
+    };
+    assert_eq!(rows.from_deletes().to_vec().unwrap(), [from]);
+    assert_eq!(rows.to_deletes().to_vec().unwrap(), [to]);
+    let Some(dto::iceberg_change_split::Rows::VisibilityDifference(value)) = &mut wire.rows else {
+        unreachable!()
+    };
+    value.to_deletes.clone_from(&value.from_deletes);
+    let header = header(ConnectorCodecCategory::ReadSplit);
+    let mut ledger = ConnectorDecodeLedger::new(decode_limits(wire.encoded_len()).unwrap());
+    assert!(
+        decode_change_split(
+            &wire,
+            SplitWeight::STANDARD,
+            None,
+            &mut ConnectorDecodeContext::new(&header, &mut ledger)
+        )
+        .is_err()
+    );
+}

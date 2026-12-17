@@ -33,7 +33,7 @@ pub use predicate::{
 };
 pub use runtime_codec::{
     ConnectorReadCodecError, ConnectorReadDecoder, ConnectorReadEncoder, DecodedConnectorReadScan,
-    DecodedScheduledReadSplit, ReceivedScheduledSplit,
+    DecodedScheduledReadSplit, QuotedSplitAssignment, ReceivedScheduledSplit, quote_target,
 };
 pub use scan::{ConnectorTableScanSource, DynamicFilterBinding, ScanAssignment};
 pub use split::{SplitCategory, ValidatedConnectorSplit};
