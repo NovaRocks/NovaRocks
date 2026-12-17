@@ -1407,7 +1407,7 @@ pub(super) struct RawBackendSession {
 
 impl RawBackendSession {
     pub(super) fn establish(context: &mut ScenarioContext, index: usize) -> Result<Self> {
-        Self::establish_with_identity(context, index, None, None)
+        Self::establish_with_identity(context, index, None, None, None)
     }
 
     /// Allocate the existing fixture identity once, before role launch when declared.
@@ -1432,7 +1432,7 @@ impl RawBackendSession {
         query_id: common::UniqueId,
         coordinator: CoordinatorProcessId,
     ) -> Result<Self> {
-        Self::establish_with_identity(context, index, Some((query_id, coordinator)), None)
+        Self::establish_with_identity(context, index, Some((query_id, coordinator)), None, None)
     }
 
     /// Establish on the authenticated process's installed listeners. This
@@ -1444,7 +1444,22 @@ impl RawBackendSession {
         coordinator: CoordinatorProcessId,
         backend: WorkerProcessId,
     ) -> Result<Self> {
-        Self::establish_with_identity(context, index, Some((query_id, coordinator)), Some(backend))
+        Self::establish_with_identity(
+            context,
+            index,
+            Some((query_id, coordinator)),
+            Some(backend),
+            None,
+        )
+    }
+
+    pub(super) fn establish_catalog(
+        context: &mut ScenarioContext,
+        index: usize,
+        backend: WorkerProcessId,
+        catalog: &novarocks_connector_types::CatalogHandle,
+    ) -> Result<Self> {
+        Self::establish_with_identity(context, index, None, Some(backend), Some(catalog))
     }
 
     fn establish_with_identity(
@@ -1452,6 +1467,7 @@ impl RawBackendSession {
         index: usize,
         shared: Option<(common::UniqueId, CoordinatorProcessId)>,
         expected_backend: Option<WorkerProcessId>,
+        catalog: Option<&novarocks_connector_types::CatalogHandle>,
     ) -> Result<Self> {
         // FE topology uses the harness-advertised endpoint, which can be a
         // proxy listener separate from the original installed Data endpoint.
@@ -1529,7 +1545,29 @@ impl RawBackendSession {
         let ticket = ticket
             .ticket_id
             .context("the admission acknowledgement omitted its ticket id")?;
-        let establish_request = raw_establish(target_participation, ticket, catalog_mode);
+        let mut establish_request = raw_establish(target_participation, ticket, catalog_mode);
+        if let Some(handle) = catalog {
+            use novarocks_proto::catalog::participation_catalog_assignment::Mode;
+            let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
+                &mut establish_request.operation
+            else {
+                bail!("missing participation request")
+            };
+            let Some(proto::update_participation_request::Command::Establish(establish)) =
+                &mut update.command
+            else {
+                bail!("missing Establish")
+            };
+            let Some(Mode::StaticHandles(handles)) = establish
+                .catalog_assignment
+                .as_mut()
+                .and_then(|assignment| assignment.mode.as_mut())
+            else {
+                bail!("large read requires the verified static catalog")
+            };
+            *handles =
+                novarocks_rpc_codec::catalog::encode_catalog_handles(std::slice::from_ref(handle));
+        }
         let establish = session.apply(establish_request.clone(), "Establish")?;
         session.establish_request = Some(establish_request);
         ensure!(
@@ -2125,7 +2163,7 @@ impl RawCreate {
         }
     }
 
-    fn metadata(&self) -> proto::CreationMetadata {
+    pub(super) fn metadata(&self) -> proto::CreationMetadata {
         let execution = self
             .participation
             .query_execution_id

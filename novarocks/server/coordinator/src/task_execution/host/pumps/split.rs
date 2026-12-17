@@ -193,7 +193,13 @@ impl SplitPump {
         let deliveries = SplitDeliveryRecords::new(execution, tasks, wake);
         #[cfg(novarocks_dev_controls)]
         if let Some(grant) = data_runtime.control_rpc.clone() {
-            let _ = deliveries.observation.set(grant);
+            let limit = crate::rpc::transport::apply_response_limit(
+                data_runtime.task_message_limits(),
+                crate::rpc::task_transport::wire::apply_method(false),
+            );
+            let response_bytes =
+                novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(limit);
+            let _ = deliveries.observation.set((grant, response_bytes));
         }
         let executor =
             SplitAssignmentExecutor::prepare(execution, plan, deliveries.clone(), data_runtime)?;
@@ -440,7 +446,7 @@ pub(crate) struct SplitDeliveryRecords {
     execution: QueryExecutionId,
     tasks: BTreeMap<UniqueId, TaskIdentity>,
     #[cfg(novarocks_dev_controls)]
-    observation: OnceLock<Arc<crate::test_session::control_rpc::ControlRpc>>,
+    observation: OnceLock<(Arc<crate::test_session::control_rpc::ControlRpc>, usize)>,
     records: Mutex<Records>,
     wake: Arc<dyn StatusIntakeWake>,
     runner_wake: Mutex<Option<Arc<dyn StatusIntakeWake>>>,
@@ -514,8 +520,9 @@ impl SplitDeliveryRecords {
         for queue in observation.queues.iter() {
             self.observe_window(
                 novarocks_observation_markers::TASK_SPLIT_WINDOW_ADOPT,
-                observation.task,
+                &observation,
                 *queue,
+                None,
             );
         }
         // The runner registers its wake before Start. A pre-start update is
@@ -750,11 +757,12 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
     fn observe_window(
         &self,
         marker: &'static str,
-        task: TaskIdentity,
+        progress: &TargetProgress,
         queue: novarocks_execution_types::SplitProgress,
+        decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
     ) {
-        if let Some(control) = self.observation.get() {
-            control.split_window(marker, task, queue);
+        if let Some((control, response_bytes)) = self.observation.get() {
+            control.split_window(marker, progress, queue, decision, *response_bytes);
         }
     }
 

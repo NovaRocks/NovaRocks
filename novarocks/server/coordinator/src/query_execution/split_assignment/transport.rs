@@ -149,6 +149,20 @@ pub(crate) struct TargetProgress {
     pub operation_limit: usize,
 }
 
+/// The pre-send turn owns both its snapshot and the exact quote. These
+/// facts never participate in the scheduling decision or survive the turn.
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct WindowDecision {
+    pub used: novarocks_execution_types::SplitProgress,
+    pub operation_bytes: usize,
+    pub remaining: usize,
+    pub selected: usize,
+    pub retained_bytes: u64,
+    pub first: u64,
+    pub last: u64,
+    pub sealed: bool,
+}
+
 pub(crate) trait TaskUpdateTransport: Send + Sync {
     fn progress(&self, target: &AssignmentTarget, node: i32) -> Option<TargetProgress>;
 
@@ -156,8 +170,9 @@ pub(crate) trait TaskUpdateTransport: Send + Sync {
     fn observe_window(
         &self,
         _marker: &'static str,
-        _task: novarocks_execution_types::TaskIdentity,
+        _progress: &TargetProgress,
         _queue: novarocks_execution_types::SplitProgress,
+        _decision: Option<&WindowDecision>,
     ) {
     }
 

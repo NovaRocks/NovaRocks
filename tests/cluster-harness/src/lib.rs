@@ -3111,6 +3111,13 @@ pub trait TestClusterOwner: Send {
     ) -> Result<bool> {
         bail!("selected Action observation is unsupported by this server mode")
     }
+    fn selected_split_hold(
+        &self,
+        _index: usize,
+        _token: &str,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementSplitBinding>> {
+        bail!("selected scan consumption hold is unsupported by this server mode")
+    }
     fn selected_query_lifecycle_fault_task(
         &self,
         _index: usize,
@@ -5491,6 +5498,24 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .context("Action observation has no role session")?
             .rpc_fault_hit(index, kind, run_token)
+    }
+    fn selected_split_hold(
+        &self,
+        index: usize,
+        token: &str,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementSplitBinding>> {
+        self.ensure_be_index(index)?;
+        let kind = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+        ensure!(
+            self.query_lifecycle_fault_tokens
+                .get(&(index, kind))
+                .is_some_and(|original| original == token),
+            "scan hold observation differs from armed target"
+        );
+        self.test_sessions
+            .as_ref()
+            .context("scan hold has no role session")?
+            .selected_split_hold(index, token)
     }
     fn selected_query_lifecycle_fault_task(
         &self,

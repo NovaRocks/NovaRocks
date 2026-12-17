@@ -65,6 +65,8 @@ pub enum QueryLifecycleFaultKind {
     RuntimeFilterFeedbackContractDigestCorrupt,
     RuntimeFilterFeedbackUnavailable,
     TaskUpdateTerminalAckDrop,
+    /// The selected system scenario can hold only its first nonempty scan queue.
+    SplitConsumptionHold,
     /// Close the original MV content-target source before its natural end.
     MvContentTargetEnumerationClose,
     /// Drop one positive output row produced by the MV content author.
@@ -210,7 +212,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::TerminalAckDrop,
         Self::TerminalSnapshotConflict,
         Self::RuntimeFilterContributionAckDrop,
@@ -218,6 +220,7 @@ impl QueryLifecycleFaultKind {
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
         Self::RuntimeFilterFeedbackUnavailable,
         Self::TaskUpdateTerminalAckDrop,
+        Self::SplitConsumptionHold,
         Self::MvContentTargetEnumerationClose,
         Self::MvContentApplyDropInsert,
         Self::EstablishParticipationAckDrop,
@@ -264,6 +267,7 @@ impl QueryLifecycleFaultKind {
                 "runtime-filter-feedback-contract-digest-corrupt"
             }
             Self::RuntimeFilterFeedbackUnavailable => "runtime-filter-feedback-unavailable",
+            Self::SplitConsumptionHold => "split-consumption-hold",
             Self::TaskUpdateTerminalAckDrop => "task-update-terminal-ack-drop",
             Self::MvContentTargetEnumerationClose => "mv-content-target-enumeration-close",
             Self::MvContentApplyDropInsert => "mv-content-apply-drop-insert",

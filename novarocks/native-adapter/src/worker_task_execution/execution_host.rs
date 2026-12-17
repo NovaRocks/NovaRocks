@@ -338,6 +338,9 @@ fn drop_content_apply_insert(
     Ok(true)
 }
 
+#[cfg(novarocks_dev_controls)]
+mod split_consumption_hold;
+
 /// One task's execution-side state, from `install_receiver` to
 /// `remove_receiver`.
 struct TaskRuntime {
@@ -372,6 +375,8 @@ struct TaskRuntime {
     splits: Arc<SplitQueues<ReceivedReadSplit>>,
     #[cfg(novarocks_dev_controls)]
     replay_gate: Mutex<Option<Arc<super::task_update_replay_gate::TaskUpdateReplayGate>>>,
+    #[cfg(novarocks_dev_controls)]
+    split_hold: std::sync::OnceLock<split_consumption_hold::Pause>,
     read_context: Arc<TaskReadBindingRegistry>,
     /// This actual sampling producer is bound during original preparation.
     /// Terminal sealing withdraws its owner; concurrent samples keep only
@@ -1212,15 +1217,21 @@ impl RpcTaskExecutionHost {
             {
                 for &(node, ref queue) in &queues {
                     let observer = observer.clone();
+                    let attribution = memory.binding().memory_context().observe();
                     queue.bind_observer(move |event, stats| {
                         use novarocks_execution::connector::scan_queue::QueueEvent;
                         use novarocks_observation_markers as markers;
+                        let node = node.get();
                         let marker = match event {
                             QueueEvent::Offer => markers::TASK_SPLIT_QUEUE_OFFER,
                             QueueEvent::Dequeue => markers::TASK_SPLIT_QUEUE_DEQUEUE,
                             QueueEvent::Close => markers::TASK_SPLIT_QUEUE_CLOSE,
                         };
-                        observer.observe(&format!("{marker} task={identity} attempt={} plan_node={node} queued_bytes={} queued_items={} received={:?} dequeued={:?} closed={}", execution.attempt_id().get(), stats.queued_bytes, stats.queued_splits, stats.max_accepted_sequence, stats.dequeued_through, stats.closed));
+                        observer.observe(&format!("{marker} execution_id={}:{}:{} backend={} stage={} task={} attempt={} task_key={:x}:{:x} instance={}:{} plan_node={node} queued_bytes={} queued_items={} received={:?} dequeued={:?} sealed={} closed={} task_bytes={} peak_bytes={}",
+                            execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+                            identity.worker_process_id(), identity.stage_id().get(), identity.task_id().get(), execution.attempt_id().get(),
+                            descriptor_task_key.high(), descriptor_task_key.low(), descriptor_task_key.high(), descriptor_task_key.low(),
+                            stats.queued_bytes, stats.queued_splits, stats.max_accepted_sequence, stats.dequeued_through, stats.no_more_splits, stats.closed, attribution.accounted_bytes(), attribution.peak_bytes()));
                     });
                 }
             }
@@ -1508,6 +1519,8 @@ impl RpcTaskExecutionHost {
                 splits,
                 #[cfg(novarocks_dev_controls)]
                 replay_gate: Mutex::new(None),
+                #[cfg(novarocks_dev_controls)]
+                split_hold: Default::default(),
                 read_context,
                 execution_counter_sink,
                 dynamic_filters,
@@ -1737,6 +1750,31 @@ impl RpcTaskExecutionHost {
             Err(error) => return Err(split_queue_rejection(error)),
         };
         control.check().map_err(execution_rejection)?;
+        #[cfg(novarocks_dev_controls)]
+        if !preflight.new_sequences().is_empty()
+            && let Some(controls) = self.test_controls.as_ref()
+            && let Some(hold) = split_consumption_hold::reserve(
+                controls,
+                identity,
+                node,
+                &queue,
+                runtime.stop.view(),
+                self.scan_stream_host.runtime_for_test(),
+            )
+            .map_err(|detail| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::TestControl,
+                    detail,
+                ))
+            })?
+        {
+            runtime.split_hold.set(hold).map_err(|_| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::TestControl,
+                    "scan consumption pause was already reserved",
+                ))
+            })?;
+        }
         let mut received = Vec::with_capacity(preflight.new_sequences().len());
         if !preflight.new_sequences().is_empty() {
             let binding = runtime.read_context.resolve(node).ok_or_else(|| {
@@ -1762,6 +1800,8 @@ impl RpcTaskExecutionHost {
             }
         }
         control.check().map_err(execution_rejection)?;
+        #[cfg(novarocks_dev_controls)]
+        let was_sealed = queue.stats().no_more_splits;
         let outcome =
             match queue.offer_splits_checked(node, received, assignment.no_more_splits(), || {
                 control.check()
@@ -1802,7 +1842,7 @@ impl RpcTaskExecutionHost {
             let observed_task_key = task_key;
             let duplicate_count = preflight.duplicate_sequences().len();
             sink.observe(&format!(
-                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={} operation={} logical_seal={} split_bytes={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
                 execution_id.query_id().high(),
                 execution_id.query_id().low(),
                 execution_id.attempt_id().get(),
@@ -1812,6 +1852,9 @@ impl RpcTaskExecutionHost {
                 outcome.enqueued.len(),
                 duplicate_count,
                 outcome.max_accepted_sequence.unwrap_or_default(),
+                _operation,
+                !was_sealed && outcome.no_more_splits,
+                assignment.as_proto().splits.iter().map(|split|prost::Message::encoded_len(split).to_string()).collect::<Vec<_>>().join(","),
             ));
             if duplicate_count > 0 {
                 sink.observe(&format!(

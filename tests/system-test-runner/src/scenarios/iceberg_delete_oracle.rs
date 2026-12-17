@@ -1053,6 +1053,80 @@ fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>> {
         .with_context(|| format!("missing array {key}"))
 }
 
+/// Compare the real post-statistics closure with Java by file identity
+/// without cloning the partition values for every pair of data and delete.
+pub(super) async fn large_read_closures(cases: &Value, io: FileIO) -> Result<Value> {
+    let mut observed = Vec::new();
+    for (name, case) in cases.as_object().context("expected large read cases")? {
+        let path = string(case, "metadata_location")?;
+        let metadata = TableMetadata::read_from(&io, path).await?;
+        let snapshot = int(case, "snapshot_id")?;
+        ensure!(
+            metadata.uuid().to_string() == string(case, "table_uuid")?
+                && metadata.current_snapshot_id() == Some(snapshot),
+            "large read metadata generation changed"
+        );
+        if name == "static" {
+            continue;
+        }
+        let table = Table::builder()
+            .runtime(novarocks_iceberg::iceberg::Runtime::try_current()?)
+            .file_io(io.clone())
+            .metadata(metadata)
+            .metadata_location(path)
+            .identifier(TableIdent::from_strs(["oracle", name.as_str()])?)
+            .disable_cache()
+            .build()?;
+        let planned = build_read_snapshot_at(&table, snapshot)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        let tasks = array(case, "java_tasks")?;
+        let deletes = array(case, "deletes")?;
+        ensure!(
+            planned.files.len() == tasks.len(),
+            "different data count from Java"
+        );
+        let mut paths = BTreeSet::new();
+        for file in &planned.files {
+            let java = tasks
+                .iter()
+                .find(|task| task["path"] == file.path)
+                .context("unexpected data file")?;
+            ensure!(paths.insert(&file.path), "planner returned duplicate data");
+            let expected = array(java, "delete_ordinals")?
+                .iter()
+                .map(|id| {
+                    let index = usize::try_from(id.as_u64().context("invalid delete reference")?)?;
+                    string(
+                        deletes.get(index).context("missing delete reference")?,
+                        "path",
+                    )
+                })
+                .collect::<Result<BTreeSet<_>>>()?;
+            let mut loaded = BTreeSet::new();
+            for fact in file.deletes.members() {
+                ensure!(
+                    matches!(fact.kind(), DeleteKind::Equality(group) if group.fields().iter().map(|(id,_)|*id).eq([2])),
+                    "unexpected equality group"
+                );
+                ensure!(
+                    loaded.insert(fact.address().path()),
+                    "duplicate physical file"
+                );
+            }
+            ensure!(
+                loaded == expected
+                    && loaded.len() == deletes.len()
+                    && file.logical_delete_set().members().count() == loaded.len(),
+                "statistics changed the Java delete closure for {name}"
+            );
+            observed
+                .push(json!({"case":name,"path":file.path,"files_after_statistics":loaded.len()}));
+        }
+    }
+    Ok(json!(observed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -177,7 +177,10 @@ struct Frozen {
     used: BTreeSet<usize>,
 }
 #[derive(Default)]
-pub(in crate::scenarios) struct SqlIntentOwner(Mutex<Option<Frozen>>);
+pub(in crate::scenarios) struct SqlIntentOwner {
+    frozen: Mutex<Option<Frozen>>,
+    observe_split_windows: bool,
+}
 #[derive(Clone)]
 pub(in crate::scenarios) struct ManifestSplitOpenTarget {
     pub catalog: String,
@@ -199,6 +202,12 @@ enum StatementRefinement<'a> {
     StatementWork(&'a [(usize, &'static str)]),
 }
 impl SqlIntentOwner {
+    pub(super) fn for_large_reads() -> Self {
+        Self {
+            observe_split_windows: true,
+            ..Default::default()
+        }
+    }
     pub fn freeze(
         &self,
         specs: Vec<StatementSpec>,
@@ -423,7 +432,7 @@ impl SqlIntentOwner {
 
     pub(super) fn hold_directory(&self, selected: &SelectedStatement) -> Result<PathBuf> {
         let owner = self
-            .0
+            .frozen
             .lock()
             .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
         let frozen = owner.as_ref().context("SQL intent not frozen")?;
@@ -446,7 +455,7 @@ impl SqlIntentOwner {
         refinement: Option<StatementRefinement<'_>>,
     ) -> Result<ClusterTestSessionPlan> {
         let mut owner = self
-            .0
+            .frozen
             .lock()
             .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
         ensure!(owner.is_none(), "SQL intent already frozen");
@@ -488,6 +497,13 @@ impl SqlIntentOwner {
                 "SQL submission must be complete"
             );
             let token = plan.fresh_domain_secret()?;
+            if self.observe_split_windows {
+                add(
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
+                    "control-rpc",
+                    json!({"token":token, "action":"observe", "barrier":null}),
+                );
+            }
             if let Some(StatementRefinement::StatementWork(holds)) = refinement
                 && let Some(&(_, point)) =
                     holds.iter().find(|&&(index, _)| index == statement_index)
@@ -605,6 +621,21 @@ impl SqlIntentOwner {
                     );
                 }
                 let target = launches[&RoleSlot::Backend(index)].reference.clone();
+                if self.observe_split_windows
+                    && action
+                        == novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()
+                {
+                    ensure!(
+                        attempt.is_none(),
+                        "large reads observe their first actual attempt"
+                    );
+                    add(
+                        launches.get_mut(&RoleSlot::Backend(index)).unwrap(),
+                        "iceberg-observation",
+                        json!({"action":"reader-statement-marker", "statement_run_token":token,
+                            "binding_root":root, "backend_index":index, "max_markers":4096}),
+                    );
+                }
                 let mut bind = json!({"action":format!("bind-{action}"),"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
                 let mut observe = json!({"action":action,"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"max_events":16384});
                 if let Some(attempt) = attempt {
@@ -645,14 +676,18 @@ impl SqlIntentOwner {
                     RoleSlot::Coordinator => "novarocks-coordinator",
                     RoleSlot::Backend(_) => "novarocks-native-adapter",
                 };
-                plan.authorize_launch(
-                    &launch.reference,
-                    launch.grants,
-                    vec![
-                        ("novarocks-server".into(), "test-controls".into()),
-                        (owner.into(), "test-controls".into()),
-                    ],
-                )?;
+                let mut capabilities = vec![
+                    ("novarocks-server".into(), "test-controls".into()),
+                    (owner.into(), "test-controls".into()),
+                ];
+                if launch
+                    .grants
+                    .iter()
+                    .any(|grant| grant.domain == "iceberg-observation")
+                {
+                    capabilities.push(("novarocks-iceberg".into(), "test-controls".into()));
+                }
+                plan.authorize_launch(&launch.reference, launch.grants, capabilities)?;
             }
         }
         let mut unique = BTreeSet::new();
@@ -690,7 +725,7 @@ impl SqlIntentOwner {
     }
     pub fn take(&self, index: usize) -> Result<SelectedStatement> {
         let mut owner = self
-            .0
+            .frozen
             .lock()
             .map_err(|_| anyhow::anyhow!("SQL intent owner poisoned"))?;
         let frozen = owner
@@ -722,6 +757,61 @@ mod tests {
     fn deadline() -> Instant {
         Instant::now() + std::time::Duration::from_secs(10)
     }
+    #[test]
+    fn large_read_scan_hold_is_granted_only_to_the_selected_statement_and_worker() {
+        let mut first = spec("SELECT * FROM a");
+        first.observations = (0..3)
+            .map(|i| {
+                (
+                    i,
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+                    None,
+                )
+            })
+            .collect();
+        let mut second = spec("SELECT * FROM b");
+        second.observations = first.observations.clone();
+        let hold = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+        assert!(novarocks_dev_controls::parse_runner_rfo_kind(hold).is_none());
+        second.faults = vec![(0, hold)];
+        let owner = SqlIntentOwner::for_large_reads();
+        let plan = owner
+            .freeze(vec![first, second], &[], 3, deadline())
+            .unwrap();
+        let all = plan.planned_launch_summaries();
+        let launches = all.as_array().unwrap();
+        assert_eq!(launches.len(), 4);
+        for launch in launches {
+            let grants = launch["grants"].as_array().unwrap();
+            assert_eq!(
+                grants.iter().filter(|g| g["action"] == hold).count(),
+                usize::from(launch["role"] == "be-0")
+            );
+            if launch["role"].as_str().unwrap().starts_with("be-") {
+                assert_eq!(
+                    grants
+                        .iter()
+                        .filter(|g| g["action"] == "reader-statement-marker")
+                        .count(),
+                    2
+                );
+            } else {
+                assert_eq!(
+                    grants
+                        .iter()
+                        .filter(|g| g["domain"] == "control-rpc")
+                        .count(),
+                    2
+                );
+            }
+        }
+        let single = owner.take(0).unwrap();
+        let pressure = owner.take(1).unwrap();
+        assert_ne!(single.token, pressure.token);
+        assert!(single.faults.is_empty());
+        assert_eq!(pressure.faults, [(0, hold)]);
+    }
+
     #[test]
     fn statement_holds_are_frozen_for_individual_submissions_before_launch() {
         use novarocks_dev_controls::{HOLD_FE_COMMAND, HOLD_REST_HANDOFF};
@@ -876,7 +966,7 @@ mod tests {
             assert_eq!(worker_launches[1]["ordinary"], true);
             assert!(worker_launches[1]["grants"].as_array().unwrap().is_empty());
         }
-        let frozen = owner.0.lock().unwrap();
+        let frozen = owner.frozen.lock().unwrap();
         assert_eq!(frozen.as_ref().unwrap()._replacement_references.len(), 3);
         assert_eq!(
             frozen.as_ref().unwrap().statements[0].deadline,

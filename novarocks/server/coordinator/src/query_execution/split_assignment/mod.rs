@@ -39,6 +39,8 @@ pub(crate) use round::{
 };
 #[cfg(test)]
 pub(crate) use transport::TaskUpdateTransportErrorKind;
+#[cfg(novarocks_dev_controls)]
+pub(crate) use transport::WindowDecision;
 pub(crate) use transport::{
     AcceptedPlanNode, TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
     TaskUpdateTransportError,

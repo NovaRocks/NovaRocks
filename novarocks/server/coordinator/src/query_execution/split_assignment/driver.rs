@@ -1092,25 +1092,49 @@ impl SplitAssignmentDriver {
                 delivery.no_more_splits && count == splits.len(),
             )
             .map_err(SplitAssignmentDriverError::Codec)?;
-            if paused {
-                window.paused = true;
-                #[cfg(novarocks_dev_controls)]
-                self.transport.observe_window(
-                    novarocks_observation_markers::TASK_SPLIT_WINDOW_PAUSE,
-                    progress.task,
+            #[cfg(novarocks_dev_controls)]
+            {
+                use novarocks_observation_markers as markers;
+                let items = &quote.assignment.splits;
+                let decision = super::WindowDecision {
                     used,
-                );
+                    operation_bytes: quote.operation_bytes,
+                    remaining: splits.len(),
+                    selected: if paused { 0 } else { items.len() },
+                    retained_bytes: if paused {
+                        0
+                    } else {
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.split
+                                    .as_ref()
+                                    .expect("quoted split")
+                                    .retained_size_in_bytes
+                            })
+                            .sum()
+                    },
+                    first: start,
+                    last: items.last().map_or(0, |item| item.sequence_id),
+                    sealed: quote.assignment.no_more_splits,
+                };
+                let report = |marker| {
+                    self.transport
+                        .observe_window(marker, &progress, queue, Some(&decision))
+                };
+                if paused {
+                    report(markers::TASK_SPLIT_WINDOW_PAUSE);
+                } else {
+                    if window.paused {
+                        report(markers::TASK_SPLIT_WINDOW_RESUME);
+                    }
+                    report(markers::TASK_SPLIT_WINDOW_SEND);
+                }
+            }
+            window.paused = paused;
+            if paused {
                 delivery.recipients.push_back((target, splits));
                 continue;
-            }
-            if window.paused {
-                window.paused = false;
-                #[cfg(novarocks_dev_controls)]
-                self.transport.observe_window(
-                    novarocks_observation_markers::TASK_SPLIT_WINDOW_RESUME,
-                    progress.task,
-                    used,
-                );
             }
             let assignment = sequences.freeze(quote.assignment)?;
             for scheduled in assignment.splits() {
