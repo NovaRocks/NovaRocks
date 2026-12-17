@@ -81,11 +81,15 @@ impl Core {
                         .task(identity.task_id())
                         .unwrap()
                         .participation();
-                    self.execution
-                        .owner_mut(p)
-                        .unwrap()
-                        .counts
-                        .insert(*identity);
+                    // A replay is another send for the same Task. Neither an
+                    // actual stop nor permanent loss of its original source
+                    // can be undone by reserving a new transport position.
+                    if self.execution.accepted_task_counters(*identity).is_none() {
+                        let owner = self.execution.owner_mut(p).unwrap();
+                        if !owner.observation_lost {
+                            owner.counts.insert(*identity);
+                        }
+                    }
                 }
                 OperationIntent::UpdateTask { .. } => {
                     self.execution.note_split_released(item.operation_id())

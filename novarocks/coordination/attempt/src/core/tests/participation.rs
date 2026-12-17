@@ -113,6 +113,80 @@ fn older_header_confirmation_survives_newer_unsent_without_a_second_activation()
     assert!(!core.retries.contains_key(&header.operation_id()));
 }
 #[test]
+fn creation_replay_after_confirmed_replacement_does_not_reopen_counter_observation() {
+    let (mut core, initial) = boot(start());
+    let (send, batch) = batches(&initial).next().unwrap();
+    let header = batch.header().unwrap();
+    let p = core
+        .execution
+        .graph()
+        .participation_on_backend(batch.backend)
+        .unwrap();
+    let other = core
+        .convergence
+        .exact
+        .iter()
+        .find(|&&q| q != p)
+        .unwrap()
+        .worker_process_id();
+    assert!(!batch.items().is_empty());
+    submit(&mut core, send, lost(header));
+    for op in batch.items() {
+        submit(&mut core, send, lost(op));
+    }
+    assert!(!core.execution.owner(p).unwrap().counts.is_empty());
+    let observation = MembershipObservation::ExactReplacement(other);
+    let observed = core
+        .handle(
+            core.now,
+            claim(core.sources.membership),
+            AttemptInput::Membership(MembershipView {
+                revision: 1,
+                processes: [(p, observation)].into_iter().collect(),
+            }),
+        )
+        .unwrap();
+    let request = observed
+        .effects
+        .iter()
+        .find_map(|e| match e.body {
+            EffectBody::ObserveProcess {
+                request,
+                participation,
+            } if participation == p => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    core.handle(
+        core.now,
+        claim(core.sources.process),
+        AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+            request,
+            participation: p,
+            sampled_at: core.now,
+            observation,
+        }),
+    )
+    .unwrap();
+    let owner = core.execution.owner(p).unwrap();
+    assert!(owner.observation_lost && owner.counts.is_empty());
+    let retry = core
+        .handle(
+            core.next_deadline().unwrap(),
+            claim(core.sources.actor),
+            AttemptInput::Timer,
+        )
+        .unwrap();
+    let (_, replay) = batches(&retry).next().unwrap();
+    assert_eq!(
+        replay.header().unwrap().operation_id(),
+        header.operation_id()
+    );
+    assert_eq!(replay.items().len(), batch.items().len());
+    assert!(core.execution.owner(p).unwrap().counts.is_empty());
+}
+
+#[test]
 fn replay_identity_refusal_rechecks_the_process_within_the_original_header_deadline() {
     let (mut core, initial) = boot(start());
     let (send, batch) = batches(&initial).next().unwrap();
