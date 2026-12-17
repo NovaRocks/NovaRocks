@@ -1112,7 +1112,6 @@ mod owned_operator_tests {
                 queries: queries.clone(),
                 drops: drops.clone(),
             }),
-            None,
             failures.clone(),
         );
         let before = StepOperator::control_observable(&instance).unwrap();

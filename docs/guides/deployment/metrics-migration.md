@@ -46,6 +46,11 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_execution_quiescence_snapshot_available` | `novarocks_execution_quiescence_snapshot_available` | worker | gauge | — | 0/1 | 按原观测来源及标签事件 | Whether this scrape sampled all original execution custodians. Unavailable omits the whole family, never a stale or default zero observation. |
 | `novarocks_backend_heartbeat_total` | `novarocks_worker_heartbeat_total` | coordinator | counter | `outcome` | 计数 | 按原观测来源及标签事件 | Cumulative outcomes of coordinator heartbeat probes to workers. |
 | `novarocks_backend_identity_verified` | `novarocks_worker_identity_verified` | coordinator | gauge | — | 计数 | 按原观测来源及标签事件 | Number of worker processes whose identity was verified through a coordinator heartbeat. |
+| — | `novarocks_file_cache_enabled` | worker | gauge | — | 0/1 | 始终 | 本节点是否已启用范围缓存 |
+| — | `novarocks_file_cache_budget_bytes` | worker | gauge | — | bytes | 始终 | 启动时从查询池外预留的容量 C |
+| — | `novarocks_file_cache_indexed_bytes` | worker | gauge | — | bytes | 始终 | 索引内键和副本的保留容量 W |
+| — | `novarocks_file_cache_tagged_bytes` | worker | gauge | — | bytes | 仅启用时 | 服务观察的有符号标记字节 L |
+| — | `novarocks_file_cache_over_budget_bytes` | worker | gauge | — | bytes | 仅启用时 | 有符号读数超过预算的部分 max(L − C, 0) |
 | `novarocks_backend_memory_attributed_bytes` | `novarocks_memory_attributed_bytes` | worker | gauge | `band`, `class` | bytes | 按原观测来源及标签事件 | Signed independent lane samples by fact band and responsibility class. Pinned batching can temporarily make samples negative; these are not physical measurements. |
 | `novarocks_backend_memory_attribution_faults_total` | `novarocks_memory_attribution_faults_total` | worker | counter | `kind` | 计数 | 按原观测来源及标签事件 | Cumulative attribution diagnostics sampled from fixed shards; observation never rejects SQL. |
 | `novarocks_backend_memory_attribution_reconcile_bytes` | `novarocks_memory_attribution_reconcile_bytes` | worker | gauge | — | bytes | 按原观测来源及标签事件 | Signed tagged-band live request bytes minus tagged lane facts including unattributed. Pending slot balances and in-flight events can explain a nonzero sample; this is not a settlement proof. |
@@ -189,6 +194,10 @@ min_over_time(novarocks_detached_work_current[5m]) > 0
 grep -F 'NOVAROCKS_DETACHED_WORK' /path/to/server.log | grep -F 'query_id=<id> '
 ```
 
+## Worker 文件缓存指标
+
+关闭时启用状态、C 和 W 均为零，L 和超额指标缺席。启用时逐出立即减少 W，仍被读者持有的副本在最后一个引用释放时才退还分配。构造中的副本也可能计入 L。标记分配沿用 512 B 边界，跨线程释放可能产生短暂负值。各项采样时刻可不同，不能把 W 与 L 相加或将 L 当作 RSS。请按 Worker 对照[容量配置](distributed.md#worker-文件缓存迁移)和节点池容量。
+
 ## 发送与发布观测
 
 先按版本隔离抓取目标，再同步切换告警、面板和管理客户端。旧查询在新目标上会缺样本。缺样本不能当成零。下面的 PromQL 示例按五分钟窗口展示速率或增量，窗口可按抓取周期调整。
@@ -205,3 +214,10 @@ DML 的 `family`、`disposition`、`finalization` 不变。明确拒绝和调用
 `GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。集群资源保留 schema 6。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
 
 整组同版更新或使用隔离的蓝绿环境。四个 `novarocks.runtime.task-dispatch-*-permits` 配置键保持原值。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
+
+## 内存记录分区
+
+`novarocks_memory_lane_record_region_capacity` 及同组记录数和残留字节指标保持原标签。
+`region="funding"` 是查询记录区的历史名称，包含 Task 与按需开立的算子等查询子域。
+`region="observation"` 指服务观测区。两区独立回收，沿用原时间序列。
+活跃、残留保留和待回收以记录条数计。尚有强引用的记录即使存活字节为零也可能占用位置。

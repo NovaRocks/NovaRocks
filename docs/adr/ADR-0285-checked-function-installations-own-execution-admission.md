@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0322
+    scope: "ScalarV1 registration, support rules and their contribution to the pure digest"
+    link: "ADR-0322-author-scalar-functions-through-one-registration.md"
 partially-supersedes:
   - id: ADR-0185
     scope: "Production pure function installation evidence, exact overload admission and compatibility material"
@@ -13,14 +17,18 @@ date: 2026-11-29
 provenance:
   - "discussion: 2026-11-29 checked adapter registration and exact SQL admission"
 code-anchors:
-  - "novarocks/functions/src/pure_catalogue.rs (EngineFunctionCatalogBuilder::seal_checked_pure)"
+  - "novarocks/scalar/functions/src/pure_catalogue.rs (EngineFunctionCatalogBuilder::seal_checked_pure)"
   - "novarocks-server/library/src/compiled_composition.rs (seal_pure_catalog)"
-  - "novarocks/sql/src/compiler/scalar_presence_catalog.rs (ScalarPresenceCatalog)"
+  - "novarocks/sql/planner/src/compiler/scalar_presence_catalog.rs (ScalarPresenceCatalog)"
 ---
 
 ## 问题
 
 进程怎样证明一个已选重载确实装入生产执行分派，并让 FE 对该次调用的判断与 BE 的受检准备一致？
+
+## 后续裁决
+
+[ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) 在 S4 取代下文中普通标量的手写安装和支持规则版本。ScalarV1 仍逐重载核对实际安装，已登记的支持规则直接参与准入，不写入独立版本。其他 ABI 的支持版本与聚合状态格式仍按本决策核对。下文保留当时的兼容岛背景，现行节点准入见 [ADR-0295](ADR-0295-admit-native-backends-by-release-version.md)。
 
 ## 背景与执行事实
 

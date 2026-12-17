@@ -656,7 +656,7 @@ fn approximate_aggregates_checked_percentile_keeps_one_exact_selected_overload_a
             &Control,
         )
         .unwrap();
-    let (record, _) = entry.checked_installation().unwrap();
+    let record = entry.checked_installation().unwrap().identity();
     assert_eq!(record.implementation.abi, PureKernelAbi::AggregateV1);
     assert_eq!(
         record.aggregate_state_format.as_ref(),

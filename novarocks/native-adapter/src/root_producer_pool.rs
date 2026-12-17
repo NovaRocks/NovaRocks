@@ -64,7 +64,7 @@ impl RootCleanupPredecessors {
         self.all_exited
     }
 }
-// Design: ADR-0336 (docs/adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)
+// Design: ADR-0339 (docs/adr/ADR-0339-query-failure-isolation-and-bounded-waits.md)
 pub(crate) trait RootProducerJob: Send + Sync {
     /// The admitted work's observation travels with the job across pool threads.
     #[cfg(not(test))]

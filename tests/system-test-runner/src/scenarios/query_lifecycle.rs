@@ -176,13 +176,11 @@ impl DistributedBaseline {
             let query = (|| -> Result<()> {
                 let mut session =
                     SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
-                for level in ["package", "wipe"] {
-                    let sql = format!(
-                        "CALL test_control_probe.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => '{level}')"
-                    );
-                    let case = format!("binary CALL {level}");
+                {
+                    let sql = "CALL test_control_probe.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => 'package')";
+                    let case = "binary CALL package";
                     context.action(format!("ordinary baseline CASE={case} starting"));
-                    match session.execute_observed(&sql, |phase, trace| {
+                    match session.execute_observed(sql, |phase, trace| {
                         eprintln!("ordinary baseline CASE={case} phase={phase} trace={trace:?}");
                     }) {
                         Err(StatementFailure::Trino(error)) => {
@@ -202,7 +200,7 @@ impl DistributedBaseline {
                                 "CASE={case}: binary test-only CALL did not return a public SQL error"
                             )));
                         }
-                        Ok(_) => bail!("binary artifact accepted test-only {level} CALL"),
+                        Ok(_) => bail!("binary artifact accepted test-only package CALL"),
                     }
                 }
                 for ordinal in ["binary first", "binary second", "binary third"] {
@@ -228,7 +226,7 @@ impl DistributedBaseline {
                         "ordinary baseline original deadline expired before resource convergence completed"
                     );
                     context.action(
-                        "ordinary artifact rejected package/wipe CALL through public SQL errors, then returned [1, 2] for all three baseline queries; all original statements reached terminal pages and query resources converged",
+                        "ordinary artifact rejected package CALL through public SQL errors, then returned [1, 2] for all three baseline queries; all original statements reached terminal pages and query resources converged",
                     );
                     Ok(())
                 }

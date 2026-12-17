@@ -44,8 +44,8 @@ pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use TypeSpec::{Decimal128Of, Float32, Float64, Int8, Int16, Int32, Int64};
-    let round = Profile::version("round", "round-profile-v1", 2)?;
-    let truncate = Profile::version("truncate", "truncate-profile-v1", 2)?;
+    let round = Profile::version("round", 2)?;
+    let truncate = Profile::version("truncate", 2)?;
     let mut rounded = Vec::new();
     macro_rules! integer {
         ($ty:ident,$arrow:ty,$native:ty) => {

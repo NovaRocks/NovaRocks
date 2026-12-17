@@ -16,9 +16,7 @@
 // under the License.
 
 use arrow::datatypes::DataType;
-use novarocks_functions::{
-    FunctionBindingRequest, FunctionId, FunctionOverloadId, FunctionResultType,
-};
+use novarocks_functions::{FunctionBindingRequest, FunctionId, FunctionResultType};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType,
     JSON_GROUP_REPRESENTATIVE_NAME, PureCompileControl, ValueLogicalType,
@@ -171,11 +169,10 @@ fn prepare_group(
         work.finish()?;
         ty
     };
-    let tuple = exact_scalar(
+    let tuple = trusted_scalar(
         memo,
         "row",
         "builtin.scalar/row/v1",
-        "builtin.scalar/row/dynamic-v1",
         originals,
         Some(&row_type),
         control,
@@ -329,11 +326,10 @@ pub(super) fn project_canonical_json_key(
     Ok((group, key))
 }
 
-fn exact_scalar(
+fn trusted_scalar(
     memo: &mut Memo,
     name: &str,
     id: &str,
-    overload: &str,
     args: Vec<ScalarId>,
     result_constraint: Option<&FunctionValueType>,
     control: &dyn PureCompileControl,
@@ -342,9 +338,8 @@ fn exact_scalar(
         .iter()
         .map(|&arg| function_argument(&memo.scalars, arg, control))
         .collect::<Result<Vec<_>, _>>()?;
-    let resolved = memo.function_catalog().finish_scalar_binding(
+    let resolved = memo.function_catalog().resolve_trusted_scalar_binding(
         &FunctionId::try_new(id).expect("valid internal grouping scalar identity"),
-        &FunctionOverloadId::try_new(overload).expect("valid internal grouping overload identity"),
         FunctionBindingRequest {
             arguments: &arguments,
             logical_argument_count: arguments.len(),
@@ -393,11 +388,10 @@ fn representative_field(
         },
         control,
     )?;
-    let field = exact_scalar(
+    let field = trusted_scalar(
         memo,
         "__row_field",
         "builtin.scalar/__row_field/v1",
-        "builtin.scalar/__row_field/dynamic-v1",
         vec![row, ordinal],
         None,
         control,

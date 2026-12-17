@@ -18,8 +18,6 @@
 //! Mount as a test child of exec::expr; input and expected data are independent.
 #![cfg(novarocks_dev_controls)]
 
-use super::filter_conjunction_actual_sql_compiler_tests::compiler_results_with_declared_read_fields;
-use super::sql_test_source::sql_source_with_declared_fields;
 use crate::exec::chunk::{
     Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
     borrowed_root_chunk_storage,
@@ -28,24 +26,22 @@ use crate::exec::operators::compiled_expression::prepare_project_factory_for_tes
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
 use crate::runtime::{
-    execution_runtime::test_memory_authority,
-    mem_tracker::MemTracker,
-    query_memory::QueryMemoryBinding,
+    execution_runtime::test_memory_manager,
     runtime_state::{RuntimeErrorState, RuntimeState},
 };
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
-use novarocks_memory::{AccountKind, ExternalRef};
+use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 use std::sync::Arc;
 
 // Preserve each SQL source declaration through the real package extraction and
 // LocalCompiler author. The numeric-unary fixture intentionally admits only a
 // single nonnull column and is not an author for these multi/nullable sources.
 fn programs(
+    functions: &novarocks_functions::PureEngineFunctionCatalog,
     source: novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     fields: &[Field],
 ) -> std::collections::BTreeMap<novarocks_physical_plan::FragmentId, Arc<LocalProgram>> {
@@ -70,40 +66,31 @@ fn programs(
             novarocks_result_types::FrozenRootOutput::ClientRows(render),
         ))
         .expect("the same SQL source freezes its actual RootResult purpose");
-    compiler_results_with_declared_read_fields(
-        &source,
-        fields,
-        &installed_builtin_owner_catalogue(),
-    )
-    .into_iter()
-    .map(|(fragment, result)| {
-        (
-            fragment,
-            Arc::new(
-                result.expect(
+    compiler_results_with_declared_read_fields(&source, fields, functions)
+        .into_iter()
+        .map(|(fragment, result)| {
+            (
+                fragment,
+                Arc::new(result.expect(
                     "the original SQL Project must compile with its exact input declaration",
-                ),
-            ),
-        )
-    })
-    .collect()
+                )),
+            )
+        })
+        .collect()
 }
 
 fn run_project(program: Arc<LocalProgram>, node: Option<ProgramNodeId>, input: Chunk) -> Chunk {
-    let authority = test_memory_authority();
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
     let execution =
         QueryExecutionId::new(QueryId::new(37, 307), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
+    let binding =
+        crate::runtime::query_memory::test_query_memory_binding(execution, test_memory_manager());
     let state = RuntimeState::default().with_query_memory(Some(binding));
 
-    let tracker = MemTracker::new_root("compiled numeric project");
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled numeric project");
     let errors = state.error_state();
     let factory = prepare_project_factory_for_test(program, node, errors.clone()).unwrap();
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(tracker.clone());
+
     operator.set_construction_factory(
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -154,7 +141,12 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                 Field::new("count_all", input_type.clone(), true),
                 Field::new("count_distinct", input_type, true),
             ];
-            let source = sql_source_with_declared_fields(
+            let functions = crate::test_catalogue::installed(&[
+                &novarocks_numeric_functions::NumericFunctions,
+                &novarocks_conversion_functions::ConversionFunctions,
+            ]);
+            let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
+                functions.clone(),
                 &format!("SELECT {expression} AS arithmetic_result FROM fixture"),
                 &fields,
             );
@@ -164,7 +156,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                     .data_type(),
                 &output_type
             );
-            let programs = programs(source, &fields);
+            let programs = programs(&functions, source, &fields);
             // Select the actual computing Project by its frozen two-column
             // input port. A result alias/gather is not a second producer.
             let mut producers = Vec::new();
@@ -298,9 +290,16 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
 fn project_casts_final_output_to_declared_slot_type() {
     use arrow::array::Int32Array;
     let fields = [Field::new("k", DataType::Int64, false)];
-    let source =
-        sql_source_with_declared_fields("SELECT CAST(k AS INT) AS out FROM fixture", &fields);
-    let programs = programs(source, &fields);
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
+        functions.clone(),
+        "SELECT CAST(k AS INT) AS out FROM fixture",
+        &fields,
+    );
+    let programs = programs(&functions, source, &fields);
     let mut producers = Vec::new();
     for program in programs.values() {
         for node in program.graph().nodes() {
@@ -346,8 +345,16 @@ fn project_casts_final_output_to_declared_slot_type() {
 fn identity_fixture() -> (Arc<LocalProgram>, ProgramNodeId, Chunk) {
     use arrow::array::StringArray;
     let fields = [Field::new("k", DataType::Utf8, true)];
-    let source = sql_source_with_declared_fields("SELECT k AS alias FROM fixture", &fields);
-    let programs = programs(source, &fields);
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+    ]);
+    let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
+        functions.clone(),
+        "SELECT k AS alias FROM fixture",
+        &fields,
+    );
+    let programs = programs(&functions, source, &fields);
     let mut producers = Vec::new();
     for program in programs.values() {
         for node in program.graph().nodes() {
@@ -381,7 +388,7 @@ fn identity_fixture() -> (Arc<LocalProgram>, ProgramNodeId, Chunk) {
 }
 
 fn real_creation(
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -438,10 +445,10 @@ fn compiled_project_prepare_header_refusal_rolls_back_owned_storage() {
     )
     .unwrap();
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("compiled project prepare refusal");
+        crate::runtime::layout_probe::LayoutProbe::new("compiled project prepare refusal");
     let creation = real_creation(tracker.clone());
     let baseline = tracker.current();
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(creation.clone());
     let failure = operator.prepare().unwrap_err();
@@ -474,7 +481,7 @@ fn project_prepared_independent_slot_keeps_only_finite_creator_until_last_refere
     )
     .unwrap();
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("compiled project independent slot");
+        crate::runtime::layout_probe::LayoutProbe::new("compiled project independent slot");
     let creation = real_creation(tracker.clone());
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(creation.clone());

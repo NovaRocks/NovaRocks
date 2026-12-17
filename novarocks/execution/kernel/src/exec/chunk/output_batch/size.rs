@@ -58,14 +58,6 @@ impl BatchSize {
         }
     }
 
-    pub(super) fn subtract(self, other: Self) -> Self {
-        Self {
-            compact: self.compact - other.compact,
-            expanded: self.expanded - other.expanded,
-            extent: self.extent - other.extent,
-        }
-    }
-
     #[cfg(novarocks_dev_controls)]
     pub(super) fn logical_bytes(self) -> u128 {
         self.expanded

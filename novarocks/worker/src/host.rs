@@ -230,25 +230,30 @@ pub(crate) fn run_connector_memory_step(
     step: &mut dyn FnMut() -> bool,
 ) -> Result<(), novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_execution::runtime::task::ExecutionFailure;
-
     if scope.run(step).map_err(|cause| {
         ConnectorError::from_domain(
             ConnectorErrorKind::Internal,
-            novarocks_memory_failure::PooledFundingFailure(
-                novarocks_memory::PooledFundingError::Coverage(cause),
-            ),
+            novarocks_memory_failure::CoverageFailure(cause),
         )
     })? {
-        scope.check_limit().map_err(|cause| {
-            let failure = ExecutionFailure::task_memory_limit(scope, cause);
-            let detail = failure.safe_detail();
-            ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, failure)
-                .map_message(|_| detail.as_str().to_owned())
-                .with_public_failure_detail()
-        })?;
+        check_connector_memory(scope)?;
     }
     Ok(())
+}
+
+/// A confirmed query failure cannot be retried as an optional cache refusal.
+pub(crate) fn check_connector_memory(
+    scope: &novarocks_memory::MemoryScope,
+) -> Result<(), novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_execution::runtime::task::ExecutionFailure;
+    scope.check_limit().map_err(|cause| {
+        let failure = ExecutionFailure::task_memory_limit(scope, cause);
+        let detail = failure.safe_detail();
+        ConnectorError::from_domain(ConnectorErrorKind::Interrupted, failure)
+            .map_message(|_| detail.as_str().to_owned())
+            .with_public_failure_detail()
+    })
 }
 
 impl TaskScanSourceIssuer {
@@ -260,7 +265,7 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
-        self.memory_scope = binding.memory_scope().cloned();
+        self.memory_scope = Some(binding.memory_scope().clone());
         Ok(self)
     }
     pub fn owns_split_queues(&self, key: novarocks_execution::connector::SplitQueueKey) -> bool {

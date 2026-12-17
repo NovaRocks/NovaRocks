@@ -95,14 +95,6 @@ pub struct PoolNotificationPump {
 
 impl PoolNotificationPump {
     pub async fn run_until(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
-        self.run_until_with(shutdown, || {}).await
-    }
-
-    pub async fn run_until_with(
-        self,
-        shutdown: impl Future<Output = ()>,
-        after_decrease: impl Fn(),
-    ) -> io::Result<()> {
         let socket = tokio::net::UnixDatagram::from_std(self.receiver)?;
         let mut message = [0; 1];
         tokio::pin!(shutdown);
@@ -113,7 +105,7 @@ impl PoolNotificationPump {
                 received = socket.recv(&mut message) => {
                     received?;
                     self.signal.publish(self.pool.decrease_version());
-                    after_decrease();
+
                 }
             }
         }

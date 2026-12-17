@@ -20,13 +20,13 @@ use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
 use arrow_schema::DataType;
 
 #[derive(Clone, Copy)]
-pub(crate) enum SelectedStrings<'a> {
+pub enum SelectedStrings<'a> {
     Offsets(&'a StringArray),
     View(&'a StringViewArray),
 }
 
 impl<'a> SelectedStrings<'a> {
-    pub(crate) fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
+    pub fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
         match array.data_type() {
             DataType::Utf8 => array
                 .as_any()
@@ -40,19 +40,22 @@ impl<'a> SelectedStrings<'a> {
         }
         .ok_or_else(|| internal("selected string carrier differs from its installed layout"))
     }
-    pub(crate) fn len(self) -> usize {
+    pub fn len(self) -> usize {
         match self {
             Self::Offsets(values) => values.len(),
             Self::View(values) => values.len(),
         }
     }
-    pub(crate) fn is_null(self, row: usize) -> bool {
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+    pub fn is_null(self, row: usize) -> bool {
         match self {
             Self::Offsets(values) => values.is_null(row),
             Self::View(values) => values.is_null(row),
         }
     }
-    pub(crate) fn value(self, row: usize) -> &'a str {
+    pub fn value(self, row: usize) -> &'a str {
         match self {
             Self::Offsets(values) => values.value(row),
             Self::View(values) => values.value(row),

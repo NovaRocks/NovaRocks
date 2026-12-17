@@ -26,9 +26,9 @@ use novarocks_functions::{
     FunctionBindingRequest, FunctionCatalogError, FunctionFailureBehavior, FunctionId,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionResultType,
     FunctionSpecializationFailure, FunctionValueType, FunctionVisibility, FunctionVolatility,
-    KernelEvaluationControl, KernelFailure, PreparedPureKernel, PreparedScalarKernel,
-    PureCatalogError, PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract,
-    ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    KernelEvaluationControl, KernelFailure, PreparedPureKernel, PureCatalogError,
+    PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract, ScalarCallInput,
+    SelectedValues,
     authoring::{
         ArgumentControl, CharacterWidth, ComparisonDomain, DecimalResult,
         FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, IntervalPattern,
@@ -94,28 +94,18 @@ fn prepare_checkpoint(control: &dyn PureCompileControl) -> Result<(), KernelFail
         .map_err(KernelFailure::CompileControl)
 }
 
-#[derive(Debug)]
-struct Batch(Arc<ScalarCallContract>);
-
-impl PreparedScalarKernel for Batch {
-    fn contract(&self) -> &Arc<ScalarCallContract> {
-        &self.0
+struct Batch;
+impl novarocks_functions::authoring::BatchAlgorithm for Batch {
+    type State = ();
+    fn initialize(
+        &self,
+        _: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
     }
-
-    fn instance_retained_upper_bound(&self) -> usize {
-        0
-    }
-
-    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(BatchInstance))
-    }
-}
-
-struct BatchInstance;
-
-impl ScalarKernelInstance for BatchInstance {
     fn evaluate<'a>(
-        &mut self,
+        &self,
+        _: &mut (),
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
@@ -125,18 +115,13 @@ impl ScalarKernelInstance for BatchInstance {
         SelectedValues::try_new(selection, &DataType::Int64, values, Box::new([]))
             .map_err(KernelFailure::from)
     }
-
-    fn retained_bytes(&self) -> usize {
-        0
-    }
 }
 
-fn batch(
-    contract: Arc<ScalarCallContract>,
-    control: &dyn PureCompileControl,
-) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-    prepare_checkpoint(control)?;
-    Ok(Arc::new(Batch(contract)))
+fn batch() -> ScalarImplementation {
+    novarocks_functions::authoring::batch(|_, _, _, control| {
+        prepare_checkpoint(control)?;
+        Ok(Batch)
+    })
 }
 
 fn effects() -> FunctionEffectDeclaration {
@@ -169,11 +154,12 @@ fn overload(signature: Signature, implementation: ScalarImplementation) -> Scala
         ScalarImplementation::Batch(_) => "test/scalar-author/batch/v1",
     };
     ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects: effects(),
         implementation,
         implementation_id: PureImplementationId::try_new(implementation_id).unwrap(),
-        support_version: "test-v1",
         result_type: None,
         static_row_error: None,
         refine_effects: None,
@@ -181,7 +167,7 @@ fn overload(signature: Signature, implementation: ScalarImplementation) -> Scala
 }
 
 fn batch_overload(signature: Signature) -> ScalarOverload {
-    overload(signature, ScalarImplementation::Batch(Box::new(batch)))
+    overload(signature, batch())
 }
 
 fn fixed(input: TypeSpec, result: TypeSpec) -> Signature {
@@ -264,6 +250,7 @@ fn merged_scalar_runs_row_and_batch_implementations_via_fresh_and_frozen_calls()
     );
     row.refine_effects = Some(without_row_error);
     let mut batch_part = part(vec![batch_overload(batch_signature.clone())]);
+    batch_part.overloads[0].may_raise_invocation_data = true;
     batch_part.facts.description = "A whole-batch sample";
     let metadata = bound([
         ("row_bundle", part(vec![row])),
@@ -360,6 +347,30 @@ fn merged_scalar_runs_row_and_batch_implementations_via_fresh_and_frozen_calls()
     );
     let batch_pair = certify_pair(&batch_case, &batch_id);
     assert_prepared_capabilities(&catalog, &batch_pair, "test/scalar-author/batch/v1", false);
+    // A row-only parent retains the whole-call failure of its child.
+    let mut parent = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &row_arguments);
+    let novarocks_functions::PureCallPreparation::Scalar { arguments } = &mut parent.preparation
+    else {
+        unreachable!()
+    };
+    *arguments = novarocks_functions::ScopedExpressionEffects::primitive(
+        arguments.context(),
+        batch_pair
+            .fresh()
+            .effects()
+            .for_use(arguments.context())
+            .unwrap(),
+    );
+    let parent_pair = certify_pair(&parent, &row_id);
+    for call in [parent_pair.fresh(), parent_pair.frozen()] {
+        let effects = call.effects();
+        assert!(
+            effects
+                .for_use(effects.context())
+                .unwrap()
+                .may_raise_invocation_data
+        );
+    }
     let input: ArrayRef = Arc::new(Int64Array::from(vec![7, 8, 9, 10]));
     let expected: ArrayRef = Arc::new(Int64Array::from_value(42, 4));
     let batch_runtime = [EvaluatedArgument::Column(&input)];
@@ -395,8 +406,26 @@ fn assert_prepared_capabilities(
             &Control,
         )
         .unwrap();
-    let (installed, support) = overload.checked_installation().unwrap();
-    assert_eq!(support, "test-v1");
+    let installation = overload.checked_installation().unwrap();
+    assert_eq!(
+        installation.support(),
+        novarocks_functions::InstallationSupport::RegisteredScalar
+    );
+    let installed = installation.identity();
+    let declared = overload
+        .static_scalar_effects_observed(&bound.function_id, &bound.selected, &Control)
+        .unwrap();
+    assert_eq!(declared.own_effects.may_raise_invocation_data, !row);
+    for prepared in [pair.fresh(), pair.frozen()] {
+        let effects = prepared.effects();
+        assert_eq!(
+            effects
+                .for_use(effects.context())
+                .unwrap()
+                .may_raise_invocation_data,
+            !row
+        );
+    }
     assert_eq!(
         installed.implementation.implementation.as_str(),
         implementation_id
@@ -1575,7 +1604,7 @@ fn array_overloads_preserve_only_the_copyable_formals() {
 fn exact_metadata(
     patterns: &[novarocks_functions::authoring::ExactPattern],
 ) -> EngineFunctionCatalog {
-    exact_metadata_with(patterns, || ScalarImplementation::Batch(Box::new(batch)))
+    exact_metadata_with(patterns, batch)
 }
 
 fn exact_metadata_with(
@@ -1596,11 +1625,12 @@ fn exact_metadata_with(
             effects.environment_dependencies = signature.dependencies().into();
             effects.argument_control = ArgumentControl::Eager;
             ScalarOverload {
+                dependencies: Vec::new(),
+                may_raise_invocation_data: false,
                 signature,
                 effects,
                 implementation: implementation(),
                 implementation_id: PureImplementationId::try_new("test/exact-batch/v1").unwrap(),
-                support_version: "test-v1",
                 result_type: None,
                 static_row_error: None,
                 refine_effects: None,
@@ -2770,5 +2800,180 @@ fn exact_map_prepares_the_target_key_and_checks_the_converted_column() {
                 .as_ref(),
             &[2, 3]
         );
+    }
+}
+
+#[test]
+fn batch_dependencies_are_resolved_before_preparation_from_the_current_catalogue() {
+    use novarocks_functions::{
+        PureKernelAbi,
+        authoring::{FunctionDependency, batch},
+    };
+    for (target, present, expected) in [
+        (DataType::Int64, true, true),
+        (DataType::Boolean, true, false),
+        (DataType::Int64, false, false),
+    ] {
+        let mut entry = batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64));
+        entry.result_type = Some(non_null_result);
+        entry.dependencies.push(FunctionDependency {
+            function: FunctionId::try_new("builtin.scalar/witness/v1").unwrap(),
+            kind: FunctionKind::Scalar,
+            overload: None,
+            arguments: |r| Ok(r.arguments),
+        });
+        entry.implementation = batch(move |contract, request, deps, _| {
+            assert!(expected);
+            assert_eq!(request.logical_argument_count, 1);
+            assert_eq!(contract.value_argument_types().len(), 1);
+            let witness = deps.get(0)?;
+            assert_eq!(
+                witness.binding.selected.overload,
+                witness.installation.implementation.overload
+            );
+            assert_eq!(
+                witness.installation.implementation.abi,
+                PureKernelAbi::ScalarV1
+            );
+            assert!(deps.get(1).is_err());
+            Ok(Batch)
+        });
+        let mut parts = vec![("sample", part(vec![entry]))];
+        if present {
+            let mut witness = part(vec![batch_overload(fixed(
+                if target == DataType::Int64 {
+                    TypeSpec::Int64
+                } else {
+                    TypeSpec::Boolean
+                },
+                TypeSpec::Int64,
+            ))]);
+            witness.facts.name = "witness";
+            parts.push(("witness", witness));
+        }
+        let metadata = bound(parts);
+        let catalog = installed(&metadata);
+        let arguments = [argument(FunctionValueType::new(DataType::Int64, false))];
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &arguments);
+        let selected = case.bind(&Control).unwrap();
+        if expected {
+            check_schema_creator(
+                &catalog,
+                &fixed(TypeSpec::Int64, TypeSpec::Int64),
+                &arguments,
+            );
+        } else {
+            assert!(case.prepare_fresh(&selected, &Control).is_err());
+        }
+    }
+}
+
+#[test]
+fn row_field_signature_uses_the_original_constant_at_every_binding() {
+    use arrow_schema::Field;
+    use novarocks_functions::{ConstantValidation, ConstantValue, authoring::ValueRelation};
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder
+        .register_partial_scalar(
+            "row",
+            ScalarPartialDefinition {
+                facts: ScalarFunctionFacts {
+                    name: NAME,
+                    visibility: FunctionVisibility::Hidden,
+                    description: "",
+                },
+                overloads: vec![ScalarOverload {
+                    signature: ValueRelation::RowField,
+                    implementation: batch(),
+                    implementation_id: PureImplementationId::try_new("test/field/v1").unwrap(),
+                    effects: effects(),
+                    result_type: None,
+                    static_row_error: None,
+                    refine_effects: None,
+                    dependencies: vec![],
+                    may_raise_invocation_data: false,
+                }],
+            },
+        )
+        .unwrap();
+    let catalog = installed(&builder.seal_bound().unwrap());
+    let row = FunctionValueType::new(
+        DataType::Struct(
+            vec![
+                Field::new("a", DataType::Int64, false),
+                Field::new("b", DataType::Utf8, true),
+            ]
+            .into(),
+        ),
+        true,
+    );
+    let function = FunctionId::try_new(FUNCTION).unwrap();
+    let mut previous = None;
+    for i in [0, 1, -1, 2] {
+        let value_type = FunctionValueType::new(DataType::Int32, false);
+        let constant = ConstantValue::from_i32(
+            Arc::new(Field::new("ordinal", DataType::Int32, false)),
+            value_type.clone(),
+            i,
+            ConstantValidation::INPUT_DERIVED,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap();
+        let arguments = [
+            argument(row.clone()),
+            FunctionArgument::Value {
+                value_type,
+                constant: Some(constant),
+            },
+        ];
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::Trusted(&function), &arguments);
+        if !(0..2).contains(&i) {
+            assert!(case.bind(&Control).is_err());
+            continue;
+        }
+        let bound = case.bind(&Control).unwrap();
+        let key = &bound.selected.overload;
+        let expected = if i == 0 {
+            DataType::Int64
+        } else {
+            DataType::Utf8
+        };
+        assert_eq!(result(&bound).data_type(), &expected);
+        assert!(result(&bound).nullable());
+        let exact = CallBinding::Exact {
+            function: &function,
+            overload: key,
+        }
+        .bind(
+            catalog.metadata(),
+            FunctionKind::Scalar,
+            case.request,
+            &Control,
+        )
+        .unwrap();
+        assert_eq!(bound.selected, exact.selected);
+        let overload = catalog
+            .installed_overload_observed(&function, FunctionKind::Scalar, key, &Control)
+            .unwrap();
+        overload
+            .static_scalar_effects_observed(&function, &bound.selected, &Control)
+            .unwrap();
+        if let Some(ref old) = previous {
+            assert!(
+                catalog
+                    .metadata()
+                    .validate_frozen_selection(
+                        &function,
+                        FunctionKind::Scalar,
+                        old,
+                        case.request,
+                        &Control
+                    )
+                    .is_err()
+            );
+        }
+        certify_pair(&case, key);
+        previous = Some(bound.selected.as_ref().clone());
     }
 }

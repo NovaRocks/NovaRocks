@@ -35,12 +35,9 @@ use novarocks_expression::{EvaluationInput, testkit::PassThroughCallHost};
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, PureEngineFunctionCatalog,
-    ScalarInvocationActivation as Activation,
-};
+use novarocks_functions::{PureEngineFunctionCatalog, ScalarInvocationActivation as Activation};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NodeId, ResultField, ResultPort, ValueDef, ValueId, ValueOrigin,
 };
@@ -57,42 +54,26 @@ enum Shape {
     Filter,
 }
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = vec![];
-    for name in [
-        "bitwise_left_shift",
-        "bitwise_right_shift_arithmetic",
-        "bitwise_right_shift",
-        "if",
-        "bitwise_and",
-        "bitwise_or",
-        "bitwise_xor",
-        "bitwise_not",
-        "slice",
-        "__operator_greater_than",
-    ] {
-        let definition = actual.definition(name, FunctionKind::Scalar).unwrap();
-        builder.register(definition.clone()).unwrap();
-        let binding = definition.binding_declaration().unwrap();
-        for overload in binding.overloads() {
-            let declaration = actual
-                .pure_overload_declaration_observed(
-                    binding.function_id(),
-                    definition.kind(),
-                    &overload.identity,
-                    &Control,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: binding.function_id().clone(),
-                kind: definition.kind(),
-                implementation: declaration.implementation().clone(),
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(installed).unwrap()
+    crate::test_catalogue::scalars(
+        &[
+            &novarocks_numeric_functions::NumericFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+            &novarocks_value_functions::ValueFunctions,
+            &crate::test_catalogue::LegacyBuiltinFunctions,
+        ],
+        &[
+            "bitwise_left_shift",
+            "bitwise_right_shift_arithmetic",
+            "bitwise_right_shift",
+            "if",
+            "bitwise_and",
+            "bitwise_or",
+            "bitwise_xor",
+            "bitwise_not",
+            "slice",
+            "__operator_greater_than",
+        ],
+    )
 }
 fn argument(ty: &FunctionValueType) -> novarocks_functions::FunctionArgument {
     novarocks_functions::FunctionArgument::Value {
@@ -293,6 +274,7 @@ fn fixture_family(
             value
         };
         let compare = novarocks_expression::testkit::add_catalogue_predicate(
+            &functions,
             builder.unit(output).unwrap(),
             &mut source_pools,
             novarocks_scalar_types::OperatorFunction::GreaterThan,
@@ -445,20 +427,10 @@ fn batch(
     .unwrap()
 }
 fn bound() -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(131072, 65536, 65536);
-    cfg.max_accounts = 32;
-    cfg.max_active_owners = 4;
-    cfg.metadata_budget_bytes = 16 * 1024;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    QueryMemoryBinding::try_new(
+    crate::runtime::query_memory::test_query_memory_binding(
         QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
+        crate::runtime::execution_runtime::test_memory_manager(),
     )
-    .unwrap()
 }
 fn runtime_control(binding: Option<&QueryMemoryBinding>) -> RuntimeKernelControl {
     let state = RuntimeState::default().with_query_memory(binding.cloned());
@@ -487,8 +459,8 @@ fn runtime_scalar_memory_array_slice_compacts_actual_selected_lists() {
     .unwrap();
     let binding = bound();
     let mut control = runtime_control(Some(&binding));
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("array-slice-selected-lists");
-    control.bind_mem_tracker(Arc::clone(&tracker));
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("array-slice-selected-lists");
+    control.observe_allocations(Arc::clone(&tracker));
     let root = root(&program);
     let mut instance = CompiledExpressionInstance::try_new_with_allocator(
         program.unit(root.unit).unwrap().clone(),

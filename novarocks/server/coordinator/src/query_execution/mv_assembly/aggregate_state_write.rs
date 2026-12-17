@@ -245,12 +245,7 @@ impl PreparedAggregateStateWrite {
         Ok(Self {
             target: target.clone(),
             object,
-            storage: private
-                .result
-                .facts
-                .source_revision()
-                .target_object_id
-                .clone(),
+            storage: private.result.source_revision().target_object_id.clone(),
             publication_id,
             technique,
             old_root: observed
@@ -273,7 +268,7 @@ impl PreparedAggregateStateWrite {
         let incremental = self.technique == ConnectorManagedPublicationTechnique::Incremental;
         let declaration = session.pending_publication_declaration()?;
         let state = self.target.identity();
-        let definition = plan.result.facts.definition();
+        let definition = plan.result.definition();
         let resolution = &definition.query.resolution;
         let basis = &RefreshPlanContract {
             state_baseline: plan.source_baseline.clone(),

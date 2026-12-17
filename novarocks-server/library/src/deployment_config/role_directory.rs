@@ -566,10 +566,6 @@ impl RoleDirectory {
         self.resolve_path(self.loader_path(value.as_str()), value)
     }
 
-    pub(crate) fn resolve_data_path(&self, value: &RoleValue) -> RolePath {
-        self.resolve_path(self.data_dir.join(value.as_str()), value)
-    }
-
     pub(crate) fn resolve_etc_path(&self, value: &RoleValue) -> RolePath {
         self.resolve_path(self.etc_dir.join(value.as_str()), value)
     }

@@ -20,25 +20,16 @@
 use std::{alloc::Layout, collections::VecDeque, ops::Range, sync::Arc};
 
 use arrow::{
-    array::{Array, ArrayRef, StringViewArray},
-    datatypes::DataType,
+    array::{Array, ArrayRef},
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::ScanOutputPolicy;
-use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{
-    KernelEvaluationControl, ScalarResourceError, SourceBackingOwner,
-    custody_type_metadata_upper_bound,
+    KernelEvaluationControl,
     selected_copy::{self, ConcatStructureFailure, CopyConstructionError},
-    source_custody_prefix_facts,
 };
-use novarocks_memory::{CapacityError, PooledFundingError};
 use novarocks_scalar_types::{
-    ControlResourceError, ValueSchemaCreation, ValueTypeStorageLifetime,
-    owned_resources::{
-        layout::{LayoutResourceError, arc_layout},
-        vec::original_resize_growth,
-    },
+    ValueSchemaCreation, ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,
 };
 
 use super::{
@@ -52,11 +43,7 @@ use crate::{
             ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
         },
     },
-    runtime::{
-        kernel_memory::{self, KernelMemoryAdmission},
-        query_memory::QueryMemoryBinding,
-        task::{ExecutionFailure, ExecutionResult},
-    },
+    runtime::task::{ExecutionFailure, ExecutionResult},
 };
 
 #[path = "output_batch/compact.rs"]
@@ -150,14 +137,12 @@ impl Window {
 pub(crate) struct SealedParts {
     head: Window,
     tail: VecDeque<Window>,
-    _tail_storage: Option<ValueTypeStorageLifetime>,
 }
 
 pub(crate) struct OutputBatchBuilder {
     policy: ScanOutputPolicy,
     head: Option<Window>,
     tail: VecDeque<Window>,
-    tail_storage: Option<ValueTypeStorageLifetime>,
     rows: usize,
     size: BatchSize,
     boundary: bool,
@@ -176,7 +161,6 @@ impl OutputBatchBuilder {
             policy,
             head: None,
             tail: VecDeque::new(),
-            tail_storage: None,
             rows: 0,
             size: BatchSize::default(),
             boundary: false,
@@ -381,15 +365,7 @@ impl OutputBatchBuilder {
         if self.head.is_none() {
             self.head = Some(window);
         } else {
-            if !self.reserve_one_tail_window(None)? {
-                return Err(ExecutionFailure::from_domain(
-                    novarocks_value_arrays::ValueError::Arrow(
-                        arrow::error::ArrowError::MemoryError(
-                            "output batch window allocation refused".into(),
-                        ),
-                    ),
-                ));
-            }
+            self.reserve_one_tail_window()?;
             self.tail.push_back(window);
         }
         Ok(())
@@ -399,13 +375,8 @@ impl OutputBatchBuilder {
     pub(crate) fn take_sealed(&mut self) -> Option<SealedParts> {
         let head = self.head.take()?;
         let tail = std::mem::take(&mut self.tail);
-        let tail_storage = self.tail_storage.take();
         self.clear();
-        Some(SealedParts {
-            head,
-            tail,
-            _tail_storage: tail_storage,
-        })
+        Some(SealedParts { head, tail })
     }
 
     /// Queue only accepted rows. A whole input is moved out of `input`;
@@ -419,7 +390,6 @@ impl OutputBatchBuilder {
         selection: OutputBatchRows<'_>,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
-        memory: Option<&QueryMemoryBinding>,
     ) -> ExecutionResult<usize> {
         control.checkpoint(0)?;
         let chunk = input.as_ref().ok_or_else(invalid_selection)?;
@@ -466,15 +436,12 @@ impl OutputBatchBuilder {
                     if row >= chunk.len() {
                         return Err(invalid_selection());
                     }
-                    let next = match sizing.row(row) {
-                        Ok(bytes) => accepted.add(if plain {
-                            bytes.expanded_as_plain()
-                        } else {
-                            bytes
-                        }),
-                        Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(0),
-                        Err(cause) => return Err(cause),
-                    };
+                    let bytes = sizing.row(row)?;
+                    let next = accepted.add(if plain {
+                        bytes.expanded_as_plain()
+                    } else {
+                        bytes
+                    });
                     if (self.rows != 0 || take != 0)
                         && prefix_size.add(next).over_target(self.policy)
                     {
@@ -500,18 +467,14 @@ impl OutputBatchBuilder {
         }
         // Reserve room before moving the original. The first input needs no
         // heap-backed queue, even when it is one very wide representable row.
-        if !self.is_empty() && !self.reserve_one_tail_window(memory)? {
-            return Ok(0);
+        if !self.is_empty() {
+            self.reserve_one_tail_window()?;
         }
         let source_schema = chunk.chunk_schema_ref();
         let window = if entire {
             input.take().expect("validated whole input")
         } else {
-            match make_window(chunk, &selection, take, factory, control) {
-                Ok(window) => window,
-                Err(cause) if !self.is_empty() && is_resource(&cause) => return Ok(0),
-                Err(cause) => return Err(cause),
-            }
+            make_window(chunk, &selection, take, factory, control)?
         };
         let window = if plain {
             plain_window(&window, factory, control)?
@@ -538,65 +501,26 @@ impl OutputBatchBuilder {
         Ok(take)
     }
 
-    fn reserve_one_tail_window(
-        &mut self,
-        memory: Option<&QueryMemoryBinding>,
-    ) -> ExecutionResult<bool> {
-        let capacity = self.tail.capacity();
-        if self.tail.len() < capacity {
-            return Ok(true);
-        }
-        let Some(memory) = memory.filter(|binding| binding.memory_scope().is_some()) else {
-            return Ok(if capacity == 0 {
-                self.tail.try_reserve_exact(1).is_ok()
-            } else {
-                self.tail.try_reserve(1).is_ok()
-            });
-        };
-        let next = if capacity == 0 {
-            1
+    fn reserve_one_tail_window(&mut self) -> ExecutionResult<()> {
+        let result = if self.tail.capacity() == 0 {
+            self.tail.try_reserve_exact(1)
         } else {
-            original_resize_growth::<Window>(capacity, capacity, add(capacity, 1)?)
-                .map_err(|cause| match cause {
-                    ControlResourceError::Control(cause) => ConstructionFailure::Control(cause),
-                    ControlResourceError::SourceModel(detail) => {
-                        ConstructionFailure::InvalidSource(detail.into())
-                    }
-                })?
-                .requested_capacity
+            self.tail.try_reserve(1)
         };
-        let layout = array_layout::<Window>(next)?;
-        if layout.size() < novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES {
-            return Ok(self.tail.try_reserve_exact(1).is_ok());
-        }
-        // Reallocation keeps the old allocator origin. Pay for an independent
-        // ring before moving any windows; old and new remain charged together
-        // until the original ring actually exits.
-        let Some((Some(mut ring), storage)) =
-            optionally_funded(Some(memory), layout.size(), || {
-                let mut ring = VecDeque::new();
-                if ring.try_reserve_exact(next).is_err() {
-                    return Ok(None);
-                }
-                Ok(Some(ring))
-            })?
-        else {
-            return Ok(false);
-        };
-        ring.append(&mut self.tail);
-        self.tail = ring;
-        self.tail_storage = storage;
-        Ok(true)
+        result.map_err(|_| {
+            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Arrow(
+                arrow::error::ArrowError::MemoryError(
+                    "output batch window allocation refused".into(),
+                ),
+            ))
+        })
     }
 
-    /// Flush an actual prefix. Where funding for optional concatenation is
-    /// unavailable, the first self-contained window is immediately publishable
-    /// and later windows stay in selection order for subsequent calls.
+    /// Publish all accepted windows in selection order.
     pub(crate) fn flush_for_receiver(
         &mut self,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
-        memory: Option<&QueryMemoryBinding>,
     ) -> ExecutionResult<Option<Chunk>> {
         control.checkpoint(0)?;
         let Some(head) = self.head.as_ref() else {
@@ -617,7 +541,6 @@ impl OutputBatchBuilder {
                     self.policy,
                     factory,
                     control,
-                    memory,
                     #[cfg(novarocks_dev_controls)]
                     observation.as_mut(),
                 )
@@ -630,14 +553,12 @@ impl OutputBatchBuilder {
                     Ok(Some(chunk))
                 }
                 Ok(None) => self.assemble_receiver_prefix(factory, control),
-                Err(cause) if is_resource(&cause) => Ok(self.take_front()),
                 Err(cause) => Err(cause),
             }
         } else {
             self.flush_receiver_concat(
                 factory,
                 control,
-                memory,
                 #[cfg(novarocks_dev_controls)]
                 observation.as_mut(),
             )
@@ -663,27 +584,9 @@ impl OutputBatchBuilder {
             .transpose()
     }
 
-    fn take_front(&mut self) -> Option<Chunk> {
-        let head = self.head.take()?;
-        self.head = self.tail.pop_front();
-        if self.head.is_none() {
-            self.clear();
-        } else {
-            self.rows -= head.chunk().len();
-            self.size = self.size.subtract(head.size);
-            // A refused combined materialization already decided to flush.
-            self.boundary = true;
-        }
-        match head.data {
-            Part::Chunk(chunk) => Some(chunk),
-            _ => unreachable!("receiver only holds windows"),
-        }
-    }
-
     fn clear(&mut self) {
         self.head = None;
         self.tail = VecDeque::new();
-        self.tail_storage = None;
         self.rows = 0;
         self.size = BatchSize::default();
         self.boundary = false;
@@ -696,11 +599,8 @@ impl OutputBatchBuilder {
         &mut self,
         factory: &dyn InputConstructionFactory,
         control: &dyn KernelEvaluationControl,
-        memory: Option<&QueryMemoryBinding>,
         #[cfg(novarocks_dev_controls)] observe: Option<&mut OutputBatchObservation>,
     ) -> ExecutionResult<Option<Chunk>> {
-        // This optional funding and first-window fallback are receiver-only
-        // migration behavior. MEM2-02 retires the complete-operation grant.
         let head = self.head.as_ref().expect("receiver has a prefix");
         let source = head.chunk();
         #[cfg(novarocks_dev_controls)]
@@ -712,121 +612,57 @@ impl OutputBatchBuilder {
         let count = 1 + self.tail.len();
         let channels = source.columns().len();
         let windows = || std::iter::once(head).chain(self.tail.iter());
-        let mut calculate_peak = || -> ExecutionResult<usize> {
-            let mut peak = arc_layout(Layout::new::<arrow::record_batch::RecordBatch>())
-                .map_err(ConstructionFailure::from)?
-                .size();
-            if channels != 0 {
-                // The original concat kernel allocates a reference table, an
-                // output column table, and its own per-column buffer workspace.
-                peak = add(
-                    peak,
-                    array_layout::<&arrow::record_batch::RecordBatch>(count)?.size(),
-                )?;
-                peak = add(peak, array_layout::<ArrayRef>(channels)?.size())?;
-                let arrow_refs = array_layout::<&dyn Array>(count)?;
-                scratch.request(arrow_refs)?;
-                peak = add(peak, arrow_refs.size())?;
-                retained.request(array_layout::<ArrayRef>(channels)?)?;
-                let mut refs = funded_vec(scratch.as_ref(), count)?;
-                for column in 0..channels {
-                    refs.clear();
-                    refs.extend(windows().map(|window| &window.chunk().columns()[column]));
-                    let mut temporary_request = |layout| scratch.request(layout);
-                    let mut temporary_opaque = |bytes| scratch.observe_opaque_upper_bound(bytes);
-                    let mut result_request = |layout| retained.request(layout);
-                    let mut result_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-                    let mut temporary = ValueSchemaCreation::new(
-                        scratch.storage_lifetime(),
-                        &mut temporary_request,
-                        &mut temporary_opaque,
-                    );
-                    let mut result = ValueSchemaCreation::new(
-                        retained.storage_lifetime(),
-                        &mut result_request,
-                        &mut result_opaque,
-                    );
-                    let facts = selected_copy::preflight_concat_structure_construction(
-                        &refs,
-                        &mut temporary,
-                        &mut result,
-                        &mut |_| -> Result<(), ConstructionFailure> {
-                            control.checkpoint(0).map_err(ExecutionFailure::from)?;
-                            factory.observe_input_work(1)
-                        },
-                    )
-                    .map_err(concat_failure)?;
-                    peak = add(peak, facts.operation_peak_bytes())?;
-                    #[cfg(novarocks_dev_controls)]
-                    if let Some(bytes) = &mut materialized_backing_upper_bytes {
-                        *bytes = bytes.saturating_add(facts.retained_new_backing_upper());
-                    }
-                }
-            }
-            Ok(peak)
-        };
-        let mut preflight = Some(array_layout::<&ArrayRef>(count)?.size());
-        for column in source.columns() {
-            let scratch =
-                selected_copy::flat_concat_preflight_scratch_upper(column.data_type(), count, 0)
-                    .map_err(|cause| ExecutionFailure::from(cause.into_kernel()))?;
-            preflight = match (preflight, scratch) {
-                (Some(current), Some(scratch)) => {
-                    Some(current.max(add(array_layout::<&ArrayRef>(count)?.size(), scratch)?))
-                }
-                _ => None,
-            };
-        }
-        let peak = if let Some(scratch) = preflight {
-            let Some((peak, _)) = optionally_funded(memory, scratch, calculate_peak)? else {
-                return Ok(self.take_front());
-            };
-            peak
-        } else {
-            calculate_peak()?
-        };
-
-        let output = if preflight.is_some() {
-            let peak = add(peak, flat_concat_adoption_peak(windows, source)?)?;
-            optionally_funded_with_backing(memory, peak, |backing| {
-                let parts = self
-                    .take_sealed()
-                    .expect("funded receiver prefix remains buffered");
-                let batch = parts.concat_chunks(control)?;
-                publish_concat(
-                    parts.head.chunk(),
-                    batch,
-                    backing,
-                    retained.as_ref(),
+        if channels != 0 {
+            let arrow_refs = array_layout::<&dyn Array>(count)?;
+            scratch.request(arrow_refs)?;
+            retained.request(array_layout::<ArrayRef>(channels)?)?;
+            let mut refs = funded_vec(scratch.as_ref(), count)?;
+            for column in 0..channels {
+                refs.clear();
+                refs.extend(windows().map(|window| &window.chunk().columns()[column]));
+                let mut temporary_request = |layout| scratch.request(layout);
+                let mut temporary_opaque = |bytes| scratch.observe_opaque_upper_bound(bytes);
+                let mut result_request = |layout| retained.request(layout);
+                let mut result_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
+                let mut temporary = ValueSchemaCreation::new(
+                    scratch.storage_lifetime(),
+                    &mut temporary_request,
+                    &mut temporary_opaque,
+                );
+                let mut result = ValueSchemaCreation::new(
                     retained.storage_lifetime(),
-                    factory,
-                    control,
+                    &mut result_request,
+                    &mut result_opaque,
+                );
+                let facts = selected_copy::preflight_concat_structure_construction(
+                    &refs,
+                    &mut temporary,
+                    &mut result,
+                    &mut |_| -> Result<(), ConstructionFailure> {
+                        control.checkpoint(0).map_err(ExecutionFailure::from)?;
+                        factory.observe_input_work(1)
+                    },
                 )
-            })?
-        } else {
-            let funded = optionally_funded(memory, peak, || {
-                let parts = self
-                    .take_sealed()
-                    .expect("funded receiver prefix remains buffered");
-                let batch = parts.concat_chunks(control)?;
-                Ok((parts, batch))
-            })?;
-            match funded {
-                Some(((parts, batch), backing)) => Some(publish_concat(
-                    parts.head.chunk(),
-                    batch,
-                    backing,
-                    retained.as_ref(),
-                    retained.storage_lifetime(),
-                    factory,
-                    control,
-                )?),
-                None => None,
+                .map_err(concat_failure)?;
+                #[cfg(not(novarocks_dev_controls))]
+                let _ = facts;
+                #[cfg(novarocks_dev_controls)]
+                if let Some(bytes) = &mut materialized_backing_upper_bytes {
+                    *bytes = bytes.saturating_add(facts.retained_new_backing_upper());
+                }
             }
-        };
-        let Some(output) = output else {
-            return Ok(self.take_front());
-        };
+        }
+        let parts = self
+            .take_sealed()
+            .expect("receiver prefix remains buffered");
+        let batch = parts.concat_chunks(control)?;
+        let output = publish_concat(
+            parts.head.chunk(),
+            batch,
+            retained.as_ref(),
+            retained.storage_lifetime(),
+            control,
+        )?;
         #[cfg(novarocks_dev_controls)]
         if let Some(observe) = observe {
             *observe = OutputBatchObservation {
@@ -883,15 +719,7 @@ impl SealedParts {
             retained.storage_lifetime()
         };
         let batch = self.concat_chunks(control)?;
-        publish_concat(
-            source,
-            batch,
-            None,
-            retained.as_ref(),
-            storage,
-            factory,
-            control,
-        )
+        publish_concat(source, batch, retained.as_ref(), storage, control)
     }
 
     fn concat_chunks(&self, control: &dyn KernelEvaluationControl) -> ExecutionResult<RecordBatch> {
@@ -911,21 +739,11 @@ impl SealedParts {
 fn publish_concat(
     source: &Chunk,
     batch: RecordBatch,
-    backing: Option<ValueTypeStorageLifetime>,
     retained: &dyn InputConstructionOwner,
     storage: ValueTypeStorageLifetime,
-    factory: &dyn InputConstructionFactory,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Chunk> {
-    let (_, mut columns, rows) = batch.into_parts();
-    if let Some(backing) = backing {
-        // An Arrow alias can outlive both the grant and the output Chunk.
-        for column in &mut columns {
-            control.checkpoint(0)?;
-            *column =
-                factory.retain_decoded_source(Arc::clone(column), backing.clone(), retained)?;
-        }
-    }
+    let (_, columns, rows) = batch.into_parts();
     wrap_schema_output(
         source.chunk_schema_ref(),
         source.position_shard_source().cloned(),
@@ -1097,92 +915,6 @@ fn plain_window(
     )
 }
 
-fn flat_concat_adoption_peak<'a, I>(
-    windows: impl Fn() -> I,
-    source: &Chunk,
-) -> ExecutionResult<usize>
-where
-    I: Iterator<Item = &'a Window>,
-{
-    let owner =
-        SourceBackingOwner::<ValueTypeStorageLifetime>::owned_request_facts().map_err(|cause| {
-            match cause {
-                ScalarResourceError::Arithmetic => LayoutResourceError::Arithmetic.into(),
-                ScalarResourceError::SourceModel(detail)
-                | ScalarResourceError::Invariant(detail) => {
-                    ConstructionFailure::InvalidSource(detail.into())
-                }
-            }
-        })?;
-    let prefix = source_custody_prefix_facts().requests().bytes();
-    let mut total = add(owner.typed_peak_upper(), owner.global_peak_upper())?;
-    total = add(total, prefix)?;
-    let mut peak = arc_layout(Layout::new::<RecordBatch>())
-        .map_err(ConstructionFailure::from)?
-        .size();
-    for (ordinal, column) in source.columns().iter().enumerate() {
-        let custody = match column.data_type() {
-            DataType::Utf8View | DataType::Dictionary(..) => {
-                // Arrow's view concat appends the existing buffer tables.
-                // Dictionary keys and Utf8 offsets have no variadic table.
-                let mut variadic = 0usize;
-                if column.data_type() == &DataType::Utf8View {
-                    for window in windows() {
-                        let array = window.chunk().columns()[ordinal]
-                            .as_any()
-                            .downcast_ref::<StringViewArray>()
-                            .ok_or_else(invalid_selection)?;
-                        variadic = add(variadic, array.data_buffers().len())?;
-                    }
-                }
-                let facts = SourceBackingOwner::<ValueTypeStorageLifetime>::flat_ipc_request_upper(
-                    column.data_type(),
-                    variadic,
-                    novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES,
-                )?;
-                add(facts.typed_peak_upper(), facts.global_peak_upper())?
-            }
-            _ => custody_type_metadata_upper_bound(1)?,
-        };
-        peak = add(peak, add(total, custody)?)?;
-    }
-    Ok(peak)
-}
-
-pub(crate) fn optionally_funded<T>(
-    memory: Option<&QueryMemoryBinding>,
-    peak: usize,
-    construct: impl FnOnce() -> ExecutionResult<T>,
-) -> ExecutionResult<Option<(T, Option<ValueTypeStorageLifetime>)>> {
-    optionally_funded_with_backing(memory, peak, |backing| Ok((construct()?, backing)))
-}
-
-fn optionally_funded_with_backing<T>(
-    memory: Option<&QueryMemoryBinding>,
-    peak: usize,
-    construct: impl FnOnce(Option<ValueTypeStorageLifetime>) -> ExecutionResult<T>,
-) -> ExecutionResult<Option<T>> {
-    let Some(scope) = memory.and_then(QueryMemoryBinding::memory_scope) else {
-        return construct(None).map(Some);
-    };
-    let peak = attributed_peak(peak)?;
-    let grant = match kernel_memory::request_pooled_operation(scope, "KernelBacking", peak) {
-        KernelMemoryAdmission::Granted(grant) => grant,
-        KernelMemoryAdmission::PoolPending
-        | KernelMemoryAdmission::PooledRefused(PooledFundingError::Credit(_)) => return Ok(None),
-        KernelMemoryAdmission::PooledRefused(cause) => {
-            return Err(ExecutionFailure::from_domain(
-                novarocks_memory_failure::PooledFundingFailure(cause),
-            ));
-        }
-        KernelMemoryAdmission::Refused(cause) => return Err(memory_failure(cause)),
-    };
-    grant
-        .run(|| construct(Some(grant.backing_storage())))
-        .map_err(memory_failure)?
-        .map(Some)
-}
-
 fn array_layout<T>(count: usize) -> Result<Layout, ConstructionFailure> {
     Layout::array::<T>(count).map_err(|_| LayoutResourceError::Arithmetic.into())
 }
@@ -1192,25 +924,9 @@ fn add(left: usize, right: usize) -> Result<usize, ConstructionFailure> {
         .ok_or_else(|| LayoutResourceError::Arithmetic.into())
 }
 
-fn attributed_peak(bytes: usize) -> Result<usize, ConstructionFailure> {
-    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
-    let tags = (bytes / ATTRIBUTION_THRESHOLD_BYTES)
-        .checked_mul(ATTRIBUTION_TOKEN_BYTES)
-        .ok_or(LayoutResourceError::Arithmetic)?;
-    add(bytes, tags)
-}
-
 fn invalid_selection() -> ExecutionFailure {
     ConstructionFailure::InvalidSource("output batch row selection is outside its source".into())
         .into()
-}
-
-fn is_resource(cause: &ExecutionFailure) -> bool {
-    cause.failure_fact().class() == FailureClass::Resource
-}
-
-fn memory_failure(cause: CapacityError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::CapacityFailure(cause))
 }
 
 fn concat_failure(cause: ConcatStructureFailure<ConstructionFailure>) -> ExecutionFailure {

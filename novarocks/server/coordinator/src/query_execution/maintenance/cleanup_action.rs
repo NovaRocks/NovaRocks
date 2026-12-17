@@ -576,7 +576,6 @@ async fn reject_mv(
     })?;
     let guarded = crate::mv::domain::iceberg_guard::guarded_iceberg_table_object_with_cpu(
         &body.planning,
-        body.engine.kernel.mv_readiness().as_ref(),
         &route,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Maintenance,
         body.context.clone(),

@@ -22,6 +22,8 @@
 //! membership, and each function's SQL definition.
 
 use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};
 
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
@@ -34,7 +36,6 @@ use super::window_fixture::{Arg, Call, Key, Shape, compile, installed_catalog, p
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
 use crate::exec::operators::compiled_window::CompiledWindowProcessorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
 type Row = Vec<Option<i64>>;
@@ -584,7 +585,7 @@ fn drive(
 fn unprepared_window_operator(
     program: &Arc<LocalProgram>,
     output_rows: NonZeroU32,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
@@ -601,7 +602,7 @@ fn unprepared_window_operator(
         Arc::clone(&tracker),
         error,
     ));
-    operator.set_mem_tracker(tracker);
+
     operator.bind_runtime_state(state).unwrap();
     operator
 }
@@ -611,8 +612,8 @@ fn tracked_operator(
     output_rows: NonZeroU32,
     state: &RuntimeState,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
-    let tracker = MemTracker::new_root("window oracle construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("window oracle construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = unprepared_window_operator(program, output_rows, tracker, state);
     operator.prepare().unwrap();
     operator
@@ -1120,7 +1121,7 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
             ),
         ],
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),
@@ -1160,7 +1161,10 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
         order: vec![key(O, true, false)],
         calls,
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),
@@ -1299,8 +1303,8 @@ fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
             None,
         );
         let state = RuntimeState::default();
-        let tracker = MemTracker::new_root("original BY output layout fixture");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("original BY output layout fixture");
+        tracker.reject_above(64 * 1024 * 1024);
         let original = super::aggregate_fixture::runtime_construction_factory(
             Arc::clone(&tracker),
             state.error_state(),
@@ -1360,7 +1364,7 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
     let input_schema = window_input_schema(&program);
     for cancel in [false, true] {
         let state = RuntimeState::default();
-        let tracker = MemTracker::new_root("late owned window batch");
+        let tracker = LayoutProbe::new("late owned window batch");
         let mut operator = unprepared_window_operator(
             &program,
             NonZeroU32::new(2).unwrap(),
@@ -1388,7 +1392,7 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
             state.error_state().set_error(original.clone());
             Some(original)
         } else {
-            tracker.install_limit_once(tracker.current()).unwrap();
+            tracker.reject_above(tracker.current());
             None
         };
         let failure = driver.advance_to_boundary().unwrap_err();

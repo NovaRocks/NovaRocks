@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0336
+  - id: ADR-0339
     scope: "End failed or cancelled statement waits independently of detached work. Preserve readiness, publication, cumulative effects and actual convergence."
-    link: "ADR-0336-query-failure-isolation-and-bounded-waits.md"
+    link: "ADR-0339-query-failure-isolation-and-bounded-waits.md"
   - id: ADR-0335
     scope: "Retire result prepayment and additional grants for subordinate work. Preserve the logical owner and publication rules."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Design: ADR-0336 (docs/adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)
+// Design: ADR-0339 (docs/adr/ADR-0339-query-failure-isolation-and-bounded-waits.md)
 //! The process supervisor never drives a role shutdown or waits on a
 //! Tokio timer. A blocked listener, executor, or the entire blocking pool
 //! cannot prevent receipt of the original absolute stop deadline.

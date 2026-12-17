@@ -49,7 +49,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "double",
             "(f64,f64)->f64",
             "selected-v1",
-            "numeric-binary-profile-v1",
         ),
         (
             "pow",
@@ -57,7 +56,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "double",
             "(f64,f64)->f64",
             "selected-v1",
-            "numeric-binary-profile-v1",
         ),
         (
             "power",
@@ -65,7 +63,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "double",
             "(f64,f64)->f64",
             "selected-v1",
-            "numeric-binary-profile-v1",
         ),
         (
             "reverse",
@@ -73,7 +70,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "varchar(x)",
             "(varchar(x))->varchar(x)",
             "selected-v1",
-            "string-reverse-profile-v1",
         ),
         (
             "reverse",
@@ -81,7 +77,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "varbinary",
             "(binary)->binary",
             "selected-v1",
-            "string-reverse-profile-v1",
         ),
         (
             "reverse",
@@ -89,7 +84,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "array(T)",
             "(list<any<T>>)->list<any<T>>",
             "array-selected-v1",
-            "string-reverse-profile-v1",
         ),
         (
             "last_day_of_month",
@@ -97,7 +91,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "date",
             "(date)->date",
             "selected-v1",
-            "date-shift-profile-v1",
         ),
         (
             "last_day_of_month",
@@ -105,7 +98,6 @@ fn builtin_pilots_publish_the_selected_installations() {
             "date",
             "(timestamp(p))->date",
             "selected-v1",
-            "date-shift-profile-v1",
         ),
         (
             "last_day_of_month",
@@ -113,11 +105,10 @@ fn builtin_pilots_publish_the_selected_installations() {
             "date",
             "(timestamp(p) with time zone)->date",
             "selected-v1",
-            "date-shift-profile-v1",
         ),
     ];
     assert_eq!(rows.len(), expected.len());
-    for (name, arguments, result, signature, implementation, support) in expected {
+    for (name, arguments, result, signature, implementation) in expected {
         let row = rows
             .iter()
             .find(|row| row.name == name && row.argument_types == arguments)
@@ -139,8 +130,12 @@ fn builtin_pilots_publish_the_selected_installations() {
                 &control,
             )
             .unwrap();
-        let (kernel, installed_support) = installed.checked_installation().unwrap();
-        assert_eq!(installed_support, support);
+        let installation = installed.checked_installation().unwrap();
+        assert_eq!(
+            installation.support(),
+            novarocks_functions::InstallationSupport::RegisteredScalar
+        );
+        let kernel = installation.identity();
         assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
         assert_eq!(
             kernel.implementation.implementation.as_str(),
@@ -540,7 +535,7 @@ fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
 }
 
 #[test]
-fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
+fn numeric_installations_keep_exact_identities_and_per_overload_effects() {
     use novarocks_functions::{
         FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVolatility,
         authoring::{
@@ -554,23 +549,23 @@ fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
         "log10", "log2", "radians", "sign", "sin", "sqrt", "tan",
     ];
     let profiles = [
-        ("abs", 7, "abs-profile-v1"),
-        ("mod", 7, "binary-operator-profile-v1"),
-        ("rand", 5, "rand-profile-v1"),
-        ("random", 5, "rand-profile-v1"),
-        ("log", 1, "numeric-elementary-profile-v1"),
-        ("pi", 1, "numeric-elementary-profile-v1"),
-        ("e", 1, "numeric-elementary-profile-v1"),
-        ("round", 14, "round-profile-v1"),
-        ("truncate", 4, "truncate-profile-v1"),
+        ("abs", 7),
+        ("mod", 7),
+        ("rand", 5),
+        ("random", 5),
+        ("log", 1),
+        ("pi", 1),
+        ("e", 1),
+        ("round", 14),
+        ("truncate", 4),
     ];
-    for (name, count, support) in profiles.into_iter().chain(unary.map(|name| {
+    for (name, count) in profiles.into_iter().chain(unary.map(|name| {
         let count = if matches!(name, "ceil" | "ceiling" | "floor" | "sign") {
             7
         } else {
             1
         };
-        (name, count, "numeric-unary-profile-v1")
+        (name, count)
     })) {
         let metadata = catalogue.metadata();
         let declaration = metadata
@@ -603,8 +598,12 @@ fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
                     &control,
                 )
                 .unwrap();
-            let (kernel, actual_support) = installed.checked_installation().unwrap();
-            assert_eq!(actual_support, support);
+            let installation = installed.checked_installation().unwrap();
+            assert_eq!(
+                installation.support(),
+                novarocks_functions::InstallationSupport::RegisteredScalar
+            );
+            let kernel = installation.identity();
             assert_eq!(kernel.implementation.overload, overload.identity);
             assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
             assert_eq!(
@@ -778,7 +777,12 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
                 &control,
             )
             .unwrap();
-        let (kernel, support) = installed.checked_installation().unwrap();
+        let installation = installed.checked_installation().unwrap();
+        assert_eq!(
+            installation.support(),
+            novarocks_functions::InstallationSupport::RegisteredScalar
+        );
+        let kernel = installation.identity();
         assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
         assert_eq!(
             kernel.implementation.implementation.as_str(),
@@ -821,7 +825,6 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         let static_effects = installed
             .static_scalar_effects_observed(&bound.function_id, selected, &control)
             .unwrap();
-        assert!(!support.is_empty());
         let may_raise = !matches!(implementation, "prepend-selected-v1" | "append-selected-v1");
         use novarocks_functions::FunctionIntrinsicRowError::MayRaise;
         assert_eq!(installed.effects().own_row_error == MayRaise, may_raise);
@@ -1262,11 +1265,6 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
         let frozen = selected
             .prepare_frozen(&rebound, fresh.call_contract().effects(), &control)
             .unwrap();
-        let expected_profile = match name {
-            "split" => "string-split-profile-v1",
-            "reverse" => "string-reverse-profile-v1",
-            _ => "scalar-rows-profile-v1",
-        };
         let installed = catalogue
             .installed_overload_observed(
                 &bound.function_id,
@@ -1275,8 +1273,12 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
                 &control,
             )
             .unwrap();
-        let (kernel, profile) = installed.checked_installation().unwrap();
-        assert_eq!(profile, expected_profile);
+        let installation = installed.checked_installation().unwrap();
+        assert_eq!(
+            installation.support(),
+            novarocks_functions::InstallationSupport::RegisteredScalar
+        );
+        let kernel = installation.identity();
         assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
         for prepared in [fresh, frozen] {
             let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
@@ -1430,8 +1432,12 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         let installed = catalogue
             .installed_overload_observed(&function, FunctionKind::Scalar, &overload, &control)
             .unwrap();
-        let (kernel, support) = installed.checked_installation().unwrap();
-        assert_eq!(support, "value-conversion-profile-v2");
+        let installation = installed.checked_installation().unwrap();
+        assert_eq!(
+            installation.support(),
+            novarocks_functions::InstallationSupport::RegisteredScalar
+        );
+        let kernel = installation.identity();
         assert_eq!(
             kernel.implementation.implementation.as_str(),
             "builtin.scalar/__value_domain_conversion/selected-v2"

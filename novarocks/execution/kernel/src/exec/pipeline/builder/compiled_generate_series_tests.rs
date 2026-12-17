@@ -22,6 +22,8 @@ use super::family_fixture::{
     FixtureControl, cell, compile, constant_policy, int64_rows, package, run, try_run,
 };
 use crate::exec::pipeline::test_driver::TestDriver;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{Array, ArrayRef, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -275,9 +277,8 @@ fn assert_opened_bounds_once(program: &Arc<LocalProgram>, expected: &[Option<i12
     .unwrap()
     .create(8, 0);
     let state = RuntimeState::default();
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("series compiled bounds creator");
-    source.set_mem_tracker(tracker.clone());
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("series compiled bounds creator");
+
     source.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         Arc::new(RuntimeErrorState::default()),
@@ -550,7 +551,7 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
         }
     }
     let source = literal_source([Some(1), Some(7), Some(2)], true, false);
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let functions = crate::test_catalogue::random();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
@@ -597,7 +598,6 @@ fn compiled_generate_series_batch_uses_actual_creator_through_last_buffer_alias(
     use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
     use crate::runtime::task::ExecutionFailureCause;
     let program = compile(literal_source([Some(1), Some(3), Some(1)], true, false), 8);
@@ -615,8 +615,8 @@ fn compiled_generate_series_batch_uses_actual_creator_through_last_buffer_alias(
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
     drop(missing);
-    let tracker = MemTracker::new_root("series batch creator");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("series batch creator");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -678,7 +678,6 @@ fn compiled_series_prepare_keeps_typed_first_memory_refusal_without_later_constr
     use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     let program = compile(literal_source([Some(1), Some(3), Some(1)], true, false), 8);
@@ -689,7 +688,7 @@ fn compiled_series_prepare_keeps_typed_first_memory_refusal_without_later_constr
         std::num::NonZeroU32::MIN,
     )
     .unwrap();
-    let tracker = MemTracker::new_root("series first schema refusal");
+    let tracker = LayoutProbe::new("series first schema refusal");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -699,7 +698,7 @@ fn compiled_series_prepare_keeps_typed_first_memory_refusal_without_later_constr
     // preparation's first allocation, rather than failing fixture setup.
     let installed_bytes = tracker.current();
     assert!(installed_bytes > 0);
-    tracker.install_limit_once(installed_bytes + 1).unwrap();
+    tracker.reject_above(installed_bytes + 1);
     let error = operator.prepare().unwrap_err();
     assert!(matches!(
         error.cause(),
@@ -723,7 +722,6 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
     use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeState;
     use crate::runtime::task::ExecutionFailureCause;
 
@@ -738,7 +736,7 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    let tracker = MemTracker::new_root("series batch allocation refusal");
+    let tracker = LayoutProbe::new("series batch allocation refusal");
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         state.error_state(),
@@ -750,9 +748,7 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
             .max_rows
             .get(),
     ) * 8;
-    tracker
-        .install_limit_once(prepared_bytes + batch_bytes / 2)
-        .unwrap();
+    tracker.reject_above(prepared_bytes + batch_bytes / 2);
     operator.bind_runtime_state(&state).unwrap();
 
     let layout = program.graph().nodes()[0].output_layout();

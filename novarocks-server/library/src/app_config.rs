@@ -30,11 +30,6 @@ use crate::deployment_config::CatalogDeploymentConfig;
 use crate::deployment_config::PreparedCatalogDeployment;
 #[cfg(test)]
 use crate::env_reference::resolve_env_references;
-use crate::state_store_config::StateStoreAppConfig;
-#[cfg(test)]
-use crate::state_store_config::StateStoreConfig;
-#[cfg(test)]
-use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
@@ -46,7 +41,6 @@ use novarocks_memory::protection::WorkerMemoryLayout;
 use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
-use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
@@ -81,108 +75,6 @@ fn default_sys_log_roll_mode() -> String {
 #[cfg(test)]
 fn default_sys_log_roll_num() -> usize {
     10
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StateStoreProviderKindWire {
-    Sqlite,
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StateStoreAppConfigWire {
-    provider: StateStoreProviderKindWire,
-    cluster_id: String,
-    path: PathBuf,
-    #[serde(default)]
-    limits: StateStoreLimitOverridesWire,
-}
-
-#[cfg(test)]
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StateStoreLimitOverridesWire {
-    max_key_bytes: Option<usize>,
-    max_value_bytes: Option<usize>,
-    max_page_size: Option<usize>,
-    max_transaction_operations: Option<usize>,
-    max_transaction_bytes: Option<usize>,
-    /// Ceiling on one physical transaction. A storage property.
-    ///
-    /// How many attempts an operation may make, and how long it may take
-    /// overall, are application decisions and live under `[application]`. The
-    /// two used to share this section, which let storage configuration dictate
-    /// application retry behaviour.
-    transaction_timeout_ms: Option<u64>,
-}
-#[cfg(test)]
-impl From<StateStoreLimitOverridesWire> for StateStoreLimitOverrides {
-    fn from(w: StateStoreLimitOverridesWire) -> Self {
-        Self {
-            max_key_bytes: w.max_key_bytes,
-            max_value_bytes: w.max_value_bytes,
-            max_page_size: w.max_page_size,
-            max_transaction_operations: w.max_transaction_operations,
-            max_transaction_bytes: w.max_transaction_bytes,
-            transaction_timeout_ms: w.transaction_timeout_ms,
-        }
-    }
-}
-
-/// Application-owned policy, as distinct from provider-enforced limits.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ApplicationConfig {
-    #[serde(default)]
-    pub state_store_policy: StateStoreRunPolicyWire,
-}
-
-/// How hard this application tries against durable storage.
-///
-/// Both fields may tighten the built-in defaults and never relax them, and the
-/// two are validated independently: an operation budget is not required to be
-/// larger or smaller than the provider's per-transaction timeout, because they
-/// bound different things.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct StateStoreRunPolicyWire {
-    pub operation_timeout_ms: Option<u64>,
-    pub max_attempts: Option<usize>,
-}
-
-impl StateStoreRunPolicyWire {
-    pub fn resolve(&self) -> anyhow::Result<StateStoreRunPolicy> {
-        let defaults = StateStoreRunPolicy::default();
-        let timeout = self.operation_timeout_ms.map_or(
-            defaults.operation_timeout(),
-            std::time::Duration::from_millis,
-        );
-        let attempts = self.max_attempts.unwrap_or(defaults.max_attempts());
-        StateStoreRunPolicy::new(attempts, timeout).map_err(|error| {
-            anyhow::anyhow!("InvalidApplicationConfig: state_store_policy.{error}")
-        })
-    }
-}
-
-#[cfg(test)]
-fn state_store_from_wire(wire: StateStoreAppConfigWire) -> StateStoreAppConfig {
-    let StateStoreProviderKindWire::Sqlite = wire.provider;
-    StateStoreAppConfig {
-        store: StateStoreConfig {
-            cluster_id: wire.cluster_id,
-            path: wire.path,
-            limits: wire.limits.into(),
-        },
-    }
-}
-#[cfg(test)]
-fn deserialize_state_store<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<StateStoreAppConfig>, D::Error> {
-    Ok(Option::<StateStoreAppConfigWire>::deserialize(d)?.map(state_store_from_wire))
 }
 
 /// Configuration for the `[cluster]` TOML section.
@@ -332,21 +224,6 @@ pub struct NovaRocksConfig {
 
     #[cfg_attr(test, serde(default))]
     pub runtime: RuntimeConfig,
-
-    #[cfg_attr(test, serde(default, deserialize_with = "deserialize_state_store"))]
-    pub state_store: Option<StateStoreAppConfig>,
-
-    /// Decisions this application makes about its own durable operations.
-    ///
-    /// Kept apart from `[state_store]`, which describes what the storage
-    /// provider enforces. Retry counts and operation budgets belong to whoever
-    /// is asking, not to the thing being asked.
-    #[cfg_attr(test, serde(default))]
-    pub application: ApplicationConfig,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default, rename = "foundationdb_client"))]
-    rejected_foundationdb_client: Option<toml::Value>,
 
     #[cfg_attr(test, serde(default))]
     pub standalone_server: Option<StandaloneServerConfig>,
@@ -510,7 +387,6 @@ fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRock
     let cfg: NovaRocksConfig = value
         .try_into()
         .with_context(|| format!("deserialize config TOML: {}", path.display()))?;
-    validate_state_store_configuration(&cfg)?;
     validate_application_configuration(&cfg)?;
     validate_runtime_configuration(&cfg.runtime)?;
     Ok(cfg)
@@ -574,9 +450,6 @@ impl Default for NovaRocksConfig {
             prepared_catalogs: None,
             prepared_session_defaults: None,
             runtime: RuntimeConfig::default(),
-            state_store: None,
-            application: ApplicationConfig::default(),
-            rejected_foundationdb_client: None,
             query_settings: QuerySettings::default(),
             standalone_server: None,
             _connector: (),
@@ -586,28 +459,10 @@ impl Default for NovaRocksConfig {
     }
 }
 
-#[cfg(test)]
-fn validate_state_store_configuration(config: &NovaRocksConfig) -> Result<()> {
-    if config.rejected_foundationdb_client.is_some() {
-        bail!("InvalidStateStoreConfig: [foundationdb_client] is not supported by the server");
-    }
-    if let Some(state_store) = &config.state_store {
-        state_store.validate()?;
-    }
-    Ok(())
-}
-
-/// Reject an application policy that relaxes a built-in bound, at load.
-///
-/// The policy is resolved again by composition, which is what actually builds
-/// the runner. Doing it here as well is deliberate: a configuration file is
-/// read by more than the startup path, and a value that can never be honoured
-/// should be refused where it is written, not where it is first used.
 fn validate_application_configuration(config: &NovaRocksConfig) -> Result<()> {
     if config.cluster.role == ClusterRole::Coordinator {
         crate::composition::validate_coordinator_workload(&config.runtime)?;
     }
-    config.application.state_store_policy.resolve()?;
     Ok(())
 }
 
@@ -1950,10 +1805,11 @@ impl RuntimeConfig {
         if let Some(layout) = self.memory.worker_layout {
             return Ok(layout);
         }
-        Ok(WorkerMemoryLayout::new(
+        Ok(WorkerMemoryLayout::with_cache_budget(
             self.effective_process_mem_limit_bytes()?,
             self.memory.headroom_bytes,
             None,
+            self.cache.page_cache_capacity,
         )?)
     }
 
@@ -2016,26 +1872,11 @@ impl RuntimeConfig {
 
 #[derive(Clone, Deserialize)]
 pub struct CacheConfig {
-    #[serde(default = "default_page_cache_enable")]
-    pub page_cache_enable: bool,
-    #[serde(default = "default_page_cache_capacity")]
-    pub page_cache_capacity: usize,
-    #[serde(default = "default_page_cache_evict_probability")]
-    pub page_cache_evict_probability: u32,
-    #[serde(default = "default_parquet_meta_cache_enable")]
-    pub parquet_meta_cache_enable: bool,
-    #[serde(default = "default_parquet_meta_cache_capacity")]
-    pub parquet_meta_cache_capacity: usize,
-    #[serde(default = "default_parquet_meta_cache_ttl_seconds")]
-    pub parquet_meta_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_enable")]
-    pub parquet_page_cache_enable: bool,
-    #[serde(default = "default_parquet_page_cache_capacity")]
-    pub parquet_page_cache_capacity: usize,
-    #[serde(default = "default_parquet_page_cache_ttl_seconds")]
-    pub parquet_page_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_decompress_threshold")]
-    pub parquet_page_cache_decompress_threshold: f64,
+    /// Bytes reserved outside the query pool for exact file ranges.
+    #[serde(default)]
+    pub page_cache_capacity: u64,
+    #[serde(skip)]
+    pub(crate) private_cache_budget: bool,
     #[serde(default = "default_datacache_enable")]
     pub datacache_enable: bool,
     #[serde(default = "default_datacache_disk_path")]
@@ -2050,46 +1891,6 @@ pub struct CacheConfig {
     pub datacache_direct_io_enable: bool,
     #[serde(default = "default_datacache_io_align_unit_size")]
     pub datacache_io_align_unit_size: u64,
-}
-
-fn default_parquet_meta_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_capacity() -> usize {
-    11_000
-}
-
-fn default_page_cache_evict_probability() -> u32 {
-    100
-}
-
-fn default_parquet_meta_cache_capacity() -> usize {
-    1000 // Cache up to 1000 file metadata entries
-}
-
-fn default_parquet_meta_cache_ttl_seconds() -> u64 {
-    3600 // 1 hour TTL
-}
-
-fn default_parquet_page_cache_enable() -> bool {
-    true
-}
-
-fn default_parquet_page_cache_capacity() -> usize {
-    10000 // Cache up to 10000 page entries (each entry can be several KB to MB)
-}
-
-fn default_parquet_page_cache_ttl_seconds() -> u64 {
-    1800 // 30 minutes TTL (shorter than metadata cache)
-}
-
-fn default_parquet_page_cache_decompress_threshold() -> f64 {
-    2.0 // Cache decompressed data if uncompressed_size <= 2.0 * compressed_size
 }
 
 fn default_datacache_enable() -> bool {
@@ -2123,17 +1924,8 @@ fn default_datacache_io_align_unit_size() -> u64 {
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            page_cache_enable: default_page_cache_enable(),
-            page_cache_capacity: default_page_cache_capacity(),
-            page_cache_evict_probability: default_page_cache_evict_probability(),
-            parquet_meta_cache_enable: default_parquet_meta_cache_enable(),
-            parquet_meta_cache_capacity: default_parquet_meta_cache_capacity(),
-            parquet_meta_cache_ttl_seconds: default_parquet_meta_cache_ttl_seconds(),
-            parquet_page_cache_enable: default_parquet_page_cache_enable(),
-            parquet_page_cache_capacity: default_parquet_page_cache_capacity(),
-            parquet_page_cache_ttl_seconds: default_parquet_page_cache_ttl_seconds(),
-            parquet_page_cache_decompress_threshold:
-                default_parquet_page_cache_decompress_threshold(),
+            page_cache_capacity: 0,
+            private_cache_budget: false,
             datacache_enable: default_datacache_enable(),
             datacache_disk_path: default_datacache_disk_path(),
             datacache_disk_size: default_datacache_disk_size(),
@@ -2966,113 +2758,6 @@ query_control_task_update_rpc_timeout_ms = 0
                 .to_string()
                 .contains("query_control_task_update_rpc_timeout_ms")
         );
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_loads_explicit_sqlite_provider() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-provider = "sqlite"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-"#,
-        )?;
-
-        let cfg = NovaRocksConfig::load_from_file(temp.path())?;
-
-        let state_store = cfg.state_store.expect("state store config");
-        assert_eq!(
-            state_store.store.path,
-            std::path::PathBuf::from("meta/state-store.sqlite")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_requires_provider() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-"#,
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("state_store.provider must be explicit"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("deserialize config TOML"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_rejects_cross_provider_fields() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-provider = "mysql"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-database = "remote_state"
-"#,
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("cross-provider fields must fail closed"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("deserialize config TOML"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_rejects_relaxed_key_limit() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        let max_key_bytes =
-            novarocks_state_store_sqlite::SQLITE_STATE_STORE_CAPACITY.max_key_bytes + 1;
-        std::fs::write(
-            temp.path(),
-            format!(
-                r#"
-[state_store]
-provider = "sqlite"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-
-[state_store.limits]
-max_key_bytes = {max_key_bytes}
-"#
-            ),
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("configured limits may only tighten provider capacity"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("InvalidStateStoreConfig"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_is_disabled_when_section_is_absent() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(temp.path(), "log_level = \"info\"\n")?;
-
-        let cfg = NovaRocksConfig::load_from_file(temp.path())?;
-
-        assert!(cfg.state_store.is_none());
         Ok(())
     }
 

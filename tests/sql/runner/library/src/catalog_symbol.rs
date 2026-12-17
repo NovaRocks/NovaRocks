@@ -300,12 +300,6 @@ impl CatalogSymbols {
         {
             control.catalog = new.into();
         }
-        if let Some(control) = &mut meta.imv_accelerator_wipe_restart
-            && let Some(catalog) = &mut control.catalog
-            && let Some(new) = self.lookup(catalog)
-        {
-            *catalog = new.into();
-        }
         if let Some(control) = &mut meta.imv_stateless_rebuild
             && let Some(catalog) = &mut control.catalog
             && let Some(new) = self.lookup(catalog)

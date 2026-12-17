@@ -793,16 +793,8 @@ impl WorkerApplicationHost {
         Self::prepare_with_readiness_timeout(config, data_runtime, role_stop, READINESS_TIMEOUT)
     }
 
-    pub fn take_memory_notification_pump(
-        &mut self,
-    ) -> Option<(
-        PoolNotificationPump,
-        Arc<novarocks_execution::runtime::exchange::ExecutionExchangeRegistry>,
-    )> {
-        Some((
-            self.memory_pump.take()?,
-            self.execution_runtime.exchange_registry(),
-        ))
+    pub fn take_memory_notification_pump(&mut self) -> Option<PoolNotificationPump> {
+        self.memory_pump.take()
     }
 
     pub fn ready_marker(&self) -> &str {

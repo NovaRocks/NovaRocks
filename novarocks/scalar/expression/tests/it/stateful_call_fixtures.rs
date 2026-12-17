@@ -22,7 +22,6 @@ use arrow::{
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_constant_types::{ConstantPools, ConstantValidation};
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeLayouts,
@@ -34,11 +33,8 @@ use novarocks_expression::{
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
-use novarocks_functions::EngineFunctionCatalog;
-use novarocks_functions::EngineFunctionCatalogBuilder;
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::FunctionKind;
-use novarocks_functions::InstalledPureKernel;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -74,42 +70,6 @@ const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidation:
         max_library_validation_bytes: 1 << 20,
     },
 );
-
-fn functions(
-    actual: &EngineFunctionCatalog,
-    declarations: &[(&str, Option<usize>)],
-) -> PureEngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
-    for &(name, count) in declarations {
-        let definition = actual.definition(name, FunctionKind::Scalar).unwrap();
-        let declaration = definition.binding_declaration().unwrap();
-        if let Some(count) = count {
-            assert_eq!(declaration.overloads().len(), count);
-        }
-        for overload in declaration.overloads() {
-            let entry = actual
-                .pure_overload_declaration_observed(
-                    declaration.function_id(),
-                    declaration.kind(),
-                    &overload.identity,
-                    &HarnessControl,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: declaration.function_id().clone(),
-                kind: declaration.kind(),
-                implementation: entry.implementation().clone(),
-                aggregate_state_format: overload
-                    .aggregate
-                    .as_ref()
-                    .map(|record| record.state_format.clone()),
-            });
-        }
-        builder.register(definition.clone()).unwrap();
-    }
-    builder.seal_pure(installed).unwrap()
-}
 
 fn input_unit(types: &[FunctionValueType]) -> (BoundExprSetBuilder, ExprPort, Vec<ExprId>) {
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
@@ -232,9 +192,19 @@ fn direct_call(
 }
 
 pub(super) fn binary_program(name: &str) -> StatefulFixture {
-    let actual = build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::catalogue::bundle_metadata(&[&crate::catalogue::Text]);
+    assert_eq!(
+        actual
+            .definition(name, FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap()
+            .overloads()
+            .len(),
+        2
+    );
     direct_call(
-        &functions(&actual, &[(name, Some(2))]),
+        &crate::catalogue::scalar_subset(&actual, &[name]),
         name,
         &[FunctionValueType::new(DataType::Utf8, true)],
         DataType::BinaryView,

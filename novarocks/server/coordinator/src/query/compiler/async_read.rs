@@ -56,7 +56,6 @@ impl CoordinatorQueryCompiler {
         scope: &novarocks_workload_control::WorkScope,
         ports: CoordinatorCompletionPorts<'_>,
         io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
-        state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
         #[cfg(novarocks_dev_controls)] rewrite_statement: Option<
             crate::mv::test_controls::MvRewriteStatementTarget,
         >,
@@ -85,7 +84,6 @@ impl CoordinatorQueryCompiler {
             context.execution(),
             ports,
             scope,
-            state_store,
             #[cfg(novarocks_dev_controls)]
             rewrite_statement,
         )
@@ -100,7 +98,6 @@ impl CoordinatorQueryCompiler {
         execution: &QueryExecutionContext,
         ports: CoordinatorCompletionPorts<'_>,
         scope: &novarocks_workload_control::WorkScope,
-        state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
         #[cfg(novarocks_dev_controls)] rewrite_statement: Option<
             crate::mv::test_controls::MvRewriteStatementTarget,
         >,
@@ -130,7 +127,7 @@ impl CoordinatorQueryCompiler {
         #[cfg(novarocks_dev_controls)]
         let rewrite = match &query {
             ReadCompilerInput::Query(query) => rewrite_statement
-                .zip(self.mv_readiness.test_controls_owner())
+                .zip(self.mv_rewrite.controls.clone())
                 .map(|(target, controls)| {
                     Arc::new(crate::query_execution::completion_facts::ReadRewriteInput {
                         controls,
@@ -146,7 +143,7 @@ impl CoordinatorQueryCompiler {
         let install = (|| {
             let connector_context = connector_planning_context.request();
             let facts =
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                     Arc::clone(&bindings),
                     connector_context.clone(),
                     current_catalog.as_deref(),
@@ -156,7 +153,6 @@ impl CoordinatorQueryCompiler {
                             "completion facts require the admitted result capacity".to_owned(),
                         )
                     })?,
-                    state_store,
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_statement_time(execution.sql_semantics().statement_time())

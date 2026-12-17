@@ -1839,9 +1839,7 @@ fn execute_target_query_with_selected_control(
         failed
     });
     session.set_operation_deadline(None);
-    if meta.kill_fe_after_mv_known_committed_before_projector_cas
-        || meta.kill_fe_after_be_log_contains.is_some()
-    {
+    if meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some() {
         if fault_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return SqlStepOutcome::infrastructure((
                 false,
@@ -1875,8 +1873,7 @@ fn execute_target_query_with_selected_control(
     }
     if fault_completed
         && transport_failure
-        && (meta.kill_fe_after_mv_known_committed_before_projector_cas
-            || meta.kill_fe_after_be_log_contains.is_some())
+        && (meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some())
     {
         // Only this invocation's completed fault owner and typed transport
         // failure authorize the injected disconnect. Neither a configured
@@ -6288,9 +6285,7 @@ fn format_case_timings(timings: &[CaseTiming]) -> String {
     out
 }
 
-/// Every action a successful step asks the runner to perform on the server
-/// itself: an Accelerator wipe, a coordinator restart, and the operator
-/// declaration that retires a restart barrier.
+/// Run requested coordinator restarts and operator declarations after a successful step.
 fn run_post_step_server_actions(
     step: &SqlStep,
     ctx: &SuiteRunContext,
@@ -6303,7 +6298,7 @@ fn run_post_step_server_actions(
         == Some(PublicationCatalogFaultTiming::AfterCoordinatorExit)
     {
         ensure!(
-            step.meta.restart_fe_after_step && step.meta.imv_accelerator_wipe_restart.is_none(),
+            step.meta.restart_fe_after_step,
             "after-coordinator-exit timing requires the original explicit coordinator restart"
         );
         let mut called = false;
@@ -6440,84 +6435,48 @@ fn restart_coordinator_after_step(
     after_exit: Option<&mut dyn FnMut() -> Result<()>>,
     log: &mut String,
 ) -> Result<()> {
-    let Some(wipe) = step.meta.imv_accelerator_wipe_restart.as_ref() else {
-        let directive = if step.meta.kill_fe_after_step {
-            "@kill_fe_after_step"
-        } else if step.meta.restart_fe_after_step {
-            "@restart_fe_after_step"
-        } else {
-            return Ok(());
-        };
-        let mut server = cluster_owner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-        ensure!(
-            server.be_count() != 0,
-            "{directive} requires a runner-owned cross-process coordinator"
-        );
-        if step.meta.kill_fe_after_step {
-            let receipt = server.kill_fe_until(step_deadline)?;
-            let _ = writeln!(
-                log,
-                "    {directive} original coordinator exit: {receipt:?}"
-            );
-            ensure!(
-                receipt.signal == Some(9)
-                    && receipt.group_exit_observed
-                    && receipt.cleanup_complete
-                    && !receipt.owner_lost
-                    && !receipt.lifetime_expired
-                    && receipt.errors.is_empty(),
-                "the original coordinator must have a clean, observed SIGKILL exit"
-            );
-            server.restart_fe_until(step_deadline)
-        } else {
-            match after_exit {
-                Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-                None => server.restart_fe(),
-            }
-        }
-        .context("restart coordinator after successful SQL step")?;
-        drop(server);
-        session
-            .reconnect()
-            .context("reconnect target SQL session after coordinator restart")?;
-        let _ = writeln!(log, "    {directive} PASS");
+    let directive = if step.meta.kill_fe_after_step {
+        "@kill_fe_after_step"
+    } else if step.meta.restart_fe_after_step {
+        "@restart_fe_after_step"
+    } else {
         return Ok(());
     };
-
-    let catalog = wipe.catalog.as_deref().unwrap_or("ice");
-    let fqn = wipe.mv.as_str();
-    let call = format!(
-        "CALL {catalog}.system.novarocks_imv_stateless_rebuild(\"table\" => '{fqn}', level => 'wipe')"
-    );
-    let _ = writeln!(log, "    @imv_accelerator_wipe_restart: {call}");
-    let result = execute_required_query(session, 60, &call)
-        .map_err(|reason| anyhow::anyhow!("@imv_accelerator_wipe_restart failed: {reason}"))?;
-    let level = result
-        .rows
-        .first()
-        .and_then(|row| row.first())
-        .map(String::as_str);
-    if !level.is_some_and(|value| value.eq_ignore_ascii_case("wipe")) {
-        bail!("@imv_accelerator_wipe_restart did not confirm Accelerator wipe");
-    }
     let mut server = cluster_owner
         .lock()
         .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-    if server.be_count() == 0 {
-        bail!("@imv_accelerator_wipe_restart requires a runner-owned cross-process coordinator");
+    ensure!(
+        server.be_count() != 0,
+        "{directive} requires a runner-owned cross-process coordinator"
+    );
+    if step.meta.kill_fe_after_step {
+        let receipt = server.kill_fe_until(step_deadline)?;
+        let _ = writeln!(
+            log,
+            "    {directive} original coordinator exit: {receipt:?}"
+        );
+        ensure!(
+            receipt.signal == Some(9)
+                && receipt.group_exit_observed
+                && receipt.cleanup_complete
+                && !receipt.owner_lost
+                && !receipt.lifetime_expired
+                && receipt.errors.is_empty(),
+            "the original coordinator must have a clean, observed SIGKILL exit"
+        );
+        server.restart_fe_until(step_deadline)
+    } else {
+        match after_exit {
+            Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
+            None => server.restart_fe(),
+        }
     }
-    match after_exit {
-        Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-        None => server.restart_fe(),
-    }
-    .context("restart coordinator after Accelerator wipe")?;
+    .context("restart coordinator after successful SQL step")?;
     drop(server);
     session
         .reconnect()
         .context("reconnect target SQL session after coordinator restart")?;
-    let _ = writeln!(log, "    @imv_accelerator_wipe_restart PASS");
+    let _ = writeln!(log, "    {directive} PASS");
     Ok(())
 }
 
@@ -6549,7 +6508,6 @@ fn validate_publication_step(
             })
         ) || meta.publication_catalog_fault_target.is_none()
             || !meta.restart_fe_after_step
-            || meta.imv_accelerator_wipe_restart.is_some()
             || !publication_execution_mode(mode, convert_legacy)
             || cluster_mode != ClusterMode::CrossProcess)
     {
@@ -6684,7 +6642,7 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
             )
         })
     };
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()
@@ -8002,8 +7960,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     "@kill_fe_after_step requires --cluster-mode cross-process"
                                 );
                                 ensure!(
-                                    !step.meta.restart_fe_after_step
-                                        && step.meta.imv_accelerator_wipe_restart.is_none(),
+                                    !step.meta.restart_fe_after_step,
                                     "@kill_fe_after_step already restarts the coordinator"
                                 );
                             }

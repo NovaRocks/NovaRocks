@@ -54,7 +54,7 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 - 如果使用静态对象存储绑定，相关 coordinator/worker 节点须配置覆盖各自用途的访问域、endpoint 和 path-style；REST Catalog 的 vended 执行材料由实际签请求的 worker 按需取得：
   worker 用 catalog 定义中 `DataCredentialVending` 绑定所指的本地身份认证，按 coordinator 冻结的公开路由上下文（完整请求地址与公开路由请求头）发出请求，因此每个 worker 都须能访问 coordinator 会话实际使用的 REST 地址（含 `/v1/config` 的 `overrides.uri`）与服务端给出的凭证端点，且不经重定向。
 - 每个角色从自己的静态角色目录加载 catalog。开发构建支持显式 `catalog.management=dynamic`；coordinator 同时配置 `catalog.store=memory`。
-  coordinator 的 SQLite StateStore 保留 coordinator 领域状态。外部 orchestrator 管理 worker 生命周期，coordinator 在重启后通过 worker announce 和主动 heartbeat 重建 observed registry。SQLite 适用于单 active coordinator。
+  外部 orchestrator 管理 worker 生命周期，coordinator 在重启后通过 worker announce 和主动 heartbeat 重建 observed registry。
 
 ## 生成安装包
 
@@ -281,11 +281,9 @@ task.termination-timeout=1m
 `coordinator/node.properties` 使用与各 worker 相同的 `node.environment`、独立的 `node.id`，
 并按 coordinator 部署选择 `node.data-dir`、`node.internal-address` 与 `node.bind-ip`。
 
-`coordinator/novarocks.properties` 指定本地状态库。
+`coordinator/novarocks.properties` 可配置内部通信的接收容量。
 
 ```properties
-novarocks.state-store.cluster-id=production-cluster
-novarocks.state-store.path=meta/fe-state-store.sqlite
 novarocks.runtime.internal-communication-ingress.worker-threads=8
 novarocks.runtime.internal-communication-ingress.max-blocking-threads=64
 novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864
@@ -299,7 +297,7 @@ novarocks.cluster.heartbeat-timeout-retries=3
 coordinator 的 RPC 消息上限用于出站客户端。
 将消息上限与 worker 一起部署，结合 transport 队列、worker Task 准备和结果窗口核对实际容量。
 
-匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。SQLite 继续保管 coordinator 本地应用状态。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
+匹配的 catalog 定义和通过认证及清单验证的实际 worker 一起决定片段放置。为每个角色安装实际使用的 Iceberg 定义和本机授权，见[角色本地 catalog 部署](catalogs.md)。Iceberg 支持持久表读写。Paimon 保留 catalog 配置及投影，目录和读取能力暂停。
 
 启动 coordinator：
 
@@ -655,7 +653,7 @@ coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordin
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
-P 的 70%。两项支持固定字节数，headroom 与查询上限之和须在 P 以内。
+P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
 coordinator 只提供进程内存观测，并以条数和最小寿命约束查询历史。
 
 在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
@@ -665,6 +663,32 @@ coordinator 只提供进程内存观测，并以条数和最小寿命约束查�
 同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
+
+### Worker 文件缓存迁移
+
+在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
+
+```properties
+novarocks.runtime.cache.page-cache-capacity=67108864
+```
+
+未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
+
+升级前从每台 Worker 及配置模板删除下面五个旧键。表内均省略 `novarocks.runtime.cache.`。旧键即使填 `false` 或与容量并存也会被拒绝。
+
+| 旧键 | 迁移动作 |
+| --- | --- |
+| `page-cache-enable`、`parquet-page-cache-enable` | 如果以前已有正容量但依靠任一开关关闭，请同时移除容量或设为 `0`。保留正容量会启用缓存。 |
+| `page-cache-evict-probability` | 删除。按条目的实际字节权重进行 LRU 逐出。 |
+| `parquet-meta-cache-enable`、`parquet-meta-cache-ttl-seconds` | 删除。Parquet 检查结果仅在扫描内复用。 |
+
+仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
+
+```sql
+SET SESSION novarocks_enable_populate_datacache = false;
+```
+
+同时设置 `novarocks_enable_scan_datacache = false` 可绕过已有条目。用 `RESET SESSION` 分别恢复默认权限。回退时同步恢复匹配版本的配置。参见 [ADR-0336](../../adr/ADR-0336-worker-file-cache-budget-and-ownership.md) 和[文件缓存指标](metrics-migration.md#worker-文件缓存指标)。
 
 ### Root 保留与大快照
 

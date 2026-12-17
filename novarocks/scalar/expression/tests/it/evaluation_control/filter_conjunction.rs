@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 #[test]
 fn filter_conjunction_actual_every_runtime_callback_seven_causes_prefix_no_tail_latch() {
-    let f = fixture(FilterShape::TwoCounts);
+    let f = fixture(crate::catalogue::comparisons(), FilterShape::TwoCounts);
     let input = batch(&f, &[0, 1, 0], &[]);
     let success = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
     group(&f)
@@ -86,7 +86,7 @@ fn filter_conjunction_actual_every_runtime_callback_seven_causes_prefix_no_tail_
 
 #[test]
 fn filter_conjunction_actual_row_quantum_and_empty_schema_validation() {
-    let f = fixture(FilterShape::TwoCounts);
+    let f = fixture(crate::catalogue::comparisons(), FilterShape::TwoCounts);
     let input = batch(&f, &vec![0; 321], &[]);
     let control = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
     assert_eq!(

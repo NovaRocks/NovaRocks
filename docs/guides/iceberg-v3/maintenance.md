@@ -179,7 +179,7 @@ S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端�
 字节数与删除事实，同时标明次批结果未知。迟到回执不改写原终态。
 
 重新提交前先看[原查询的分离日志](../deployment/metrics-migration.md#按查询定位)，核对实际删除结果。
-重新执行时从新的表元数据和列举重新判断。详见 [ADR-0336](../../adr/ADR-0336-query-failure-isolation-and-bounded-waits.md)。
+重新执行时从新的表元数据和列举重新判断。详见 [ADR-0339](../../adr/ADR-0339-query-failure-isolation-and-bounded-waits.md)。
 
 ## 旧 `CALL`、提交与其它清理
 

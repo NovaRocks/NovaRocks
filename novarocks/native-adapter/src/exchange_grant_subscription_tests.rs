@@ -21,7 +21,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::{
     ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
 };
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_execution::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverRegistration, UnavailableExchangeReceiverPort,
 };
@@ -248,13 +248,6 @@ impl ExchangeReceiverPort for TestPort {
         // This subscription script has no actual consuming input and therefore
         // cannot author a close disposition from its observation-only states.
         UnavailableExchangeReceiverPort.stream_close_facts(key, streams)
-    }
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeReceiverKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        UnavailableExchangeReceiverPort.ensure_mem_tracker(key, root)
     }
 
     fn snapshot(&self, _: ExchangeReceiverKey) -> Option<ExchangeReceiverSnapshot> {
@@ -1420,6 +1413,20 @@ pub(crate) struct RealUnitReceiverFixture {
 pub(crate) fn real_unit_receiver_fixture(
     delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
 ) -> RealUnitReceiverFixture {
+    receiver_with_limit(delivery, None).0
+}
+
+#[cfg(novarocks_dev_controls)]
+struct ReceiverMemory {
+    scope: novarocks_memory::MemoryScope,
+    _pump: novarocks_execution::runtime::node_memory::PoolNotificationPump,
+}
+
+#[cfg(novarocks_dev_controls)]
+fn receiver_with_limit(
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
+    limit: Option<u64>,
+) -> (RealUnitReceiverFixture, Option<ReceiverMemory>) {
     use novarocks_execution::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -1437,10 +1444,24 @@ pub(crate) fn real_unit_receiver_fixture(
         base.destination_node(),
     )
     .unwrap();
-    let mut functions =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
-        .unwrap();
+    use novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits;
+    let manager = match limit {
+        None => crate::worker_test_support::test_local_memory(),
+        Some(bytes) => Arc::new(
+            novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, bytes).unwrap(),
+        ),
+    };
+    let defaults = ExchangeFlowLimits::default();
+    let limits = if limit.is_some() {
+        ExchangeFlowLimits::try_new(
+            96 * 1024,
+            defaults.transport_timeout(),
+            std::num::NonZeroUsize::new(defaults.max_unit_payload_bytes()).unwrap(),
+        )
+        .unwrap()
+    } else {
+        defaults
+    };
     let execution = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
@@ -1457,9 +1478,8 @@ pub(crate) fn real_unit_receiver_fixture(
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
-            Arc::new(functions.seal().unwrap()),
-            crate::worker_test_support::test_local_memory(),
-            novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
+            crate::test_catalogue::execution_function_set(),
+            manager.clone(), limits,
         )
         .unwrap(),
     );
@@ -1474,7 +1494,7 @@ pub(crate) fn real_unit_receiver_fixture(
     let failure = Arc::new(RuntimeErrorState::for_task(owner.clone()));
     let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("real receiver decoder"), failure.clone(),
+        LayoutProbe::new("real receiver decoder"), failure.clone(),
     ).unwrap();
     let port = Arc::new(ExecutionRuntimeExchangeReceiverPort::new(execution.clone()));
     let key = ExchangeReceiverKey {
@@ -1494,8 +1514,59 @@ pub(crate) fn real_unit_receiver_fixture(
         }
     })
     .unwrap();
-    port.bind_unit_receiver(key, vec![stream], failure.clone(), 64 * 1024 * 1024, None)
+    let memory = if let Some(limit) = limit {
+        use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
+        use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
+        let pump = execution
+            .node_memory()
+            .attach_pool(manager.pool_handle().unwrap())
+            .unwrap();
+        let original = stream.destination();
+        let id = original.query_execution_id().query_id();
+        let query = manager
+            .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+            .unwrap();
+        assert_eq!(query.limit_bytes(), limit);
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(original.stage_id().get()),
+            )
+            .unwrap();
+        // The adapter target installs the real allocation hook. Check the
+        // aligned request and trailer are visible before exercising ingress.
+        let block = scope.run(|| std::hint::black_box(vec![1u8; 1024])).unwrap();
+        assert_eq!(scope.accounted_bytes(), 1032);
+        drop(block);
+        assert_eq!(scope.accounted_bytes(), 0);
+        let binding = QueryMemoryBinding::for_worker_scope(
+            original.query_execution_id(),
+            &manager,
+            scope.clone(),
+        )
         .unwrap();
+        binding
+            .validate_task_runtime(owner.identity(), &execution)
+            .unwrap();
+        owner
+            .execution_measurements()
+            .unwrap()
+            .bind_memory(scope.observe());
+        port.bind_unit_receiver_with_memory(
+            key,
+            vec![stream],
+            failure.clone(),
+            64 * 1024 * 1024,
+            binding,
+            novarocks_execution_types::ExchangeInputOrder::Unordered,
+        )
+        .unwrap();
+        Some(ReceiverMemory { scope, _pump: pump })
+    } else {
+        port.bind_unit_receiver(key, vec![stream], failure.clone(), 64 * 1024 * 1024, None)
+            .unwrap();
+        None
+    };
     let registry_key = ExchangeKey {
         task_key_hi: key.task_key.high(),
         task_key_lo: key.task_key.low(),
@@ -1520,18 +1591,192 @@ pub(crate) fn real_unit_receiver_fixture(
         .unwrap(),
     )
     .unwrap();
-    RealUnitReceiverFixture {
-        stream,
-        execution,
-        owner,
-        failure,
-        factory,
-        port,
-        key,
-        registry_key,
-        descriptor: Arc::new(descriptor),
-        _preparation: preparation,
-    }
+    (
+        RealUnitReceiverFixture {
+            stream,
+            execution,
+            owner,
+            failure,
+            factory,
+            port,
+            key,
+            registry_key,
+            descriptor: Arc::new(descriptor),
+            _preparation: preparation,
+        },
+        memory,
+    )
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_custody() {
+    use novarocks_execution::runtime::task::io::exchange_unit::{
+        EXCHANGE_ROUTE_FAILURE_STOP, ExchangeDemandEntry, ExchangeDemandOperation,
+        ExchangeUnitReceiverFrame,
+    };
+    use novarocks_execution_types::ExchangeDeliveryRequirement;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
+    const UNIT: u64 = 40 * 1024;
+    // One column has a 36-byte header plus one tag. The 27-byte alignment
+    // prefix rounds the 40 KiB copy to one additional line plus its trailer.
+    const PHYSICAL: i64 = 40 * 1024 + 64 + 8;
+    let (f, memory) = receiver_with_limit(ExchangeDeliveryRequirement::MustDrain, Some(64 * 1024));
+    let memory = memory.unwrap();
+    let scope = &memory.scope;
+    let registry = f.execution.exchange_registry();
+    let snapshot = || registry.try_flow_snapshot().unwrap();
+    let backlog = ExchangeBacklog {
+        next_sequence: ExchangeUnitSequence::try_new(1).unwrap(),
+        start_offset: 0,
+        pending_wire_bytes: UNIT * 2,
+        head_wire_bytes: UNIT,
+        following_wire_lengths: vec![UNIT],
+    };
+    let grant = f
+        .port
+        .register_unit_demand(
+            f.key,
+            ExchangeDemandEntry {
+                stream: f.stream,
+                operation: ExchangeDemandOperation::Register(backlog),
+            },
+        )
+        .unwrap();
+    assert_eq!(grant.facts.credit_end_offset, UNIT * 2);
+    assert_eq!(snapshot().window_bytes_per_receiver, 96 * 1024);
+    assert_eq!(snapshot().granted_not_received_bytes, UNIT * 2);
+    assert_eq!(snapshot().received_not_claimed_bytes, 0);
+    assert_eq!(scope.query().outstanding_growth_bytes(), 0);
+    let metadata = scope.accounted_bytes();
+    assert!((0..PHYSICAL).contains(&metadata));
+    let deliver = |sequence| {
+        f.port.receive_unit(
+            f.key,
+            ExchangeUnitReceiverFrame::test_single_unit(
+                f.stream,
+                1,
+                sequence,
+                (sequence - 1) * UNIT,
+                Bytes::from(vec![7; UNIT as usize]),
+                false,
+            ),
+        )
+    };
+    assert_eq!(deliver(1).unwrap().facts.custody_through, 1);
+    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    assert_eq!(snapshot().granted_not_received_bytes, UNIT);
+    assert_eq!(snapshot().received_not_claimed_bytes, UNIT);
+    assert_eq!(deliver(1).unwrap().facts.custody_through, 1);
+    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    assert_eq!(deliver(2).unwrap_err(), EXCHANGE_ROUTE_FAILURE_STOP);
+    assert!(f.owner.wait_until_stopped(Duration::from_secs(2)));
+    let accepted = f.owner.accepted().unwrap();
+    let original = accepted.originating_failure().unwrap();
+    assert!(std::ptr::eq(
+        original.cause(),
+        f.failure.error().unwrap().cause()
+    ));
+    let facts = LocalMemoryLimitFacts::from_failure(
+        original.failure_fact(),
+        original.safe_detail().as_str(),
+    )
+    .unwrap();
+    assert_eq!(facts.limit_bytes, 64 * 1024);
+    assert_eq!(facts.allocated_bytes, metadata + PHYSICAL);
+    assert_eq!(facts.delta_bytes, PHYSICAL as u64);
+    let page = registry.unit_sender_states(f.stream.source().task().worker_process_id(), None, 1);
+    assert_eq!(page[0].facts.custody_through, 1);
+    assert_eq!(snapshot().granted_not_received_bytes, 0);
+    assert_eq!(snapshot().received_not_claimed_bytes, UNIT);
+    assert_eq!(scope.accounted_bytes(), metadata + PHYSICAL);
+    f.port.cancel_failed(f.key);
+    f.port.remove(f.key);
+    assert_eq!(scope.accounted_bytes(), 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_wire() {
+    use crate::worker_task_execution::execution_host::tests::encode_declared_exchange_unit;
+    use novarocks_execution::exec::chunk::Chunk;
+    use novarocks_execution::runtime::exchange::ExchangePopResult;
+    use novarocks_execution::runtime::task::io::exchange_unit::{
+        ExchangeDemandEntry, ExchangeUnitReceiverFrame,
+    };
+    use novarocks_execution_types::ExchangeDeliveryRequirement;
+    let (f, memory) = receiver_with_limit(ExchangeDeliveryRequirement::MustDrain, Some(4 << 20));
+    let memory = memory.unwrap();
+    let scope = &memory.scope;
+    let registry = f.execution.exchange_registry();
+    let receiver = f.port.receiver_pin(f.key, 1).unwrap();
+    let chunk = Chunk::try_new_with_columns(
+        real_unit_schema(f.factory.as_ref(), arrow::datatypes::DataType::Int64),
+        vec![Arc::new(arrow::array::Int64Array::from_iter_values(
+            0..4096,
+        ))],
+    )
+    .unwrap();
+    let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
+    let wire = payload.len() as u64;
+    let physical = (payload.len() + 27).next_multiple_of(64) as i64 + 8;
+    f.port
+        .register_unit_demand(
+            f.key,
+            ExchangeDemandEntry::test_backlog(f.stream, 1, 0, wire),
+        )
+        .unwrap();
+    let before = scope.accounted_bytes();
+    f.port
+        .receive_unit(
+            f.key,
+            ExchangeUnitReceiverFrame::test_single_unit(f.stream, 1, 1, 0, payload, true),
+        )
+        .unwrap();
+    assert_eq!(scope.accounted_bytes(), before + physical);
+    assert_eq!(
+        registry
+            .try_flow_snapshot()
+            .unwrap()
+            .received_not_claimed_bytes,
+        wire
+    );
+    let Some(ExchangePopResult::Chunk(decoded)) = receiver.consume_unit_for_fixture(1).unwrap()
+    else {
+        panic!("expected a decoded unit")
+    };
+    assert_eq!(decoded.record_batch(), chunk.record_batch());
+    let alias = decoded.columns()[0].slice(123, 1);
+    drop(decoded);
+    assert_eq!(
+        registry
+            .try_flow_snapshot()
+            .unwrap()
+            .received_not_claimed_bytes,
+        0
+    );
+    assert_eq!(
+        registry
+            .try_flow_snapshot()
+            .unwrap()
+            .granted_not_received_bytes,
+        0
+    );
+    assert!(scope.accounted_bytes() >= physical);
+    drop(receiver);
+    f.port.remove(f.key);
+    assert_eq!(
+        alias
+            .as_any()
+            .downcast_ref::<arrow::array::Int64Array>()
+            .unwrap()
+            .value(0),
+        123
+    );
+    assert_eq!(scope.accounted_bytes(), physical);
+    drop(alias);
+    assert_eq!(scope.accounted_bytes(), 0);
 }
 
 #[cfg(novarocks_dev_controls)]

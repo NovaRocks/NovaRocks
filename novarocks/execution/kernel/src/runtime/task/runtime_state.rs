@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use crate::runtime::execution_runtime::ExecutionRuntime;
-use crate::runtime::mem_tracker::MemTracker;
+
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime_filter::RuntimeFilterSessionRef;
@@ -30,7 +30,7 @@ pub(crate) struct RuntimeStateInputs {
     pub(crate) query_id: Option<QueryId>,
     pub(crate) task_key: Option<UniqueId>,
     pub(crate) instance_ordinal: Option<i32>,
-    pub(crate) mem_tracker: Option<Arc<MemTracker>>,
+
     pub(crate) runtime_filter_session: Option<RuntimeFilterSessionRef>,
     pub(crate) execution_runtime: Option<Arc<ExecutionRuntime>>,
     pub(crate) query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -102,7 +102,6 @@ pub(crate) fn build_runtime_state(
         inputs.query_id,
         inputs.task_key,
         inputs.instance_ordinal,
-        inputs.mem_tracker,
         inputs.execution_runtime,
         Arc::new(error_state),
     )

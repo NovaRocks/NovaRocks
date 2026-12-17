@@ -37,6 +37,14 @@ fn same_object_actions_and_children_exit_independently() {
         action.protect(&table, &object);
     }
     assert!(!gate.protects(&table, &other));
+    let state_table = ConnectorTableIdentity {
+        table: "private_aggregate".into(),
+        ..table.clone()
+    };
+    assert!(!gate.protects(&state_table, &other));
+    // Discover the private aggregate only after the original S was registered.
+    first.registration().protect(&state_table, &other);
+    assert!(gate.protects(&state_table, &other));
     drop(first);
     gate.begin_stopping();
     assert!(matches!(
@@ -47,7 +55,9 @@ fn same_object_actions_and_children_exit_independently() {
     drop(second);
     assert!(gate.has_active_activity());
     assert!(gate.protects(&table, &object));
+    assert!(gate.protects(&state_table, &other));
     drop(child);
+    assert!(!gate.protects(&state_table, &other));
     assert!(!gate.protects(&table, &object));
     assert!(!gate.has_active_activity());
 }

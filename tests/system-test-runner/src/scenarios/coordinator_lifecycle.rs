@@ -310,8 +310,8 @@ impl Scenario for StaticFileDisposableCarrier {
         let deadline = context.deadline();
         context
             .handle()
-            .wipe_fe_state_store_and_restart_until(deadline)
-            .context("dispose FE SQLite state and restart from StaticFile")?;
+            .restart_fe_until(deadline)
+            .context("restart FE from StaticFile")?;
         let coordinator_after = context.process_launch_identities().0;
         ensure!(
             coordinator_after != &coordinator_before,
@@ -359,7 +359,7 @@ impl Scenario for StaticFileDisposableCarrier {
             "StaticFile rows changed after FE disposal: {rebuilt:?}"
         );
         context.action(format!(
-            "FE {restarted_pid} rebuilt StaticFile snapshot {digest_before} from empty SQLite and read the original rows"
+            "FE {restarted_pid} rebuilt StaticFile snapshot {digest_before} after restart and read the original rows"
         ));
         Ok(())
     }

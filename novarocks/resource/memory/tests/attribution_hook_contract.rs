@@ -75,10 +75,7 @@ fn hooks_make_no_nested_metadata_allocations_including_first_tls_access() {
     let role = register_thread_role("handler").unwrap();
     freeze_thread_roles();
     set_current_thread_role(role).unwrap();
-    let authority = common::authority(64 * 1024);
-    let closed_account = common::work(&authority);
-    closed_account.retire(&common::exited()).unwrap();
-    let uncovered = closed_account.create_lane_shards();
+    let uncovered = common::uncovered();
     assert!(uncovered.coverage().is_err());
     let uncovered_explicit = uncovered.explicit_owner();
 

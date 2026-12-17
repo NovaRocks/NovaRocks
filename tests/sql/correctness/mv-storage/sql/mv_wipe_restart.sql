@@ -17,9 +17,8 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- The wipe directive clears only the current StateStore MV Accelerator family
--- and immediately restarts the runner-owned FE. The subsequent read can only
--- succeed if startup rediscovers D/L/P/C from REST Catalog + MinIO.
+-- The first named read after coordinator restart must resolve the existing
+-- publication from REST Catalog and MinIO.
 
 -- query 1
 -- @skip_result_check=true

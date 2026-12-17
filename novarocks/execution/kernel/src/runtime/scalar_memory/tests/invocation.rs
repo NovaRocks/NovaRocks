@@ -16,8 +16,9 @@
 // under the License.
 
 use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::{
-    mem_tracker::MemTracker,
     runtime_state::RuntimeState,
     scalar_memory::RuntimeScalarMemoryScope,
     task::{ExecutionFailure, ExecutionFailureCause},
@@ -27,7 +28,6 @@ use arrow::{
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput, StaticExprKind,
     evaluator_view::{UnitStateTemplate, state_template},
@@ -40,18 +40,17 @@ use novarocks_functions::{
     json_value::{JsonWork, format},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::sync::Arc;
 
 const PROJECT_SQL: &str = "SELECT JSON_OBJECT(k VALUE v FORMAT JSON RETURNING JSON) AS j FROM t";
 
-fn runtime_control(tracker: Option<Arc<MemTracker>>) -> RuntimeKernelControl {
+fn runtime_control(tracker: Option<Arc<LayoutProbe>>) -> RuntimeKernelControl {
     let state = RuntimeState::default();
     let mut control = RuntimeKernelControl::new(state.error_state());
     control.bind_runtime_memory(&state);
-    if let Some(tracker) = tracker {
-        control.bind_mem_tracker(tracker);
+    if let Some(probe) = tracker {
+        control.observe_allocations(probe);
     }
     control
 }
@@ -63,8 +62,15 @@ fn programs(sql: &str) -> Vec<Arc<LocalProgram>> {
         Field::new("n", DataType::Int64, true),
         Field::new("flag", DataType::Boolean, true),
     ];
-    let source = sql_source_with_declared_fields(sql, &fields);
-    compiler_results(&source, &installed_builtin_owner_catalogue())
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_json_functions::JsonFunctions,
+        &novarocks_conversion_functions::ConversionFunctions,
+        &novarocks_value_functions::ValueFunctions,
+        &crate::test_catalogue::LegacyBuiltinFunctions,
+    ]);
+    let source =
+        novarocks_sql_testkit::sql_source_with_declared_fields_in(functions.clone(), sql, &fields);
+    compiler_results(&source, &functions)
         .into_values()
         .map(|p| Arc::new(p.expect("actual SQL package compiles")))
         .collect()
@@ -195,7 +201,7 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
-    let tracker = MemTracker::new_root("json-value-selected");
+    let tracker = LayoutProbe::new("json-value-selected");
     let control = runtime_control(Some(tracker));
     let mut actual = frame(&program, site, &control);
 
@@ -239,9 +245,9 @@ fn runtime_json_object_actual_sql_keeps_selected_data_and_required_row() {
 #[test]
 fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
-    let tracker = MemTracker::new_root("json-value-original");
+    let tracker = LayoutProbe::new("json-value-original");
     let original = runtime_control(Some(tracker.clone()));
-    let substitute_tracker = MemTracker::new_root("json-value-unrelated");
+    let substitute_tracker = LayoutProbe::new("json-value-unrelated");
     let substitute = runtime_control(Some(substitute_tracker.clone()));
     let mut actual = frame(&program, site, &original);
 
@@ -299,7 +305,13 @@ fn runtime_json_object_keeps_original_tracker_through_last_backing_alias() {
 fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
     let (program, site, input) = project(["[1,2]", "null", "true"]);
     let control = runtime_control(None);
-    let mut actual = frame(&program, site, &control);
+    let mut actual = CompiledExpressionInstance::try_new_with_allocator(
+        program.unit(site.unit).unwrap().clone(),
+        site.root,
+        &control,
+        None,
+    )
+    .unwrap();
 
     let all = Selection::all(3);
     let empty = Selection::try_sparse(3, &[]).unwrap();
@@ -334,9 +346,9 @@ fn runtime_json_object_missing_host_is_lazy_and_latches_first_demand() {
 fn runtime_json_object_rolls_back_capacity_failure_before_publication() {
     let large_value = format!(r#""{}""#, "x".repeat(256 * 1024));
     let (program, site, input) = project([&large_value, "null", "true"]);
-    let tracker = MemTracker::new_root("json-value-capacity");
+    let tracker = LayoutProbe::new("json-value-capacity");
     // The first JSON string alone exceeds this fixture's task tracker limit.
-    tracker.install_limit_once(64 * 1024).unwrap();
+    tracker.reject_above(64 * 1024);
     let control = runtime_control(Some(tracker.clone()));
     let mut actual = frame(&program, site, &control);
     let failure = evaluate_all(&mut actual, site, &input, &control).unwrap_err();
@@ -382,7 +394,7 @@ fn runtime_json_object_ordered_filter_suppresses_and_maps_selected_errors() {
         let memory = demanded.then(super::bound);
         let mut control = super::control(memory.as_ref(), Arc::default());
         if demanded {
-            control.bind_mem_tracker(MemTracker::new_root("json-value-filter"));
+            control.observe_allocations(LayoutProbe::new("json-value-filter"));
         }
         let columns = schema
             .fields()
@@ -516,7 +528,7 @@ fn runtime_json_in_uses_constant_proof_and_keeps_later_rhs_errors() {
         }
     }
     let (program, site, input) = fixture.expect("actual SQL IN project");
-    let control = runtime_control(Some(MemTracker::new_root("json-value-in")));
+    let control = runtime_control(Some(LayoutProbe::new("json-value-in")));
     let mut instance = frame(&program, site, &control);
 
     let all = Selection::all(6);

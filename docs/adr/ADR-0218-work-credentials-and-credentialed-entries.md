@@ -5,9 +5,9 @@ domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0320, ADR-0336]
+partially-superseded-by: [ADR-0320, ADR-0339]
 partially-superseded-by-scope:
-  ADR-0336: "Rule 6 permits transfer of join responsibility and isolates lost exit evidence by query. Preserve work credentials and physical retirement."
+  ADR-0339: "Rule 6 permits transfer of join responsibility and isolates lost exit evidence by query. Preserve work credentials and physical retirement."
   ADR-0320: "Connector background file reads as Task exit descendants."
 date: 2026-11-06
 provenance:

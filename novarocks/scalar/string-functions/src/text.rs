@@ -39,7 +39,7 @@ pub(super) fn register(
     let x = varchar("x");
     let y = varchar("y");
     let one = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Fixed(1));
-    let length = Profile::new("length", "string-measure-profile-v1")?;
+    let length = Profile::new("length")?;
     length.install(
         builder,
         Public,
@@ -49,19 +49,19 @@ pub(super) fn register(
             total(length.row(vec![Binary], Int64, NoRowError, ByteLength)),
         ],
     )?;
-    let chr = Profile::new("chr", "string-measure-profile-v1")?;
+    let chr = Profile::new("chr")?;
     chr.install(
         builder,
         Public,
         vec![chr.row(vec![Int64], one.clone(), MayRaise, Chr)],
     )?;
-    let code = Profile::new("codepoint", "string-measure-profile-v1")?;
+    let code = Profile::new("codepoint")?;
     code.install(
         builder,
         Public,
         vec![code.row(vec![one], Int32, MayRaise, Codepoint)],
     )?;
-    let position = Profile::new("strpos", "string-locate-profile-v1")?;
+    let position = Profile::new("strpos")?;
     position.install(
         builder,
         Public,
@@ -70,14 +70,14 @@ pub(super) fn register(
             total(position.row(vec![x.clone(), y.clone(), Int64], Int64, MayRaise, Position)),
         ],
     )?;
-    let normalize = Profile::new("normalize", "string-case-profile-v1")?;
+    let normalize = Profile::new("normalize")?;
     normalize.install(
         builder,
         Public,
         vec![normalize.row(vec![x.clone(), y], Utf8, MayRaise, Normalize)],
     )?;
     for (name, op) in [("lower", Case::Lower), ("upper", Case::Upper)] {
-        let case = Profile::new(name, "string-case-profile-v1")?;
+        let case = Profile::new(name)?;
         case.install(
             builder,
             Public,
@@ -87,7 +87,7 @@ pub(super) fn register(
             ],
         )?;
     }
-    let title = Profile::new("title_case", "string-initcap-profile-v1")?;
+    let title = Profile::new("title_case")?;
     title.install(
         builder,
         Public,

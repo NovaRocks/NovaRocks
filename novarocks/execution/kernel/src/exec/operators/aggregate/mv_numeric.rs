@@ -242,7 +242,7 @@ mod tests {
             constant: None,
         }];
         let binding =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
+            crate::test_catalogue::installed(&[&crate::test_catalogue::LegacyBuiltinFunctions])
                 .metadata()
                 .resolve_bound_trusted(
                     "sum",

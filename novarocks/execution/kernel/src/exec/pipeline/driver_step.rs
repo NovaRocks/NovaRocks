@@ -35,13 +35,16 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::runtime::node_memory::{FundingOperation, FundingRequest};
-
-use funding::DriverFundingTurn;
-pub use funding::FundingPoll;
-pub(super) use funding::memory_wait;
-
-mod funding;
+pub(super) fn memory_wait(
+    notification: crate::runtime::node_memory::MemoryNotification,
+) -> super::step::WaitFact {
+    super::step::WaitFact {
+        reason: super::step::WaitReason::Memory,
+        observable: notification.observable,
+        observed_generation: notification.observed_generation,
+        deadline: None,
+    }
+}
 
 /// Work page sizes derived from the output policy frozen by Task preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -179,7 +182,6 @@ pub struct DriverTurn {
     started_at: Instant,
     slice: Duration,
     steps: usize,
-    pub(super) funding: DriverFundingTurn,
 }
 impl DriverTurn {
     pub(crate) fn step_count(&self) -> usize {
@@ -210,7 +212,6 @@ impl DriverTurn {
             started_at: Instant::now(),
             slice: Duration::ZERO,
             steps: 0,
-            funding: DriverFundingTurn::new(),
         }
     }
     pub(crate) fn connector_binding(&self) -> (ConnectorTurn, ConnectorTurnObservation) {
@@ -329,9 +330,9 @@ impl<'a> PublicationMemory<'a> {
 
     pub(crate) fn run<T>(self, run: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
         match self.scope {
-            Some(scope) => scope
-                .run(run)
-                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?,
+            Some(scope) => scope.run(run).map_err(|cause| {
+                ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+            })?,
             None => run(),
         }
     }
@@ -407,55 +408,6 @@ impl<'a> DriverStep<'a> {
         self.publication_memory()
             .check()
             .map_err(|error| self.locate(error))
-    }
-
-    /// Bind a new request to this operator and its original Task memory.
-    pub fn bind_funding_request<O: FundingOperation>(
-        &self,
-        operation: O,
-    ) -> ExecutionResult<FundingRequest<O>> {
-        let node = self
-            .work
-            .funding
-            .node()
-            .ok_or_else(missing_funding_context)?;
-        let holder = self
-            .site
-            .and_then(|site| self.work.funding.holder(site.operator_ordinal))
-            .ok_or_else(missing_funding_context)?;
-        let scope = self.memory_scope.ok_or_else(missing_funding_context)?;
-        FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation).map_err(
-            |cause| ExecutionFailure::from_domain(novarocks_memory_failure::CapacityFailure(cause)),
-        )
-    }
-
-    /// The original driver retries outside the Task memory scope. The operator still owns custody of its input and result.
-    pub fn poll_funding_request<O: FundingOperation>(
-        &mut self,
-        request: &FundingRequest<O>,
-    ) -> ExecutionResult<FundingPoll<O::Authorization>> {
-        let node = self
-            .work
-            .funding
-            .node()
-            .ok_or_else(missing_funding_context)?;
-        let holder = self
-            .site
-            .and_then(|site| self.work.funding.holder(site.operator_ordinal));
-        let same_owner = self
-            .memory_scope
-            .is_some_and(|scope| request.original_memory().record_ref() == scope.record_ref());
-        if !same_owner || holder != Some(request.holder()) || !request.belongs_to(node) {
-            return Err(self.locate(missing_funding_context()));
-        }
-        self.work.funding.poll(request).ok_or_else(|| {
-            self.locate(
-                KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-                    "original funding request was already consumed or withdrawn",
-                ))
-                .into(),
-            )
-        })
     }
 
     /// Current-call metadata is a short reborrow, never an indexed capability
@@ -567,13 +519,6 @@ impl<'a> DriverStep<'a> {
     }
 }
 
-fn missing_funding_context() -> ExecutionFailure {
-    KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-        "funding request does not belong to the current operator and Task memory",
-    ))
-    .into()
-}
-
 /// Test callers get a real turn and the complete call result. Tests
 /// for cross-call custody retain their original turn explicitly.
 #[cfg(test)]
@@ -650,7 +595,8 @@ mod tests {
         let mut context =
             DriverStep::new(&control, &mut work, &mut conversions).with_memory_scope(Some(&scope));
         let step = context.operator_step(7, PipelineOperation::Pull);
-        let credit = scope.try_prepaid(1000).unwrap();
+        let mut credit = scope.growth();
+        credit.set_bytes(1000).unwrap();
         let allocator = AttributingAllocator::new(System);
         let layout = Layout::from_size_align(512, 8).unwrap();
         scope

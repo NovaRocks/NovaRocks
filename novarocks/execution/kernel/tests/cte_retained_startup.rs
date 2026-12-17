@@ -146,7 +146,7 @@ fn task_memory(limit: u64) -> QueryMemoryBinding {
 fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape() {
     let actual = 2 * CURSOR_CHARGE;
     let allowed = task_memory(actual * 2);
-    let allowed_scope = allowed.memory_scope().unwrap();
+    let allowed_scope = allowed.memory_scope();
     let (published, accepted) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &allowed));
     assert_eq!(
@@ -171,7 +171,7 @@ fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape
 
     let limit = CURSOR_CHARGE;
     let refused = task_memory(limit);
-    let refused_scope = refused.memory_scope().unwrap();
+    let refused_scope = refused.memory_scope();
     let (unpublished, rejected) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &refused));
     assert_eq!(

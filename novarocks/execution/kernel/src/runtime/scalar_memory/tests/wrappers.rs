@@ -58,7 +58,8 @@ fn actual_prepared(
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameters,
     };
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog =
+        &crate::test_catalogue::metadata(&[&novarocks_numeric_functions::NumericFunctions]);
     let arguments = sources
         .iter()
         .cloned()
@@ -182,7 +183,7 @@ fn runtime_scalar_memory_positive_source_errors_never_become_uncovered_or_latch_
         result,
         Err(CallFailure::Source(ScalarResourceError::Invariant(_)))
     ));
-    assert_eq!(binding.account().snapshot().granted_bytes, 0);
+    assert_eq!(binding.memory_scope().query().outstanding_growth_bytes(), 0);
     let result = call_scalar(
         &mut RuntimeScalarMemoryScope::new(&control),
         &mut instance,

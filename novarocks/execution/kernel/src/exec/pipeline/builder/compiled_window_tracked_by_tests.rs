@@ -20,7 +20,8 @@
 use super::super::window_fixture::window_catalog_from_actual;
 use super::*;
 use crate::exec::pipeline::test_driver::TestDriver;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use novarocks_functions::FunctionKind;
 
@@ -45,7 +46,7 @@ fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
             })
             .collect(),
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
     let catalog = window_catalog_from_actual(
         &[
             ("max_by", FunctionKind::Aggregate),
@@ -60,7 +61,7 @@ fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
 }
 fn operator(
     program: &Arc<LocalProgram>,
-    tracker: Option<Arc<MemTracker>>,
+    tracker: Option<Arc<LayoutProbe>>,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
     let factory = CompiledWindowProcessorFactory::try_new(
@@ -70,14 +71,13 @@ fn operator(
     )
     .unwrap();
     let mut operator = factory.create(1, 0);
-    if let Some(tracker) = tracker {
+    if let Some(probe) = tracker {
         operator.set_construction_factory(
             super::super::aggregate_fixture::runtime_construction_factory(
-                tracker.clone(),
+                probe,
                 Arc::new(RuntimeErrorState::default()),
             ),
         );
-        operator.set_mem_tracker(tracker);
     }
     operator
 }
@@ -102,8 +102,8 @@ fn by_window_compiled_actual_owner_frame_null_winner_and_last_array_drop() {
     for running in [false, true] {
         let (program, batch) = source(&rows, running);
         for step in [1, 2, 3] {
-            let tracker = MemTracker::new_root("actual tracked BY window");
-            tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+            let tracker = LayoutProbe::new("actual tracked BY window");
+            tracker.reject_above(64 * 1024 * 1024);
             let mut operator = operator(&program, Some(Arc::clone(&tracker)));
             operator.prepare().unwrap();
             let state = RuntimeState::default();
@@ -177,8 +177,8 @@ fn by_window_compiled_actual_owner_frame_null_winner_and_last_array_drop() {
 fn window_output_schema_outlives_program_and_releases_at_last_schema_reference() {
     let (program, batch) = source(&[vec![Some(1), Some(1), Some(4)]], false);
     let program_weak = Arc::downgrade(&program);
-    let tracker = MemTracker::new_root("independent window output schema");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("independent window output schema");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = operator(&program, Some(tracker.clone()));
     operator.prepare().unwrap();
     let state = RuntimeState::default();
@@ -225,9 +225,9 @@ fn by_window_prepare_refusal_precedes_input_and_preserves_original_cause() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     let (program, batch) = source(&[vec![Some(1), Some(1), Some(4)]], false);
     for install in [false, true] {
-        let tracker = MemTracker::new_root("refused actual window schema");
+        let tracker = LayoutProbe::new("refused actual window schema");
         let mut operator = operator(&program, install.then(|| tracker.clone()));
-        tracker.install_limit_once(tracker.current() + 1).unwrap();
+        tracker.reject_above(tracker.current() + 1);
         let first = operator.prepare().unwrap_err();
         match first.cause() {
             ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner) if !install => {}

@@ -37,7 +37,7 @@ const ZIP_FIELDS: [&str; 5] = ["T1", "T2", "T3", "T4", "T5"];
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let literal = Profile::new("__array_literal", "array-literal-profile-v1")?;
+    let literal = Profile::new("__array_literal")?;
     let mut constructor = literal.row(Signature::array_constructor(), NoRowError, Literal);
     constructor.effects.null_behavior = FunctionNullBehavior::CalledOnNull;
     // The constructor rule already produced the complete, non-null array.
@@ -45,7 +45,7 @@ pub(super) fn register(
     literal.install(builder, Public, vec![constructor])?;
 
     let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
-    let slice = Profile::new("slice", "array-slice-profile-v1")?;
+    let slice = Profile::new("slice")?;
     let mut range = slice.row(
         Signature::new(
             vec![array.clone(), TypeSpec::Int64, TypeSpec::Int64],
@@ -63,7 +63,7 @@ pub(super) fn register(
     });
     slice.install(builder, Public, vec![range])?;
 
-    let reverse = Profile::new("reverse", "string-reverse-profile-v1")?;
+    let reverse = Profile::new("reverse")?;
     let mut reversed = reverse.row(
         Signature::new(vec![array.clone()], array.clone()).with_direct_array_input(0),
         NoRowError,
@@ -79,7 +79,7 @@ pub(super) fn register(
         PureImplementationId::try_new("builtin.scalar/reverse/array-selected-v1")?;
     reverse.install(builder, Public, vec![reversed])?;
 
-    let flatten = Profile::new("flatten", "array-structure-profile-v1")?;
+    let flatten = Profile::new("flatten")?;
     let mut flattened = flatten.row(
         Signature::new(vec![TypeSpec::List(Box::new(array.clone()))], array)
             .with_direct_array_input(0),
@@ -94,7 +94,7 @@ pub(super) fn register(
     });
     flatten.install(builder, Public, vec![flattened])?;
 
-    let zip = Profile::new("zip", "array-structure-profile-v1")?;
+    let zip = Profile::new("zip")?;
     let overloads = (2..=ZIP_FIELDS.len())
         .map(|arity| {
             zip.row(

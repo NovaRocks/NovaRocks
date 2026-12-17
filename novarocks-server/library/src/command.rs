@@ -188,12 +188,12 @@ async fn run_backend(
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
-    let local_memory = composition::compose_worker_local_memory(
+    let worker = composition::compose_worker_resources(
         role.config.runtime.effective_worker_memory_layout()?,
+        role.config.runtime.cache.private_cache_budget,
+        runtime.clone(),
     )?;
-    initialize_backend_file_caches(&role.config);
-    let filesystem = composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
-    let scan_io = start_backend_scan_io(&role.config, &local_memory)?;
+    let scan_io = start_backend_scan_io(&role.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
         build,
@@ -208,9 +208,8 @@ async fn run_backend(
         static_plan,
         function_set,
         provider_manifest,
-        local_memory,
+        worker,
         runtime.clone(),
-        filesystem,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
@@ -274,14 +273,13 @@ async fn run_all_in_one(
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
-    let local_memory = composition::compose_worker_local_memory(
+    let worker = composition::compose_worker_resources(
         be.config.runtime.effective_worker_memory_layout()?,
+        be.config.runtime.cache.private_cache_budget,
+        runtime.clone(),
     )?;
-    initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
-    let be_filesystem =
-        composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
     let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
         &fe.rpc_trust,
@@ -296,7 +294,7 @@ async fn run_all_in_one(
         #[cfg(novarocks_dev_controls)]
         fe.test_session.clone(),
     )?;
-    let scan_io = start_backend_scan_io(&be.config, &local_memory)?;
+    let scan_io = start_backend_scan_io(&be.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &be.config,
         build,
@@ -311,9 +309,8 @@ async fn run_all_in_one(
         static_plan,
         function_set,
         provider_manifest,
-        local_memory,
+        worker,
         runtime.clone(),
-        be_filesystem,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         be.test_session.clone(),
@@ -377,26 +374,6 @@ async fn run_all_in_one(
         coordinator_stop.wait(),
     )
     .await
-}
-
-/// Initialize the BE-local file caches before the first connector reader can
-/// create a query-scoped cache context. FE does not own these process-local
-/// execution resources.
-fn initialize_backend_file_caches(config: &NovaRocksConfig) {
-    let cache = &config.runtime.cache;
-    if cache.page_cache_enable {
-        let _ = novarocks_fs::DataCacheManager::instance().init_page_cache(
-            novarocks_fs::DataCachePageCacheOptions {
-                capacity: cache.page_cache_capacity,
-                evict_probability: cache.page_cache_evict_probability,
-            },
-        );
-    }
-    let _ = novarocks_fs::init_parquet_cache(novarocks_fs::ParquetCacheOptions {
-        enable_metadata: cache.parquet_meta_cache_enable,
-        metadata_ttl: std::time::Duration::from_secs(cache.parquet_meta_cache_ttl_seconds),
-        enable_page: cache.parquet_page_cache_enable,
-    });
 }
 
 fn run(
@@ -760,15 +737,18 @@ mod tests {
                     &novarocks_sql::compiler::SqlCompileControl::unbounded(),
                 )
                 .expect("actual process installs the original Theta pure attachment");
-            let (record, version) = installed
+            let theta = installed
                 .checked_installation()
                 .expect("Theta has a registered checked preparation");
+            let record = theta.identity();
             assert_eq!(record.function, *declaration.function_id());
             assert_eq!(
                 record.aggregate_state_format.as_ref().unwrap().as_str(),
                 novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
             );
-            assert!(!version.is_empty());
+            assert!(
+                matches!(theta.support(), novarocks_functions::InstallationSupport::Versioned(version) if !version.is_empty())
+            );
             assert_eq!(installed.implementation().overload, overload.identity);
             assert_eq!(
                 installed.implementation().abi,
@@ -781,12 +761,12 @@ mod tests {
             assert!(installed.effects().environment_dependencies.is_empty());
         }
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        for (name, count, support) in [
-            ("atan2", 1, "numeric-binary-profile-v1"),
-            ("pow", 1, "numeric-binary-profile-v1"),
-            ("power", 1, "numeric-binary-profile-v1"),
-            ("reverse", 3, "string-reverse-profile-v1"),
-            ("last_day_of_month", 3, "date-shift-profile-v1"),
+        for (name, count) in [
+            ("atan2", 1),
+            ("pow", 1),
+            ("power", 1),
+            ("reverse", 3),
+            ("last_day_of_month", 3),
         ] {
             let scalar = catalog.definition(name, FunctionKind::Scalar).unwrap();
             let declaration = scalar.binding_declaration().unwrap();
@@ -801,8 +781,12 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let (kernel, version) = installed.checked_installation().unwrap();
-                assert_eq!(version, support);
+                let installation = installed.checked_installation().unwrap();
+                assert_eq!(
+                    installation.support(),
+                    novarocks_functions::InstallationSupport::RegisteredScalar
+                );
+                let kernel = installation.identity();
                 assert_eq!(kernel.implementation.overload, overload.identity);
                 assert_eq!(
                     kernel.implementation.abi,

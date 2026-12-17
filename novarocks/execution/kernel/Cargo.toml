@@ -11,7 +11,6 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-builtin-functions.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
@@ -52,7 +51,12 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-novarocks-catalog-types.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
 novarocks-test-compile-to-execute.workspace = true
 novarocks-sql-testkit.workspace = true
@@ -68,7 +72,6 @@ novarocks-physical-plan.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-plan-codec = { workspace = true }
 novarocks-sql = { workspace = true }
-novarocks-sql-parser.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

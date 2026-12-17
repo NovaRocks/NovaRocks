@@ -411,8 +411,12 @@ impl MvCommandExecutor {
         #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),
-            self.ports.readiness().as_ref(),
-            self.refresh_service.product_service(),
+            self.execution_services.as_ref().ok_or_else(|| {
+                CommandError::new(
+                    CommandErrorKind::Unsupported,
+                    "MV execution services are unavailable",
+                )
+            })?,
             statement,
             request,
             connector_context.clone(),

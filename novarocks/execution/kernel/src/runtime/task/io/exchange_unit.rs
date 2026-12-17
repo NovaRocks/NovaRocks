@@ -229,12 +229,11 @@ impl ExchangeCallActivity {
 
     pub fn report_memory_binding_failure(&self, cause: novarocks_memory::lane::CoverageError) {
         if let Some(binding) = &self.task_memory {
-            binding.control.set_error(
-                crate::runtime::task::ExecutionFailure::pooled_memory_refusal(
-                    &binding.scope,
-                    cause.into(),
-                ),
-            );
+            binding
+                .control
+                .set_error(crate::runtime::task::ExecutionFailure::from_domain(
+                    novarocks_memory_failure::CoverageFailure(cause),
+                ));
         }
     }
 

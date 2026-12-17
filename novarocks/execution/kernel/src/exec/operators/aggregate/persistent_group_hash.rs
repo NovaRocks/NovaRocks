@@ -43,7 +43,6 @@ use crate::{
         shared_stage::funded_vec,
     },
     runtime::{
-        mem_tracker::MemTracker,
         runtime_state::{RuntimeErrorState, RuntimeState},
         task::ExecutionResult,
     },
@@ -120,10 +119,6 @@ impl OperatorLifecycle for PersistentGroupingHash {
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())
-    }
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
     }
 
     fn prepare(&mut self) -> ExecutionResult<()> {

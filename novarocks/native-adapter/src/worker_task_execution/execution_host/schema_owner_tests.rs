@@ -16,10 +16,8 @@
 // under the License.
 
 use super::*;
-use crate::type_construction::{
-    TypeConstruction, TypeConstructionError, TypeFactory,
-};
-use novarocks_execution::runtime::mem_tracker::MemTracker;
+use crate::type_construction::{TypeConstruction, TypeConstructionError, TypeFactory};
+use novarocks_execution::runtime::layout_probe::LayoutProbe;
 use novarocks_plan_codec::{
     host_projection_v2::ProjectionFailure,
     physical_package_v2::{
@@ -46,8 +44,7 @@ fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
         .iter()
         .find_map(|carrier| match carrier.kind {
             Some(ty::carrier_type_definition::Kind::Primitive(value))
-                if value
-                    == novarocks_proto::arrow_type::ArrowPrimitiveType::Int64 as i32 =>
+                if value == novarocks_proto::arrow_type::ArrowPrimitiveType::Int64 as i32 =>
             {
                 Some(carrier.id)
             }
@@ -124,11 +121,11 @@ fn selected_schema_after_exit(
     unrelated: bool,
 ) -> (
     novarocks_connector_types::ConnectorSourceSchemaFacts,
-    Arc<MemTracker>,
+    Arc<LayoutProbe>,
 ) {
     let (bytes, selected_id) = authored_schema_package(unrelated);
-    let tracker = MemTracker::new_root("candidate selected source schema");
-    let actual = TypeConstruction::try_with_control(tracker.clone(), &Unbounded).unwrap();
+    let tracker = LayoutProbe::new("candidate selected source schema");
+    let actual = TypeConstruction::try_observed(tracker.clone(), &Unbounded).unwrap();
     actual
         .request_layout(std::alloc::Layout::array::<u64>(scratch).unwrap())
         .unwrap();
@@ -305,8 +302,8 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
     }
     let (bytes, _) = authored_schema_package(true);
     let control = Control(AtomicUsize::new(0));
-    let tracker = MemTracker::new_root("schema first real scope refusal");
-    let actual = TypeConstruction::try_with_control(tracker.clone(), &control).unwrap();
+    let tracker = LayoutProbe::new("schema first real scope refusal");
+    let actual = TypeConstruction::try_observed(tracker.clone(), &control).unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
     let prepared = prepare_package_wire_in(
@@ -349,7 +346,7 @@ fn candidate_schema_original_namespace_gate_precedes_first_real_scope_refusal() 
     let before = tracker.current();
     let allocated = tracker.allocated();
     let deallocated = tracker.deallocated();
-    tracker.install_limit_once(before).unwrap();
+    tracker.reject_above(before);
     let mut limits = node_projection_limits();
     limits.max_list_items = 0;
     let result = decode_schemas_with_factory_in(

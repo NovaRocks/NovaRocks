@@ -1043,7 +1043,6 @@ Materialized view visibility, publication conflicts, and verification
 - `sql-case:mv-storage/mv_storage_contract_frozen_external_main`
 - `sql-case:mv-storage/mv_storage_contract_metadata_only_publication`
 - `sql-case:mv-storage/mv_storage_contract_physical_occ_conflict`
-- `sql-case:mv-storage/mv_storage_contract_postcommit_projection_failure`
 - `sql-case:mv-storage/mv_storage_contract_shared_document_revisions`
 - `sql-case:mv-storage/spark_mv_pending_external_maintenance`
 
@@ -1932,7 +1931,6 @@ Coordinator state lifecycle and restart behavior
 **System primary**
 
 - `system-scenario:coordinator-lifecycle/static-file-disposable-carrier` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
-- `system-scenario:state-family/wipe-start-rebuild` · [definition](../system-test-runner/src/scenarios/state_family.rs)
 
 ### `statistics`
 

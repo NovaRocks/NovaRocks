@@ -85,7 +85,6 @@ use crate::exec::pipeline::{
     shape::{HydrateInput, Source, SourceKernel, Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
@@ -95,35 +94,6 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 /// Target bytes of one state backing block of the finish's target groups.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
 const MAX_STATES_PER_BLOCK: usize = 4096;
-
-use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
-
-/// The operator's bound memory tracker. A unit test may drive an operator
-/// without a pipeline; it charges a child of the process tracker.
-fn bound_tracker(
-    tracker: Option<&Arc<MemTracker>>,
-    label: &str,
-) -> ExecutionResult<Arc<MemTracker>> {
-    if let Some(tracker) = tracker {
-        return Ok(Arc::clone(tracker));
-    }
-    #[cfg(test)]
-    {
-        Ok(MemTracker::new_child(
-            label,
-            &crate::runtime::mem_tracker::process_mem_tracker(),
-        ))
-    }
-    #[cfg(not(test))]
-    {
-        Err(
-            crate::runtime::runtime_state::RuntimeBindingFailure::MissingOperatorMemoryTracker {
-                operator: novarocks_failure_types::BoundedDetail::truncating(label),
-            }
-            .into(),
-        )
-    }
-}
 
 /// One prepared writer call: its exact handle and the slot it reads.
 #[derive(Clone)]
@@ -559,7 +529,7 @@ impl CompiledWriterPartialFactory {
                 output: None,
                 construction: None,
                 control: RuntimeKernelControl::new(error),
-                tracker: None,
+
                 states: None,
                 input: None,
                 finishing: false,
@@ -670,7 +640,7 @@ impl OperatorFactory for CompiledWriterPartialFactory {
             output: None,
             construction: None,
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
-            tracker: None,
+
             states: None,
             input: None,
             finishing: false,
@@ -692,7 +662,7 @@ struct CompiledWriterPartialProcessor {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     /// One column per call, each holding exactly its driver's one state.
     states: Option<Vec<AggregateStateColumn>>,
     input: Option<Chunk>,
@@ -707,10 +677,8 @@ impl CompiledWriterPartialProcessor {
         if self.states.is_some() {
             return Ok(());
         }
-        let tracker = bound_tracker(self.tracker.as_ref(), "CompiledWriterPartialAggregate")?;
-        let allocator: Arc<dyn AggregateStateAllocator> = Arc::new(TrackedStateAllocator::new(
-            MemTracker::new_child("CompiledWriterPartialStates", &tracker),
-        ));
+
+        let allocator: Arc<dyn AggregateStateAllocator> = self.control.state_host();
         let mut states = Vec::with_capacity(self.calls.len());
         for call in self.calls.iter() {
             let mut column = AggregateStateColumn::try_new(
@@ -904,10 +872,7 @@ impl OperatorLifecycle for CompiledWriterPartialProcessor {
     fn name(&self) -> &str {
         &self.name
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.input = None;
         self.states = None;
@@ -1184,7 +1149,6 @@ impl CompiledFinishStatistics {
         writer_schema: &ChunkSchema,
         root_schema: &ChunkSchemaRef,
         factory: &Arc<dyn InputConstructionFactory>,
-        tracker: Option<&Arc<MemTracker>>,
     ) -> ExecutionResult<GroupedConstants> {
         let owner = factory.begin_typed_construction(root_schema)?;
         if self.constant_sites.is_empty() {
@@ -1216,9 +1180,7 @@ impl CompiledFinishStatistics {
         }
         let temporary = factory.begin_typed_construction(writer_schema)?;
         let mut control = receiver.for_receiver().at_expression_node(self.node);
-        if let Some(tracker) = tracker {
-            control.bind_mem_tracker(Arc::clone(tracker));
-        }
+
         control.bind_construction_factory(Arc::clone(factory));
         let compact =
             project_statistics_schema(&self.final_layout, std::iter::empty(), temporary.as_ref())?;
@@ -1305,7 +1267,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                 output: None,
                 construction: None,
                 control: RuntimeKernelControl::new(Arc::clone(&self.error)),
-                tracker: None,
+
                 states: None,
                 groups: BTreeMap::new(),
             },
@@ -1315,20 +1277,16 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
     fn grouped_unpivot(
         &self,
         receiver: &RuntimeKernelControl,
-        mut final_chunk: Chunk,
+        final_chunk: Chunk,
         writer_schema: &ChunkSchema,
         root_schema: ChunkSchemaRef,
-        tracker: Option<Arc<MemTracker>>,
+
         factory: Arc<dyn InputConstructionFactory>,
     ) -> ExecutionResult<Box<dyn GroupedUnpivotSource>> {
         if !root_schema.is_typed() || !final_chunk.chunk_schema().is_typed() {
             return Err(ConstructionFailure::MissingOwner.into());
         }
-        if let Some(tracker) = tracker.as_ref() {
-            final_chunk
-                .try_transfer_to(tracker)
-                .map_err(ConstructionFailure::Memory)?;
-        }
+
         let owner = factory.begin_typed_construction(&root_schema)?;
         let temporary = factory.begin_typed_construction(&root_schema)?;
         let mut control = receiver.for_receiver();
@@ -1462,13 +1420,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                 }
             }
         }
-        let constants = self.evaluate_constants(
-            receiver,
-            writer_schema,
-            &root_schema,
-            &factory,
-            tracker.as_ref(),
-        )?;
+        let constants = self.evaluate_constants(receiver, writer_schema, &root_schema, &factory)?;
         let count = self
             .plan
             .literal_output_slot_ids
@@ -1624,7 +1576,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
             targets,
             next: 0,
             started: false,
-            tracker,
+
             factory,
             control,
             _storage: owner.storage_lifetime(),
@@ -1747,7 +1699,7 @@ fn prepared_final_in(
             output: None,
             construction: None,
             control: RuntimeKernelControl::new(error),
-            tracker: None,
+
             states: None,
             groups: BTreeMap::new(),
         },
@@ -1768,7 +1720,7 @@ struct CompiledWriterFinalAggregate {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     /// One column per call; every column holds one state per target group.
     states: Option<Vec<AggregateStateColumn>>,
     /// Each target's group index, in ascending target order.
@@ -1783,10 +1735,8 @@ impl CompiledWriterFinalAggregate {
         if self.states.is_some() {
             return Ok(());
         }
-        let tracker = bound_tracker(self.tracker.as_ref(), "CompiledWriterFinalAggregate")?;
-        let allocator: Arc<dyn AggregateStateAllocator> = Arc::new(TrackedStateAllocator::new(
-            MemTracker::new_child("CompiledWriterFinalStates", &tracker),
-        ));
+
+        let allocator: Arc<dyn AggregateStateAllocator> = self.control.state_host();
         let mut states = Vec::with_capacity(self.calls.len());
         for call in self.calls.iter() {
             let stride = call.handle.state_layout().pad_to_align().size().max(1);
@@ -1941,8 +1891,9 @@ impl CompiledWriterFinalAggregate {
         })?;
         // Group indices are temporary; their real allocator releases them after
         // emit, independently of the returned target array's late lifetime.
-        let tracker = bound_tracker(self.tracker.as_ref(), "CompiledWriterFinalAggregate")?;
-        let allocator = crate::exec::hash_table::allocation::AggregateAllocator::new(tracker);
+
+        let allocator =
+            crate::exec::hash_table::allocation::AggregateAllocator(self.control.state_host());
         let mut indices = crate::exec::hash_table::allocation::AggregateVec::new_in(allocator);
         indices
             .try_reserve_exact(count)
@@ -2082,10 +2033,7 @@ impl OperatorLifecycle for CompiledWriterFinalAggregate {
     fn name(&self) -> &str {
         &self.name
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.states = None;
         self.groups.clear();
@@ -2211,7 +2159,7 @@ struct CompiledGroupedUnpivot {
     targets: Vec<GroupedTarget>,
     next: usize,
     started: bool,
-    tracker: Option<Arc<MemTracker>>,
+
     factory: Arc<dyn InputConstructionFactory>,
     control: RuntimeKernelControl,
     _storage: ValueTypeStorageLifetime,
@@ -2274,11 +2222,9 @@ impl SourceKernel for CompiledGroupedUnpivot {
                 .start_typed(row.into_batch_projection(), constants, storage)?;
             self.started = true;
         }
-        let step = target.expansion.step_writer_statistics(
-            self.tracker.as_ref(),
-            self.factory.as_ref(),
-            &self.control,
-        )?;
+        let step = target
+            .expansion
+            .step_writer_statistics(self.factory.as_ref(), &self.control)?;
         let complete = matches!(step.next, NextStep::NeedInput);
         if complete {
             self.next += 1;
@@ -2288,7 +2234,6 @@ impl SourceKernel for CompiledGroupedUnpivot {
             Some(chunk) => root_artifact_chunk_with_construction(
                 chunk,
                 &self.root_schema,
-                self.tracker.as_ref(),
                 self.factory.as_ref(),
                 &self.control,
             )?,

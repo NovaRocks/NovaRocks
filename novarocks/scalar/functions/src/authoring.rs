@@ -17,12 +17,12 @@
 
 //! Declaration and implementation slots for builtin scalar authors.
 
-use std::sync::Arc;
-
-use crate::{
-    FunctionBindingError, FunctionValueType, FunctionVisibility, KernelFailure,
-    PreparedScalarKernel, PureImplementationId, ScalarCallContract,
+pub mod batch;
+pub use batch::{
+    BatchAlgorithm, FunctionDependencies, FunctionDependency, ResolvedDependency, batch,
 };
+
+use crate::{FunctionBindingError, FunctionValueType, FunctionVisibility, PureImplementationId};
 
 pub use crate::signature::{
     CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, NestedOperation, Signature,
@@ -39,7 +39,9 @@ pub use novarocks_scalar_types::{
 };
 
 mod exact;
+pub(crate) mod relation;
 pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
+pub use relation::{ValueRelation, row_field_ordinal};
 mod diagnostic;
 pub(crate) mod registration;
 pub mod row;
@@ -135,7 +137,8 @@ pub struct ScalarOverload<S = Signature> {
     pub signature: S,
     pub effects: FunctionEffectDeclaration,
     pub implementation_id: PureImplementationId,
-    pub support_version: &'static str,
+    pub dependencies: Vec<FunctionDependency>,
+    pub may_raise_invocation_data: bool,
     pub result_type: Option<ResultTypeHook>,
     pub static_row_error: Option<StaticRowErrorHook>,
     pub refine_effects: Option<RefineEffectsHook>,
@@ -147,6 +150,13 @@ pub struct ScalarOverload<S = Signature> {
 pub enum ScalarPattern {
     Ordinary(Signature),
     Exact(ExactPattern),
+    Relation(ValueRelation),
+}
+
+impl From<ValueRelation> for ScalarPattern {
+    fn from(relation: ValueRelation) -> Self {
+        Self::Relation(relation)
+    }
 }
 
 impl From<Signature> for ScalarPattern {
@@ -167,7 +177,8 @@ impl<S: Into<ScalarPattern>> ScalarOverload<S> {
             signature: self.signature.into(),
             effects: self.effects,
             implementation_id: self.implementation_id,
-            support_version: self.support_version,
+            dependencies: self.dependencies,
+            may_raise_invocation_data: self.may_raise_invocation_data,
             result_type: self.result_type,
             static_row_error: self.static_row_error,
             refine_effects: self.refine_effects,
@@ -178,32 +189,5 @@ impl<S: Into<ScalarPattern>> ScalarOverload<S> {
 
 pub enum ScalarImplementation {
     Row(row::RowKernelFactory),
-    Batch(Box<dyn BatchScalarFactory>),
-}
-
-pub trait BatchScalarFactory: Send + Sync + 'static {
-    fn prepare(
-        &self,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>;
-}
-
-impl<F> BatchScalarFactory for F
-where
-    F: Fn(
-            Arc<ScalarCallContract>,
-            &dyn PureCompileControl,
-        ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>
-        + Send
-        + Sync
-        + 'static,
-{
-    fn prepare(
-        &self,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        self(contract, control)
-    }
+    Batch(batch::BatchKernelFactory),
 }

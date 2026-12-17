@@ -46,10 +46,11 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
     let implementation_id = PureImplementationId::try_new("builtin.scalar/reverse/selected-v1")?;
     let varchar = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
     let overload = |ty: TypeSpec, implementation| ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature: Signature::new(vec![ty.clone()], ty),
         effects: effects.clone(),
         implementation_id: implementation_id.clone(),
-        support_version: "string-reverse-profile-v1",
         result_type: None,
         static_row_error: None,
         refine_effects: None,

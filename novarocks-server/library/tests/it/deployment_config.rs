@@ -75,11 +75,18 @@ impl Directory {
     }
 
     fn prepare(&self, _role: &str) -> anyhow::Result<ResolvedServerLaunch> {
-        let options = vec![
+        self.prepare_launch(false)
+    }
+
+    fn prepare_launch(&self, preview: bool) -> anyhow::Result<ResolvedServerLaunch> {
+        let mut options = vec![
             "run".to_owned(),
             "--etc-dir".to_owned(),
             self.path().display().to_string(),
         ];
+        if preview {
+            options.push("--print-config".to_owned());
+        }
         let args = parse_launch_args(&options).unwrap().unwrap();
         resolve_server_launch(args)
     }
@@ -649,4 +656,87 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
         );
         fixture.refuses(role, DiagnosticKind::InvalidValue, Some("file.group-file"));
     }
+}
+
+#[test]
+fn retired_state_store_keys_are_unknown_during_preview_and_startup() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let sidecar = fixture.path().join("novarocks.properties");
+        let initial = fs::read_to_string(sidecar).unwrap();
+        for key in [
+            "novarocks.application.state-store-policy.max-attempts",
+            "novarocks.application.state-store-policy.operation-timeout-ms",
+            "novarocks.state-store.cluster-id",
+            "novarocks.state-store.limits.max-key-bytes",
+            "novarocks.state-store.limits.max-page-size",
+            "novarocks.state-store.limits.max-transaction-bytes",
+            "novarocks.state-store.limits.max-transaction-operations",
+            "novarocks.state-store.limits.max-value-bytes",
+            "novarocks.state-store.limits.transaction-timeout-ms",
+            "novarocks.state-store.path",
+        ] {
+            fixture.write("novarocks.properties", format!("{initial}{key}=1\n"));
+            for preview in [true, false] {
+                let error = fixture.prepare_launch(preview).err().expect("retired key");
+                let diagnostic = error
+                    .downcast_ref::<Diagnostic>()
+                    .expect("typed diagnostic");
+                assert_eq!(diagnostic.kind, DiagnosticKind::UnknownKey, "{error:#}");
+                assert_eq!(diagnostic.source.key.as_deref(), Some(key));
+                assert!(!fixture.path().join("data").exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn roles_prepare_without_state_store_defaults_or_database_access() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for preview in [true, false] {
+            fixture.prepare_launch(preview).unwrap();
+            assert!(!fixture.path().join("data").exists());
+        }
+        let legacy = fixture.write("data/novarocks/coordinator-state.sqlite", "untouched");
+        for preview in [true, false] {
+            fixture.prepare_launch(preview).unwrap();
+            assert_eq!(fs::read_to_string(&legacy).unwrap(), "untouched");
+        }
+    }
+}
+
+#[test]
+fn worker_range_cache_requires_integer_bytes_and_rejects_retired_controls() {
+    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
+    let fixture = Directory::role("be");
+    for invalid in ["-1", "1.5", "64MB", "18446744073709551616"] {
+        fixture.write("novarocks.properties", format!("{PORT}{KEY}={invalid}\n"));
+        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(KEY));
+    }
+    for (name, value, action) in [
+        ("page-cache-enable", "false", "page-cache-capacity"),
+        ("parquet-page-cache-enable", "false", "page-cache-capacity"),
+        ("page-cache-evict-probability", "100", "LRU"),
+        ("parquet-meta-cache-enable", "false", "metadata"),
+        ("parquet-meta-cache-ttl-seconds", "60", "TTL"),
+    ] {
+        let retired = format!("novarocks.runtime.cache.{name}");
+        for setting in ["", "novarocks.runtime.cache.page-cache-capacity=67108864\n"] {
+            fixture.write(
+                "novarocks.properties",
+                format!("{PORT}{setting}{retired}={value}\n"),
+            );
+            let error = fixture.refuses(
+                "be",
+                DiagnosticKind::Unsupported(Impact::ResourceProtection),
+                Some(&retired),
+            );
+            assert!(error.to_string().contains(action), "{error}");
+        }
+    }
+    let fe = Directory::role("fe");
+    fe.write("novarocks.properties", format!("{KEY}=1\n"));
+    fe.refuses("fe", DiagnosticKind::WrongBinding, Some(KEY));
 }

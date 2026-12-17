@@ -3,7 +3,7 @@ use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedRefere
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
-    PrelaunchConfigCheck, RpcTrustFixture, TestClusterOwner,
+    RpcTrustFixture, TestClusterOwner,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Serialize;
@@ -888,7 +888,7 @@ impl ScenarioContext {
         name: &str,
         launch_config: ScenarioLaunchConfig,
     ) -> Result<CrossProcessCluster> {
-        self.launch_peer_cluster_inner(name, launch_config, None, None)
+        self.launch_peer_cluster_inner(name, launch_config, None)
     }
 
     pub fn launch_peer_cluster_with_test_session(
@@ -897,26 +897,7 @@ impl ScenarioContext {
         launch_config: ScenarioLaunchConfig,
         plan: novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan,
     ) -> Result<CrossProcessCluster> {
-        self.launch_peer_cluster_inner(name, launch_config, Some(plan), None)
-    }
-
-    pub fn launch_peer_cluster_with_offline_fe_store(
-        &self,
-        name: &str,
-        launch_config: ScenarioLaunchConfig,
-    ) -> Result<CrossProcessCluster> {
-        let import_store = |evidence: &novarocks_cluster_harness::EffectiveLaunchConfigEvidence| {
-            let copied = self
-                .handle
-                .copy_stopped_fe_state_store_to(evidence.runtime_dir())?;
-            fs::write(
-                self.scenario_root
-                    .join(format!("{name}-imported-offline-fe-store.json")),
-                serde_json::to_vec_pretty(&copied)?,
-            )?;
-            Ok(())
-        };
-        self.launch_peer_cluster_inner(name, launch_config, None, Some(&import_store))
+        self.launch_peer_cluster_inner(name, launch_config, Some(plan))
     }
 
     fn launch_peer_cluster_inner(
@@ -924,7 +905,6 @@ impl ScenarioContext {
         name: &str,
         launch_config: ScenarioLaunchConfig,
         plan: Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>,
-        prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
     ) -> Result<CrossProcessCluster> {
         anyhow::ensure!(
             Instant::now() < self.deadline,
@@ -954,7 +934,7 @@ impl ScenarioContext {
             plan,
             CrossProcessRpcFaultProxyConfig::default(),
             None,
-            prelaunch_check,
+            None,
             None,
             self.deadline,
         )?;

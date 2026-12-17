@@ -258,3 +258,7 @@ fn like_actual_compiler_unescaped_backslash_is_literal() {
         false,
     );
 }
+
+mod required;
+
+mod shared;

@@ -780,9 +780,7 @@ impl RuntimeFilterProcessorConsumers {
         self.state
             .apply_chunk_observed(chunk, &mut self.keys, event_sink)
     }
-    fn bind_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.keys.bind_mem_tracker(tracker);
-    }
+
     fn bind_runtime_state(&mut self, state: &RuntimeState) {
         self.keys.bind_runtime_state(state);
     }
@@ -846,9 +844,6 @@ impl OperatorLifecycle for WorkerRuntimeFilterProcessor {
         self.construction = Some(factory);
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.consumers.bind_mem_tracker(tracker);
-    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -1088,7 +1083,7 @@ mod tests {
             &mut work,
         )
         .unwrap();
-        let catalog = novarocks_builtin_functions::testkit::rng_subset();
+        let catalog = crate::test_catalogue::random();
         let key_unit = compile_expr_set_pure(
             &unit,
             EvaluationEnvironment {
@@ -1243,7 +1238,7 @@ mod tests {
     ) -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root(
+            crate::runtime::layout_probe::LayoutProbe::new(
                 "runtime filter evaluation construction",
             ),
             state.error_state(),
@@ -1944,7 +1939,6 @@ mod tests {
                     ),
                     ..Default::default()
                 }),
-                None,
                 None,
                 None,
                 None,

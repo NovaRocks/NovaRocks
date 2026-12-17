@@ -42,7 +42,6 @@ use novarocks_query::session_control::{
     GovernedActionContext, GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
 };
 use novarocks_resource_api::SharedDependency;
-use novarocks_state_store::StateStoreExecutionRequests;
 use novarocks_workload_control::WorkError;
 use std::task::{Context, Poll};
 
@@ -290,7 +289,6 @@ struct ExplainPreparationInput {
     provider_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
-    state_store: Option<Arc<dyn StateStoreExecutionRequests>>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
@@ -380,7 +378,6 @@ async fn make_explain_preparation(
                 provider: &input.provider_source,
                 cpu: &input.planning_cpu,
                 io: input.io,
-                state_store: input.state_store,
                 timing: input.timing,
                 query_local_overlays: Vec::new(),
                 original_context: None,
@@ -480,13 +477,7 @@ impl GovernedStatementAction for ExplainStatementAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
         let polled = self.poll_explain(owner, cx);
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
         let result = match polled {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(result) => result,
@@ -620,9 +611,6 @@ impl ExplainStatementAction {
                     .tail
                     .as_mut()
                     .expect("Profile has its original metadata and stage Source");
-                if !tail.services.state_store_quiescent(cx, &mut tail.health) {
-                    return Poll::Pending;
-                }
                 let io = tail
                     .services
                     .io()
@@ -809,15 +797,12 @@ pub(super) fn build_explain_action(
         principal: _,
     } = inputs;
     let prepared_scope = scope.clone();
-    let prepared_cancellation = cancellation.clone();
     #[cfg(novarocks_dev_controls)]
     let observation_for_preparation = observation.clone();
     build_scoped_explain(
         environment,
         ExplainActionAdmission {
             scope,
-            deadline,
-            cancellation,
             family,
             planning_cpu,
             prefix: None,
@@ -827,7 +812,6 @@ pub(super) fn build_explain_action(
         },
         move |services| {
             let scope = prepared_scope;
-            let cancellation = prepared_cancellation;
             let input = ExplainPreparationInput {
                 compiler: environment.compiler.clone(),
                 topology: environment.topology.clone(),
@@ -846,7 +830,6 @@ pub(super) fn build_explain_action(
                 provider_source: services.provider.clone(),
                 planning_cpu: services.cpu.clone(),
                 io: services.io.clone(),
-                state_store: services.state_store,
                 #[cfg(novarocks_dev_controls)]
                 observation: observation_for_preparation,
             };
@@ -886,8 +869,6 @@ pub(crate) fn prepare_delete_explain(
     let prefix = CoordinatorCompletionCustody::new();
     let admission = ExplainActionAdmission {
         scope: input.command.scope().clone(),
-        deadline: input.context.execution().deadline(),
-        cancellation: input.context.execution().cancellation().clone(),
         family: input.family,
         planning_cpu: None,
         prefix: Some(prefix.clone()),
@@ -1054,7 +1035,6 @@ async fn make_delete_explain_preparation(
                         provider: &sources.provider,
                         cpu: &sources.cpu,
                         io: sources.io,
-                        state_store: sources.state_store,
                         timing: input.timing,
                         query_local_overlays: vec![overlay],
                         original_context: Some(planning_context),
@@ -1089,8 +1069,6 @@ async fn make_delete_explain_preparation(
 
 struct ExplainActionAdmission {
     scope: novarocks_workload_control::WorkScope,
-    deadline: Option<Instant>,
-    cancellation: QueryCancellationView,
     family: novarocks_result_types::ClientPresentationFamily,
     planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
     prefix: Option<Arc<CoordinatorCompletionCustody>>,
@@ -1103,7 +1081,6 @@ struct ExplainActionSources {
     provider: Arc<CoordinatorCompletionCustody>,
     cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
-    state_store: Option<Arc<dyn StateStoreExecutionRequests>>,
 }
 
 fn build_scoped_explain(
@@ -1113,8 +1090,6 @@ fn build_scoped_explain(
 ) -> Result<Box<dyn GovernedStatementAction>, QueryServiceError> {
     let ExplainActionAdmission {
         scope,
-        deadline,
-        cancellation,
         family,
         planning_cpu,
         prefix,
@@ -1126,33 +1101,11 @@ fn build_scoped_explain(
         .compiler
         .validate_original_read_runtime()
         .map_err(|error| internal_error(error.to_string()))?;
-    let state_store = environment
-        .state_store
-        .as_ref()
-        .map(|binding| {
-            let owner = binding.for_root(scope.clone())?;
-            let requests: Arc<dyn StateStoreExecutionRequests> =
-                Arc::new(owner.execution_requests(binding.transaction_deadline, deadline)?);
-            Ok::<_, novarocks_state_store::StateStoreExecutionFailure>((owner, requests))
-        })
-        .transpose()
-        .map_err(|cause| {
-            QueryServiceError::from_failure_cause(cause)
-                .reconcile_local_stop_observation(&cancellation)
-        })?;
-    let dependencies = environment
-        .state_store
-        .as_ref()
-        .map_or(&[][..], |binding| binding.blocking_dependency_facts());
-    let profile = explain_preparation_profile(dependencies, preparation_bytes)
+    let profile = explain_preparation_profile(&[], preparation_bytes)
         .map_err(|error| internal_error(error.to_string()))?;
     let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
     io.configure_read_source(&profile)
         .map_err(|error| internal_error(error.to_string()))?;
-    let (state_store_owner, state_store_requests) = match state_store {
-        Some((owner, requests)) => (Some(owner), Some(requests)),
-        None => (None, None),
-    };
     let stage = StatementStageAdmission::new(scope.clone());
     let provider_source =
         crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
@@ -1173,7 +1126,6 @@ fn build_scoped_explain(
         provider: provider_source.clone(),
         cpu: planning_cpu.clone(),
         io: io.clone(),
-        state_store: state_store_requests,
     });
     Ok(Box::new(ExplainStatementAction {
         family,
@@ -1184,7 +1136,7 @@ fn build_scoped_explain(
         provider_close,
         provider_close_result: None,
         tail: Some(Box::new(ReadTail {
-            services: ReadServices::new(state_store_owner, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
             health: None,
         })),

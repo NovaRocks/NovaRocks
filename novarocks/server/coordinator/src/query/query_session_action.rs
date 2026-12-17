@@ -76,7 +76,6 @@ pub(crate) struct QueryActionEnvironment {
     pub(super) topology: WorkerTopologyService,
     pub(super) role: ClusterRole,
     pub(super) optimizer_limit: u64,
-    pub(super) state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     pub(super) session_properties:
         Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
     pub(super) session_catalogs: SessionCatalogService,
@@ -89,7 +88,6 @@ impl QueryActionEnvironment {
             topology: service.topology.clone(),
             role: service.role,
             optimizer_limit: service.optimizer_query_mem_limit_bytes,
-            state_store: service.state_store.clone(),
             session_properties: Arc::clone(&service.session_properties),
             session_catalogs: Arc::clone(&service.session_catalog_resolver),
             launcher: Arc::clone(&service.logical_execution_launcher),

@@ -28,6 +28,7 @@ use novarocks_functions::{
 };
 
 mod access;
+mod collection_projection;
 mod concat;
 mod generation;
 mod join;
@@ -44,6 +45,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        collection_projection::register(builder)?;
         generation::register(builder)?;
         access::register(builder)?;
         structure::register(builder)?;
@@ -60,18 +62,13 @@ impl FunctionBundleContributor for CollectionFunctions {
 /// Shared implementation facts of the overloads contributed for one name.
 struct Profile {
     name: &'static str,
-    support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    fn new(
-        name: &'static str,
-        support_version: &'static str,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn new(name: &'static str) -> Result<Self, FunctionCatalogError> {
         Ok(Self {
             name,
-            support_version,
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v1"
             ))?,
@@ -85,6 +82,8 @@ impl Profile {
         body: impl RowFunction,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature,
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -97,7 +96,6 @@ impl Profile {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation_id.clone(),
-            support_version: self.support_version,
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
             refine_effects: None,

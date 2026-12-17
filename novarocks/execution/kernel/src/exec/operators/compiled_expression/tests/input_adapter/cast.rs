@@ -20,13 +20,15 @@ use crate::exec::expr::fixtures::compile_checked_fragment_with_parameters;
 use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, assert_original_chunk_input, chunk_evaluation_input,
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::{
     array::{Array, BooleanArray, Int64Array},
     datatypes::DataType,
 };
 use novarocks_expression::testkit::{
     PassThroughCallHost, checked_constants,
-    guarded_fixtures::{GUARDED_CONTROL as Control, Shape, catalogue, fixture_constant_policy},
+    guarded_fixtures::{GUARDED_CONTROL as Control, fixture_constant_policy},
 };
 use novarocks_expression::{CompiledExpressionInstance, StaticExprKind};
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -44,7 +46,7 @@ use std::{collections::BTreeMap, sync::Arc};
 // This is the original Column/Bare branch: an empty Values node, the
 // typed-NULL input Project, and one bare Cast in the result Project.
 fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
-    let functions = catalogue(Shape::Decimal);
+    let functions = crate::test_catalogue::random();
     let fragment = FragmentId::new(213);
     let start = NodeId::new(u32::MAX);
     let input = NodeId::new(41);
@@ -153,7 +155,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     use crate::exec::pipeline::operator::input_construction::{
         ConstructionFailure, try_runtime_input_construction_factory,
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use arrow::array::{ArrayRef, FixedSizeBinaryArray, StructArray};
     use arrow::buffer::NullBuffer;
     use arrow::datatypes::Field;
@@ -244,7 +246,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     assert_eq!(schema.slots()[0].typed_binding(), binding);
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("permissive identity Cast source construction"),
+        LayoutProbe::new("permissive identity Cast source construction"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();
@@ -264,8 +266,8 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
         |step| owner.observe(0, &[], step),
     )
     .unwrap();
-    let source_tracker = MemTracker::new_root("permissive identity Cast source payload");
-    chunk.try_transfer_to(&source_tracker).unwrap();
+    let source_tracker = LayoutProbe::new("permissive identity Cast source payload");
+    chunk.attach_test_source(&source_tracker);
     for selected in [vec![0, 1], vec![1]] {
         let selection = if selected.len() == 2 {
             Selection::all(2)
@@ -273,7 +275,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
             Selection::try_sparse(2, &selected).unwrap()
         };
         let host = crate::runtime::tracked_state_allocator::expression_allocation_host(
-            MemTracker::new_root("permissive identity Cast result"),
+            LayoutProbe::new("permissive identity Cast result"),
         );
         let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
             unit.clone(),

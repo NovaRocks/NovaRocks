@@ -96,6 +96,7 @@ fn compare(target: DataType, precision: u8, scale: i8, last_coefficient: i128, b
         ];
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(values.data_type().clone(), source_nullable),
                 FunctionValueType::new(
                     target.clone(),
@@ -131,6 +132,7 @@ fn compare(target: DataType, precision: u8, scale: i8, last_coefficient: i128, b
             }
 
             let constant = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(values.data_type().clone(), false),
                 FunctionValueType::new(target.clone(), mode == TrinoCastMode::Try),
                 Source::Constant,
@@ -224,6 +226,7 @@ fn decimal_float_actual_compiler_rejects_retired_and_malformed_decimals() {
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let result = FunctionValueType::new(target.clone(), true);
             let error = match cast_fixture_in_mode(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(retired.clone(), true),
                 result.clone(),
                 Source::Column,
@@ -244,6 +247,7 @@ fn decimal_float_actual_compiler_rejects_retired_and_malformed_decimals() {
             );
 
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(malformed.data_type().clone(), true),
                 result,
                 Source::Column,

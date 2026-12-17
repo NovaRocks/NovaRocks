@@ -352,7 +352,7 @@ mod router_runtime_tests {
         Arc::new(
             compile_fragment(
                 validated,
-                &novarocks_builtin_functions::testkit::rng_subset(),
+                &crate::test_catalogue::random(),
                 config,
                 &FixtureControl,
             )
@@ -616,7 +616,6 @@ mod router_runtime_tests {
             None,
             None,
             None,
-            baseline.mem_tracker(),
             Some(fixture.runtime.clone()),
             baseline.error_state().clone(),
         ));

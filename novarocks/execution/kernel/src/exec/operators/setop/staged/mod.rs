@@ -38,7 +38,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         runtime_state::{RuntimeErrorState, RuntimeState},
         task::{ExecutionFailure, ExecutionReason, ExecutionResult},
@@ -83,7 +82,7 @@ struct OperatorPorts {
     error: Arc<RuntimeErrorState>,
     control: RuntimeKernelControl,
     factory: Option<Arc<dyn InputConstructionFactory>>,
-    tracker: Option<Arc<MemTracker>>,
+
     prepared: Option<PreparedPorts>,
 }
 
@@ -94,7 +93,7 @@ impl OperatorPorts {
             error,
             declaration,
             factory: None,
-            tracker: None,
+
             prepared: None,
         }
     }
@@ -102,11 +101,6 @@ impl OperatorPorts {
     fn set_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.control.bind_construction_factory(factory.clone());
         self.factory = Some(factory);
-    }
-
-    fn set_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(tracker.clone());
-        self.tracker = Some(tracker);
     }
 
     fn bind_runtime(&mut self, state: &RuntimeState) {
@@ -145,12 +139,7 @@ impl OperatorPorts {
     fn work<'a>(&'a self, owner: &'a dyn InputConstructionOwner) -> ExecutionResult<BulkWork<'a>> {
         Ok(BulkWork {
             owner,
-            allocator: AggregateAllocator::new(
-                self.tracker
-                    .as_ref()
-                    .ok_or(ConstructionFailure::MissingOwner)?
-                    .clone(),
-            ),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()

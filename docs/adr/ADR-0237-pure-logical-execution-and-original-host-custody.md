@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0336
+  - id: ADR-0339
     scope: "Allow the coordinator to transfer the original cleanup or unresolved custody before physical exit. Preserve pure decisions and original work credentials."
-    link: "ADR-0336-query-failure-isolation-and-bounded-waits.md"
+    link: "ADR-0339-query-failure-isolation-and-bounded-waits.md"
   - id: ADR-0335
     scope: "Retire workload ledger custody only. Preserve pure decisions and actual host ownership, including original control ports."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

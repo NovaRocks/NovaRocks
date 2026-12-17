@@ -117,7 +117,6 @@ pub(crate) fn bind_imv_target_query_table_from_metadata(
         rewrite.target_table_uuid.clone(),
         rewrite
             .mv_definition
-            .facts
             .source_revision()
             .target_object_id
             .clone(),
@@ -216,7 +215,7 @@ fn bind_target_query_read(
 pub(crate) fn bind_private_aggregate_content_target(
     store: &Arc<QueryTableBindingStore>,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-    stored: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    stored: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
     schema: &novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
 ) -> Result<novarocks_sql::compiler::SqlMvContentApplyTarget, String> {
     use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
@@ -228,7 +227,7 @@ pub(crate) fn bind_private_aggregate_content_target(
         &identity.namespace,
         &identity.table,
     );
-    let object = &stored.facts.source_revision().target_object_id;
+    let object = &stored.source_revision().target_object_id;
     let snapshot = target
         .current_snapshot_id()
         .ok_or("Aggregate result content requires an exact S snapshot")?;
@@ -241,9 +240,9 @@ pub(crate) fn bind_private_aggregate_content_target(
     let uuid = target.observation().table_uuid().to_owned();
     let metadata = target.metadata();
     let exact = metadata.execution_schema();
-    let outputs = &stored.facts.binding().outputs;
-    let mapping = &stored.facts.mapping().columns;
-    if outputs.len() != mapping.len() || stored.facts.interpretation().is_aggregate() {
+    let outputs = &stored.binding().outputs;
+    let mapping = &stored.mapping().columns;
+    if outputs.len() != mapping.len() || stored.interpretation().is_aggregate() {
         return Err("Aggregate result storage requires the complete visible mapping".into());
     }
     let mut demand = Vec::new();
@@ -534,7 +533,7 @@ fn target_partition_selection(
                 ConnectorMvTargetPartitionSelection::try_new
             };
             seal(
-                rewrite.mv_definition.facts.source_revision().target_object_id.clone(),
+                rewrite.mv_definition.source_revision().target_object_id.clone(),
                 bytes::Bytes::copy_from_slice(target.partition_spec_version.as_bytes()),
                 fields,
                 keys,

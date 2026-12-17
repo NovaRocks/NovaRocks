@@ -293,7 +293,6 @@ pub(super) fn verify(
         context,
         fixture,
         "hll-delete",
-        true,
         None,
         |context, peer, sql, proxy, objects| {
             ensure!(peer.be_count() == 3);

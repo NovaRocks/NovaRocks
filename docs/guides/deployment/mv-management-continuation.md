@@ -23,9 +23,10 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'analytics' AND name = 'orders
 撤回核验失败时先检查输入和目标内容。现行发布对损坏或必要的 T 已丢失时，保存定义与对象身份，核实在途操作已结束，
 执行 `DROP MATERIALIZED VIEW` 后按定义重新创建并刷新。按准确归属清理遗留的私有表，切勿接管同名异主对象。
 
-## 空 Store 与配置迁移
+## 角色重启与配置迁移
 
-为临时集群预置可部署的 catalog 配置。原 FE 完成退出后可离线迁移本地 SQLite 文件及其 sidecar，再启动并按名访问目标。
+为临时集群预置可部署的 catalog 配置。从各角色目录移除 `novarocks.state-store.*` 和 `novarocks.application.state-store-policy.*`。新 FE 可按名读取和刷新同格式的湖上目标，无需迁移本地库。
+重启后普通查询先走基表。按名读取、系统表查询和刷新不会填充改写索引。
 从角色目录中移除旧的 MV 管理调度和 Iceberg 维护配置。现有维护命令和迁移边界如下。
 新建 MV 时移除旧刷新策略、间隔、暂停和写者属性。通用 Iceberg 表的显式维护仍使用该表支持的过程。
 

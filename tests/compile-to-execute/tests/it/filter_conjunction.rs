@@ -354,3 +354,7 @@ fn filter_conjunction_actual_nested_not_is_null_keeps_value_demand() {
         vec![Some(false), Some(false), Some(true)]
     );
 }
+
+mod ndv;
+
+mod frame;

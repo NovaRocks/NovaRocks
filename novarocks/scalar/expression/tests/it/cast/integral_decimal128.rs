@@ -80,6 +80,7 @@ fn compare_integral(dtype: DataType) {
         let target = DataType::Decimal128(4, 0);
         let full = integral_input(&dtype, vec![Some(-100), None, Some(100), Some(0)]);
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(dtype.clone(), true),
             FunctionValueType::new(target.clone(), true),
             Source::Column,

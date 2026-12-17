@@ -60,7 +60,7 @@ pub(super) fn contribute(
         ),
         ("bitwise_not", 1, NoRowError, unary::<Int64Type>(|x| Ok(!x))),
     ] {
-        let profile = Profile::new(name, "bitwise-profile-v1")?;
+        let profile = Profile::new(name)?;
         let mut overload = profile.overload(vec![Int64; arity], Int64, errors, factory);
         // All bit operations declare nullable results even for required inputs.
         overload.result_type = None;
@@ -71,7 +71,7 @@ pub(super) fn contribute(
         ("bitwise_right_shift", ShiftOp::RightLogical),
         ("bitwise_right_shift_arithmetic", ShiftOp::Right),
     ] {
-        let profile = Profile::new(name, "bit-shift-profile-v1")?;
+        let profile = Profile::new(name)?;
         macro_rules! shift {
             ($ty:ident,$arrow:ty,$native:ty) => {{
                 let mut overload = profile.overload(

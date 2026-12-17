@@ -19,7 +19,7 @@
 use crate::persistence::codec::{
     BindingDependency, BindingDocument, PublicationInput, ReadSelection,
 };
-use crate::persistence::definition::MvAcceleratorSourceRevision;
+use crate::persistence::definition::MvSourceRevision;
 use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision, restore_persisted_object,
@@ -361,7 +361,7 @@ fn source_error(message: impl Into<String>) -> MvDocumentError {
 
 /// Freeze the actual layout-1 publication facts and exact occurrence watermark.
 pub fn freeze_keyed_publication_document(
-    source: &MvAcceleratorSourceRevision,
+    source: &MvSourceRevision,
     publication_id: LakePublicationId,
     inputs: &MvPublicationInputs,
     logical_result_rows: Option<u64>,

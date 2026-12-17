@@ -42,7 +42,6 @@ use crate::catalog_application::statement::{
     execute_drop_catalog_statement, execute_drop_database_statement, execute_drop_table_statement,
     lower_semantic_iceberg_schema_change,
 };
-use crate::mv::domain::readiness::MvReadinessPort;
 use novarocks_catalog::{CatalogApplicationPort, CatalogCreateCommand};
 use novarocks_connector_api::connector::MvStorageObservationPort;
 use novarocks_query::api::{CommandError, LocalResultProducer};
@@ -63,7 +62,8 @@ pub struct CatalogCommandExecutor {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    mv_readiness: Arc<MvReadinessPort>,
+    activity: novarocks_mv::activity::MvActivityGate,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
@@ -92,8 +92,11 @@ impl CatalogMutationContext for CatalogCommandExecutor {
 }
 
 impl CatalogCommandExecutor {
-    pub(super) fn mv_readiness(&self) -> &MvReadinessPort {
-        &self.mv_readiness
+    pub(super) fn mv_activity(&self) -> &novarocks_mv::activity::MvActivityGate {
+        &self.activity
+    }
+    pub(super) fn mv_index(&self) -> &novarocks_mv::rewrite_index::RewriteIndex {
+        &self.mv_index
     }
 
     pub(super) fn original_catalog_application(&self) -> Option<Arc<dyn CatalogApplicationPort>> {
@@ -104,14 +107,16 @@ impl CatalogCommandExecutor {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        mv_readiness: Arc<MvReadinessPort>,
+        activity: novarocks_mv::activity::MvActivityGate,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     ) -> Self {
         Self {
             catalog_service,
             catalog_application,
             connector_control,
-            mv_readiness,
+            activity,
+            mv_index,
             mv_storage_observation,
         }
     }
@@ -370,7 +375,6 @@ fn execute_iceberg_table_comment(
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_ports(
         executor.connector_control.as_ref(),
         executor.mv_storage_observation.as_ref(),
-        executor.mv_readiness.as_ref(),
         &target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
         connector_context.clone(),
@@ -498,7 +502,6 @@ fn execute_alter_iceberg_schema(
         planning,
         mutation: IcebergTableMutation::Schema(change),
         storage_observation: executor.mv_storage_observation.clone(),
-        readiness: executor.mv_readiness.clone(),
     }
     .execute(connector_context)
 }
@@ -510,7 +513,6 @@ pub(crate) struct PreparedIcebergTableMutation {
     pub(crate) planning: ConnectorControlPlanningPin,
     pub(crate) mutation: IcebergTableMutation,
     pub(crate) storage_observation: Arc<dyn MvStorageObservationPort>,
-    pub(crate) readiness: Arc<MvReadinessPort>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -530,7 +532,6 @@ impl PreparedIcebergTableMutation {
             planning,
             mutation,
             storage_observation,
-            readiness,
         } = self;
         let table = ConnectorTableIdentity {
             instance_id,
@@ -558,7 +559,6 @@ impl PreparedIcebergTableMutation {
             crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context(
                 storage_observation.as_ref(),
                 planning,
-                readiness.as_ref(),
                 &target,
                 crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
                 connector_context.clone(),

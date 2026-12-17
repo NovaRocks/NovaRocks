@@ -331,7 +331,7 @@ pub(super) fn open_root_in_preparation_with_memory(
         limits,
         health,
         BackendPreparationChild::root_birth_metadata_bytes(),
-        crate::root_result_reader::precredited_root_send_metadata_bytes(),
+        crate::root_result_reader::root_send_metadata_layout_bytes(),
         binding,
     ) {
         Ok(channel) => channel,

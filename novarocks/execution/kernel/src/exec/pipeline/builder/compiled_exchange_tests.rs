@@ -20,6 +20,8 @@
 //! delivers them to the consumer's positional receiver, and the consumer's
 //! compiled ExchangeSource feeds its Result sink.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -383,7 +385,7 @@ fn options(root_sink_dop: Option<NonZeroUsize>) -> LocalCompileOptions {
 fn compile(package: FragmentPackage, root_sink_dop: Option<NonZeroUsize>) -> Arc<LocalProgram> {
     // Literal-only fragments bind no function; the catalog is the real
     // sealed RAND subset because an empty catalog is refused.
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let functions = crate::test_catalogue::random();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
@@ -552,9 +554,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled exchange tests",
-        )),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
 }
@@ -1398,7 +1397,7 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
     let (plan, receiver) = drop_distribution_key_project_plan(false, &ROWS);
     let mut checked = packages(&plan);
     let consumer = checked.remove(&FragmentId::new(2)).unwrap();
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let functions = crate::test_catalogue::random();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
@@ -1418,7 +1417,6 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
 #[test]
 fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit() {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs_with_widened_local_roots();
     let weak = Arc::downgrade(&programs.consumer);
@@ -1436,7 +1434,7 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
         Err(cause) => cause,
     };
     assert!(matches!(missing, ConstructionFailure::MissingOwner));
-    let tracker = MemTracker::new_root("compiled receiver independent schema");
+    let tracker = LayoutProbe::new("compiled receiver independent schema");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(RuntimeErrorState::default()),
@@ -1484,19 +1482,18 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
 #[test]
 fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration() {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs();
     let fixture = Fixture::new();
     let port = fixture.port.clone();
-    let tracker = MemTracker::new_root("compiled receiver first schema refusal");
+    let tracker = LayoutProbe::new("compiled receiver first schema refusal");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(RuntimeErrorState::default()),
     );
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let error = match materialize_compiled_exchange_receivers(
         &programs.consumer,
         CONSUMER_FINST,

@@ -297,7 +297,7 @@ mod tests {
     fn prepare_limit(op: &mut dyn Operator) {
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("limit fixture"),
+            crate::runtime::layout_probe::LayoutProbe::new("limit fixture"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();
         op.set_construction_factory(factory);
@@ -480,15 +480,15 @@ mod tests {
             DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0; 8192]), values).unwrap(),
         );
         let mut chunk = typed_text(dictionary, &DataType::Utf8);
-        let source = crate::runtime::mem_tracker::MemTracker::new_root("limit dictionary source");
-        chunk.transfer_to(&source);
+        let source = crate::runtime::layout_probe::LayoutProbe::new("limit dictionary source");
+        chunk.attach_test_source(&source);
         let source_charge = source.current();
         assert!(source_charge > 0);
         let declared = chunk.chunk_schema_ref();
         let state = RuntimeState::default();
         let mut op = LimitProcessorFactory::new(1, Some(1), 0).create(2, 0);
         let construction_tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("limit boundary slice");
+            crate::runtime::layout_probe::LayoutProbe::new("limit boundary slice");
         let construction =
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),

@@ -27,7 +27,7 @@ use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
 };
 
-/// Pure/domain failures keep their original category. Provider and repository
+/// Pure/domain failures keep their original category. Provider
 /// failures retain the actual typed cause through the same preparation result.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparationError(pub(crate) MvApplicationError);
@@ -520,12 +520,12 @@ impl MvRefreshPreparationIo {
     pub(crate) fn validate_definition_occurrences(
         &self,
         source: &IcebergMvCorePorts,
-        projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+        projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
         refs: &[TableIdentity],
         context: &ConnectorRequestContext,
     ) -> Result<(), PreparationError> {
         use crate::mv::domain::refresh::{observation, schema_contract};
-        let occurrences = &projection.facts.binding().occurrences;
+        let occurrences = &projection.binding().occurrences;
         if occurrences.len() != refs.len() {
             return Err(PreparationError::user(
                 "MV refresh source references do not retain every D occurrence",
@@ -545,11 +545,11 @@ impl MvRefreshPreparationIo {
     pub(crate) async fn capture_pin(
         &self,
         source: &IcebergMvCorePorts,
-        projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+        projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
         context: &ConnectorRequestContext,
     ) -> Result<crate::mv::domain::refresh::pin::RefreshSnapshotPin, PreparationError> {
-        let mut occurrences = Vec::with_capacity(projection.facts.binding().occurrences.len());
-        for relation in &projection.facts.binding().occurrences {
+        let mut occurrences = Vec::with_capacity(projection.binding().occurrences.len());
+        for relation in &projection.binding().occurrences {
             let table = TableIdentity {
                 catalog: relation.catalog_at_binding.clone(),
                 namespace: relation.namespace_at_binding.clone(),

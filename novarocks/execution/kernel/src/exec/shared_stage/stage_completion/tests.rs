@@ -17,7 +17,8 @@
 
 //! Protocol tests only. Scalar I/A fixtures do not prove payload/capture wiring.
 use super::*;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct Control;
@@ -29,8 +30,8 @@ impl KernelEvaluationControl for Control {
         panic!("protocol tests do not sleep")
     }
 }
-pub(crate) fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("join protocol proposal original metadata owner");
+pub(crate) fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("join protocol proposal original metadata owner");
     let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();

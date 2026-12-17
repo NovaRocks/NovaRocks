@@ -26,7 +26,7 @@ use novarocks_execution::{
     exec::pipeline::executor::run_compiled_component_for_test,
     runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig, function_set::ExecutionFunctionSetBuilder,
-        mem_tracker::MemTracker,
+        layout_probe::LayoutProbe,
     },
 };
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -224,10 +224,9 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
         )
         .unwrap(),
     );
-    let tracker = MemTracker::new_root("table sequence fixture");
-    tracker.install_limit_once(8 << 20).unwrap();
-    let chunks =
-        run_compiled_component_for_test(Arc::new(program), runtime.clone(), tracker.clone());
+    let tracker = LayoutProbe::new("table sequence fixture");
+    tracker.reject_above(8 << 20);
+    let chunks = run_compiled_component_for_test(Arc::new(program), runtime.clone());
     runtime.shutdown_driver_execution().unwrap();
     runtime.shutdown_sink_io().unwrap();
     let chunks = chunks.unwrap();

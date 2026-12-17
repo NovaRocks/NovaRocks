@@ -362,24 +362,6 @@ enum MembershipEquality {
     Json,
 }
 
-/// Flat comparisons selected for a real membership overload do not defer
-/// equality to the fallible comparison phase. The caller still has to prove
-/// the original argument occurrences independently.
-pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelection) -> bool {
-    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction};
-
-    let [
-        FunctionArgumentType::Value(probe),
-        FunctionArgumentType::CandidateGroup { .. },
-    ] = selected.argument_types.as_ref()
-    else {
-        return false;
-    };
-    selected.overload.as_str() == OperatorFunction::IN_LIST_OVERLOAD
-        && !is_json(probe)
-        && !PreparedCompositeComparisonRecipe::uses_typed_key_relation(probe)
-}
-
 fn is_json(source: &novarocks_scalar_types::FunctionValueType) -> bool {
     source.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && source.data_type() == &DataType::LargeBinary

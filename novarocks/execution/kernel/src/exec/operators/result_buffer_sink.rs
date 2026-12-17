@@ -31,14 +31,11 @@ use crate::exec::pipeline::{
     },
     step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
 };
-use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use crate::runtime::{
-    mem_tracker::MemTracker,
-    task::io::{
-        ResultInputMetadata, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure,
-        TaskResultSession,
-    },
+use crate::runtime::task::io::{
+    ResultInputMetadata, ResultWriteAdmission, ResultWriteCredit, ResultWriteFailure,
+    TaskResultSession,
 };
+use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use arrow::datatypes::DataType;
 use novarocks_local_program::SlotId;
 use std::sync::Arc;
@@ -141,9 +138,7 @@ impl InputPreparation<ResultEncoding> for ResultPreparation {
     ) -> Result<PreparationStep, InputPreparationFailure> {
         self.hydrate.prepare_accepted(ctx, input, encoding)
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.hydrate.install_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.hydrate.install_factory(factory);
     }
@@ -366,12 +361,7 @@ impl OperatorLifecycle for ResultBufferSinkOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .hydrate
-            .install_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.receiver
             .preparation_mut()

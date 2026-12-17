@@ -40,14 +40,14 @@ use crate::overload_selection::{
 };
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, CheckedPureRoute,
-    CheckedScalarPreparation, FunctionArgument, FunctionArgumentType,
-    FunctionBindingCreationFailure, FunctionBindingDeclaration, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingResolver, FunctionBindingResolverOwner,
-    FunctionBindingSelection, FunctionCatalogError, FunctionDefinition, FunctionEffectOwner,
-    FunctionEffectOwnerError, FunctionId, FunctionIntrinsicRowError, FunctionKind,
-    FunctionOverloadDeclaration, FunctionOverloadId, FunctionResultType, FunctionVisibility,
-    KernelFailure, PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
-    PureKernelAbi, PureScalarImplementation, ScalarCallContract,
+    FunctionArgument, FunctionArgumentType, FunctionBindingCreationFailure,
+    FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
+    FunctionBindingResolver, FunctionBindingResolverOwner, FunctionBindingSelection,
+    FunctionCatalogError, FunctionDefinition, FunctionEffectOwner, FunctionEffectOwnerError,
+    FunctionId, FunctionIntrinsicRowError, FunctionKind, FunctionOverloadDeclaration,
+    FunctionOverloadId, FunctionResultType, FunctionVisibility, KernelFailure,
+    PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration, PureKernelAbi,
+    ScalarCallContract, ScalarRegistration,
 };
 use crate::{
     CheckedHigherOrderPreparation, HigherOrderBindingShape, HigherOrderCallContract,
@@ -102,11 +102,39 @@ impl PartialScalarRegistry {
             });
         }
 
+        if existing.is_some_and(|part| {
+            part.overloads
+                .iter()
+                .any(|o| matches!(o.definition.signature, ScalarPattern::Relation(_)))
+        }) {
+            return Err(catalogue_error(
+                "structural scalar cannot compete with other signatures",
+                name,
+            ));
+        }
         let mut signatures = BTreeMap::new();
-        let mut overloads = Vec::with_capacity(part.overloads.len());
+        let count = part.overloads.len();
+        let mut overloads = Vec::with_capacity(count);
         for definition in part.overloads {
             let definition = definition.into_pattern();
+            if matches!(definition.implementation, ScalarImplementation::Row(_))
+                && (!definition.dependencies.is_empty() || definition.may_raise_invocation_data)
+            {
+                return Err(catalogue_error(
+                    "row implementation cannot require batch capabilities",
+                    name,
+                ));
+            }
             let canonical: Box<str> = match &definition.signature {
+                ScalarPattern::Relation(relation) => {
+                    if definition.result_type.is_some() || count != 1 || existing.is_some() {
+                        return Err(catalogue_error(
+                            "structural scalar requires a single relation",
+                            name,
+                        ));
+                    }
+                    relation.canonical().into()
+                }
                 ScalarPattern::Ordinary(signature) => {
                     signature
                         .validate_authored(definition.result_type.is_some())
@@ -207,9 +235,9 @@ impl MergedPart {
         let visibility = self.facts.visibility;
         let author = Arc::new(self.into_author()?);
         if author.lambda.is_some() {
-            FunctionDefinition::try_new_pure_scalar_higher_order(name, visibility, author)
+            FunctionDefinition::registered_scalar_higher_order(name, visibility, author)
         } else {
-            FunctionDefinition::try_new_pure_scalar(name, visibility, author)
+            FunctionDefinition::registered_scalar(name, visibility, author)
         }
         .map_err(|error| catalogue_error("authored scalar implementation", error))
     }
@@ -231,10 +259,13 @@ impl MergedPart {
         {
             let identity = overload_identity(name, &canonical)?;
             if visibility == FunctionVisibility::Public {
-                let ScalarPattern::Ordinary(declared) = &definition.signature else {
-                    return Err(catalogue_error("public exact scalar", name));
+                let mut signature = match &definition.signature {
+                    ScalarPattern::Ordinary(declared) => declared.public_signature(None),
+                    ScalarPattern::Relation(super::ValueRelation::MapEntries) => {
+                        crate::FunctionPublicSignature::new("map(K,V)", "array(row(K,V))", "")
+                    }
+                    _ => return Err(catalogue_error("public exact scalar", name)),
                 };
-                let mut signature = declared.public_signature(None);
                 signature.description = description.into();
                 display.push((identity.clone(), vec![signature]));
             }
@@ -322,6 +353,12 @@ pub(crate) struct AuthoredScalar {
 }
 
 impl AuthoredScalar {
+    pub(crate) fn has_dependencies(&self, key: &FunctionOverloadId) -> bool {
+        self.overloads
+            .iter()
+            .any(|o| &o.identity == key && !o.definition.dependencies.is_empty())
+    }
+
     #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn fixture(
         part: ScalarPartialDefinition,
@@ -333,7 +370,7 @@ impl AuthoredScalar {
         registry.register("fixture", part).unwrap();
         let mut owner = registry.parts.remove(name).unwrap().into_author().unwrap();
         owner.refuse_preparation = refuse_preparation;
-        FunctionDefinition::try_new_pure_scalar(name, visibility, Arc::new(owner)).unwrap()
+        FunctionDefinition::registered_scalar(name, visibility, Arc::new(owner)).unwrap()
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
@@ -416,6 +453,35 @@ impl AuthoredScalar {
             work.flush()?;
             let declared = match &overload.definition.signature {
                 ScalarPattern::Ordinary(signature) => signature,
+                ScalarPattern::Relation(relation) => {
+                    let values = arguments.iter().cloned().collect::<Vec<_>>();
+                    let result = relation.result(
+                        &values,
+                        arguments.expected(),
+                        Some(request),
+                        work,
+                        creation,
+                    )?;
+                    let FunctionResultType::Scalar(actual) = &selected.result_type else {
+                        return Err(invalid_selection().into());
+                    };
+                    if selected.aggregate.is_some()
+                        || values.len() != selected.argument_types.len()
+                        || !binding_control::exact_type(actual, &result, work)?
+                    {
+                        return Err(invalid_selection().into());
+                    }
+                    for (ty, arg) in values.iter().zip(&selected.argument_types) {
+                        work.step()?;
+                        let FunctionArgumentType::Value(formal) = arg else {
+                            return Err(invalid_selection().into());
+                        };
+                        if !binding_control::exact_type(ty, formal, work)? {
+                            return Err(invalid_selection().into());
+                        }
+                    }
+                    return Ok(());
+                }
                 ScalarPattern::Exact(pattern) => {
                     // The exact relation borrows the original ports. It creates
                     // no replacement type or list of expected arguments.
@@ -522,7 +588,7 @@ fn invalid_selection() -> FunctionBindingError {
     )
 }
 
-fn request_arguments<'a>(
+pub(super) fn request_arguments<'a>(
     request: FunctionBindingRequest<'a>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ScalarTypes<'a>, FunctionBindingError> {
@@ -590,6 +656,9 @@ impl FunctionBindingResolver for AuthoredScalar {
                 work.step()?;
                 let signature = match &overload.definition.signature {
                     ScalarPattern::Ordinary(signature) => signature,
+                    ScalarPattern::Relation(relation) => {
+                        return relation.select(&overload.identity, request, work);
+                    }
                     ScalarPattern::Exact(pattern) => {
                         if pattern.automatic()
                             && let Some(selected) =
@@ -641,6 +710,9 @@ impl FunctionBindingResolver for AuthoredScalar {
             work.flush()?;
             let declared = match &overload.definition.signature {
                 ScalarPattern::Ordinary(signature) => signature,
+                ScalarPattern::Relation(relation) => {
+                    return relation.select(&overload.identity, request, work);
+                }
                 ScalarPattern::Exact(pattern) => {
                     return pattern
                         .try_select(&overload.identity, request, arguments, work)?
@@ -695,6 +767,17 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         })
     }
 
+    fn static_scalar_data_effects_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        control: &dyn PureCompileControl,
+    ) -> Result<(FunctionIntrinsicRowError, bool), FunctionBindingError> {
+        Ok((
+            self.static_scalar_row_error_observed(selected, control)?,
+            self.may_raise_invocation_data(&selected.overload),
+        ))
+    }
+
     // Design: ADR-0331 (docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)
     fn admit_selected_profile_observed(
         &self,
@@ -731,6 +814,15 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
             let arguments = ScalarTypes::from_values(&values).with_expected(result);
             work.flush()?;
             match &overload.definition.signature {
+                ScalarPattern::Relation(relation) => {
+                    relation
+                        .result::<std::convert::Infallible>(&values, Some(result), None, work, None)
+                        .map_err(FunctionBindingCreationFailure::into_pure)
+                        .map_err(|e| match e {
+                            FunctionBindingError::NoMatchingOverload => unavailable(),
+                            other => other,
+                        })?;
+                }
                 ScalarPattern::Exact(pattern) => {
                     if !pattern.accepts(arguments, result, work)? {
                         return Err(unavailable());
@@ -938,6 +1030,7 @@ impl AuthoredScalar {
 
     fn prepare_with(
         &self,
+        checked: Option<&CheckedCallEffectInput<'_>>,
         input: CallEffectInput<'_>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
@@ -979,12 +1072,18 @@ impl AuthoredScalar {
                         input.request,
                         control,
                     )?,
-                    ScalarPattern::Exact(_) => {
+                    ScalarPattern::Exact(_) | ScalarPattern::Relation(_) => {
                         factory.prepare(contract.clone(), input.request, control)?
                     }
                 },
                 ScalarImplementation::Batch(factory) => {
-                    factory.prepare(contract.clone(), control)?
+                    let dependencies = super::FunctionDependencies::resolve(
+                        &overload.definition.dependencies,
+                        input.request,
+                        checked.map(CheckedCallEffectInput::catalog),
+                        control,
+                    )?;
+                    (factory.0)(contract.clone(), input.request, &dependencies, control)?
                 }
             };
             if !Arc::ptr_eq(prepared.contract(), &contract) {
@@ -1050,43 +1149,24 @@ impl FunctionEffectOwner for AuthoredScalar {
     }
 }
 
-impl PureScalarImplementation for AuthoredScalar {
-    fn checked_scalar_preparation(
-        &self,
-        overload: &FunctionOverloadId,
-    ) -> Option<CheckedPureRoute<CheckedScalarPreparation<Self>>> {
-        let authored = self
-            .overloads
+impl ScalarRegistration for AuthoredScalar {
+    fn may_raise_invocation_data(&self, key: &FunctionOverloadId) -> bool {
+        self.overloads
             .iter()
-            .find(|entry| &entry.identity == overload)?;
-        Some(CheckedPureRoute::new(
-            authored.definition.support_version,
-            Self::prepare_scalar_checked,
-        ))
+            .any(|o| &o.identity == key && o.definition.may_raise_invocation_data)
     }
 
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        checked: Option<&CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        self.prepare_with(input, contract, control, || {
-            self.validate_selected(input.selected, input.request, control)
+        self.prepare_with(checked, input, contract, control, || match checked {
+            Some(checked) => checked.require_binding_author(self, input),
+            None => self.validate_selected(input.selected, input.request, control),
         })
-    }
-
-    fn prepare_scalar_checked(
-        &self,
-        input: CallEffectInput<'_>,
-        checked: &CheckedCallEffectInput<'_>,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, CheckedOwnerFailure<KernelFailure>> {
-        self.prepare_with(input, contract, control, || {
-            checked.require_binding_author(self, input)
-        })
-        .map_err(CheckedOwnerFailure::Original)
     }
 }
 

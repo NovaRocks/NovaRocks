@@ -29,7 +29,6 @@ pub(crate) struct ExplainPreparationPorts<'a> {
     pub(crate) provider: &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
     pub(crate) io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
-    pub(crate) state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
     pub(crate) query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
@@ -125,7 +124,7 @@ impl CoordinatorQueryCompiler {
             };
             let catalog: Result<_, CoordinatorQueryCompilerError> = async {
                 let scope =
-                    crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                    crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                         bindings,
                         connector_context.clone(),
                         current_catalog,
@@ -135,20 +134,20 @@ impl CoordinatorQueryCompiler {
                                 "logical EXPLAIN requires the admitted result capacity".to_owned(),
                             )
                         })?,
-                        ports.state_store.clone(),
                     )
                     .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let catalog = crate::query_execution::completion_facts::CoordinatorCatalogFacts::new(
-                    self.completion_fact_owners(),
-                    scope
-                        .with_statement_time(execution.sql_semantics().statement_time())
-                        .with_query_local_overlays(ports.query_local_overlays)
-                        .with_snapshot_planning(
-                            sql_compile_control_from_execution(execution),
-                            execution.cancellation().clone(),
-                            Arc::clone(planning_cpu),
-                        ),
-                );
+                let catalog =
+                    crate::query_execution::completion_facts::CoordinatorCatalogFacts::new(
+                        self.completion_fact_owners(),
+                        scope
+                            .with_statement_time(execution.sql_semantics().statement_time())
+                            .with_query_local_overlays(ports.query_local_overlays)
+                            .with_snapshot_planning(
+                                sql_compile_control_from_execution(execution),
+                                execution.cancellation().clone(),
+                                Arc::clone(planning_cpu),
+                            ),
+                    );
                 Ok(catalog)
             }
             .await;
@@ -269,7 +268,6 @@ impl CoordinatorQueryCompiler {
         let ExplainPreparationPorts {
             provider: provider_source,
             cpu: planning_cpu,
-            state_store,
             timing,
             query_local_overlays,
             ..
@@ -286,7 +284,7 @@ impl CoordinatorQueryCompiler {
             crate::query_execution::completion_facts::install_coordinator_fact_source(
                 provider_source,
                 self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                     Arc::clone(&bindings),
                     connector_context.clone(),
                     current_catalog,
@@ -296,7 +294,6 @@ impl CoordinatorQueryCompiler {
                             "completion facts require the admitted result capacity".to_owned(),
                         )
                     })?,
-                    state_store,
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_query_local_overlays(query_local_overlays)
@@ -384,7 +381,6 @@ impl CoordinatorQueryCompiler {
         let ExplainPreparationPorts {
             provider: provider_source,
             cpu: planning_cpu,
-            state_store,
             timing,
             ..
         } = ports;
@@ -402,7 +398,7 @@ impl CoordinatorQueryCompiler {
             crate::query_execution::completion_facts::install_coordinator_fact_source(
                 provider_source,
                 self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                     Arc::clone(&bindings),
                     connector_planning_context.request().clone(),
                     current_catalog,
@@ -412,7 +408,6 @@ impl CoordinatorQueryCompiler {
                             "completion facts require the admitted result capacity".to_owned(),
                         )
                     })?,
-                    state_store,
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_statement_time(execution.sql_semantics().statement_time())

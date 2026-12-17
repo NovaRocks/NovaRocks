@@ -30,7 +30,6 @@ use crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
-use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_native_adapter::generated::nova_rocks_grpc_client::NovaRocksGrpcClient;
 use novarocks_native_adapter::worker_test_support::test_backend_rpc_trust;
 use novarocks_native_adapter::{WorkerDataRuntime, WorkerRpcTransport};
@@ -66,14 +65,6 @@ fn execution_runtime_config() -> ExecutionRuntimeConfig {
         sink_io_worker_threads: 1,
         sink_io_max_blocking_threads: 1,
     }
-}
-
-fn test_execution_function_set() -> Arc<SealedExecutionFunctionSet> {
-    let mut builder =
-        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .expect("builtin function metadata");
-    Arc::new(builder.seal().expect("builtin execution function set"))
 }
 
 fn test_data_runtime() -> WorkerDataRuntime {
@@ -200,7 +191,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         },
         native_trust: novarocks_native_adapter::worker_test_support::test_backend_rpc_trust(),
         node_version: NodeVersion::try_new("novarocks-test").unwrap(),
-        function_set: test_execution_function_set(),
+        function_set: crate::test_catalogue::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
         result_retained_limits: WorkerResultRetainedLimits::try_new(
@@ -311,7 +302,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         novarocks_cluster_types::testkit::worker_process_id(),
         BackendExecutionRuntimeInput::new(
             execution_runtime_config(),
-            test_execution_function_set(),
+            crate::test_catalogue::execution_function_set(),
             Arc::clone(&local_memory),
         )
         .with_exchange_flow_limits(exchange_flow_limits),
@@ -933,8 +924,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     // admission with a small package bound, and a sealed RAND-only subset.
     let mut limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
     limits.wire.max_input_bytes = 64;
-    let metadata = test_execution_function_set();
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let metadata = crate::test_catalogue::execution_function_set();
+    let functions = crate::test_catalogue::rand_subset();
     let providers =
         PureProviderProgramCatalog::<std::convert::Infallible>::try_new(&[], vec![], &Unbounded)
             .expect("empty provider catalog");

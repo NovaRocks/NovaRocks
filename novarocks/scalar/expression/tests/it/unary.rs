@@ -36,7 +36,7 @@ fn actual_null_tests_distinguish_success_null_from_round_error_placeholder_on_sp
         (UnaryCase::IsNull, vec![Some(false), Some(true), None]),
         (UnaryCase::IsNotNull, vec![Some(true), Some(false), None]),
     ] {
-        let program = unary_program(case);
+        let program = unary_program(crate::catalogue::unary(), case);
         let input = unary_batch(
             &program,
             vec![Some(true); 8],
@@ -89,7 +89,7 @@ fn actual_pure_round_boolean_error_survives_later_deciding_flags() {
             vec![None, None, Some(true)],
         ),
     ] {
-        let program = unary_program(case);
+        let program = unary_program(crate::catalogue::unary(), case);
         let mut values = vec![Some(25); 10];
         values[2] = Some(max38());
         values[7] = Some(max38());
@@ -125,7 +125,7 @@ fn actual_pure_round_boolean_error_survives_later_deciding_flags() {
 
 #[test]
 fn actual_not_filter_requires_value_child_and_keeps_nullable_truth_semantics() {
-    let program = unary_program(UnaryCase::NotFilter);
+    let program = unary_program(crate::catalogue::unary(), UnaryCase::NotFilter);
     let unit = &program.unit;
     let flow = unit.control_flow();
     let parent = &flow.uses()[&unit.root(program.root).unwrap().use_id];
@@ -195,7 +195,7 @@ fn actual_not_filter_requires_value_child_and_keeps_nullable_truth_semantics() {
 
 #[test]
 fn every_actual_round_null_rand_boundary_callback_keeps_all_seven_causes_and_no_replay() {
-    let program = unary_program(UnaryCase::StateBoundary);
+    let program = unary_program(crate::catalogue::unary(), UnaryCase::StateBoundary);
     let input = unary_batch(
         &program,
         vec![Some(true); 320],

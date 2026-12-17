@@ -820,13 +820,54 @@ async fn empty_finish_has_end_without_a_prior_input_or_data_item() {
 }
 
 #[tokio::test]
+async fn root_first_producer_turn_reports_the_original_limit_before_end() {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    let execution = task().query_execution_id();
+    let id = execution.query_id();
+    let manager = LocalMemoryManager::for_worker(32 << 20, 0, 8 << 20).unwrap();
+    let scope = manager
+        .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+        .unwrap()
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
+    let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
+    let turns = Arc::new(AtomicUsize::new(0));
+    let observed = turns.clone();
+    *fixture.session.shared.before_pool_turn.lock().unwrap() = Some(Arc::new(move || {
+        if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+            let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(8 << 20, 8).unwrap();
+            let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+            assert!(!block.is_null());
+            unsafe { allocator.dealloc(block, layout) };
+        }
+    }));
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    let RootProducerState::Failed(failure) = fixture.session.producer_state() else {
+        panic!("first producer turn must fail before End");
+    };
+    assert_eq!(
+        failure.fact().reason(),
+        novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    assert_eq!(turns.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.channel.snapshot().produced_through, 0);
+    shutdown(&fixture.pool).await;
+}
+
+#[tokio::test]
 async fn root_after_the_last_input_completes_or_reports_the_original_query_refusal() {
     use novarocks_execution_types::failure::ResourceScope;
 
     let fixed = novarocks_worker::root_result_channel::ROOT_FIXED_BYTES;
     let scratch = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES;
     let segment = novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
-    for cap in [scratch, fixed + scratch + segment] {
+    for cap in [segment, scratch, fixed + scratch + segment] {
         let execution = task().query_execution_id();
         let id = execution.query_id();
         let manager = novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 0, cap).unwrap();
@@ -841,8 +882,19 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
         let binding =
             QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
         let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
-        let fixed_commitment = u64::try_from(scope.accounted_bytes()).unwrap();
-        assert!(fixed_commitment > 0 && fixed_commitment < fixed);
+        let root = fixture.channel.memory_scope().unwrap();
+        let initial = root.accounted_bytes();
+        assert!(initial > 0 && initial < fixed as i64);
+        // Verify a real tagged allocation on this target before relying on
+        // the observed segment delta. The input itself is borrowed.
+        let probe = root.run(|| vec![0u8; 1024]).unwrap();
+        assert_eq!(
+            root.accounted_bytes() - initial,
+            1024 + ATTRIBUTION_TOKEN_BYTES as i64
+        );
+        drop(probe);
+        flush_current();
+        assert_eq!(root.accounted_bytes(), initial);
         let (resume_pool, paused_pool) = std::sync::mpsc::channel();
         let paused_pool = std::sync::Mutex::new(Some(paused_pool));
         *fixture.session.shared.before_pool_turn.lock().unwrap() = Some(Arc::new(move || {
@@ -852,7 +904,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             }
         }));
         let permit = input(&fixture.session).await;
-        assert_eq!(scope.accounted_bytes(), fixed_commitment as i64);
+        assert_eq!(root.accounted_bytes(), initial);
         let mut submitted = Some(
             novarocks_execution::runtime::task::io::RootResultInput::new(
                 strings(vec![Some("a")]),
@@ -868,22 +920,29 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
         finished.unwrap();
         await_whole_exit(&fixture.session).await;
 
-        if cap < fixed_commitment + scratch {
+        if cap == segment {
             let RootProducerState::Failed(failure) = fixture.session.producer_state() else {
-                panic!("last producer turn must report its original work refusal");
+                panic!("last producer turn must report its real segment allocation");
             };
             let resources = failure.fact().resource().unwrap();
             assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
-            assert_eq!(resources.requested, Some(scratch));
+            assert_eq!(resources.requested, Some(segment));
+            assert_eq!(resources.required_growth, None);
+            assert_eq!(resources.limit, Some(segment));
+            assert!(resources.committed.is_some_and(|bytes| bytes > 0));
             assert_eq!(fixture.channel.snapshot().produced_through, 0);
             assert!(fixture.channel.snapshot().end_sequence.is_none());
-            assert_eq!(scope.accounted_bytes(), fixed_commitment as i64);
+            assert!(root.accounted_bytes() < segment as i64);
+            assert!(scope.check_limit().is_err());
         } else {
             assert_eq!(
                 fixture.session.producer_state(),
                 RootProducerState::ParticipationHeld
             );
-            assert_eq!(scope.accounted_bytes(), (fixed_commitment + segment) as i64);
+            // Even the 2 MiB scratch-window case can publish a 1 MiB segment:
+            // idle capacity does not occupy query memory.
+            assert!(root.accounted_bytes() >= segment as i64);
+            assert!(scope.check_limit().is_ok());
             let data = read(&fixture.channel, Some(1), 0).await;
             assert_eq!(body(&data), b"\x05\0\0\0[\"a\"]");
             let RootReadOutcome::Data(payload) = &data.reply().outcome else {
@@ -903,9 +962,9 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             let late = read(&fixture.channel, None, 2).await;
             assert_eq!(late.reply().accepted_consumed, 1);
             drop(late);
-            assert_eq!(scope.accounted_bytes(), (fixed_commitment + segment) as i64);
-            let before_alias_exit = binding.observation().snapshot().tagged_bytes;
-            assert!(before_alias_exit >= i128::from(segment));
+            let before_alias_exit = root.accounted_bytes();
+            assert!(before_alias_exit >= segment as i64);
+            assert_eq!(fixture.channel.snapshot().data_positions, 0);
 
             let other_query = manager.open_query(ExternalRef::new(73, 74), None).unwrap();
             let other_scope = other_query
@@ -920,11 +979,8 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             })
             .join()
             .unwrap();
-            assert_eq!(scope.accounted_bytes(), fixed_commitment as i64);
-            assert_eq!(
-                binding.observation().snapshot().tagged_bytes,
-                before_alias_exit - i128::from(segment)
-            );
+            assert_eq!(before_alias_exit - root.accounted_bytes(), segment as i64);
+            assert_eq!(scope.query().outstanding_growth_bytes(), 0);
         }
         shutdown(&fixture.pool).await;
     }

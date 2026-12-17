@@ -17,15 +17,13 @@
 
 //! The synchronization vocabulary shared by production and model checking.
 #[cfg(loom)]
-pub(crate) use loom::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+pub(crate) use loom::sync::Mutex;
 #[cfg(loom)]
-pub(crate) use loom::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+pub(crate) use loom::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(loom))]
 pub(crate) use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(loom))]
-pub(crate) use std::sync::{
-    Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
-};
+pub(crate) use std::sync::{Arc, Mutex, Weak};
 
 // Loom does not expose Weak. Model the same strong/weak ownership protocol
 // with tracked strong admission over stable std backing. The backing supplies
@@ -106,7 +104,7 @@ mod modeled {
     }
     impl<T> fmt::Debug for Weak<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("WeakAccount")
+            f.write_str("WeakQuery")
         }
     }
 }

@@ -58,7 +58,6 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit, SCAN_SOURCE_ROWS_READ};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::scan_stream_metrics::{ScanStreamPending, observe_scan_stream_pending};
@@ -132,7 +131,7 @@ impl Wake for SourceReadiness {
 /// Factory for the scan source of a scan that hands its driver one stream.
 pub(crate) struct StreamScanSourceFactory {
     name: String,
-    node_id: Option<i32>,
+
     limit: Option<usize>,
     op: Arc<dyn ScanOp>,
     source: Arc<dyn ScanStreamSource>,
@@ -183,7 +182,7 @@ impl StreamScanSourceFactory {
         let source = op.stream_source();
         Self {
             name: scan_source_name(Some(display_id), op.as_ref()),
-            node_id: Some(display_id),
+
             limit: None,
             op,
             source,
@@ -197,7 +196,7 @@ impl OperatorFactory for StreamScanSourceFactory {
         &self.name
     }
 
-    fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
+    fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
         let readiness = SourceReadiness::new();
         // A scan held at its runtime-filter gate waits on the same stable
         // source observable as a scan waiting for its stream.
@@ -230,11 +229,7 @@ impl OperatorFactory for StreamScanSourceFactory {
             profiles: None,
             event_sink: Arc::new(NoopTaskEventSink),
             runtime_error: None,
-            output_tracker_label: format!(
-                "scan_stream_output node={} driver={driver_id}",
-                self.node_id.unwrap_or(-1)
-            ),
-            output_tracker: None,
+
             downstream_paused: false,
             construction: None,
         }))
@@ -463,9 +458,7 @@ struct StreamScanSourceOperator {
     profiles: Option<OperatorProfiles>,
     event_sink: Arc<dyn TaskEventSink>,
     runtime_error: Option<Arc<RuntimeErrorState>>,
-    output_tracker_label: String,
     /// Charges every chunk this source hands downstream to the fragment.
-    output_tracker: Option<Arc<MemTracker>>,
     downstream_paused: bool,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
 }
@@ -585,9 +578,6 @@ impl OperatorLifecycle for StreamScanSourceOperator {
         self.construction = Some(factory);
     }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.filter.bind_mem_tracker(tracker);
-    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -611,10 +601,7 @@ impl OperatorLifecycle for StreamScanSourceOperator {
         if let Some(consumers) = self.filter.blocking() {
             consumers.bind(state)?;
             consumers.set_wait_timeout(scan_runtime_filter_wait_timeout(state));
-        }
-        self.output_tracker = state
-            .mem_tracker()
-            .map(|root| MemTracker::new_child(self.output_tracker_label.clone(), &root));
+        };
         Ok(())
     }
 
@@ -887,18 +874,7 @@ impl SourceKernel for StreamScanSourceOperator {
                 let _already_reported_exit_unwind = self.end_delivery();
                 Err(error)
             }
-            Poll::Ready(Some(Ok(mut chunk))) => {
-                if self.filter.requires_input_accounting() {
-                    let tracker = self.output_tracker.as_ref().ok_or(
-                        crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
-                    )?;
-                    // Use the original whole-source author before any
-                    // ordered transformation borrows or retains this input.
-                    // An existing provider charge remains its sole owner.
-                    chunk
-                        .try_transfer_to(tracker)
-                        .map_err(crate::exec::pipeline::operator::ConstructionFailure::Memory)?;
-                }
+            Poll::Ready(Some(Ok(chunk))) => {
                 let Some(chunk) =
                     self.filter
                         .apply(chunk, self.profiles.as_ref(), &self.event_sink)?
@@ -928,10 +904,8 @@ impl SourceKernel for StreamScanSourceOperator {
                 }
                 record_rows_read(self.profiles.as_ref(), rows);
                 self.op.on_nonempty_chunk_consumed();
-                let mut chunk = chunk;
-                if let Some(tracker) = self.output_tracker.as_ref() {
-                    chunk.transfer_to(tracker);
-                }
+                let chunk = chunk;
+
                 let next = if matches!(self.stage, StreamStage::Ended) {
                     NextStep::Finished
                 } else {

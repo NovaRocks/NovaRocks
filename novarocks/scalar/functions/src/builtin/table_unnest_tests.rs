@@ -293,7 +293,7 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
             &CompileControl::default(),
         )
         .unwrap();
-    let (installed, _) = installed.checked_installation().unwrap();
+    let installed = installed.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.overload.as_str(),
         "builtin.table/unnest/array-variadic-v1"

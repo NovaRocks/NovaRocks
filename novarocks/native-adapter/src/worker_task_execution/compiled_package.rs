@@ -619,14 +619,14 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
 /// Borrow the actual Compiled creator without exposing a provenance constructor.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn with_type_construction_for_test<R>(
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<novarocks_execution::runtime::layout_probe::LayoutProbe>,
     control: &dyn PureCompileControl,
     body: impl FnOnce(
         &mut ValueSchemaCreation<'_, TypeConstructionError>,
         &CompiledTypeScopes<'_, '_>,
     ) -> R,
 ) -> Result<R, TypeConstructionError> {
-    let creator = crate::type_construction::TypeConstruction::try_with_control(tracker, control)?;
+    let creator = crate::type_construction::TypeConstruction::try_observed(tracker, control)?;
     let scopes = CompiledTypeScopes::new(&creator);
     let mut request = |layout| creator.request_layout(layout);
     let mut opaque = |bytes| creator.request_opaque_upper_bound(bytes);
@@ -641,12 +641,11 @@ pub fn compile_rpc_package_with_metadata_hosts_for_test(
     compiler: &dyn CompiledPackageCompiler,
     package: &[u8],
     options: CompiledTaskOptions,
-    tracker: Arc<novarocks_execution::runtime::mem_tracker::MemTracker>,
     control: &dyn PureCompileControl,
     type_host: &mut TypeMaterializationHost<'_>,
     project_host: &mut ProjectMetadataHost<'_>,
 ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-    let creator = crate::type_construction::TypeConstruction::try_with_control(tracker, control)
+    let creator = crate::type_construction::TypeConstruction::try_with_control(control)
         .map_err(CompiledPackageError::Construction)?;
     let scopes = CompiledTypeScopes::new(&creator);
     let mut request = |layout| creator.request_layout(layout);
@@ -759,7 +758,7 @@ mod capability_tests {
         ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
     };
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderId};
-    use novarocks_execution::runtime::mem_tracker::{MemTracker, MemTrackerLimitExceeded};
+    use novarocks_execution::runtime::layout_probe::{LayoutProbe, LayoutRefusal};
     use novarocks_execution_types::failure::{FailureClass, RepresentationBoundary, domain};
     use novarocks_physical_plan::NodeId;
     use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
@@ -871,9 +870,9 @@ mod capability_tests {
 
     #[test]
     fn unsupported_operation_kind_cannot_replace_resource_representation_or_domain_facts() {
-        let tracker = MemTracker::new_root("original provider capacity");
-        tracker.install_limit_once(1).unwrap();
-        let resource = tracker.consume_and_check_limit_typed(16).unwrap_err();
+        let tracker = LayoutProbe::new("original provider capacity");
+        tracker.reject_above(1);
+        let resource = tracker.request(16).unwrap_err();
         tracker.release(16);
         assert_eq!(tracker.current(), 0);
         let resource_fact = resource.failure_fact();
@@ -940,7 +939,7 @@ mod capability_tests {
                 );
                 match expected.class() {
                     FailureClass::Resource => assert_eq!(
-                        find_source::<MemTrackerLimitExceeded>(&projected)
+                        find_source::<LayoutRefusal>(&projected)
                             .unwrap()
                             .failure_fact(),
                         resource_fact,

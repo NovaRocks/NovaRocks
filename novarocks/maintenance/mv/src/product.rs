@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 use crate::persistence::definition::CreateMvDefinitionRequest;
 use crate::persistence::dependency::CreateMvDependencyRequest;
-use crate::repository::InitialMvRefreshConfiguration;
 
 /// Join refresh shape retained until query assembly admits exact connector
 /// bindings for the corresponding write.
@@ -142,7 +141,7 @@ pub struct MvCreateCommand {
     pub target: MvTarget,
     pub if_not_exists: bool,
     pub definition: CreateMvDefinitionRequest,
-    pub refresh: InitialMvRefreshConfiguration,
+
     pub dependencies: Vec<CreateMvDependencyRequest>,
 }
 

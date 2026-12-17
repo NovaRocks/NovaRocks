@@ -18,17 +18,12 @@
 mod block_cache;
 mod cache_input_stream;
 mod data_cache;
-mod page_cache;
-pub(crate) mod parquet_cache;
+mod file_cache;
 
 pub use block_cache::{BlockCache, BlockCacheOptions, CacheKey, get_block_cache, init_block_cache};
 pub use cache_input_stream::{CacheBlockRead, CacheInputStream};
-pub use data_cache::{
-    DataCacheManager, DataCacheMetricsRecorder, DataCachePageCache, DataCachePageCacheOptions,
-    DataCachePageKey, DataCachePolicy,
-};
-pub use page_cache::{PageCache, PageCacheStats, PageCacheValue, PagePin};
-pub use parquet_cache::{ParquetCacheOptions, init_parquet_cache};
+pub use data_cache::{DataCacheMetricsRecorder, DataCachePolicy};
+pub use file_cache::{FileCache, FileCacheScope};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CacheDomain {
@@ -78,7 +73,7 @@ impl CacheOptions {
         let mut effective = self.clone();
         if let Some(range_options) = range_options {
             if let Some(enable_populate_datacache) = range_options.enable_populate_datacache {
-                effective.enable_populate_datacache = enable_populate_datacache;
+                effective.enable_populate_datacache &= enable_populate_datacache;
             }
             if let Some(datacache_priority) = range_options.datacache_priority {
                 effective.datacache_priority = validate_datacache_priority(

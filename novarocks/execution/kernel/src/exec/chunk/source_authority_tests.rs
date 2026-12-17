@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 
 use arrow::array::{Array, Int64Array, RecordBatch};
@@ -23,7 +25,6 @@ use novarocks_local_program::SlotId;
 
 use super::{Chunk, ChunkSchema};
 use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
-use crate::runtime::mem_tracker::MemTracker;
 
 pub(crate) fn input() -> RecordBatch {
     RecordBatch::try_new(
@@ -37,19 +38,19 @@ pub(crate) fn input() -> RecordBatch {
     .unwrap()
 }
 
-fn chunk(tracker: &Arc<MemTracker>) -> Chunk {
+fn chunk(tracker: &Arc<LayoutProbe>) -> Chunk {
     let batch = input();
     let schema =
         ChunkSchema::try_ref_from_schema_and_slot_ids(batch.schema().as_ref(), &[SlotId(1)])
             .unwrap();
     let mut chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
-    chunk.try_transfer_to(tracker).unwrap();
+    chunk.attach_test_source(tracker);
     chunk
 }
 
 #[test]
 fn capture_keeps_original_charge_until_last_cross_thread_drop() {
-    let tracker = MemTracker::new_root("source-capture");
+    let tracker = LayoutProbe::new("source-capture");
     let chunk = chunk(&tracker);
     let bytes = tracker.current();
     assert!(bytes > 0);
@@ -69,7 +70,7 @@ fn capture_keeps_original_charge_until_last_cross_thread_drop() {
 
 #[test]
 fn provider_capture_keeps_original_token_until_last_cross_thread_drop() {
-    let tracker = MemTracker::new_root("provider-source-capture");
+    let tracker = LayoutProbe::new("provider-source-capture");
     let (chunk, bytes) = provider_chunk_with_original_token(input(), &tracker);
     let captured = chunk.source_authority().capture().unwrap();
     let last = captured.clone();
@@ -87,7 +88,7 @@ fn provider_capture_keeps_original_token_until_last_cross_thread_drop() {
 
 #[test]
 fn borrow_does_not_change_or_provider_exclusivity() {
-    let tracker = MemTracker::new_root("borrow-exclusivity");
+    let tracker = LayoutProbe::new("borrow-exclusivity");
     let accounted = chunk(&tracker);
     let (provider, _) = provider_chunk_with_original_token(input(), &tracker);
     for mut chunk in [accounted, provider] {
@@ -119,14 +120,14 @@ fn chunk_without_attached_authority_has_no_capturable_owner() {
 
 // The allocation host here is the existing Execution compatibility tracker.
 // These tests prove original capture teardown, not formal Runtime funding.
-fn direct_capture_last_buffer(chunk: Chunk, source_tracker: Arc<MemTracker>, stock: i64) {
+fn direct_capture_last_buffer(chunk: Chunk, source_tracker: Arc<LayoutProbe>, stock: i64) {
     use crate::exec::operators::compiled_expression::RuntimeKernelControl;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
     use novarocks_functions::{EvaluationCheckpoints, PreparedSourceCustody, SourceBackingOwner};
-    let wrap_tracker = MemTracker::new_root("direct source wrapping");
+    let wrap_tracker = LayoutProbe::new("direct source wrapping");
     let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_mem_tracker(wrap_tracker.clone());
+    control.observe_allocations(wrap_tracker.clone());
     let host = control.allocator().unwrap();
     let array = chunk.record_batch().column(0).clone();
     let captured = chunk.source_authority().capture().unwrap();
@@ -172,14 +173,14 @@ fn direct_capture_last_buffer(chunk: Chunk, source_tracker: Arc<MemTracker>, sto
 }
 #[test]
 fn source_authority_direct_capture_is_held_by_last_cross_thread_buffer() {
-    let tracker = MemTracker::new_root("direct input");
+    let tracker = LayoutProbe::new("direct input");
     let chunk = chunk(&tracker);
     let stock = tracker.current();
     direct_capture_last_buffer(chunk, tracker, stock);
 }
 #[test]
 fn source_authority_direct_provider_capture_is_held_by_last_cross_thread_buffer() {
-    let tracker = MemTracker::new_root("direct provider input");
+    let tracker = LayoutProbe::new("direct provider input");
     let (chunk, stock) = provider_chunk_with_original_token(input(), &tracker);
     direct_capture_last_buffer(chunk, tracker, stock as i64);
 }
@@ -190,7 +191,7 @@ fn source_authority_direct_constructor_refusal_preserves_the_paid_raw_source_ali
     use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_functions::{EvaluationCheckpoints, SourceBackingOwner};
     for provider in [false, true] {
-        let tracker = MemTracker::new_root("failed capture original input");
+        let tracker = LayoutProbe::new("failed capture original input");
         let chunk = if provider {
             provider_chunk_with_original_token(input(), &tracker).0
         } else {
@@ -199,10 +200,10 @@ fn source_authority_direct_constructor_refusal_preserves_the_paid_raw_source_ali
         let stock = tracker.current();
         let raw = chunk.record_batch().column(0).clone();
         let captured = chunk.source_authority().capture().unwrap();
-        let wrap_tracker = MemTracker::new_root("refused direct holder");
-        wrap_tracker.install_limit_once(1).unwrap();
+        let wrap_tracker = LayoutProbe::new("refused direct holder");
+        wrap_tracker.reject_above(1);
         let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-        control.bind_mem_tracker(wrap_tracker.clone());
+        control.observe_allocations(wrap_tracker.clone());
         let mut work = EvaluationCheckpoints::new(&control);
         let result = SourceBackingOwner::try_from_owned_direct(
             captured,

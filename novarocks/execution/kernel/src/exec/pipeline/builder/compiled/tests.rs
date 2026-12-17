@@ -31,9 +31,6 @@ fn run(program: Arc<novarocks_local_program::LocalProgram>) -> Vec<Chunk> {
         None,
         None,
         None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled tests",
-        )),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ));
     let output = ResultSinkBuffer::new();

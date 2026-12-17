@@ -17,6 +17,8 @@
 
 //! RootResult boundary probes using the original checked package fixture.
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_failure_types::FailureProjection;
 
 pub(crate) fn boundary_program(project: Option<bool>) -> Arc<LocalProgram> {
@@ -144,7 +146,7 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             step::{InputResult, NextStep},
         },
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     use arrow::{
         array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray},
         buffer::{MutableBuffer, OffsetBuffer},
@@ -238,8 +240,8 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
         )
         .unwrap();
         let mut boundary = factory.create(1, 0);
-        let tracker = MemTracker::new_root("root dictionary prefix fixture");
-        tracker.install_limit_once(384 * 1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("root dictionary prefix fixture");
+        tracker.reject_above(384 * 1024 * 1024);
         boundary.set_construction_factory(
             super::super::aggregate_fixture::runtime_construction_factory(tracker, error),
         );
@@ -434,9 +436,8 @@ fn prepare_project(
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
     let mut operator = factory.create(1, 0);
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Project schema observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("Project schema observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
             tracker,

@@ -784,10 +784,13 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
         };
         assert_eq!(name, "row");
         assert_eq!(binding.function_id.as_str(), "builtin.scalar/row/v1");
-        assert_eq!(
-            binding.selected.overload.as_str(),
-            "builtin.scalar/row/dynamic-v1"
-        );
+        let definition = novarocks_builtin_functions::builtin_engine_function_catalog()
+            .definition_by_id(&binding.function_id)
+            .unwrap();
+        let [registered] = definition.binding_declaration().unwrap().overloads() else {
+            panic!("one ROW constructor overload");
+        };
+        assert_eq!(binding.selected.overload, registered.identity);
         assert_eq!(args.len(), row.fields.len());
         assert_eq!(binding.selected.argument_types.len(), row.fields.len());
         for ((argument, field), selected) in args

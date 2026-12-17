@@ -360,7 +360,7 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
         .unwrap();
         fs::write(
             publication.join("novarocks.properties"),
-            format!("novarocks.state-store.cluster-id={catalog}\n"),
+            format!("novarocks.catalog.skip-catalogs={catalog}\n"),
         )
         .unwrap();
     }
@@ -392,14 +392,14 @@ fn selected_publication_pins_sidecar_catalog_root_and_level_file() {
     .unwrap();
     assert_eq!(role.etc_dir(), first);
     assert!(role.loader_path("etc/catalog/first.properties").is_file());
-    let cluster_id = role
+    let skipped_catalogs = role
         .take_sidecar(declared(
             FilePurpose::Sidecar,
-            "novarocks.state-store.cluster-id",
+            "novarocks.catalog.skip-catalogs",
         ))
         .unwrap()
         .unwrap();
-    assert_eq!(cluster_id.as_str(), "first");
+    assert_eq!(skipped_catalogs.as_str(), "first");
     let levels = role.take_logging_levels().unwrap().unwrap();
     assert_eq!(levels["novarocks"].as_str(), "INFO");
     assert_eq!(
@@ -591,4 +591,48 @@ fn alias_conflicts_and_sidecar_wrong_domain_are_rejected() {
     let refusal = role.finish().unwrap_err();
     assert_eq!(refusal.kind, DiagnosticKind::UnknownKey);
     assert_eq!(refusal.source.purpose, FilePurpose::Sidecar);
+}
+
+// Inject the reference before runtime projection so neither the test process
+// environment nor another role can supply a public value.
+#[test]
+fn worker_file_cache_redacts_the_input_derived_pool_and_conflict() {
+    use crate::app_config::{NovaRocksConfig, role_settings::apply_runtime_and_state};
+    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().canonicalize().unwrap();
+    fs::write(cwd.join("config.properties"), "coordinator=false\n").unwrap();
+    fs::write(
+        cwd.join("novarocks.properties"),
+        format!("novarocks.runtime.mem-limit=1200000000B\n{KEY}=${{ENV:CACHE_BYTES}}\n"),
+    )
+    .unwrap();
+    for bytes in ["67108864", "922222222"] {
+        let mut input =
+            RoleDirectory::read_with_env(&cwd, &cwd, &cwd, ClusterRole::Worker, true, move |key| {
+                assert_eq!(key, "CACHE_BYTES");
+                Some(OsString::from(bytes))
+            })
+            .unwrap();
+        let mut config = NovaRocksConfig::default();
+        config.cluster.role = ClusterRole::Worker;
+        let result = apply_runtime_and_state(&mut input, &mut config);
+        if bytes == "67108864" {
+            result.unwrap();
+            assert!(config.runtime.cache.private_cache_budget);
+            for property in [KEY, "novarocks.effective.memory.pool-capacity-bytes"] {
+                let row = input
+                    .report_mut()
+                    .properties
+                    .iter()
+                    .find(|row| row.property == property)
+                    .unwrap();
+                assert_eq!(row.runtime, RuntimeState::Redacted);
+            }
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("page-cache-capacity"), "{error}");
+            assert!(!error.contains(bytes));
+        }
+    }
 }

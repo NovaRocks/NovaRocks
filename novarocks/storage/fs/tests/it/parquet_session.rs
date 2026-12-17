@@ -18,19 +18,16 @@
 use arrow::array::Int32Array;
 use bytes::BytesMut;
 use novarocks_fs::{
-    CacheOptions, DataCachePolicy, FileErrorKind, FileFormat, FileIdentity, FileProjection,
-    FileReadRange, MinMaxPredicateOp, MinMaxPredicateValue, PreparedFileInput, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata,
-    inspect_parquet_metadata_from_prepared, open_file_reader_with_parquet_inspection,
-    parquet_footer_range, plan_parquet_input_ranges,
+    FileErrorKind, FileFormat, FileIdentity, FileProjection, FileReadRange, MinMaxPredicateOp,
+    MinMaxPredicateValue, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
+    ScanPredicateSource, inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
+    open_file_reader_with_parquet_inspection, parquet_footer_range, plan_parquet_input_ranges,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::common::{Fixture, collect};
 
-#[test]
-fn prepared_footer_stages_exact_suffix_and_parses_without_second_get() {
-    let fixture = Fixture::parquet();
+fn prepared_footer(fixture: &Fixture) -> PreparedFileInput {
     let bytes = std::fs::read(fixture.file.location().path()).expect("fixture bytes");
     let size = bytes.len();
     let tail = PreparedFileInput::new(
@@ -45,12 +42,18 @@ fn prepared_footer_stages_exact_suffix_and_parses_without_second_get() {
     };
     assert_eq!(offset + length, size as u64);
     assert!(offset < (size - 8) as u64);
-    let complete = PreparedFileInput::new(
+    PreparedFileInput::new(
         &fixture.file,
         offset,
         BytesMut::from(&bytes[offset as usize..]),
     )
-    .expect("complete footer");
+    .expect("complete footer")
+}
+
+#[test]
+fn prepared_footer_stages_exact_suffix_and_parses_without_second_get() {
+    let fixture = Fixture::parquet();
+    let complete = prepared_footer(&fixture);
     let request = fixture.request(
         FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
         FileProjection::All,
@@ -192,7 +195,16 @@ fn small_file_probe_serves_footer_and_later_runs_from_one_file_read() {
         request.pruning.row_groups = Some(vec![group]);
         let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
             .expect("open run from one small-file probe");
-        collect(reader.as_mut()).expect("decode run from retained bytes");
+        let batches = collect(reader.as_mut()).expect("decode run from retained bytes");
+        assert_eq!(
+            batches
+                .iter()
+                .map(|batch| batch.batch.num_rows())
+                .sum::<usize>(),
+            4
+        );
+        let metrics = reader.metrics_snapshot();
+        assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
     }
     assert_eq!(
         fixture.io.block_on_bytes_calls() - before,
@@ -253,21 +265,12 @@ fn inspection_upgrades_page_index_once_for_later_runs() {
         4,
         1024 * 1024,
     );
-    let cache = DataCachePolicy::external(CacheOptions {
-        enable_scan_datacache: true,
-        enable_populate_datacache: false,
-        enable_datacache_async_populate_mode: false,
-        enable_datacache_io_adaptor: false,
-        enable_cache_select: false,
-        datacache_evict_probability: 100,
-        datacache_priority: 0,
-        datacache_ttl_seconds: 0,
-        datacache_sharing_work_period: None,
-    });
-    let inspection = inspect_parquet_metadata(
+    // Supply the footer without warming the whole-file buffer. The first
+    // request for page indexes must still reach storage.
+    let inspection = inspect_parquet_metadata_from_prepared(
         fixture.file.clone(),
-        Some(cache.clone()),
-        request.context.clone(),
+        prepared_footer(&fixture),
+        request.context,
         novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
     )
     .expect("inspect footer without page indexes");
@@ -279,7 +282,6 @@ fn inspection_upgrades_page_index_once_for_later_runs() {
             4,
             1024 * 1024,
         );
-        request.cache = Some(cache.clone());
         request.pruning.row_groups = Some(vec![run]);
         request.options.enable_parquet_reader_page_index = true;
         request.predicates.push(ScanPredicate::new(

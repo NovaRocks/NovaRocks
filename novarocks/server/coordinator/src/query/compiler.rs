@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::connector::connector_request_context_for_execution_on_runtime;
-use crate::mv::domain::readiness::MvReadinessPort;
+use crate::mv::service::MvRewritePorts;
 use crate::query_execution::compiler::query_catalog_service_snapshot;
 use crate::query_execution::completion::PreparedQueryOperation;
 use crate::query_execution::kernels::{
@@ -130,7 +130,7 @@ pub(crate) struct CoordinatorQueryCompiler {
     view: ViewExecutionKernel,
     system_tables: SystemTableQueryKernel,
     runtime_metadata: Option<Arc<crate::system_tables::CoordinatorRuntimeMetadata>>,
-    mv_readiness: Arc<MvReadinessPort>,
+    mv_rewrite: Arc<MvRewritePorts>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -187,7 +187,7 @@ impl CoordinatorQueryCompiler {
         query: QueryPreparationKernel,
         view: ViewExecutionKernel,
         system_tables: SystemTableQueryKernel,
-        mv_readiness: Arc<MvReadinessPort>,
+        mv_rewrite: Arc<MvRewritePorts>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         executors: (
             DispatchExecutor,
@@ -205,7 +205,7 @@ impl CoordinatorQueryCompiler {
             view,
             system_tables,
             runtime_metadata: None,
-            mv_readiness,
+            mv_rewrite,
             mv_storage_observation,
             dispatch_executor,
             connector_blocking_io,
@@ -352,7 +352,7 @@ impl CoordinatorQueryCompiler {
             self.query.catalog_application().cloned(),
             Arc::clone(self.query.typed_connector_control()),
             Arc::clone(self.query.unified_statistics()),
-            self.mv_readiness.candidate_reader(),
+            self.mv_rewrite.index.clone(),
             Arc::clone(&self.mv_storage_observation),
             self.dispatch_executor.clone(),
             self.connector_blocking_io.clone(),
@@ -464,11 +464,13 @@ mod compile_control_tests {
     }
 
     #[test]
-    fn original_repository_failure_keeps_its_domain_without_compile_provenance() {
+    fn original_connector_failure_keeps_its_domain_without_compile_provenance() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::session_error::QueryServiceError;
-        let original =
-            SharedFailureCause::new(novarocks_state_store::StateStoreOriginalUnsupported);
+        let original = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+            "original connector request refused",
+        ));
         let expected = original.failure_fact();
         let error = QueryServiceError::from_failure_cause(original.clone());
         let governed = service(CoordinatorQueryCompilerError::Application(error.clone()));

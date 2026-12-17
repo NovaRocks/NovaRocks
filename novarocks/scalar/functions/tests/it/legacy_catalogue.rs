@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 
 use novarocks_functions::{
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionCatalogError,
-    PureEngineFunctionCatalog, builtin::catalogue::LegacyBuiltinFunctions,
+    builtin::catalogue::LegacyBuiltinFunctions,
 };
 
 pub(super) fn build_builtin_engine_function_catalog()
@@ -35,27 +35,4 @@ pub(super) fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalo
         build_builtin_engine_function_catalog().expect("legacy test catalogue must be valid")
     });
     &CATALOG
-}
-
-// The legacy contributor owns only a subset of the complete catalogue.
-pub(super) fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog>
-{
-    static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
-        std::sync::OnceLock::new();
-    std::sync::Arc::clone(
-        SHARED.get_or_init(|| std::sync::Arc::new(installed_builtin_owner_catalogue())),
-    )
-}
-
-pub(super) fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
-    let metadata = builtin_engine_function_catalog();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        if definition.pure_definition_exclusion().is_none() {
-            builder.register(definition.clone()).unwrap();
-        }
-    }
-    builder
-        .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap()
 }

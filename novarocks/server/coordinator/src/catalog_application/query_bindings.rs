@@ -739,7 +739,7 @@ pub struct QueryTableBindingStore {
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
-    pub(crate) mv_rewrite_reads: tokio::sync::Mutex<
+    pub(crate) mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
@@ -835,7 +835,7 @@ impl QueryTableBindingStore {
             mv_view_reads: tokio::sync::Mutex::new(HashMap::new()),
             mv_storage_pins: tokio::sync::Mutex::new(HashMap::new()),
             mv_historical_reads: tokio::sync::Mutex::new(HashMap::new()),
-            mv_rewrite_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_inventory_reads: tokio::sync::Mutex::new(HashMap::new()),
             retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
             nested_mv_view_reads: Mutex::new(BTreeMap::new()),
             table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),

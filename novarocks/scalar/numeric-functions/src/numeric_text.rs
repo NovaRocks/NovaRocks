@@ -45,7 +45,7 @@ pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use TypeSpec::{Float64, Int64, Utf8};
-    let profile = |name| Profile::new(name, "scalar-rows-profile-v1");
+    let profile = |name| Profile::new(name);
     let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     let text = varchar(CharacterWidth::Argument("x"));
     let bar = profile("bar")?;

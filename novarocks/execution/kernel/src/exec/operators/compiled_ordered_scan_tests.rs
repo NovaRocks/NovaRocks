@@ -22,6 +22,8 @@ use super::*;
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanEvaluator, CompiledOrderedScanFactory,
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::{TaskEvent, TaskEventSink};
 use crate::runtime_filter::evaluator::{
     RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError, RuntimeFilterControlledQueryError,
@@ -212,7 +214,7 @@ impl TaskEventSink for Effects {
 }
 struct Consumer {
     fixture: Fixture,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     state: RuntimeState,
     _creation: Arc<dyn InputConstructionFactory>,
     _host: rf::OrderedTopNAllocationHost,
@@ -227,8 +229,8 @@ impl Consumer {
         Self::with_fixture(mode, ordered_fixture())
     }
     fn with_fixture(mode: Bind, mut fixture: Fixture) -> Self {
-        let tracker = MemTracker::new_root("compiled-ordered-scan-real-owner");
-        fixture.input.try_transfer_to(&tracker).unwrap();
+        let tracker = LayoutProbe::new("compiled-ordered-scan-real-owner");
+        fixture.input.attach_test_source(&tracker);
         let state = state(tracker.clone());
         let creation = construction(&tracker, &state);
         let producer = session(&fixture);
@@ -288,7 +290,7 @@ impl Consumer {
         });
         let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
         let mut control = RuntimeKernelControl::new(state.error_state());
-        control.bind_mem_tracker(tracker.clone());
+        control.observe_allocations(tracker.clone());
         let factory = CompiledOrderedScanFactory::try_new(
             fixture.program.clone(),
             scan,
@@ -298,7 +300,7 @@ impl Consumer {
         )
         .unwrap();
         let mut evaluator = factory.for_driver();
-        evaluator.bind_mem_tracker(tracker.clone());
+
         evaluator.bind_construction_factory(creation.clone());
         Self {
             fixture,
@@ -329,7 +331,7 @@ impl Consumer {
         self.session.cursor.script.lock().unwrap().extend(outcomes);
     }
     fn bind(&mut self) {
-        self.tracker.install_limit_once(64 << 20).unwrap();
+        self.tracker.reject_above(64 << 20);
         self.evaluator.bind(&self.state).unwrap();
     }
     fn apply(&mut self) -> crate::runtime::task::ExecutionResult<Option<Chunk>> {
@@ -601,9 +603,7 @@ fn compiled_ordered_scan_query_failure_publishes_no_effect_and_real_bind_refusal
     let mut c = Consumer::new(Bind::Live);
     let before = c.tracker.current();
     assert!(before > 0);
-    c.tracker
-        .install_limit_once(before.checked_add(1).unwrap())
-        .unwrap();
+    c.tracker.reject_above(before.checked_add(1).unwrap());
     let error = c.evaluator.bind(&c.state).unwrap_err();
     assert_eq!(
         error.cause(),

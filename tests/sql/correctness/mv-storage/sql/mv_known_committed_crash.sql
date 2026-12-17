@@ -17,9 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- The runner kills FE only after the REST-backed lake publication is known
--- committed and observed, but before `MvReadinessPort::project_observed` can
--- CAS the Accelerator projection. Restart must rebuild from lake authority.
+-- The runner kills FE after the verified publication and before client completion.
 
 -- query 1
 -- @skip_result_check=true
@@ -30,7 +28,7 @@ USE ice_rest.ns_${uuid0};
 CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v1 FROM orders;
 
 -- query 2
--- @kill_fe_after_mv_known_committed_before_projector_cas=true
+-- @kill_fe_after_mv_known_committed=true
 -- @expect_error=Trino transport failure
 REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
@@ -58,9 +56,58 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orde
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
 
 -- query 6
+-- @mv_rest_document_graph=ns_${uuid0}.orders_mv,publications=1,view=true,slot-changes=0,full-refreshes=1
+-- @expect_update_count=0
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_mv;
+
+-- query 7
+-- @skip_result_check=true
+USE ice_rest.ns_${uuid0};
+CREATE TABLE orders_agg (region VARCHAR, amount BIGINT) WITH (format_version = 3);
+INSERT INTO orders_agg VALUES ROW('east', 10), ROW('east', 20), ROW('west', 7);
+CREATE MATERIALIZED VIEW orders_total AS SELECT region, SUM(amount) AS total FROM orders_agg GROUP BY region;
+
+-- query 8
+-- Verify the same crash boundary for a private aggregate target.
+-- @kill_fe_after_mv_known_committed=true
+-- @expect_error_tier=drift
+-- @expect_error=Trino transport failure
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_total;
+
+-- query 9
+-- The published result is there, found from the lake by the next process.
+-- @retry_count=40
+-- @retry_interval_ms=250
+SELECT region, total
+FROM ice_rest.ns_${uuid0}.orders_total
+ORDER BY region;
+
+-- query 10
+-- @skip_result_check=true
+USE ice_rest.ns_${uuid0};
+
+-- query 11
+-- @retry_count=40
+-- @retry_interval_ms=250
+-- @skip_result_check=true
+-- @result_contains=orders_total
+SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
+
+-- query 12
+-- Refresh the exact named publication through the replacement FE at the same
+-- source endpoint. The published data and management remain observable.
+-- @mv_rest_document_graph=ns_${uuid0}.orders_total,publications=1,view=true,slot-changes=0,full-refreshes=1
+-- @expect_update_count=0
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW ice_rest.ns_${uuid0}.orders_total;
+
+-- query 13
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
+DROP MATERIALIZED VIEW orders_total;
+DROP TABLE orders_agg;
 DROP MATERIALIZED VIEW orders_mv;
 DROP TABLE ice_rest.ns_${uuid0}.orders ;
 DROP SCHEMA ice_rest.ns_${uuid0};

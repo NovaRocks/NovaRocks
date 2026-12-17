@@ -31,7 +31,7 @@ use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Sel
 #[test]
 fn four_byte_carriers_empty_selection_skips_required_round_and_keeps_exact_empty_output() {
     for ty in carriers() {
-        let program = byte_program(ty.clone(), true);
+        let program = byte_program(crate::test_catalogue::guarded(), ty.clone(), true);
         let input = byte_batch(
             &program,
             vec![None; 3],

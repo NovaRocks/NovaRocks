@@ -42,7 +42,7 @@ impl PersistentKeyPrefix {
 
 /// Exactly one classification per family, chosen from a closed set of two.
 ///
-/// Consumers match this exhaustively, so a fourth classification cannot be
+/// Consumers match this exhaustively, so another classification cannot be
 /// introduced without every consumer being forced to decide what it means.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateFamilyClassification {

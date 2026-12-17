@@ -19,6 +19,8 @@
 //! class tables are the independent oracle; no cluster or external input is used.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::datatypes::Field;
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 
@@ -138,7 +140,7 @@ fn float_bits(array: &ArrayRef, row: usize) -> Option<u64> {
 fn prepared<'a>(
     spec: &KeySpec,
     keys: &'a KeyInput,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     owner: &dyn InputConstructionOwner,
 ) -> PreparedKeyBatch<'a> {
     PreparedKeyBatch::new(

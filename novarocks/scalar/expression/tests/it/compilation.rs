@@ -26,10 +26,7 @@ use novarocks_expression::*;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::FunctionResultType;
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, InstalledPureKernel, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_scalar_types::*;
 use std::{
     collections::BTreeMap,
@@ -784,6 +781,7 @@ fn range_comparisons_keep_separate_ordered_uses_of_a_direct_probe() {
     let probe = constant(&mut draft, 0);
     let upper = constant(&mut draft, 2);
     let left = add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut draft,
         &mut pools,
         OperatorFunction::LessThanOrEqual,
@@ -791,6 +789,7 @@ fn range_comparisons_keep_separate_ordered_uses_of_a_direct_probe() {
     )
     .unwrap();
     let right = add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut draft,
         &mut pools,
         OperatorFunction::LessThanOrEqual,
@@ -841,8 +840,7 @@ fn compile_catalogue_predicate_fixture(
     parameters: &SemanticParameters,
 ) -> (BoundExprSet, Arc<CompiledExprSet>) {
     use novarocks_expression::testkit::{declare_call_controls, finish_unit};
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = crate::catalogue::predicates();
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     declare_call_controls(&mut draft, &functions, pools, parameters, &mut work);
@@ -921,7 +919,7 @@ fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
 }
 
 fn scalar_catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::catalogue::random()
 }
 fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) {
     use novarocks_functions::{
@@ -1495,6 +1493,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
     let z = constant(&mut b, 2);
     let parameters = SemanticParameters::default();
     let arithmetic = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::Add,
@@ -1513,6 +1512,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
         )
         .unwrap();
     let inlist = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::InList,
@@ -1547,6 +1547,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
         );
     }
     let like = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::Like,
@@ -2071,34 +2072,10 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut registry = EngineFunctionCatalogBuilder::new();
-    registry
-        .register(
-            actual
-                .definition("__array_struct_subfield", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    let catalog = registry
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/__array_struct_subfield/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(
-                    "builtin.scalar/__array_struct_subfield/dynamic-v1",
-                )
-                .unwrap(),
-                implementation: PureImplementationId::try_new(
-                    "builtin.scalar/__array_struct_subfield/selected-v1",
-                )
-                .unwrap(),
-                abi: PureKernelAbi::ScalarInvocationV1,
-            },
-            aggregate_state_format: None,
-        }])
-        .unwrap();
+    let catalog = crate::catalogue::scalar_subset(
+        &crate::catalogue::bundle_metadata(&[&crate::catalogue::Legacy]),
+        &["__array_struct_subfield"],
+    );
     let source_type = ValueType::new(
         DataType::List(Arc::new(Field::new(
             "item",

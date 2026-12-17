@@ -2515,9 +2515,6 @@ fn signed_state_input(
     ];
     let function = novarocks_functions::FunctionId::try_new("builtin.scalar/row/v1")
         .expect("frozen IVM row constructor identity");
-    let overload =
-        novarocks_functions::FunctionOverloadId::try_new("builtin.scalar/row/dynamic-v1")
-            .expect("frozen IVM row constructor overload");
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
         novarocks_scalar_types::CompilePhase::Validate,
@@ -2541,9 +2538,8 @@ fn signed_state_input(
         .collect::<Result<Vec<_>, _>>()?;
     let binding = crate::binding::SqlFunctionBinding::from_plan_with_constraint(
         crate::planner::BINDING_AUTHORITY,
-        function_catalog.finish_scalar_binding(
+        function_catalog.resolve_trusted_scalar_binding(
             &function,
-            &overload,
             novarocks_functions::FunctionBindingRequest {
                 arguments: &arguments,
                 logical_argument_count: arguments.len(),
@@ -3599,10 +3595,13 @@ mod tests {
         };
         assert_eq!(name, "row");
         assert_eq!(binding.function_id.as_str(), "builtin.scalar/row/v1");
-        assert_eq!(
-            binding.selected.overload.as_str(),
-            "builtin.scalar/row/dynamic-v1"
-        );
+        let definition = novarocks_builtin_functions::builtin_engine_function_catalog()
+            .definition_by_id(&binding.function_id)
+            .unwrap();
+        let [registered] = definition.binding_declaration().unwrap().overloads() else {
+            panic!("one ROW constructor overload");
+        };
+        assert_eq!(binding.selected.overload, registered.identity);
         let Some(target) = binding.result_constraint() else {
             panic!("signed input has its original ROW declaration");
         };
@@ -3612,6 +3611,12 @@ mod tests {
         assert_eq!(fields[0].row_name(), Some("value"));
         assert_eq!(fields[1].row_name(), Some("change_op"));
         assert_eq!(struct_args.len(), 2);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(&args[0].value_type, target);
+        assert!(!target.nullable());
+        for (field, argument) in fields.iter().zip(struct_args) {
+            assert_eq!(field.value_type(), argument.value_type.value_type());
+        }
         assert!(matches!(
             &struct_args[1].kind,
             ExprKind::ColumnRef { column, .. } if column == "__change_op"

@@ -22,15 +22,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime::mem_tracker::{MemTracker, process_mem_tracker};
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime_filter::{
     RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterRowEffect, RuntimeFilterSessionRef,
 };
 use novarocks_execution_types::failure::{BoundedDetail, SharedFailureCause};
-use novarocks_memory::{MemoryScope, PooledFundingError, lane::CoverageError};
-use novarocks_memory_failure::PooledFundingFailure;
+use novarocks_memory::{MemoryScope, lane::CoverageError};
+use novarocks_memory_failure::CoverageFailure;
 
 use crate::RuntimeFilterContractError;
 
@@ -126,9 +125,7 @@ impl RuntimeFilterMemoryDelivery {
     }
 
     fn record_scope_failure(&self, cause: CoverageError) -> SharedFailureCause {
-        self.record_failure(SharedFailureCause::new(PooledFundingFailure(
-            PooledFundingError::Coverage(cause),
-        )))
+        self.record_failure(SharedFailureCause::new(CoverageFailure(cause)))
     }
 
     pub fn report_scope_failure(&self, cause: CoverageError) {
@@ -165,7 +162,6 @@ pub struct WorkerRuntimeFilterParticipant {
     consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
-    _memory: Option<Arc<MemTracker>>,
     memory_delivery: Option<RuntimeFilterMemoryDelivery>,
 }
 
@@ -174,46 +170,17 @@ impl WorkerRuntimeFilterParticipant {
     ///
     /// The RPC adapter supplies neither session maps nor lifecycle state:
     /// those are derived once from the Worker-owned installation authority.
-    ///
-    /// The participant's memory tracker attaches to the process root, because
-    /// this seam holds no query tracker. It is never a root of its own: a
-    /// disconnected root hides every runtime-filter byte from the process
-    /// memory boundary. Use `from_install_under` when the query tracker is
-    /// available.
-    pub fn from_install(
-        install: BackendParticipantInstall,
-    ) -> Result<Self, RuntimeFilterContractError> {
-        // Fallback parent, deliberately the process root and never a new root.
-        //
-        // The observation-only sender still uses the original process
-        // hierarchy. The governed sender uses `from_install_with_memory`.
-        Self::from_install_under(install, &process_mem_tracker())
-    }
-
-    /// Builds the local state and attributes its memory to `memory_parent`.
-    ///
-    /// `memory_parent` is the caller's query tracker wherever one is held, so
-    /// runtime-filter memory counts against that query's limit instead of only
-    /// against the process total.
-    pub fn from_install_under(
-        install: BackendParticipantInstall,
-        memory_parent: &Arc<MemTracker>,
-    ) -> Result<Self, RuntimeFilterContractError> {
-        Self::build_install(install, Some(memory_parent), None)
-    }
-
     pub fn from_install_with_memory(
         install: &BackendParticipantInstall,
         delivery: RuntimeFilterMemoryDelivery,
     ) -> Result<Self, RuntimeFilterContractError> {
         delivery
-            .prepare(|| Self::build_install(install.clone(), None, Some(delivery.clone())))
+            .prepare(|| Self::build_install(install.clone(), Some(delivery.clone())))
             .map_err(RuntimeFilterContractError::from_memory_failure)?
     }
 
     fn build_install(
         install: BackendParticipantInstall,
-        memory_parent: Option<&Arc<MemTracker>>,
         memory_delivery: Option<RuntimeFilterMemoryDelivery>,
     ) -> Result<Self, RuntimeFilterContractError> {
         let participant = install.participant();
@@ -253,18 +220,6 @@ impl WorkerRuntimeFilterParticipant {
                 }
             }
         }
-        let query_id = participant.query_id();
-        let memory = memory_parent.map(|parent| {
-            MemTracker::new_child(
-                format!(
-                    "runtime_filter_participant_{:x}_{:x}_{}",
-                    query_id.high(),
-                    query_id.low(),
-                    participant.deployment_epoch()
-                ),
-                parent,
-            )
-        });
         let mut state = Self::new(
             install,
             observation,
@@ -274,7 +229,6 @@ impl WorkerRuntimeFilterParticipant {
                 MAX_DELIVERY_IDENTITIES_PER_CHANNEL,
             )),
             Arc::new(AtomicBool::new(false)),
-            memory,
         );
         state.memory_delivery = memory_delivery;
         Ok(state)
@@ -287,7 +241,6 @@ impl WorkerRuntimeFilterParticipant {
         consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
         delivery_dedupe: Arc<BackendIngressDedupe>,
         cancelled: Arc<AtomicBool>,
-        memory: impl Into<Option<Arc<MemTracker>>>,
     ) -> Self {
         Self {
             install,
@@ -296,7 +249,6 @@ impl WorkerRuntimeFilterParticipant {
             consumer_sessions,
             delivery_dedupe,
             cancelled,
-            _memory: memory.into(),
             memory_delivery: None,
         }
     }
@@ -443,146 +395,4 @@ impl WorkerRuntimeFilterParticipant {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime_filter::domain::{BackendParticipantIdentity, BackendRoutingShard};
-
-    fn install_for(query_id: UniqueId, deployment_epoch: u64) -> BackendParticipantInstall {
-        let participant = BackendParticipantIdentity::new(query_id, deployment_epoch);
-        let routing = BackendRoutingShard::new(participant, 1, [])
-            .expect("empty routing is sufficient for memory-hierarchy tests");
-        BackendParticipantInstall::new(participant, 1, [], routing)
-            .expect("channel-less install is a valid sealed install")
-    }
-
-    fn expected_label(query_id: UniqueId, deployment_epoch: u64) -> String {
-        format!(
-            "runtime_filter_participant_{:x}_{:x}_{deployment_epoch}",
-            query_id.high(),
-            query_id.low()
-        )
-    }
-
-    #[test]
-    fn rf_delivery_preserves_the_attempt_limit_failure_after_the_last_alias_exits() {
-        use novarocks_execution_types::failure::{FailureClass, FailureProjection, memory_reason};
-        use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
-        };
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::sync::atomic::AtomicPtr;
-
-        let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
-        let limit = (allocation_bytes + allocation_bytes / 2) as u64;
-        let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
-        let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
-        let scope = query
-            .open_memory_scope(
-                &Arc::new(AttemptMemoryLimit::new()),
-                MemoryConsumer::Named("RuntimeFilter"),
-            )
-            .unwrap();
-        let delivery = RuntimeFilterMemoryDelivery::for_scope(scope);
-        let allocator = AttributingAllocator::new(System);
-        struct Backing<'a>(&'a AttributingAllocator<System>, AtomicPtr<u8>, Layout);
-        impl Drop for Backing<'_> {
-            fn drop(&mut self) {
-                // SAFETY: this unique guard owns the original allocation.
-                unsafe { self.0.dealloc(*self.1.get_mut(), self.2) };
-            }
-        }
-        let allocate = |bytes| {
-            let layout = Layout::from_size_align(bytes, 8).unwrap();
-            // SAFETY: the layout is valid and the guard owns the result.
-            let ptr = unsafe { allocator.alloc(layout) };
-            assert!(!ptr.is_null());
-            Ok::<_, ()>(Arc::new(Backing(&allocator, AtomicPtr::new(ptr), layout)))
-        };
-        let accepted = delivery
-            .prepare(|| allocate(allocation_bytes))
-            .unwrap()
-            .unwrap();
-        let retained = query.accounted_bytes();
-        assert!(retained >= allocation_bytes as i64);
-        let alias = accepted.clone();
-        drop(accepted);
-        assert_eq!(query.accounted_bytes(), retained);
-
-        let failure = delivery
-            .prepare(|| allocate(allocation_bytes))
-            .err()
-            .expect("the retained output exceeds the shared query limit");
-        assert_eq!(query.accounted_bytes(), retained);
-        drop(alias);
-        assert_eq!(query.accounted_bytes(), 0);
-        assert_eq!(allocator.snapshot().live_bytes, 0);
-        assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
-        let fact = failure.failure_fact();
-        assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
-        let facts = fact.resource().unwrap();
-        assert_eq!(facts.limit, Some(limit));
-        assert_eq!(facts.committed, Some(retained as u64));
-        assert_eq!(facts.requested, Some(retained as u64));
-        assert_eq!(delivery.failure(), Some(failure.clone()));
-        let rejected = delivery
-            .run(|| -> Result<(), RuntimeFilterContractViolation> {
-                panic!("a failed attempt must refuse before invoking another publisher")
-            })
-            .unwrap_err();
-        assert_eq!(rejected.failure_fact(), failure.failure_fact());
-        assert_eq!(delivery.failure(), Some(failure));
-    }
-
-    #[test]
-    fn participant_memory_is_a_child_of_the_supplied_query_tracker() {
-        let query_id = UniqueId::new(0x7e57_0001, 0x7e57_0002);
-        let query = MemTracker::new_child(
-            novarocks_execution::runtime::mem_tracker::query_tracker_label(
-                query_id.high(),
-                query_id.low(),
-            ),
-            &process_mem_tracker(),
-        );
-
-        let participant =
-            WorkerRuntimeFilterParticipant::from_install_under(install_for(query_id, 23), &query)
-                .expect("install builds participant state");
-
-        let children = query.children();
-        assert_eq!(
-            children.len(),
-            1,
-            "the participant must own exactly one tracker under its query"
-        );
-        assert_eq!(children[0].label(), expected_label(query_id, 23));
-
-        // A root would keep this charge out of the query subtree entirely.
-        children[0].consume(64);
-        assert_eq!(query.current(), 64);
-        children[0].release(64);
-        assert_eq!(query.current(), 0);
-        drop(participant);
-    }
-
-    #[test]
-    fn participant_memory_falls_back_to_the_process_root_never_to_a_new_root() {
-        let query_id = UniqueId::new(0x7e57_0003, 0x7e57_0004);
-        let label = expected_label(query_id, 29);
-
-        let participant = WorkerRuntimeFilterParticipant::from_install(install_for(query_id, 29))
-            .expect("install builds participant state");
-
-        let matches: Vec<_> = process_mem_tracker()
-            .children()
-            .into_iter()
-            .filter(|child| child.label() == label)
-            .collect();
-        assert_eq!(
-            matches.len(),
-            1,
-            "the fallback must attach to the process root, not mint a second root"
-        );
-        drop(participant);
-    }
-}
+mod tests;

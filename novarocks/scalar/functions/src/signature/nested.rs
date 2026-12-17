@@ -122,6 +122,7 @@ pub(crate) enum NestedRule {
     ArrayOfRows,
     MapProjection(TypeStep),
     DirectArray(usize),
+    CollectionLength,
 }
 
 impl Signature {
@@ -191,6 +192,12 @@ impl Signature {
         self
     }
 
+    /// Read parent offsets only, without comparing or copying children.
+    pub fn with_collection_length_input(mut self) -> Self {
+        self.nested_rule = Some(NestedRule::CollectionLength);
+        self
+    }
+
     /// Preserve the original MAP when the projected child is directly readable.
     pub fn with_map_projection(mut self, step: TypeStep) -> Self {
         self.nested_rule = Some(NestedRule::MapProjection(step));
@@ -215,6 +222,17 @@ impl Signature {
                         && !has_hook
                         && !self.exact_inputs
                         && self.json_groups.is_none()
+                }
+                NestedRule::CollectionLength => {
+                    !self.variadic
+                        && self.ret == TypeSpec::Int64
+                        && self.operations.is_empty()
+                        && match self.args.as_slice() {
+                            [TypeSpec::List(item)] => matches!(item.as_ref(), TypeSpec::Any(_)),
+                            [TypeSpec::Map(k, v)] => matches!((k.as_ref(), v.as_ref()),
+                                (TypeSpec::Any(a), TypeSpec::Any(b)) if a != b),
+                            _ => false,
+                        }
                 }
                 NestedRule::DirectArray(index) => {
                     let Some(TypeSpec::List(element)) = self.args.get(index) else {

@@ -142,7 +142,7 @@ fn compacted_payload_refuses_before_allocating_and_does_not_change_source() {
         true,
     );
     let original = source.columns()[0].clone();
-    tracker.install_limit_once(tracker.current() + 1).unwrap();
+    tracker.reject_above(tracker.current() + 1);
     let cause = retain_payload(&source, &work(owner.as_ref(), &tracker, &Control)).unwrap_err();
     assert!(matches!(
         cause.cause(),

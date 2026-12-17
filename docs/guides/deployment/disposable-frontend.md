@@ -1,6 +1,6 @@
 # 可丢弃 FE 部署与 Drain
 
-每个 FE 从自己的部署文件重建静态 catalog。BE 通过认证宣告和精确心跳恢复成员资格，再由 FE 分页核对本机目录清单。SQLite 和缓存可随 Pod 重建。
+每个 FE 从自己的部署文件重建静态 catalog。BE 通过认证宣告和精确心跳恢复成员资格，再由 FE 分页核对本机目录清单。FE 无需本地数据库。
 
 ## 静态起步配置
 
@@ -13,7 +13,7 @@ novarocks.server.coordinator-drain-timeout-ms=300000
 novarocks.server.coordinator-cleanup-timeout-ms=30000
 ```
 
-Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。SQLite carrier 可放在 `emptyDir`，新进程从角色属性重建 catalog，FE 的其它本地 accelerator 状态按原 owner 重建。迁移现有 v3 快照时按[角色本地 catalog 部署](catalogs.md)转换目录和物理授权。
+Kubernetes 可将目录作为只读 ConfigMap/Secret volume 挂载。新进程从角色属性重建 catalog，MV 改写索引从空开始。迁移现有 v3 快照时按[角色本地 catalog 部署](catalogs.md)转换目录和物理授权。
 
 ## Probes 与蓝绿 drain
 

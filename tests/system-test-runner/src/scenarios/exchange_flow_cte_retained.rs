@@ -1210,13 +1210,6 @@ fn retain_ingress_publication_refusal(
     let limit = terminal["limit_bytes"]
         .as_u64()
         .context("node query limit")?;
-    let committed = terminal["committed_bytes"]
-        .as_u64()
-        .context("node query commitment")?;
-    let requested = terminal["requested"]
-        .as_u64()
-        .context("node query request")?;
-    let growth = terminal["required_growth"].as_u64();
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
             && line
@@ -1228,10 +1221,8 @@ fn retain_ingress_publication_refusal(
             && scalar::<u64>(line, "destination_task").ok() == Some(task)
             && scalar::<u64>(line, "query_generation").ok() == Some(retirement.query_generation)
             && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
-            && scalar::<u64>(line, "allocated").ok() == Some(committed)
-            && scalar::<u64>(line, "requested").ok() == Some(requested)
-            && scalar::<u64>(line, "required_growth").ok() == growth
         {
+            check_ingress_memory_request(line, terminal)?;
             retain(
                 context,
                 "cte-retained-low-limit-publication-boundary.json",
@@ -1241,6 +1232,30 @@ fn retain_ingress_publication_refusal(
         }
     }
     Ok(None)
+}
+
+fn check_ingress_memory_request(line: &str, terminal: &Value) -> Result<()> {
+    let allocated = terminal["allocated_bytes"]
+        .as_i64()
+        .context("signed node query allocation")?;
+    let requested = terminal["requested"]
+        .as_u64()
+        .context("node query request")?;
+    let growth = if line
+        .split_whitespace()
+        .any(|field| field.starts_with("required_growth="))
+    {
+        Some(scalar::<u64>(line, "required_growth")?)
+    } else {
+        None
+    };
+    ensure!(
+        scalar::<i64>(line, "allocated")? == allocated
+            && scalar::<u64>(line, "requested")? == requested
+            && growth == terminal["required_growth"].as_u64(),
+        "Exchange refusal differs from the original Task failure: {line}, {terminal}"
+    );
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1318,29 +1333,5 @@ fn work_log_dir(root: &Path, backend: usize) -> std::path::PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retained_end_witness_requires_every_original_sender_and_receiver_driver() {
-        let mut receipts = EndReceipts {
-            sender_count: Some(3),
-            source_dop: [("s1".into(), 1), ("s2".into(), 2)].into(),
-            destination_dop: [("r1".into(), 1), ("r2".into(), 2)].into(),
-            receipts: [
-                ("r1".into(), [(0, "end".into())].into()),
-                ("r2".into(), [(0, "end".into())].into()),
-            ]
-            .into(),
-        };
-        assert!(!receipts.is_complete());
-        receipts.source_dop.insert("s3".into(), 1);
-        assert!(!receipts.is_complete());
-        receipts
-            .receipts
-            .get_mut("r2")
-            .unwrap()
-            .insert(1, "end".into());
-        assert!(receipts.is_complete());
-    }
-}
+#[path = "exchange_flow_cte_retained/tests.rs"]
+mod tests;

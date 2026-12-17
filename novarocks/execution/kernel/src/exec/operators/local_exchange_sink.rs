@@ -39,7 +39,6 @@ use crate::exec::pipeline::{
     step::{AdmissionNext, NextStep, WaitFact, WaitReason},
 };
 use crate::runtime::task::ExecutionResult;
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
 use std::sync::Arc;
 use tracing::debug;
 
@@ -76,7 +75,7 @@ impl OperatorFactory for LocalExchangeSinkFactory {
             producer_finished: false,
             bypass_cursor: 0,
             logged_first_input: false,
-            queue_tracker: None,
+
             construction: None,
         }))
     }
@@ -95,7 +94,6 @@ struct LocalExchangeSinkOperator {
     logged_first_input: bool,
     // Outer Option records installation, including an explicitly untracked
     // kernel-only fixture. Production binding supplies its query owner.
-    queue_tracker: Option<Option<Arc<MemTracker>>>,
 }
 impl LocalExchangeSinkOperator {
     fn finish_producer(&mut self) {
@@ -119,10 +117,7 @@ impl OperatorLifecycle for LocalExchangeSinkOperator {
     fn name(&self) -> &str {
         &self.name
     }
-    fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        self.queue_tracker = Some(self.exchanger.queue_mem_tracker(state));
-        Ok(())
-    }
+
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.finish_producer();
         Ok(())
@@ -194,20 +189,13 @@ impl SinkKernel for LocalExchangeSinkOperator {
                 rows
             );
         }
-        let tracker = self.queue_tracker.as_ref().ok_or_else(|| {
-            crate::runtime::task::ExecutionFailure::from_domain(LocalExchangeBindingFailure)
-        })?;
+
         let factory = self
             .construction
             .as_deref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        self.exchanger.accept_created(
-            tracker.as_ref(),
-            chunk,
-            factory,
-            ctx,
-            &mut self.bypass_cursor,
-        )?;
+        self.exchanger
+            .accept_created(chunk, factory, ctx, &mut self.bypass_cursor)?;
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
@@ -218,25 +206,6 @@ impl SinkKernel for LocalExchangeSinkOperator {
         Ok(SinkStep::new(NextStep::Finished, 0))
     }
 }
-#[derive(Debug)]
-struct LocalExchangeBindingFailure;
-impl std::fmt::Display for LocalExchangeBindingFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("local exchange sink has no installed queue ownership binding")
-    }
-}
-impl std::error::Error for LocalExchangeBindingFailure {}
-impl novarocks_failure_types::FailureProjection for LocalExchangeBindingFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use crate::runtime::task::ExecutionReason;
-        use novarocks_failure_types::{FailureClass, FailureFact};
-        FailureFact::new(
-            FailureClass::Invariant,
-            ExecutionReason::LocalExchangeMissingBinding.reason(),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     fn install_actual_creator(
@@ -246,7 +215,7 @@ mod tests {
         operator.set_construction_factory(
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                crate::runtime::mem_tracker::MemTracker::new_root("local exchange fixture construction"),
+                crate::runtime::layout_probe::LayoutProbe::new("local exchange fixture construction"),
                 state.error_state(),
             ).unwrap(),
         );
@@ -455,9 +424,9 @@ mod tests {
         install_actual_creator(sink.as_mut(), &rt);
         let mut source = LocalExchangeSourceFactory::new(-1, 1, exchanger.clone()).create(1, 0);
         push(&mut sink, &rt, &[7]);
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("deferred raw input");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("deferred raw input");
         let mut chunk = chunk_of(&[8, 9]);
-        chunk.transfer_to(&tracker);
+        chunk.attach_test_source(&tracker);
         let original = chunk.columns()[0].clone();
         let bytes = tracker.current();
         let control = rt.error_state();
@@ -700,10 +669,10 @@ mod tests {
             install_actual_creator(sink.as_mut(), &rt);
             let mut source =
                 LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger)).create(1, 0);
-            let tracker = crate::runtime::mem_tracker::MemTracker::new_root("queued test input");
+            let tracker = crate::runtime::layout_probe::LayoutProbe::new("queued test input");
             let mut chunk = chunk_of(&[1, 2]);
             let array = Arc::downgrade(&chunk.columns()[0]);
-            chunk.transfer_to(&tracker);
+            chunk.attach_test_source(&tracker);
             let input_bytes = tracker.current();
             assert!(input_bytes > 0);
             push_chunk(&mut sink, &rt, chunk);

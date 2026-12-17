@@ -30,14 +30,10 @@ use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn functions() -> PureEngineFunctionCatalog {
-    functions_with_if(false)
-}
-fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
-    if include_if {
-        novarocks_builtin_functions::testkit::scalar_subset(&["rand", "if"])
-    } else {
-        novarocks_builtin_functions::testkit::rng_subset()
-    }
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions,
+    ]);
+    novarocks_functions::testkit::scalar_subset(&metadata, &["if"])
 }
 #[derive(Clone, Copy)]
 pub enum Connective {
@@ -136,7 +132,7 @@ pub fn filter_roots(width: usize) -> (Arc<CompiledExprSet>, Vec<RootOrdinal>) {
 
 pub fn shared_if_operand_program() -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = functions_with_if(true);
+    let functions = functions();
     let boolean = FunctionValueType::new(DataType::Boolean, true);
     let arguments = [
         FunctionArgument::Value {

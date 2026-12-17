@@ -214,9 +214,8 @@ impl CoordinatorMetricsRegistry {
         &self,
         dispatcher: ElasticExecutorObservation,
         connector: ElasticExecutorObservation,
-        state_store: Option<ElasticExecutorObservation>,
     ) -> Result<(), String> {
-        executors::register(&self.registry, dispatcher, connector, state_store)
+        executors::register(&self.registry, dispatcher, connector)
     }
 
     pub(crate) fn install_query_history(
@@ -439,7 +438,6 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     #[tokio::test]
     async fn elastic_executor_metrics_keep_role_local_owner_labels_and_absolute_counters() {
-        use crate::state_store::executor::StateStoreExecutor;
         use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
         use novarocks_query::cpu::{
             CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner, DispatchExecutorOwner,
@@ -449,11 +447,11 @@ mod tests {
 
         type Job = Box<dyn FnOnce() + Send>;
 
-        fn expect_samples(registry: &CoordinatorMetricsRegistry, expected: &[[u64; 3]; 3]) {
+        fn expect_samples(registry: &CoordinatorMetricsRegistry, expected: &[[u64; 3]; 2]) {
             let text = render_metrics(registry).unwrap();
             let json: Vec<serde_json::Value> =
                 serde_json::from_str(&render_metrics_json(registry).unwrap()).unwrap();
-            let labels = ["dispatcher", "connector_io", "state_store"];
+            let labels = ["dispatcher", "connector_io"];
             let metrics = [
                 "novarocks_coordinator_executor_threads",
                 "novarocks_coordinator_executor_running_jobs",
@@ -480,7 +478,7 @@ mod tests {
 
         async fn observe_job(
             registry: &CoordinatorMetricsRegistry,
-            expected: &mut [[u64; 3]; 3],
+            expected: &mut [[u64; 3]; 2],
             owner_index: usize,
             start: impl Fn(Job) -> Result<ExecutorJobReceipt<()>, ElasticPublishRefusal>,
             fault: impl FnOnce(std::io::Error),
@@ -521,14 +519,9 @@ mod tests {
 
         let mut dispatcher = DispatchExecutorOwner::new();
         let mut connector = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
-        let mut state_store = StateStoreExecutor::new();
         let registry = coordinator_registry();
         registry
-            .install_executor_observations(
-                dispatcher.observation(),
-                connector.observation(),
-                Some(state_store.observation()),
-            )
+            .install_executor_observations(dispatcher.observation(), connector.observation())
             .unwrap();
         let separate_dispatcher = DispatchExecutorOwner::new();
         let separate_connector =
@@ -538,11 +531,10 @@ mod tests {
             .install_executor_observations(
                 separate_dispatcher.observation(),
                 separate_connector.observation(),
-                None,
             )
             .unwrap();
 
-        let mut expected = [[0; 3]; 3];
+        let mut expected = [[0; 3]; 2];
         expect_samples(&registry, &expected);
         let dispatch = dispatcher.executor();
         let observe_dispatch = dispatch.submitter();
@@ -566,17 +558,7 @@ mod tests {
             },
         )
         .await;
-        let store = state_store.executor();
-        observe_job(
-            &registry,
-            &mut expected,
-            2,
-            |work| store.start_test_job(work),
-            |error| store.fail_next_thread_spawn_for_test(error),
-        )
-        .await;
-
-        expect_samples(&separate_registry, &[[0; 3]; 3]);
+        expect_samples(&separate_registry, &[[0; 3]; 2]);
 
         let one = NonZeroUsize::new(1).unwrap();
         let mut cpu =
@@ -605,8 +587,7 @@ mod tests {
         cpu.shutdown_until(deadline).await.unwrap();
         dispatcher.shutdown_until(deadline).await.unwrap();
         connector.shutdown_until(deadline).await.unwrap();
-        state_store.shutdown_until(deadline).await.unwrap();
-        expect_samples(&registry, &[[0, 0, 1]; 3]);
+        expect_samples(&registry, &[[0, 0, 1]; 2]);
     }
 
     #[test]

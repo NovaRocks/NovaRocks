@@ -64,7 +64,7 @@ pub(crate) struct RuntimeKernelControl {
     observed_stop: std::sync::OnceLock<ExecutionFailure>,
     expression_node: Option<ProgramNodeId>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    allocator: Option<Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>>,
+    allocator: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     #[cfg(novarocks_dev_controls)]
     task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
@@ -80,7 +80,7 @@ impl RuntimeKernelControl {
             observed_stop: std::sync::OnceLock::new(),
             expression_node: None,
             query_memory: None,
-            allocator: None,
+            allocator: crate::runtime::tracked_state_allocator::ordinary_host(),
             construction: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
@@ -104,7 +104,7 @@ impl RuntimeKernelControl {
             observed_stop: std::sync::OnceLock::new(),
             expression_node: self.expression_node,
             query_memory: self.query_memory.clone(),
-            allocator: None,
+            allocator: crate::runtime::tracked_state_allocator::ordinary_host(),
             construction: self.construction.clone(),
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
@@ -144,20 +144,22 @@ impl RuntimeKernelControl {
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
     }
-    pub(crate) fn bind_mem_tracker(
+    #[cfg(test)]
+    pub(crate) fn observe_allocations(
         &mut self,
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+        probe: Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) {
-        self.allocator =
-            Some(crate::runtime::tracked_state_allocator::expression_allocation_host(tracker));
+        self.allocator = crate::runtime::tracked_state_allocator::expression_allocation_host(probe);
+    }
+    pub(crate) fn state_host(
+        &self,
+    ) -> Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator> {
+        self.allocator.clone()
     }
     pub(crate) fn allocator(
         &self,
     ) -> Option<Arc<dyn novarocks_functions::AggregateStateAllocator>> {
-        self.allocator.as_ref().map(|host| {
-            let actual: Arc<dyn novarocks_functions::AggregateStateAllocator> = host.clone();
-            actual
-        })
+        Some(self.allocator.clone())
     }
     /// Borrow the SAME concrete host whose original dyn Arc created this
     /// instance. Equality checks existing owners; it grants no new authority.
@@ -168,11 +170,7 @@ impl RuntimeKernelControl {
         &crate::runtime::tracked_state_allocator::TrackedStateAllocator,
         novarocks_functions::ScalarResourceError,
     > {
-        let Some(host) = &self.allocator else {
-            return Err(novarocks_functions::ScalarResourceError::Invariant(
-                "whole-invocation runtime has no concrete allocation host",
-            ));
-        };
+        let host = &self.allocator;
         let actual: Arc<dyn novarocks_functions::AggregateStateAllocator> = host.clone();
         if !original.is_some_and(|original| Arc::ptr_eq(original, &actual)) {
             return Err(novarocks_functions::ScalarResourceError::Invariant(
@@ -870,9 +868,9 @@ pub(crate) fn project_chunk_with_source_observer(
         root_rows: None,
     };
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("slot source fixture construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    processor.control.bind_mem_tracker(tracker.clone());
+        crate::runtime::layout_probe::LayoutProbe::new("slot source fixture construction");
+    tracker.reject_above(64 * 1024 * 1024);
+    processor.control.observe_allocations(tracker.clone());
     processor.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker, Arc::new(RuntimeErrorState::default()),
@@ -972,9 +970,7 @@ impl OperatorLifecycle for CompiledProjectProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -1493,9 +1489,7 @@ impl OperatorLifecycle for CompiledFilterProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }

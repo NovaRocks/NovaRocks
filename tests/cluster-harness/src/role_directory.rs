@@ -23,9 +23,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use crate::{
-    COORDINATOR_STATE_STORE_FILE_NAME, ClusterProcessRole, CrossProcessConfigOverlay,
-    CrossProcessRuntime, LaunchProfile, PreparedRpcTrustFixture, RoleFile, RoleOverride,
-    RoleTarget, RpcTrustFixtureMode, SYSTEM_RPC_TRUST_SECRET_ENV,
+    ClusterProcessRole, CrossProcessConfigOverlay, CrossProcessRuntime, LaunchProfile,
+    PreparedRpcTrustFixture, RoleFile, RoleOverride, RoleTarget, RpcTrustFixtureMode,
+    SYSTEM_RPC_TRUST_SECRET_ENV,
     preconfigured_catalog::{java_properties, launcher_property_value},
     role_catalog_directory, stage_role_catalogs,
 };
@@ -89,10 +89,7 @@ pub(crate) fn validate_overlay(
                 item.key.as_str(),
                 "http-server.http.port" | "discovery.uri" | "internal-communication.shared-secret"
             ),
-            RoleFile::Sidecar => {
-                item.key.starts_with("novarocks.internal-communication.")
-                    || item.key.starts_with("novarocks.state-store.")
-            }
+            RoleFile::Sidecar => item.key.starts_with("novarocks.internal-communication."),
             _ => false,
         };
         ensure!(
@@ -186,11 +183,6 @@ impl RoleDirectoryInput<'_> {
                 advertised.is_none(),
                 "only a backend can advertise proxy ports"
             );
-            sidecar(
-                &root,
-                "novarocks.state-store.path",
-                path_value(&self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME))?,
-            )?;
             self.runtime.fe_trino_port
         } else {
             let be = &self.runtime.be[index];
@@ -609,6 +601,10 @@ mod tests {
         let (be1, _) = input
             .write(ClusterProcessRole::Worker, 1, Some((21, 22)))
             .unwrap();
+        for role in [&fe, &be0, &be1] {
+            let properties = fs::read_to_string(role.join("novarocks.properties")).unwrap();
+            assert!(!properties.contains("novarocks.state-store"));
+        }
         let config = |path, file, key| read_setting(path, &file, key).unwrap();
         assert_eq!(
             config(&fe, RoleFile::Config, "http-server.http.port").as_deref(),
@@ -683,7 +679,6 @@ mod tests {
                 RoleFile::Sidecar,
                 "novarocks.internal-communication.control-port",
             ),
-            (RoleFile::Sidecar, "novarocks.state-store.cluster-id"),
         ] {
             let mut overlay = CrossProcessConfigOverlay::default();
             overlay.delete(RoleTarget::Be(0), file, key);

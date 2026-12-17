@@ -120,7 +120,7 @@ impl<'a> ApproxInput<'a> {
 }
 
 impl ApproxProfile {
-    pub(super) fn admits(
+    pub(crate) fn admits(
         value: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<bool, CompileControlError> {

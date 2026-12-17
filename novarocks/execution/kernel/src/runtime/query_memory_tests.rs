@@ -17,14 +17,7 @@
 use super::*;
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::{AttemptId, StageId, TaskId};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef};
-fn authority() -> Arc<MemoryAuthority> {
-    let mut cfg = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
-    cfg.max_accounts = 32;
-    cfg.max_active_owners = 32;
-    cfg.metadata_budget_bytes = 1 << 20;
-    Arc::new(MemoryAuthority::new(cfg).unwrap())
-}
+use novarocks_memory::ExternalRef;
 fn execution(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(97301, 97302), AttemptId::new(attempt).unwrap()).unwrap()
 }
@@ -40,10 +33,12 @@ fn identity(attempt: u64) -> TaskIdentity {
 #[test]
 fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
     use crate::runtime::execution_runtime::test_execution_runtime;
-    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    use novarocks_memory::{AttemptMemoryLimit, MemoryConsumer};
 
-    let manager = LocalMemoryManager::for_worker(1 << 26, 0, 1 << 25).unwrap();
-    let other = LocalMemoryManager::for_worker(1 << 26, 0, 1 << 25).unwrap();
+    let runtime = test_execution_runtime();
+    let other_runtime = test_execution_runtime();
+    let manager = runtime.memory_manager();
+    let other = other_runtime.memory_manager();
     let query = manager
         .open_query(ExternalRef::new(97301, 97302), None)
         .unwrap();
@@ -54,26 +49,15 @@ fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
         )
         .unwrap();
     assert!(matches!(
-        QueryMemoryBinding::for_worker_scope(execution(1), &other, scope.clone()),
+        QueryMemoryBinding::for_worker_scope(execution(1), other, scope.clone()),
         Err(QueryMemoryBindingError::Authority(
             CapacityError::Invalid { .. }
         ))
     ));
-    let binding = QueryMemoryBinding::for_worker_scope(execution(1), &manager, scope)
+    let binding = QueryMemoryBinding::for_worker_scope(execution(1), manager, scope)
         .unwrap()
         .for_task(1)
         .unwrap();
-    let runtime = test_execution_runtime();
-    let _pump = runtime
-        .node_memory()
-        .attach_pool(manager.pool_handle().unwrap())
-        .unwrap();
-    let other_runtime = test_execution_runtime();
-    let _other_pump = other_runtime
-        .node_memory()
-        .attach_pool(other.pool_handle().unwrap())
-        .unwrap();
-
     assert_eq!(binding.validate_task_runtime(identity(1), &runtime), Ok(()));
     assert_eq!(
         binding.validate_task_runtime(identity(2), &runtime),
@@ -91,55 +75,21 @@ fn pooled_task_binding_keeps_the_original_query_attempt_and_pool() {
 }
 
 #[test]
-fn mem_a1_task_binding_preserves_full_attempt_and_exact_authority_without_grant() {
-    let authority = authority();
-    let other = self::authority();
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let before = authority.root().committed_bytes();
-    let binding =
-        QueryMemoryBinding::try_new(execution(1), authority.clone(), account.clone()).unwrap();
-    assert_eq!(binding.validate_task(identity(1), &authority), Ok(()));
-    assert_eq!(
-        binding.validate_task(identity(2), &authority),
-        Err(QueryMemoryBindingError::TaskAttemptMismatch)
-    );
-    assert_eq!(
-        binding.validate_task(identity(1), &other),
-        Err(QueryMemoryBindingError::Authority(CapacityError::Invalid {
-            detail: "account belongs to another authority"
-        }))
-    );
-    assert!(matches!(
-        QueryMemoryBinding::try_new(execution(1), other, account.clone()),
-        Err(QueryMemoryBindingError::Authority(
-            CapacityError::Invalid { .. }
-        ))
-    ));
-    assert_eq!(account.snapshot().granted_bytes, 0);
-    assert_eq!(authority.root().committed_bytes(), before);
-}
-#[test]
-fn mem_a1_driver_bindings_share_the_installed_account_and_never_mint_domains() {
+fn driver_bindings_share_the_original_task_scope_without_growth() {
     use crate::exec::pipeline::driver::PipelineDriverBindings;
     use crate::runtime::task::io::NoopTaskEventSink;
-    let authority = authority();
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let binding =
-        QueryMemoryBinding::try_new(execution(1), authority.clone(), account.clone()).unwrap();
-    let before = authority.root().committed_bytes();
+    let binding = test_query_memory_binding(
+        execution(1),
+        crate::runtime::execution_runtime::test_memory_manager(),
+    );
     let first = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
         .with_query_memory(Some(binding.clone()));
     let second =
         PipelineDriverBindings::new(Arc::new(NoopTaskEventSink)).with_query_memory(Some(binding));
-    // Constructing bindings retains account capabilities only, not grants.
-    drop(first);
-    drop(second);
-    assert_eq!(authority.root().committed_bytes(), before);
-    assert_eq!(account.snapshot().granted_bytes, 0);
+    let scope = first.query_memory().unwrap().memory_scope();
+    assert!(scope.same_scope(second.query_memory().unwrap().memory_scope()));
+    assert_eq!(scope.query().outstanding_growth_bytes(), 0);
+    assert_eq!(scope.query().accounted_bytes(), 0);
 }
 
 #[test]
@@ -149,22 +99,14 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
     use crate::runtime::task::io::NoopTaskEventSink;
     use crate::runtime::task::runtime_state::{RuntimeStateInputs, build_runtime_state};
     let runtime = test_execution_runtime();
-    let account = runtime
-        .memory_authority()
-        .create_account(AccountKind::Work, ExternalRef::NONE)
-        .unwrap();
-    let binding = QueryMemoryBinding::try_new(
-        execution(1),
-        runtime.memory_authority().clone(),
-        account.clone(),
-    )
-    .unwrap();
+    let binding = test_query_memory_binding(execution(1), runtime.memory_manager().clone());
+    let record = binding.memory_scope().record_ref();
     let inputs = |task: Option<TaskIdentity>, query: Option<QueryId>| RuntimeStateInputs {
         query_options: None,
         query_id: query,
         task_key: None,
         instance_ordinal: None,
-        mem_tracker: None,
+
         runtime_filter_session: None,
         execution_runtime: Some(runtime.clone()),
         query_memory: Some(binding.clone()),
@@ -196,27 +138,36 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
     );
     let state =
         build_runtime_state(inputs(Some(identity(1)), Some(execution(1).query_id()))).unwrap();
-    assert_eq!(state.query_memory().unwrap().account().id(), account.id());
+    assert_eq!(
+        state.query_memory().unwrap().memory_scope().record_ref(),
+        record
+    );
     assert_eq!(
         state
             .as_ref()
             .clone()
             .query_memory()
             .unwrap()
-            .account()
-            .id(),
-        account.id()
+            .memory_scope()
+            .record_ref(),
+        record
     );
     let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
         .with_query_memory(state.query_memory().cloned());
     assert_eq!(
-        bindings.query_memory().unwrap().account().id(),
-        account.id()
+        bindings.query_memory().unwrap().memory_scope().record_ref(),
+        record
     );
     let driver =
         PipelineDriver::from_prepared(1, vec![], None, vec![], state.clone(), None, bindings);
-    assert_eq!(driver.query_memory().unwrap().account().id(), account.id());
+    assert_eq!(
+        driver.query_memory().unwrap().memory_scope().record_ref(),
+        record
+    );
     let other = PipelineDriver::new(2, vec![], None, vec![], state, None);
-    assert_eq!(other.query_memory().unwrap().account().id(), account.id());
-    assert_eq!(account.snapshot().granted_bytes, 0);
+    assert_eq!(
+        other.query_memory().unwrap().memory_scope().record_ref(),
+        record
+    );
+    assert_eq!(binding.memory_scope().query().outstanding_growth_bytes(), 0);
 }

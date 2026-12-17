@@ -72,7 +72,6 @@ mod show_metadata_type_signatures;
 mod sql_client;
 mod sql_client_ctas;
 mod sql_execution_controls;
-mod state_family;
 mod static_catalog_placement;
 mod table_maintenance;
 mod task_create_hold;
@@ -148,7 +147,6 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(execution_failure_streaming::scenarios());
     #[cfg(unix)]
     scenarios.extend(execution_failure_prepared::scenarios());
-    scenarios.extend(state_family::scenarios());
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(auth_g1::scenarios());
     scenarios.extend(trino_interop::scenarios());

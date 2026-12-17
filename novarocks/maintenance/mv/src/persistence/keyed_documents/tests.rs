@@ -162,18 +162,8 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
         assert_eq!(before.identity(), after.identity());
         assert_eq!(before.content(), after.content());
     }
-    let projection = StoredKeyedMvProjection {
-        mv_id: 7,
-        facts: facts.clone(),
-    };
-    let encoded_projection = crate::state_store_repository::codec::encode_keyed_projection(
-        uuid::Uuid::from_u128(7),
-        &projection,
-    )
-    .unwrap();
-    assert!(encoded_projection.as_bytes().len() > 65_536);
     eprintln!(
-        "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}, projection_bytes={}",
+        "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}",
         b.occurrences.len(),
         b.outputs.len(),
         items,
@@ -182,7 +172,6 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
         facts.versions().binding.content().len(),
         payload.len(),
         snapshot_record_frame(&set.records[0]).len(),
-        encoded_projection.as_bytes().len(),
     );
 }
 

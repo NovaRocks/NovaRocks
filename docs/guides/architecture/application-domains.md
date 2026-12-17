@@ -25,7 +25,7 @@ under the License.
 [ADR-0145](../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
 [ADR-0161](../../adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)、
 [ADR-0198](../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)、
-[ADR-0336](../../adr/ADR-0336-query-failure-isolation-and-bounded-waits.md) 和
+[ADR-0339](../../adr/ADR-0339-query-failure-isolation-and-bounded-waits.md) 和
 [ADR-0147](../../adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 为准；执行与句柄词汇遵循 [ADR-0216](../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
 Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 ADR-0161 为准。
@@ -238,7 +238,7 @@ Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒
 
 ## 构造、关闭与验证
 
-Server 先验证配置、secret/provider/StateStore；FE 与 BE 各自构造独立的治理和资源 owner，
+Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
 关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../deployment/distributed.md#启停顺序)。

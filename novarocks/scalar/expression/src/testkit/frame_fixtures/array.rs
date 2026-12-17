@@ -29,35 +29,11 @@ use arrow::{
 };
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{ExprKind, ValueId};
-use novarocks_functions::{
-    ConstantValue, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
-    PureEngineFunctionCatalog,
-};
+use novarocks_functions::{ConstantValue, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{
     CompilePhase, ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
 use std::{collections::BTreeMap, sync::Arc};
-
-fn actual_functions() -> PureEngineFunctionCatalog {
-    static CATALOG: std::sync::OnceLock<PureEngineFunctionCatalog> = std::sync::OnceLock::new();
-    CATALOG.get_or_init(|| {
-        let actual = novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog();
-        let builtin = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-        let mut builder = EngineFunctionCatalogBuilder::new();
-        let mut installed = Vec::new();
-        for (catalog, definition) in actual.definitions().iter().map(|definition| (&actual,definition)).chain(["rand", "__operator_modulo", "__operator_divide"].into_iter().map(|name| (&builtin, builtin.definition(name, FunctionKind::Scalar).unwrap()))) {
-            let binding = definition.binding_declaration().unwrap();
-            builder.register(definition.clone()).unwrap();
-            for overload in binding.overloads() {
-                let loan = catalog.pure_overload_declaration_observed(binding.function_id(),definition.kind(),&overload.identity,&Control).unwrap();
-                installed.push(InstalledPureKernel {function:binding.function_id().clone(),kind:definition.kind(),implementation:loan.implementation().clone(),aggregate_state_format:None});
-            }
-        }
-        // Every record comes from the same real installed adapter. RAND is an
-        // actually volatile, stateful, fully bound tail, never a toy counter.
-        builder.seal_pure(installed).unwrap()
-    }).clone()
-}
 
 fn input_type() -> FunctionValueType {
     FunctionValueType::new(
@@ -78,8 +54,24 @@ pub enum Guard {
     Or,
     Filter,
 }
-pub fn invocation_program(count: usize, guard: Guard) -> FrameFixture {
-    invocation_program_with(count, guard, actual_functions(), "id", SourceMode::Slot)
+pub fn invocation_program(
+    numeric: PureEngineFunctionCatalog,
+    count: usize,
+    guard: Guard,
+) -> FrameFixture {
+    let probe =
+        novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog();
+    let functions = novarocks_functions::testkit::installed_functions(|builder| {
+        for definition in probe
+            .definitions()
+            .iter()
+            .chain(numeric.metadata().definitions())
+        {
+            builder.register(definition.clone())?;
+        }
+        Ok(())
+    });
+    invocation_program_with(count, guard, functions, "id", SourceMode::Slot)
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum SourceMode {
@@ -178,6 +170,7 @@ fn invocation_program_with(
             )
             .unwrap();
         let remainder = crate::testkit::claim_author::add_catalogue_predicate(
+            &functions,
             &mut builder,
             &mut source_pools,
             novarocks_scalar_types::OperatorFunction::Modulo,
@@ -317,6 +310,7 @@ fn invocation_program_with(
             )
             .unwrap();
         let divided = crate::testkit::claim_author::add_catalogue_predicate(
+            &functions,
             &mut builder,
             &mut source_pools,
             novarocks_scalar_types::OperatorFunction::Divide,
@@ -507,38 +501,13 @@ pub fn tracked_instance(
     )
 }
 
-pub fn original_source_program(field_name: &str, guard: Guard, mode: SourceMode) -> FrameFixture {
-    let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
-    for name in ["__array_struct_subfield", "__operator_modulo", "if", "rand"] {
-        let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
-        let binding = definition.binding_declaration().unwrap();
-        builder.register(definition.clone()).unwrap();
-        for overload in binding.overloads() {
-            let declaration = catalog
-                .pure_overload_declaration_observed(
-                    binding.function_id(),
-                    definition.kind(),
-                    &overload.identity,
-                    &Control,
-                )
-                .unwrap();
-            installed.push(InstalledPureKernel {
-                function: binding.function_id().clone(),
-                kind: definition.kind(),
-                implementation: declaration.implementation().clone(),
-                aggregate_state_format: None,
-            });
-        }
-    }
-    invocation_program_with(
-        2,
-        guard,
-        builder.seal_pure(installed).unwrap(),
-        field_name,
-        mode,
-    )
+pub fn original_source_program(
+    functions: PureEngineFunctionCatalog,
+    field_name: &str,
+    guard: Guard,
+    mode: SourceMode,
+) -> FrameFixture {
+    invocation_program_with(2, guard, functions, field_name, mode)
 }
 
 pub fn sliced_full_child_batch(program: &FrameFixture, flags: Vec<Option<bool>>) -> RecordBatch {

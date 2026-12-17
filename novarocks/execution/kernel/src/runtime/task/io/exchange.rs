@@ -157,16 +157,12 @@ pub(crate) mod test_support {
             let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
             )));
-            let tracker =
-                crate::runtime::mem_tracker::MemTracker::new_root("compiled Unit fixture Task");
-            tracker.install_limit_once(64 * 1024 * 1024).unwrap();
             let state = Arc::new(RuntimeState::new(
                 None,
                 None,
                 None,
                 Some(instance),
                 Some(1),
-                Some(tracker),
                 Some(self.runtime.clone()),
                 control,
             ));
@@ -183,7 +179,7 @@ pub(crate) mod test_support {
             let state = self.state(instance);
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                state.mem_tracker().unwrap().clone(), state.error_state().clone(),
+                crate::runtime::layout_probe::LayoutProbe::new("unit construction"), state.error_state().clone(),
             ).unwrap()
         }
         pub(crate) fn stream(
@@ -577,10 +573,5 @@ mod tests {
         port.remove(key);
         assert!(port.snapshot(key).is_none());
         drop(factory);
-        // The same Task owns schema construction and runtime execution.
-        assert_eq!(
-            fixture.state(key.task_key).mem_tracker().unwrap().current(),
-            0
-        );
     }
 }

@@ -345,7 +345,7 @@ pub(crate) fn query_lifecycle_fault_step_guard(
     query_number: usize,
     fallback_errors: FaultStepCleanupErrors,
 ) -> FaultStepGuard {
-    let armed = meta.kill_fe_after_mv_known_committed_before_projector_cas
+    let armed = meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()
@@ -369,7 +369,7 @@ pub(crate) fn has_fault(meta: &QueryMeta) -> bool {
         || meta.kill_be_index.is_some()
         || meta.heartbeat_delay_ms.is_some()
         || meta.restart_be_delay_ms.is_some()
-        || meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta.kill_fe_after_mv_known_committed
         || meta
             .restart_be_after_establish_participation_index
             .is_some()
@@ -439,7 +439,7 @@ pub(crate) fn apply_pre_query_with_token(
     }
 
     let lifecycle_fault_count = [
-        meta.kill_fe_after_mv_known_committed_before_projector_cas,
+        meta.kill_fe_after_mv_known_committed,
         meta.restart_be_after_establish_participation_index
             .is_some(),
         meta.cancel_query_after_be_log_contains.is_some(),
@@ -518,8 +518,8 @@ pub(crate) fn apply_pre_query_with_token(
         );
     }
 
-    if meta.kill_fe_after_mv_known_committed_before_projector_cas {
-        server.arm_mv_known_committed_before_projector_cas()?;
+    if meta.kill_fe_after_mv_known_committed {
+        server.arm_mv_known_committed()?;
     }
     if let Some(index) = meta.restart_be_after_establish_participation_index {
         // Armed through the generic lifecycle-fault hook rather than through a
@@ -590,7 +590,7 @@ where
 {
     #[derive(Clone)]
     enum PostQueryFault {
-        KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas,
+        KillCoordinatorAfterMvKnownCommitted,
         RestartBackendAfterEstablishParticipation(usize),
         KillCoordinatorAfterBeLogContains {
             pattern: String,
@@ -625,7 +625,7 @@ where
             phase: crate::types::QueryLifecyclePhase,
             marker_count: u64,
         },
-        MvKnownCommittedBeforeProjectorCas {
+        MvKnownCommitted {
             marker_count: u64,
         },
         BeLogPattern {
@@ -646,8 +646,8 @@ where
     }
 
     let faults = [
-        meta.kill_fe_after_mv_known_committed_before_projector_cas
-            .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas),
+        meta.kill_fe_after_mv_known_committed
+            .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommitted),
         meta.restart_be_after_establish_participation_index
             .map(PostQueryFault::RestartBackendAfterEstablishParticipation),
         meta.kill_fe_after_be_log_contains
@@ -761,10 +761,10 @@ where
                         as u64,
                 }
             }
-            PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
-                FaultBaseline::MvKnownCommittedBeforeProjectorCas {
+            PostQueryFault::KillCoordinatorAfterMvKnownCommitted => {
+                FaultBaseline::MvKnownCommitted {
                     marker_count: server
-                        .fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
+                        .fe_log_count(novarocks_observation_markers::MV_PUBLICATION_CONFIRMED)?
                         as u64,
                 }
             }
@@ -838,8 +838,9 @@ where
                         lifecycle_phase_marker_count(&server.fe_log_contents()?, *phase)?
                             > *marker_count as usize
                     }
-                    FaultBaseline::MvKnownCommittedBeforeProjectorCas { marker_count } => {
-                        server.fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
+                    FaultBaseline::MvKnownCommitted { marker_count } => {
+                        server
+                            .fe_log_count(novarocks_observation_markers::MV_PUBLICATION_CONFIRMED)?
                             > *marker_count as usize
                     }
                     FaultBaseline::BeLogPatternOnBackend {
@@ -959,9 +960,9 @@ where
                             server.clear_query_lifecycle_faults()?;
                             server.restart_fe_until(deadline)?;
                         }
-                        PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
+                        PostQueryFault::KillCoordinatorAfterMvKnownCommitted => {
                             println!(
-                                "MV known-committed projector barrier PASS: lake package observed, projector CAS not entered"
+                                "MV known-committed publication barrier PASS: publication verified before client completion"
                             );
                             server.kill_fe()?;
                             server.clear_query_lifecycle_faults()?;

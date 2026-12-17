@@ -22,7 +22,8 @@ use crate::exec::operators::compiled_expression::{
     InputAdapterObserver, RuntimeKernelControl, assert_original_chunk_input,
     chunk_evaluation_input, projected_chunk_evaluation_input,
 };
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use arrow::{
     array::{Array, BooleanArray, Int64Array, LargeBinaryArray},
@@ -62,7 +63,7 @@ impl KernelEvaluationControl for Control {
 }
 
 fn evaluator(program: &Arc<LocalProgram>) -> CompiledExpressionInstance {
-    let tracker = MemTracker::new_root("input-source-custody-host");
+    let tracker = LayoutProbe::new("input-source-custody-host");
     let host = crate::runtime::tracked_state_allocator::expression_allocation_host(tracker);
     let root = site(program);
     CompiledExpressionInstance::try_new_with_allocator(
@@ -109,9 +110,9 @@ fn evaluate<'a>(
 #[test]
 fn checked_slot_pairs_exact_column_and_original_chunk_authority() {
     let program = program(RandArgument::Input, false);
-    let tracker = MemTracker::new_root("checked-slot-source");
+    let tracker = LayoutProbe::new("checked-slot-source");
     let mut chunk = input_chunk(&program, vec![Some(11), Some(42), None]);
-    chunk.try_transfer_to(&tracker).unwrap();
+    chunk.attach_test_source(&tracker);
     let owners = chunk.source_authority().owner_identity();
     let original_array = Arc::clone(chunk.record_batch().column(1));
     let observed = Arc::new(Mutex::new(0));
@@ -261,9 +262,9 @@ fn record_batch_without_chunk_and_chunk_without_authority_are_distinct() {
 #[test]
 fn chunk_and_batch_entries_keep_full_sparse_empty_null_results() {
     let program = program(RandArgument::Input, false);
-    let tracker = MemTracker::new_root("input-selection-source");
+    let tracker = LayoutProbe::new("input-selection-source");
     let mut chunk = input_chunk(&program, vec![Some(11), Some(42), None, Some(7)]);
-    chunk.try_transfer_to(&tracker).unwrap();
+    chunk.attach_test_source(&tracker);
     let rows = [1, 2, 3];
     let empty = [];
     for selection in [
@@ -352,10 +353,10 @@ fn chunk_entry_keeps_original_validation_and_failed_instance_latch() {
 #[test]
 fn project_and_writer_entries_observe_original_slot_before_complete_custody_capture() {
     let program = program(RandArgument::Input, false);
-    let tracker = MemTracker::new_root("operator-source-borrow");
+    let tracker = LayoutProbe::new("operator-source-borrow");
     for writer in [false, true] {
         let mut chunk = input_chunk(&program, vec![Some(42), None, Some(7)]);
-        chunk.try_transfer_to(&tracker).unwrap();
+        chunk.attach_test_source(&tracker);
         let bytes = tracker.current();
         let expected_owner = chunk.source_authority().owner_identity();
         let expected_array = Arc::as_ptr(chunk.record_batch().column(1)) as *const () as usize;
@@ -436,7 +437,7 @@ fn project_and_writer_entries_observe_original_slot_before_complete_custody_capt
 fn input_source_provider_token_survives_actual_frame_and_last_buffer_alias() {
     let program = program(RandArgument::Input, false);
     let original = input_chunk(&program, vec![Some(11), None, Some(7)]);
-    let tracker = MemTracker::new_root("frame-provider-finite-custody");
+    let tracker = LayoutProbe::new("frame-provider-finite-custody");
     let (chunk, bytes) =
         crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token(
             original.record_batch().clone(),
@@ -510,10 +511,10 @@ fn input_source_no_authority_single_creator_lifetime_is_not_a_pure_source() {
 #[test]
 fn input_source_additional_buffer_ledger_survives_actual_frame_and_last_alias() {
     let program = program(RandArgument::Input, false);
-    let tracker = MemTracker::new_root("frame-complete-additional-buffer-ledger");
-    tracker.install_limit_once(64 << 20).unwrap();
+    let tracker = LayoutProbe::new("frame-complete-additional-buffer-ledger");
+    tracker.reject_above(64 << 20);
     let mut input = input_chunk(&program, vec![Some(11), Some(42), Some(7)]);
-    input.try_transfer_to(&tracker).unwrap();
+    input.attach_test_source(&tracker);
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
     ).unwrap();
@@ -532,7 +533,7 @@ fn input_source_additional_buffer_ledger_survives_actual_frame_and_last_alias() 
         .unwrap()
         .unwrap();
     assert!(
-        filtered.memory_lease().is_none(),
+        filtered.clone().take_memory_lease().is_none(),
         "additional extent must not become a whole-batch lease"
     );
     let mut instance = evaluator(&program);
@@ -752,7 +753,7 @@ fn identity_slot_preserves_required_binding_and_null_parent_carrier() {
     assert_eq!(schema.slots()[0].typed_binding(), binding);
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("permissive fixed source construction"),
+        LayoutProbe::new("permissive fixed source construction"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();
@@ -772,8 +773,8 @@ fn identity_slot_preserves_required_binding_and_null_parent_carrier() {
         |step| owner.observe(0, &[], step),
     )
     .unwrap();
-    let source_tracker = MemTracker::new_root("permissive fixed source payload");
-    chunk.try_transfer_to(&source_tracker).unwrap();
+    let source_tracker = LayoutProbe::new("permissive fixed source payload");
+    chunk.attach_test_source(&source_tracker);
     assert!(source_tracker.current() > 0);
     // Materialization keeps the legal source carrier for both full and sparse
     // demand; the actual Project output author then rebuilds its declared port.
@@ -793,7 +794,7 @@ fn identity_slot_preserves_required_binding_and_null_parent_carrier() {
             assert_eq!(chunk.source_authority().owner_identity(), original_owner);
             *observed.lock().unwrap() += 1;
         });
-        let host_tracker = MemTracker::new_root("permissive fixed identity result");
+        let host_tracker = LayoutProbe::new("permissive fixed identity result");
         let mut instance = CompiledExpressionInstance::try_new_with_allocator(
             {
                 let ProgramNodeKind::Project { exprs, .. } =

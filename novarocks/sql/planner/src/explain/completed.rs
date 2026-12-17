@@ -254,7 +254,7 @@ impl SqlExplainNodeKey {
 pub struct SqlExplainOperatorMetrics {
     output_rows: i64,
     total_time_ns: i64,
-    peak_mem_bytes: i64,
+    peak_mem_bytes: Option<u64>,
     total_time_max_ns: i64,
     total_time_min_ns: i64,
     build_ht_ns: i64,
@@ -271,7 +271,7 @@ pub struct SqlExplainOperatorMetrics {
 }
 
 impl SqlExplainOperatorMetrics {
-    pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: i64) -> Self {
+    pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
             output_rows,
             total_time_ns,
@@ -2773,6 +2773,17 @@ fn render_nodes_iterative(
     Ok(())
 }
 
+struct OperatorPeak(Option<u64>);
+
+impl fmt::Display for OperatorPeak {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(bytes) => write!(output, "{bytes}B"),
+            None => output.write_str("unavailable"),
+        }
+    }
+}
+
 fn render_operator_profile(
     observation: &SqlExplainObservation<SqlExplainOperatorMetrics>,
     pad: &str,
@@ -2780,12 +2791,12 @@ fn render_operator_profile(
 ) -> Result<(), SqlCompileError> {
     match observation {
         SqlExplainObservation::Available(metrics) => lines.push(format_args!(
-            "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}B, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
+            "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
             metrics.output_rows,
             metrics.total_time_ns,
             metrics.total_time_min_ns,
             metrics.total_time_max_ns,
-            metrics.peak_mem_bytes,
+            OperatorPeak(metrics.peak_mem_bytes),
             metrics.build_ht_ns,
             metrics.search_ns,
             metrics.out_build_ns,
@@ -5875,7 +5886,7 @@ mod tests {
         );
         let profile = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(1, 7, 8).into(),
+            SqlExplainOperatorMetrics::new(1, 7, Some(8)).into(),
             SqlExplainFragmentMetrics::new(7, 2).into(),
         );
         let rendered =
@@ -5916,7 +5927,7 @@ mod tests {
         );
         let mut missing_operator = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
+            SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
             SqlExplainFragmentMetrics::new(4, 5).into(),
         );
         missing_operator
@@ -5931,7 +5942,7 @@ mod tests {
 
         let mut extra_fragment = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
+            SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
             SqlExplainFragmentMetrics::new(4, 5).into(),
         );
         extra_fragment.fragments.insert(
@@ -5946,7 +5957,7 @@ mod tests {
 
         let mut missing_fragment = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
+            SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
             SqlExplainFragmentMetrics::new(4, 5).into(),
         );
         missing_fragment
@@ -5961,7 +5972,7 @@ mod tests {
 
         let mut extra_operator = exact_profile(
             &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
+            SqlExplainOperatorMetrics::new(1, 2, Some(3)).into(),
             SqlExplainFragmentMetrics::new(4, 5).into(),
         );
         let fragment = *completed
@@ -5972,7 +5983,7 @@ mod tests {
             .expect("fragment");
         extra_operator.operators.insert(
             SqlExplainNodeKey::new(fragment, NodeId::new(u32::MAX)),
-            SqlExplainOperatorMetrics::new(0, 0, 0).into(),
+            SqlExplainOperatorMetrics::new(0, 0, Some(0)).into(),
         );
         assert!(matches!(
             completed.render_explain_analyze_lines(&extra_operator),
@@ -5989,8 +6000,8 @@ mod tests {
             SqlCompletedExplainProfile::try_new(
                 completed.plan().version(),
                 vec![
-                    (key, SqlExplainOperatorMetrics::new(0, 0, 0).into()),
-                    (key, SqlExplainOperatorMetrics::new(0, 0, 0).into())
+                    (key, SqlExplainOperatorMetrics::new(0, 0, Some(0)).into()),
+                    (key, SqlExplainOperatorMetrics::new(0, 0, Some(0)).into())
                 ],
                 Vec::new()
             ),
@@ -6038,7 +6049,20 @@ mod tests {
             "{rendered}"
         );
 
-        let metrics = SqlExplainOperatorMetrics::new(11, 12, 13)
+        for (peak, expected) in [(Some(0), "peak-mem=0B,"), (None, "peak-mem=unavailable,")] {
+            let profile = exact_profile(
+                &completed,
+                SqlExplainOperatorMetrics::new(11, 12, peak).into(),
+                SqlExplainFragmentMetrics::new(27, 28).into(),
+            );
+            let rendered = completed
+                .render_explain_analyze_lines(&profile)
+                .unwrap()
+                .join("\n");
+            assert!(rendered.contains(expected), "{rendered}");
+        }
+
+        let metrics = SqlExplainOperatorMetrics::new(11, 12, Some(13))
             .with_time_range(14, 15)
             .with_hash_join_times(16, 17, 18, 19)
             .with_dictionary_counts(20, 21, 22, 23, 24, 25, 26);
