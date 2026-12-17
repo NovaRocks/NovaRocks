@@ -226,6 +226,7 @@ async fn run_original_recipe_shape(
             .unwrap()
     });
     let kind = novarocks_result_types::RootOutputKind::CountOnly;
+    let _release_guard;
     if !unstarted {
         if controlled_reopen {
             peer.enable_single_root_eof_before_first_catch_up(root_task, kind);
@@ -238,6 +239,11 @@ async fn run_original_recipe_shape(
         if let Some(roster) = three_task_roster {
             peer.enable_three_task_roster(roster).unwrap();
         }
+        // This success schedule asserts the peer accepted the optional
+        // final ACK. Production Release can otherwise win the race after
+        // the required End handoff. Keep fault schedules independent.
+        _release_guard =
+            (!held_read_close).then(|| peer.hold_single_root_release_for_final_ack().unwrap());
         logical.probe.release_activation();
     } else {
         requester
