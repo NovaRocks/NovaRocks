@@ -32,6 +32,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{
     completion::Consumption,
     identity::{ConsumerId, ScopeId, WorkId},
+    scope::ScopeError,
 };
 use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use novarocks_worker_decisions::{
@@ -360,23 +361,20 @@ impl LoadingEvents {
                     LoadingEventOutcome::Rejected
                 }
             }
-            LoaderOutcome::Canceled => {
-                // The actual canceled measurement did not produce a cost.
-                // Core's current close state selects its own exact outcome,
-                // including LeaseExpired; no successful measurement is guessed.
-                if self.send(
-                    LOADED,
-                    ParticipationInput::Loaded {
-                        task: self.0.task,
-                        result: Err(AdmissionRefusal::Verdict(
-                            OperationOutcome::ParticipationTerminalReceipt,
-                        )),
-                    },
-                ) {
-                    LoadingEventOutcome::Canceled
-                } else {
-                    LoadingEventOutcome::Rejected
-                }
+            LoaderOutcome::Canceled => self.publish_canceled_load(),
+            // Scope stop can fence a queued loader before CancelLoader reaches it.
+            // Keep the actual start refusal in the loader. Only a healthy stop
+            // has the same Core outcome as a canceled measurement.
+            LoaderOutcome::StartRefused(ExitCustodyError::Runtime(RuntimeError::Scope(
+                ScopeError::Stopped,
+            ))) if self
+                .0
+                .loader
+                .scope()
+                .gates()
+                .is_ok_and(|gates| gates.stopped && !gates.failed) =>
+            {
+                self.publish_canceled_load()
             }
             LoaderOutcome::StartRefused(error) => {
                 self.note_fault(Fault::StartRefused(error));
@@ -386,6 +384,24 @@ impl LoadingEvents {
                 self.note_fault(Fault::Unresolved);
                 LoadingEventOutcome::Unresolved
             }
+        }
+    }
+    fn publish_canceled_load(&self) -> LoadingEventOutcome {
+        // The actual canceled measurement did not produce a cost.
+        // Core's current close state selects its own exact outcome,
+        // including LeaseExpired; no successful measurement is guessed.
+        if self.send(
+            LOADED,
+            ParticipationInput::Loaded {
+                task: self.0.task,
+                result: Err(AdmissionRefusal::Verdict(
+                    OperationOutcome::ParticipationTerminalReceipt,
+                )),
+            },
+        ) {
+            LoadingEventOutcome::Canceled
+        } else {
+            LoadingEventOutcome::Rejected
         }
     }
     fn note_fault(&self, fault: Fault) {
@@ -1005,7 +1021,7 @@ mod tests {
         drop(resources);
         f.finish();
     }
-    fn cancel_from_core(f: &mut Fixture, host: &TaskHostRecord) {
+    fn commit_loader_cancel(f: &mut Fixture, host: &TaskHostRecord) {
         let input = f.send(
             ParticipationInput::Request(ParticipationCommand::Abort {
                 cause: AbortCause::LeaseExpired,
@@ -1044,7 +1060,6 @@ mod tests {
             effect,
             WorkerAction::Participation(ParticipationEffect::CancelLoader { .. })
         )));
-        host.loader().unwrap().cancel();
     }
     fn commit_exit(f: &mut Fixture, host: &mut TaskHostRecord) {
         let returned = host
@@ -1389,7 +1404,8 @@ mod tests {
     #[test]
     fn core_cancel_still_gets_a_rejected_loaded_and_actual_disposal_precedes_loader_exited() {
         let (mut f, mut host, job, getters, drops) = setup(false);
-        cancel_from_core(&mut f, &host);
+        commit_loader_cancel(&mut f, &host);
+        host.loader().unwrap().cancel();
         let returned = job.run();
         assert_eq!(returned.outcome(), LoadingEventOutcome::Canceled);
         let origin = returned.origin.clone();
@@ -1449,6 +1465,30 @@ mod tests {
             LoadingEventOutcome::Canceled
         );
         finish_pristine(other_fixture, other_host);
+        finish_canceled_loader(f, host, getters, drops);
+    }
+
+    #[test]
+    fn healthy_scope_stop_before_loader_cancel_notice_returns_the_original_canceled_load() {
+        let (mut f, mut host, job, getters, drops) = setup(false);
+        commit_loader_cancel(&mut f, &host);
+        // The Scope gate closes before the Task host applies CancelLoader.
+        f.scope.request_stop().unwrap();
+        let returned = job.run();
+        host.loader().unwrap().cancel();
+        assert_eq!(
+            host.observe_loading_job_return(returned).unwrap(),
+            LoadingEventOutcome::Canceled
+        );
+        finish_canceled_loader(f, host, getters, drops);
+    }
+
+    fn finish_canceled_loader(
+        mut f: Fixture,
+        mut host: TaskHostRecord,
+        getters: Arc<AtomicUsize>,
+        drops: Arc<AtomicUsize>,
+    ) {
         assert_eq!(getters.load(Ordering::SeqCst), 0);
         let loaded = host.causal().deliver_next().unwrap().unwrap();
         f.runtime.poll_one(Tick(2)).unwrap();
@@ -1618,7 +1658,8 @@ mod tests {
         let (mut f, mut host, job, getters, drops) = setup(false);
         let origin = job.events.clone();
         let exit_cut = origin.0.bindings[EXITED].cut();
-        cancel_from_core(&mut f, &host);
+        commit_loader_cancel(&mut f, &host);
+        host.loader().unwrap().cancel();
         let returned = job.run();
         assert_eq!(
             host.observe_loading_job_return(returned).unwrap(),
