@@ -41,7 +41,6 @@ arrow-select.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-function-types.workspace = true
-novarocks-constant-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

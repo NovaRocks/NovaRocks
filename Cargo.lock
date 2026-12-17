@@ -3257,7 +3257,6 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "hashbrown 0.14.5",
- "novarocks-constant-types",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
