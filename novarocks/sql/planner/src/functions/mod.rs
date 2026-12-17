@@ -21,7 +21,6 @@
 //! remain here. Declarations, overload selection and result type policies live
 //! in `novarocks_functions::builtin`; this adapter owns no second resolver.
 
-pub(crate) use novarocks_functions::builtin::resolver;
 #[cfg(test)]
 mod selected_preparation_tests;
 #[cfg(test)]
@@ -48,7 +47,9 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::{ValueKind, trino_can_coerce_scalar};
 
-pub(crate) use resolver::{ResolveError, ResolvedScalarFunction};
+pub(crate) use novarocks_functions::{
+    FunctionResolutionError as ResolveError, ResolvedFunctionSignature as ResolvedScalarFunction,
+};
 
 /// Evaluation stability of a scalar function call.
 ///

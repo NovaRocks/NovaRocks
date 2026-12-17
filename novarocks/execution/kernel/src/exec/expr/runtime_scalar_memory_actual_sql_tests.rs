@@ -38,6 +38,7 @@ use std::sync::Arc;
 fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
     let functions = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_value_functions::ValueFunctions,
         &crate::test_catalogue::LegacyBuiltinFunctions,
     ]);
     let source = novarocks_sql_testkit::sql_source_with_columns_in(
@@ -167,6 +168,7 @@ pub(crate) fn scan_shift_source() -> (
 ) {
     let functions = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_value_functions::ValueFunctions,
         &crate::test_catalogue::LegacyBuiltinFunctions,
     ]);
     let source = novarocks_sql_testkit::sql_source_with_columns_in(

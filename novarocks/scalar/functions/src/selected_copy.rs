@@ -31,7 +31,7 @@ mod byte_view_projection;
 pub use byte_view_projection::{
     ByteCopyValue, copy_owned_byte_rows_in, copy_single_utf8_view_in, selected_utf8_offsets_as_view,
 };
-pub(crate) use byte_view_projection::{
+pub use byte_view_projection::{
     ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
 };
 #[path = "selected_copy/fixed_binary.rs"]
@@ -55,9 +55,9 @@ pub use construction::{
 mod copy_buffer_peak;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
-pub(crate) use list_output::{
-    array_from_segments, array_from_segments_in, empty_array_in, list_from_segments_in,
-    map_from_struct_children_in,
+pub(crate) use list_output::array_from_segments;
+pub use list_output::{
+    array_from_segments_in, empty_array_in, list_from_segments_in, map_from_struct_children_in,
 };
 #[path = "selected_copy/slice_host.rs"]
 mod slice_host;

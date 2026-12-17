@@ -31,3 +31,4 @@ mod public_function_metadata;
 mod scalar_invocation;
 mod scalar_testkit;
 mod scalar_type_recipe;
+mod value_binding;

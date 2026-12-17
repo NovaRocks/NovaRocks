@@ -87,7 +87,8 @@ fn original_source_program(field_name: &str, source_mode: SourceMode) -> Arc<Loc
     let functions = crate::test_catalogue::scalars(
         &[
             &novarocks_numeric_functions::NumericFunctions,
-            &crate::test_catalogue::LegacyBuiltinFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+            &novarocks_value_functions::ValueFunctions,
         ],
         &["__array_struct_subfield", "if", "rand"],
     );

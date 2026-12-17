@@ -30,7 +30,6 @@ use novarocks_functions::{
             RowResult, RowWork,
         },
     },
-    builtin::collection_lambda,
 };
 
 use crate::Profile;
@@ -71,17 +70,7 @@ pub(super) fn register(
             nullable: true,
         })
     });
-    sort.install(builder, Public, vec![ordinary])?;
-    let lambda = collection_lambda::signature("array_sort").ok_or_else(|| {
-        FunctionCatalogError::EmptySignatureSet {
-            name: "array_sort".into(),
-        }
-    })?;
-    builder.register_partial_collection_lambda(
-        "collection-functions",
-        lambda,
-        Some(collection_lambda::prepare_kernel),
-    )
+    sort.install(builder, Public, vec![ordinary])
 }
 
 struct Sort;

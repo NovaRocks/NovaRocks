@@ -68,7 +68,7 @@ fn array_struct_subfield_actual_required_sql_full_binding_source() {
                 }
                 assert_eq!(
                     function.overload.as_str(),
-                    "builtin.scalar/__array_struct_subfield/dynamic-v1"
+                    declaration.overloads()[0].identity.as_str()
                 );
                 let request = unit.requests().get(id).unwrap();
                 assert_eq!(args.len(), 2);

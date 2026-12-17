@@ -465,7 +465,7 @@ fn exact_nested_metadata_fresh_frozen_owner_and_empty_frames_preserve_full_sourc
                 kind: FunctionKind::Window,
                 implementation: PureImplementationDeclaration {
                     overload: FunctionOverloadId::try_new(format!(
-                        "builtin.window/{name}/(any<T>)->any<T>;strict;legacy"
+                        "builtin.window/{name}/(any<T>)->any<T>"
                     ))
                     .unwrap(),
                     implementation: PureImplementationId::try_new(format!(

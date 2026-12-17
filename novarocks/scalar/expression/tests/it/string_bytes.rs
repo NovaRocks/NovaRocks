@@ -16,7 +16,7 @@
 // under the License.
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
-use crate::catalogue::{Legacy, Text, Value, installed};
+use crate::catalogue::{Text, Value, installed};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
@@ -77,7 +77,7 @@ fn text_program(
     sql: &str,
     columns: &[TextColumn],
 ) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
-    text_program_with(sql, columns, installed(&[&Text, &Legacy, &Value]))
+    text_program_with(sql, columns, installed(&[&Text, &Value]))
 }
 
 fn text_program_with(
@@ -941,7 +941,7 @@ fn beta_after_dictionary_cast_matches_expanded_values_and_error_positions() {
         let (program, _) = text_program_with(
             sql,
             std::slice::from_ref(&col),
-            installed(&[&Numeric, &Conversion, &Legacy]),
+            installed(&[&Numeric, &Conversion, &Value]),
         )
         .unwrap();
         let mut evaluator = instance(&program, &alloc);

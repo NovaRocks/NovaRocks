@@ -3394,15 +3394,24 @@ dependencies = [
 name = "novarocks-collection-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-buffer",
+ "arrow-cast",
  "arrow-data",
  "arrow-schema",
+ "arrow-select",
+ "hashbrown 0.14.5",
+ "novarocks-concat",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
  "novarocks-value-arrays",
 ]
+
+[[package]]
+name = "novarocks-concat"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-config-declaration"
@@ -3926,10 +3935,13 @@ dependencies = [
 name = "novarocks-json-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-schema",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -3963,6 +3975,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "bytes",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -4644,7 +4657,9 @@ dependencies = [
 name = "novarocks-string-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "base64 0.22.1",
  "hex",
@@ -4653,8 +4668,12 @@ dependencies = [
  "icu_normalizer",
  "md-5 0.10.6",
  "mur3",
+ "novarocks-concat",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "regex-syntax",
  "sha1 0.10.6",
  "sha2 0.10.9",

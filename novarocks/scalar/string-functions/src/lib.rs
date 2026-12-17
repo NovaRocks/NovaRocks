@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod regexp;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBundleContributor,
     FunctionCatalogError, FunctionFailureBehavior,
@@ -51,6 +52,7 @@ impl FunctionBundleContributor for StringFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        regexp::register(builder)?;
         let signature =
             Signature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8);
         let id =

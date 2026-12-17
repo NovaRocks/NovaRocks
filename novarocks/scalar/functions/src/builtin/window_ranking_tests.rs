@@ -512,8 +512,8 @@ fn frozen_owner_uses_exact_same_selected_signature_policy_and_rejects_stale_argu
             )
             .unwrap();
         let signature = match name {
-            "row_number" | "rank" | "dense_rank" => "()->i64;strict;legacy",
-            "cume_dist" | "percent_rank" => "()->f64;strict;legacy",
+            "row_number" | "rank" | "dense_rank" => "()->i64",
+            "cume_dist" | "percent_rank" => "()->f64",
             _ => unreachable!("five explicit installed names"),
         };
         // Independent expected manifest for this one exact attachment; this

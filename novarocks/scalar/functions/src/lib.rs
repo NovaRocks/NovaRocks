@@ -44,7 +44,7 @@ mod aggregate_call;
 mod aggregate_erasure;
 pub mod aggregate_format;
 mod aggregate_helper_memory;
-mod aggregate_host_allocator;
+pub mod aggregate_host_allocator;
 mod aggregate_invocation_backing;
 mod aggregate_kernel;
 mod aggregate_maintenance;
@@ -61,7 +61,7 @@ mod arithmetic;
 pub mod array_projection;
 pub mod authoring;
 mod binding;
-mod binding_control;
+pub mod binding_control;
 pub mod bitmap_value;
 pub mod builtin;
 mod map_key_order;
@@ -73,7 +73,10 @@ mod scalar_construction;
 mod scalar_type_recipe;
 mod session_scalar;
 pub mod signature;
-pub use ordered_regexp::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow, RegexpText};
+pub use ordered_regexp::{
+    PreparedRegexp, RegexpArgument, RegexpBatch, RegexpBatchImplementation, RegexpImplementation,
+    RegexpRow, RegexpText,
+};
 pub use session_scalar::SessionScalar;
 pub mod calendar_julian;
 pub mod calendar_numeric;
@@ -122,8 +125,8 @@ pub mod json_path;
 pub mod json_value;
 mod number_hash;
 pub use number_hash::number_xxhash64;
-mod kernel_control;
-mod kernel_input;
+pub mod kernel_control;
+pub mod kernel_input;
 mod lambda_rows;
 pub mod largeint;
 pub mod largeint_text;
@@ -590,7 +593,7 @@ impl FunctionResolutionError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn binding_test_control() -> &'static dyn novarocks_scalar_types::PureCompileControl {
     struct Control;
     impl novarocks_scalar_types::PureCompileControl for Control {
@@ -1737,8 +1740,8 @@ impl EngineFunctionCatalogBuilder {
     pub fn register_partial_collection_lambda(
         &mut self,
         bundle: &'static str,
-        signature: builtin::collection_lambda::CollectionLambdaSignature,
-        prepare: Option<builtin::collection_lambda::PrepareCollectionLambda>,
+        signature: authoring::collection_lambda::CollectionLambdaSignature,
+        prepare: Option<authoring::collection_lambda::PrepareCollectionLambda>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());
@@ -3040,7 +3043,7 @@ pub mod like;
 
 pub mod approx_percentile_failure;
 
-mod arrow_result_custody;
+pub mod arrow_result_custody;
 mod scalar_output_operation;
 mod scalar_output_resources;
 pub mod window_format;
@@ -3081,7 +3084,13 @@ pub use source_custody_resources::{
 
 pub mod string_repeat_pad_core;
 
+mod calendar_input;
+pub mod calendar_time_text_shared;
+#[cfg(test)]
+mod calendar_time_text_shared_tests;
+pub mod map_lookup_core;
 mod scalar_invocation;
+pub mod scalar_invocation_data;
 pub use scalar_invocation::*;
 mod invocation_scope;
 pub use invocation_scope::{
@@ -3101,7 +3110,8 @@ mod aggregate_scalar_debug_legacy_contract_tests;
 pub mod arrow_ipc_construction;
 pub mod arrow_sort_construction;
 
-pub use array_backing_geometry::source_metadata_bytes_observed;
+pub use aggregate_invocation_backing::HostDiagnostic;
+pub use array_backing_geometry::{copy_metadata_bytes, source_metadata_bytes_observed};
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(

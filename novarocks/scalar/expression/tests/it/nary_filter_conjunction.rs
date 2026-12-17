@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 #[test]
 fn filter_conjunction_actual_repeated_definition_distinct_use_order_and_wide_roots() {
     for width in [3, 4, 320] {
-        let (unit, predicates) = filter_roots(width);
+        let (unit, predicates) = filter_roots(crate::catalogue::if_only(), width);
         let mut distinct = BTreeMap::new();
         let mut definitions = vec![];
         assert_eq!(predicates.len(), width);

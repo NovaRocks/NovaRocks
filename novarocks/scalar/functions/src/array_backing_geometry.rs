@@ -362,7 +362,7 @@ pub fn source_metadata_bytes_observed<E: From<KernelFailure>>(
 /// validity from actual nullable indices even when its source has no bitmap.
 /// Dictionary/View children remain source-owned; counting their metadata does
 /// not admit or charge their already-owned payload.
-pub(crate) fn copy_metadata_bytes(
+pub fn copy_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {

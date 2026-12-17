@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_concat::{ConcatLength, concat_ws_length_observed, emit_concat_ws_observed};
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
@@ -27,9 +28,6 @@ use novarocks_functions::{
             RowFunction, RowInputs, RowResult, RowWork, Text, TextPreflight, TextWriter,
             kernel_reason::INVALID_FUNCTION_ARGUMENT,
         },
-    },
-    builtin::string_concat_core::{
-        ConcatLength, concat_ws_length_observed, emit_concat_ws_observed,
     },
 };
 

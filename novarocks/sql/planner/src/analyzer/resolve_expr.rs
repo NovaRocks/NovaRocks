@@ -7630,7 +7630,7 @@ mod tests {
             };
             assert_eq!(
                 binding.selected.overload.as_str(),
-                "builtin.scalar/array_sort/lambda-v1"
+                "builtin.scalar/array_sort/(array(T),function(T,T,integer))->array(T)"
             );
             let ExprKind::LambdaFunction { params, body } = &args[1].kind else {
                 panic!("bound comparator: {sql}");

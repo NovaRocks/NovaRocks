@@ -26,13 +26,13 @@ use novarocks_scalar_types::{
     SemanticParameters, ValueSchemaCreationScope,
 };
 
+use super::collection_lambda::{CollectionLambdaSignature, PrepareCollectionLambda};
 use super::{
     CallEffects, CompileCheckpoints, FunctionEffectDeclaration, PureCompileControl,
     ScalarFunctionFacts, ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
     ScalarPattern,
 };
 use crate::binding_control::{self, ScalarTypes};
-use crate::builtin::collection_lambda::{CollectionLambdaSignature, PrepareCollectionLambda};
 use crate::kernel_control::{compile_failure, invalid};
 use crate::overload_selection::{
     OverloadCandidate, ResolvedScalarValueSignature, authored_decision_at_overload,
@@ -59,7 +59,6 @@ pub(crate) struct PartialScalarRegistry {
     parts: BTreeMap<&'static str, MergedPart>,
 }
 
-#[derive(Clone, Copy)]
 struct LambdaContribution {
     signature: CollectionLambdaSignature,
     prepare: Option<PrepareCollectionLambda>,
@@ -298,8 +297,8 @@ impl MergedPart {
                 definition,
             });
         }
-        if let Some(lambda) = self.lambda {
-            let signature = lambda.signature;
+        if let Some(lambda) = &self.lambda {
+            let signature = &lambda.signature;
             declarations.push(signature.declaration());
             implementations.push(signature.implementation()?);
             display.push((signature.overload(), vec![signature.public_signature()]));
@@ -440,8 +439,9 @@ impl AuthoredScalar {
         })
     }
 
-    fn lambda_at(&self, overload: &FunctionOverloadId) -> Option<LambdaContribution> {
+    fn lambda_at(&self, overload: &FunctionOverloadId) -> Option<&LambdaContribution> {
         self.lambda
+            .as_ref()
             .filter(|part| part.signature.owns_overload(overload))
     }
 
@@ -711,7 +711,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         lambda_arity: usize,
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
-        let Some(lambda) = self.lambda else {
+        let Some(lambda) = &self.lambda else {
             control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
             return Err(FunctionBindingError::NoMatchingOverload);
         };
@@ -729,7 +729,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        if let Some(part) = self.lambda
+        if let Some(part) = &self.lambda
             && request
                 .arguments
                 .iter()

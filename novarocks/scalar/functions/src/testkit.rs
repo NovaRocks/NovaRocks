@@ -18,8 +18,10 @@
 //! Development fixtures for installed function calls.
 
 mod call;
+pub mod constants;
 mod control;
 mod counting_allocator;
+pub mod invocation;
 pub mod scalar;
 
 pub use call::*;
@@ -297,13 +299,13 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
     );
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
+    crate::authoring::control::tests::register_controls(&mut builder);
     builder.register(definition).unwrap();
     builder.seal_bound().unwrap()
 }
 
 /// Provide a real prepared contract for tests of invocation storage.
-#[cfg(test)]
-pub(crate) fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
+pub fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
     use crate::{
         EngineFunctionCatalogBuilder, FunctionArgument, FunctionValueType, FunctionVisibility,
         PreparedPureKernel,

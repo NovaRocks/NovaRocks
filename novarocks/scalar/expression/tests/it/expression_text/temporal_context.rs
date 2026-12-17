@@ -47,7 +47,7 @@ fn assert_text(sql: &str, expected: &str, context: &TextContext<'_>) {
 
 #[test]
 fn temporal_selected_calls_consume_only_their_frozen_statement_time_facts() {
-    let functions = installed(&[&Temporal, &Conversion, &Legacy]);
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
     let parameters = statement_parameters();
     let context = context(&functions, &parameters);
     assert_text(
@@ -91,7 +91,7 @@ fn temporal_selected_calls_consume_only_their_frozen_statement_time_facts() {
 
 #[test]
 fn temporal_cast_rounds_at_the_selected_precision_and_try_keeps_input_errors() {
-    let functions = installed(&[&Temporal, &Conversion, &Legacy]);
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
     let parameters = statement_parameters();
     let context = context(&functions, &parameters);
     assert_text(
@@ -139,7 +139,7 @@ fn temporal_cast_rounds_at_the_selected_precision_and_try_keeps_input_errors() {
 
 #[test]
 fn temporal_public_clocks_and_epoch_share_the_frozen_environment() {
-    let functions = installed(&[&Temporal, &Conversion, &Legacy]);
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
     let parameters = statement_parameters();
     let context = context(&functions, &parameters);
     assert_text(
@@ -205,7 +205,7 @@ fn temporal_public_clocks_and_epoch_share_the_frozen_environment() {
 
 #[test]
 fn temporal_format_and_parse_share_the_en_us_pattern_rules() {
-    let functions = installed(&[&Temporal, &Conversion, &Legacy]);
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -275,7 +275,7 @@ fn offset_formals_follow_the_selected_sql_entrypoint() {
         IntervalField::{Day, Hour, Second},
         IntervalQualifier,
     };
-    let functions = installed(&[&Temporal, &Conversion, &Legacy]);
+    let functions = installed(&[&Temporal, &Conversion, &Value]);
     let parameters = statement_parameters();
     let context = context(&functions, &parameters);
     for (sql, syntax) in [

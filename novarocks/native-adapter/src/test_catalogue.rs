@@ -76,7 +76,7 @@ pub(crate) fn row_number() -> Arc<PureEngineFunctionCatalog> {
 }
 
 pub(crate) fn membership() -> Arc<PureEngineFunctionCatalog> {
-    let metadata = bundle_metadata(&[&LegacyBuiltinFunctions]);
+    let metadata = bundle_metadata(&[&ValueFunctions]);
     Arc::new(scalar_subset(
         &metadata,
         &[OperatorFunction::InList.catalog_name()],

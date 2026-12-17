@@ -54,7 +54,7 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 
     /// Record a whole observed segment, respecting the same checkpoint interval.
-    pub(crate) fn advance(&mut self, mut units: usize) -> Result<(), KernelFailure> {
+    pub fn advance(&mut self, mut units: usize) -> Result<(), KernelFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
@@ -71,7 +71,7 @@ impl<'a> EvaluationCheckpoints<'a> {
 
     /// Charge the borrowed text once and observe both sides of a pure parser.
     /// A refusal on return precedes any data error the caller might catch.
-    pub(crate) fn parse_text<T>(
+    pub fn parse_text<T>(
         &mut self,
         text: &str,
         parse: impl FnOnce(&str) -> T,
@@ -84,7 +84,7 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 
     /// Latch an outer failure from an operation using this scope.
-    pub(crate) fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
+    pub fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
         self.refusal.get_or_insert(cause).clone()
     }
 
@@ -99,11 +99,11 @@ impl<'a> EvaluationCheckpoints<'a> {
         self.pending = 0;
         Ok(())
     }
-    pub(crate) fn control(&self) -> &'a dyn KernelEvaluationControl {
+    pub fn control(&self) -> &'a dyn KernelEvaluationControl {
         self.control
     }
 
-    pub(crate) fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
+    pub fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
         self.flush()?;
         if let Err(cause) = self.control.regexp_search_progress(offset) {
             self.refusal = Some(cause.clone());
@@ -112,7 +112,7 @@ impl<'a> EvaluationCheckpoints<'a> {
         Ok(())
     }
 
-    pub(crate) fn regexp_search_stopped(&self, offset: usize) {
+    pub fn regexp_search_stopped(&self, offset: usize) {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         if self
             .refusal
@@ -344,7 +344,7 @@ pub fn inspect_logical_null(
     })
 }
 
-pub(crate) fn logical_is_null(
+pub fn logical_is_null(
     array: &dyn Array,
     row: usize,
     depth: usize,

@@ -35,7 +35,7 @@ pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
 
 pub(super) fn controls(names: &[&str]) -> PureEngineFunctionCatalog {
     static METADATA: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &LegacyBuiltinFunctions]));
+        LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &ValueFunctions]));
     scalar_subset(&METADATA, names)
 }
 

@@ -18,9 +18,9 @@
 //! Typed whole-invocation scalar lifecycle. It consumes the same immutable
 //! ordinary call contract and ONE scalar carrier-validation author. Activation
 //! is an actual caller demand fact, never inferred from an empty Selection.
-pub use crate::builtin::scalar_invocation_data::{ScalarInvocationData, ScalarInvocationFailure};
 use crate::kernel_control::{internal, invalid};
 use crate::opaque_memory::OpaqueRetainedCharge;
+pub use crate::scalar_invocation_data::{ScalarInvocationData, ScalarInvocationFailure};
 use crate::scalar_kernel::{ScalarInvocationRuntime, evaluate_scalar_once};
 use crate::*;
 use std::{fmt, sync::Arc};

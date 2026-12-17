@@ -16,6 +16,7 @@
 // under the License.
 
 mod access;
+mod array_repeat_core;
 mod concat;
 mod generation;
 mod join;
@@ -40,7 +41,11 @@ fn catalogue() -> &'static PureEngineFunctionCatalog {
         CollectionFunctions.contribute(&mut builder).unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
-        for definition in metadata.definitions() {
+        for definition in metadata
+            .definitions()
+            .iter()
+            .filter(|d| d.pure_definition_exclusion().is_none())
+        {
             builder.register(definition.clone()).unwrap();
         }
         builder
@@ -87,4 +92,7 @@ fn kernels(pair: &PreparedCallPair) -> [Arc<dyn PreparedScalarKernel>; 2] {
     })
 }
 
+mod collection_lambda;
 mod collection_projection;
+
+mod projection;

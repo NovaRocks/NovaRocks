@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod state_scalar;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
 };
@@ -31,6 +32,7 @@ impl FunctionBundleContributor for MvFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        state_scalar::register(builder)?;
         numeric::register(builder)?;
         extremum::register(builder)?;
         sketch::register(builder)?;

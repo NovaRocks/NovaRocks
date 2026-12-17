@@ -18,18 +18,11 @@
 //! Pure builtin signature resolution and source-audited declaration inventory.
 //! SQL syntax and the application catalogue stay with their respective owners.
 
-pub mod intrinsic;
-pub mod registry;
-pub mod resolver;
+mod registry;
 
-#[cfg(novarocks_dev_controls)]
-mod array_invocation_diagnostic_probe_owner;
 pub mod catalogue;
 
 use crate::temporal_output;
-
-#[cfg(test)]
-mod binding_control_tests;
 
 mod aggregate_any_value;
 pub mod aggregate_any_value_core;
@@ -82,14 +75,6 @@ pub use approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixe
 mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
-mod calendar_input;
-use crate::collection_arrow;
-mod control_owner;
-pub(crate) mod in_list_owner;
-mod json_canonical_owner;
-mod json_canonical_selected;
-mod json_path_owner;
-mod nullif_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
@@ -108,47 +93,16 @@ mod window_value_owner;
 #[cfg(test)]
 mod window_value_tests;
 
-pub mod calendar_time_text_shared;
-#[cfg(test)]
-mod calendar_time_text_shared_tests;
-
-pub mod collection_lambda;
-pub mod map_lookup_core;
-pub mod regexp_count;
-
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;
 
 mod aggregate_map;
 mod aggregate_map_owner;
 
-mod array_invocation_source;
-#[cfg(test)]
-mod array_invocation_test_support;
-mod array_struct_subfield_actual;
-pub mod array_struct_subfield_core;
-mod array_struct_subfield_owner;
-mod array_struct_subfield_port;
-mod array_struct_subfield_selected;
-pub mod struct_field_resolution;
-
 mod aggregate_by_window;
-
-// Private transport/lifecycle probes; no scalar owner or ABI is registered.
-pub(crate) mod scalar_invocation_data;
-
-// Private original ARRAY diagnostic producer; no owner or ABI is registered.
-mod array_scalar_diagnostic_source;
 
 mod aggregate_top_k;
 mod aggregate_top_k_owner;
-
-pub mod string_concat_core;
-
-pub mod array_repeat_core;
-
-#[cfg(test)]
-mod array_struct_subfield_owner_tests;
 
 mod mv_numeric_kernel;
 pub(crate) mod mv_numeric_owner;

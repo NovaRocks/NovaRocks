@@ -15,6 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(novarocks_dev_controls)]
+mod array_invocation_diagnostic_probe_owner;
+pub mod array_struct_subfield_core;
+#[cfg(novarocks_dev_controls)]
+pub use projection::array_projection_diagnostic_private_test_catalog;
+mod array_invocation_source;
+mod array_scalar_diagnostic_source;
+mod array_struct_subfield_actual;
+mod array_struct_subfield_owner;
+#[cfg(test)]
+mod array_struct_subfield_owner_tests;
+mod array_struct_subfield_port;
+mod array_struct_subfield_selected;
+mod projection;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
     FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
@@ -28,6 +42,7 @@ use novarocks_functions::{
 };
 
 mod access;
+mod collection_lambda;
 mod collection_projection;
 mod concat;
 mod generation;
@@ -45,6 +60,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        projection::register(builder)?;
         for name in ["none_match", "reduce", "zip_with", "map_zip_with"] {
             let id = novarocks_functions::FunctionOverloadId::try_new(format!(
                 "builtin.scalar/{name}/lambda-v1"
@@ -63,6 +79,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         map_projection::register(builder)?;
         relation::register(builder)?;
         order::register(builder)?;
+        collection_lambda::register(builder)?;
         concat::register(builder)?;
         join::register(builder)?;
         Ok(())

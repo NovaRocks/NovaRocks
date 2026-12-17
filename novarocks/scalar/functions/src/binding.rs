@@ -207,9 +207,9 @@ impl<'a> CheckedCallEffectInput<'a> {
         }
         Ok(())
     }
-    pub(crate) fn require_fixed_author(
+    pub fn require_fixed_author(
         &self,
-        resolver: &crate::builtin::catalogue::BuiltinScalarResolver,
+        resolver: &crate::authoring::fixed::FixedResolver,
         input: crate::CallEffectInput<'_>,
     ) -> Result<(), FunctionBindingError> {
         self.require_input(input)?;
@@ -575,7 +575,7 @@ impl FunctionBindingDeclaration {
 
     /// A positive original whole-call Data fact, independent of whether this
     /// catalogue admits an installed runtime ABI. Absence proves no safety.
-    pub(crate) fn with_scalar_invocation_data_overloads(
+    pub fn with_scalar_invocation_data_overloads(
         mut self,
         identities: impl IntoIterator<Item = FunctionOverloadId>,
     ) -> Result<Self, FunctionBindingError> {
@@ -803,11 +803,10 @@ pub struct FunctionBindingResolverOwner(BindingResolverOwnerKind);
 #[derive(Clone)]
 enum BindingResolverOwnerKind {
     AuthoredScalar(Arc<crate::authoring::registration::AuthoredScalar>),
-    FixedScalar(Arc<crate::builtin::catalogue::BuiltinScalarResolver>),
-    DynamicScalar(Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>),
+    FixedScalar(Arc<crate::authoring::fixed::FixedResolver>),
+    DynamicScalar(Arc<crate::authoring::dynamic::DynamicResolver>),
     Unnest(Arc<crate::builtin::UnnestOwner>),
     Borrowed(Arc<dyn BorrowedBindingResolver>),
-    CollectionLambda(Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>),
     ParametricAggregate(Arc<ParametricAggregateBindingResolver>),
     Original(Arc<dyn FunctionBindingResolver>),
 }
@@ -822,14 +821,10 @@ impl FunctionBindingResolverOwner {
         Self(BindingResolverOwnerKind::AuthoredScalar(owner))
     }
 
-    pub(crate) fn fixed_scalar(
-        resolver: Arc<crate::builtin::catalogue::BuiltinScalarResolver>,
-    ) -> Self {
+    pub fn fixed_scalar(resolver: Arc<crate::authoring::fixed::FixedResolver>) -> Self {
         Self(BindingResolverOwnerKind::FixedScalar(resolver))
     }
-    pub(crate) fn dynamic_scalar(
-        resolver: Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>,
-    ) -> Self {
+    pub fn dynamic_scalar(resolver: Arc<crate::authoring::dynamic::DynamicResolver>) -> Self {
         Self(BindingResolverOwnerKind::DynamicScalar(resolver))
     }
     pub(crate) fn unnest(owner: Arc<crate::builtin::UnnestOwner>) -> Self {
@@ -840,11 +835,6 @@ impl FunctionBindingResolverOwner {
     }
     pub(crate) fn parametric_aggregate(owner: Arc<ParametricAggregateBindingResolver>) -> Self {
         Self(BindingResolverOwnerKind::ParametricAggregate(owner))
-    }
-    pub(crate) fn collection_lambda(
-        owner: Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::CollectionLambda(owner))
     }
     /// Fresh FE authoring has no allocation creator. The MV state owners
     /// nevertheless require a loan from the sealed exact binding for it.
@@ -896,9 +886,6 @@ impl FunctionBindingResolverOwner {
                     BindingResolverOwnerKind::Borrowed(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
-                    BindingResolverOwnerKind::CollectionLambda(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
                     BindingResolverOwnerKind::ParametricAggregate(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     BindingResolverOwnerKind::Original(_) => {
@@ -915,7 +902,6 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::DynamicScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Unnest(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Borrowed(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::CollectionLambda(owner) => owner.as_ref(),
             BindingResolverOwnerKind::ParametricAggregate(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Original(owner) => owner.as_ref(),
         }
@@ -1181,7 +1167,7 @@ impl FunctionDefinition {
         )
     }
 
-    pub(crate) fn bound_with_owner(
+    pub fn bound_with_owner(
         canonical_name: impl AsRef<str>,
         visibility: FunctionVisibility,
         declaration: FunctionBindingDeclaration,

@@ -28,7 +28,12 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-concat.workspace = true
+allocator-api2.workspace = true
+hashbrown = { workspace = true, features = ["raw", "allocator-api2"] }
+novarocks-value-arrays.workspace = true
 arrow-array.workspace = true
+arrow-select.workspace = true
 arrow-buffer.workspace = true
 arrow-schema.workspace = true
 novarocks-failure-types.workspace = true
@@ -36,8 +41,8 @@ novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true
 
 [dev-dependencies]
+arrow-cast.workspace = true
 arrow-data.workspace = true
-novarocks-value-arrays.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

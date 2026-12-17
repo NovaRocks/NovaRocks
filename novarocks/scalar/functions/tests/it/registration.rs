@@ -2609,8 +2609,24 @@ fn exact_common_uses_recursive_leaves_and_bypasses_them_for_identical_layouts() 
 
 #[test]
 fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
-    use novarocks_functions::{PureKernelAbi, builtin::collection_lambda};
-    let signature = collection_lambda::signature("array_sort").unwrap();
+    use novarocks_functions::{
+        PureKernelAbi,
+        authoring::collection_lambda::{
+            CollectionLambdaSignature, FixedBody, PrepareCollectionLambda, ResultShape,
+        },
+    };
+    let signature = CollectionLambdaSignature::new(
+        "comparator_test",
+        false,
+        2,
+        "(array(T),function(T,T,integer))",
+        "array(T)",
+        Some(FixedBody::Integer),
+        ResultShape::Collection,
+    )
+    .unwrap();
+    let prepare: PrepareCollectionLambda =
+        |_, _, _| unreachable!("registration does not prepare kernels");
     for lambda_first in [true, false] {
         for installed in [false, true] {
             let mut builder = EngineFunctionCatalogBuilder::new();
@@ -2618,8 +2634,8 @@ fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
                 builder
                     .register_partial_collection_lambda(
                         "comparator",
-                        signature,
-                        installed.then_some(collection_lambda::prepare_kernel),
+                        signature.clone(),
+                        installed.then_some(prepare),
                     )
                     .unwrap();
             };

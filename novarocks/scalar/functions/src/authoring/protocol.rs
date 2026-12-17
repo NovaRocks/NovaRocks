@@ -25,6 +25,7 @@ use crate::{
     PureImplementationId, PureKernelAbi,
 };
 
+#[derive(Clone)]
 pub enum Implementation {
     Installed {
         effects: FunctionEffectDeclaration,
@@ -33,6 +34,7 @@ pub enum Implementation {
     },
     DeclaredOnly(FunctionEffectDeclaration),
     MetadataOnly(FunctionEffectDeclaration),
+    SemanticsOnly(crate::FunctionSemantics),
 }
 
 pub struct ProtocolOverload<V> {
@@ -112,6 +114,18 @@ pub fn register_overloads<V>(
             Implementation::DeclaredOnly(effects) => {
                 declared_only.push(identity.clone());
                 effects
+            }
+            Implementation::SemanticsOnly(semantics) => {
+                metadata = true;
+                declarations.push(FunctionOverloadDeclaration {
+                    identity,
+                    argument_pattern: signature,
+                    result_pattern: entry.result_pattern,
+                    aggregate,
+                    semantics,
+                    effects: None,
+                });
+                continue;
             }
             Implementation::MetadataOnly(effects) => {
                 metadata = true;

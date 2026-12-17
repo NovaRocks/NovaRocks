@@ -1318,9 +1318,28 @@ fn exact_control_intrinsic_coalesce_fresh_frozen_keeps_descriptor_and_skips_ordi
         let PreparedPureKernel::ControlIntrinsic(contract) = specialization.prepared() else {
             panic!("control ABI must return its exact intrinsic descriptor")
         };
-        let unexpected = crate::ordered_regexp::RegexpProfile::F10 {
+        #[derive(Debug)]
+        struct WrongOperation;
+        impl crate::RegexpImplementation for WrongOperation {
+            fn accepts_arity(&self, _: usize) -> bool {
+                unreachable!()
+            }
+            fn accepts_call(&self, _: &crate::FunctionCallContract) -> bool {
+                unreachable!()
+            }
+            fn start<'p>(
+                &self,
+                _: &DataType,
+                _: Arc<dyn crate::AggregateStateAllocator>,
+                _: &dyn crate::KernelEvaluationControl,
+            ) -> Result<Box<dyn crate::RegexpBatchImplementation<'p> + 'p>, KernelFailure>
+            {
+                unreachable!()
+            }
+        }
+        let unexpected = crate::ordered_regexp::RegexpProfile {
             function: contract.function_id().clone(),
-            operation: crate::builtin::regexp_count::f10::RegexpOperation::Count,
+            operation: Arc::new(WrongOperation),
         };
         assert!(
             prepared_control_call(

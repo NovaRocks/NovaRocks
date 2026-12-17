@@ -17,6 +17,9 @@
 
 //! Builtin functions on typed scalar values.
 
+mod control;
+mod in_list_owner;
+mod nullif_owner;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
     FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
@@ -40,6 +43,9 @@ impl FunctionBundleContributor for ValueFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        control::register(builder)?;
+        builder.register(nullif_owner::definition()?)?;
+        builder.register(in_list_owner::definition()?)?;
         contribute_values(builder)?;
         contribute_comparisons(builder)
     }

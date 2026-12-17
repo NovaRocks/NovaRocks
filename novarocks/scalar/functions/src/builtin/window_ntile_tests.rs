@@ -352,10 +352,7 @@ fn ntile_frozen_subset_keeps_actual_installed_attachment_and_selected_arc() {
             function: FunctionId::try_new("builtin.window/ntile/v1").unwrap(),
             kind: FunctionKind::Window,
             implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(
-                    "builtin.window/ntile/(i64)->i64;strict;legacy",
-                )
-                .unwrap(),
+                overload: FunctionOverloadId::try_new("builtin.window/ntile/(i64)->i64").unwrap(),
                 implementation: PureImplementationId::try_new("builtin.window/ntile/selected-v1")
                     .unwrap(),
                 abi: PureKernelAbi::WindowV1,

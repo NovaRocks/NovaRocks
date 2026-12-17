@@ -2195,3 +2195,125 @@ fn unlisted_numeric_specializations_have_checked_scalar_installations() {
         }
     }
 }
+
+mod binding {
+    use arrow_schema::DataType;
+    use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+    use novarocks_functions::*;
+    fn value_argument(
+        data_type: DataType,
+        nullable: bool,
+        constant: Option<novarocks_functions::ConstantValue>,
+    ) -> FunctionArgument {
+        FunctionArgument::Value {
+            value_type: FunctionValueType::from_legacy_declared_projection(data_type, nullable),
+            constant,
+        }
+    }
+
+    fn resolve_exact_scalar(
+        catalog: &EngineFunctionCatalog,
+        name: &str,
+        arguments: &[FunctionArgument],
+    ) -> ResolvedFunctionBinding {
+        catalog
+            .resolve_bound_trusted(
+                name,
+                FunctionKind::Scalar,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments,
+                    logical_argument_count: arguments.len(),
+                },
+                novarocks_functions::binding_test_control(),
+            )
+            .unwrap_or_else(|error| panic!("{name} must bind exactly: {error}"))
+    }
+
+    fn scalar_result(binding: &ResolvedFunctionBinding) -> &FunctionValueType {
+        let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+            panic!("scalar binding must have a scalar result")
+        };
+        result
+    }
+
+    #[test]
+    fn builtin_bundle_is_canonical_and_reproducible() {
+        let first = build_builtin_engine_function_catalog().expect("first catalog");
+        let second = build_builtin_engine_function_catalog().expect("second catalog");
+        assert_eq!(first.digest(), second.digest());
+        assert!(!first.definitions().is_empty());
+        assert!(first.definitions().windows(2).all(|pair| {
+            (pair[0].canonical_name(), pair[0].kind()) < (pair[1].canonical_name(), pair[1].kind())
+        }));
+    }
+
+    #[test]
+    fn exact_scalar_nullability_is_owned_by_the_binding() {
+        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
+        let nonnull = [value_argument(DataType::Int64, false, None)];
+        let coalesce = [
+            value_argument(DataType::Int64, true, None),
+            value_argument(DataType::Int64, false, None),
+        ];
+        assert!(!scalar_result(&resolve_exact_scalar(&catalog, "coalesce", &coalesce)).nullable());
+        let all_nullable = [
+            value_argument(DataType::Int64, true, None),
+            value_argument(DataType::Int64, true, None),
+        ];
+        assert!(
+            scalar_result(&resolve_exact_scalar(&catalog, "coalesce", &all_nullable)).nullable()
+        );
+
+        let count = catalog
+            .resolve_bound_user(
+                "count",
+                FunctionKind::Aggregate,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &nonnull,
+                    logical_argument_count: 1,
+                },
+                novarocks_functions::binding_test_control(),
+            )
+            .expect("count binding");
+        let sum = catalog
+            .resolve_bound_user(
+                "sum",
+                FunctionKind::Aggregate,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &nonnull,
+                    logical_argument_count: 1,
+                },
+                novarocks_functions::binding_test_control(),
+            )
+            .expect("sum binding");
+        assert!(!scalar_result(&count).nullable());
+        assert!(scalar_result(&sum).nullable());
+    }
+
+    #[test]
+    fn selected_builtin_row_effects_follow_exact_implementation_contract() {
+        use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
+        let catalog = build_builtin_engine_function_catalog().unwrap();
+        {
+            let name = "count_state_visible";
+            let arguments = [value_argument(DataType::Binary, false, None)];
+            let expected = Own::MayRaise;
+            let bound = resolve_exact_scalar(&catalog, name, &arguments);
+            assert_eq!(bound.semantics.intrinsic_row_error, expected, "{name}");
+            catalog
+                .validate_bound(
+                    &bound,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &arguments,
+                        logical_argument_count: arguments.len(),
+                    },
+                    novarocks_functions::binding_test_control(),
+                )
+                .unwrap();
+        }
+    }
+}

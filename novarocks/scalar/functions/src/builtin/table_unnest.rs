@@ -105,7 +105,7 @@ fn finish<T>(
     result: Result<T, KernelFailure>,
 ) -> Result<T, KernelFailure> {
     if result.as_ref().is_err_and(|cause| {
-        cause.is_interruption() || super::collection_arrow::is_extension_failure(cause)
+        cause.is_interruption() || crate::collection_arrow::is_extension_failure(cause)
     }) {
         return result;
     }
@@ -268,9 +268,9 @@ impl Cursor<'_> {
                 mutable
                     .try_extend(0, position, position + count)
                     .map_err(|source| {
-                        super::collection_arrow::arrow_failure(
+                        crate::collection_arrow::arrow_failure(
                             "unnest",
-                            super::collection_arrow::ArrowSite::Extend,
+                            crate::collection_arrow::ArrowSite::Extend,
                             source,
                         )
                     })?;
@@ -285,9 +285,9 @@ impl Cursor<'_> {
                 let count = remaining_nulls.min(256);
                 work.flush()?;
                 mutable.try_extend_nulls(count).map_err(|source| {
-                    super::collection_arrow::arrow_failure(
+                    crate::collection_arrow::arrow_failure(
                         "unnest",
-                        super::collection_arrow::ArrowSite::Extend,
+                        crate::collection_arrow::ArrowSite::Extend,
                         source,
                     )
                 })?;
@@ -376,9 +376,9 @@ mod extension_failure_tests {
         let data = values.to_data();
         let mut mutable = MutableArrayData::new(vec![&data], true, 1);
         let source = mutable.try_extend(0, 0, 2).unwrap_err();
-        let cause = super::super::collection_arrow::arrow_failure(
+        let cause = crate::collection_arrow::arrow_failure(
             "unnest",
-            super::super::collection_arrow::ArrowSite::Extend,
+            crate::collection_arrow::ArrowSite::Extend,
             source,
         );
         let control = RefuseCompletion(AtomicUsize::new(0));

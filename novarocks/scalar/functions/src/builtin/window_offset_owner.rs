@@ -27,9 +27,9 @@ use novarocks_scalar_types::{
     assignment_common_value_type,
 };
 
-use super::catalogue::BuiltinScalarResolver;
 use super::window_default::supports_common_offset_type;
 use super::window_offset::{OffsetOperation, PreparedOffset};
+use crate::authoring::fixed::FixedResolver;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,
@@ -148,7 +148,7 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 pub(super) fn definition(
     name: &str,
     declaration: FunctionBindingDeclaration,
-    resolver: BuiltinScalarResolver,
+    resolver: FixedResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(WindowOffsetOwner::new(name, declaration, resolver)?);
     FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
@@ -160,7 +160,7 @@ pub(super) fn definition(
 }
 
 pub(super) struct WindowOffsetOwner {
-    resolver: Arc<BuiltinScalarResolver>,
+    resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
     operation: OffsetOperation,
@@ -169,7 +169,7 @@ impl WindowOffsetOwner {
     fn new(
         name: &str,
         declaration: FunctionBindingDeclaration,
-        resolver: BuiltinScalarResolver,
+        resolver: FixedResolver,
     ) -> Result<Self, FunctionCatalogError> {
         let operation =
             operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
@@ -482,8 +482,9 @@ fn canonical_call(
         _ => invalid("LEAD/LAG offset constant differs from its checked source"),
     };
     work.flush().map_err(compile_failure)?;
-    let Some(value) = super::catalogue::constant_source(input.request.arguments.get(1), work)
-        .map_err(binding_failure)?
+    let Some(value) =
+        crate::authoring::fixed::constant_source(input.request.arguments.get(1), work)
+            .map_err(binding_failure)?
     else {
         return Ok(None);
     };

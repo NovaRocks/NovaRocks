@@ -309,7 +309,7 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
         PureCallPreparation, ScopedExpressionEffects,
     };
     let metadata = novarocks_functions::testkit::bundle_metadata(&[
-        &builtin::catalogue::LegacyBuiltinFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
     ]);
     let catalog =
         novarocks_functions::testkit::scalar_subset(&metadata, &["__array_struct_subfield"]);

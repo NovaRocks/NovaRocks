@@ -190,7 +190,7 @@ impl KernelFailure {
         );
         Self::Source(KernelSourceFailure(source))
     }
-    pub(crate) fn is_interruption(&self) -> bool {
+    pub fn is_interruption(&self) -> bool {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         matches!(self, Self::CompileControl(_) | Self::Capacity(_))
             || matches!(

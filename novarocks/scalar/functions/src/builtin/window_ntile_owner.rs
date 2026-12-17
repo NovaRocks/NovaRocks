@@ -26,8 +26,8 @@ use novarocks_scalar_types::{
     PureCompileControl, ValueLogicalType,
 };
 
-use super::catalogue::BuiltinScalarResolver;
 use super::window_ntile::PreparedNtile;
+use crate::authoring::fixed::FixedResolver;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
@@ -61,7 +61,7 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 pub(super) fn definition(
     name: &str,
     declaration: FunctionBindingDeclaration,
-    resolver: BuiltinScalarResolver,
+    resolver: FixedResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(WindowNtileOwner::new(name, declaration, resolver)?);
     FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
@@ -73,7 +73,7 @@ pub(super) fn definition(
 }
 
 pub(super) struct WindowNtileOwner {
-    resolver: Arc<BuiltinScalarResolver>,
+    resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
 }
@@ -81,7 +81,7 @@ impl WindowNtileOwner {
     fn new(
         name: &str,
         declaration: FunctionBindingDeclaration,
-        resolver: BuiltinScalarResolver,
+        resolver: FixedResolver,
     ) -> Result<Self, FunctionCatalogError> {
         operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {
             subject: "uninstalled window_ntile",
@@ -309,7 +309,7 @@ fn canonical_call(
     // Runtime Scalar/broadcast shape cannot promote a dynamic argument to a
     // literal. Only the original checked CV selected ordinal authors buckets.
     work.flush().map_err(compile_failure)?;
-    let constant = super::catalogue::constant_source(input.request.arguments.first(), work)
+    let constant = crate::authoring::fixed::constant_source(input.request.arguments.first(), work)
         .map_err(binding_failure)?
         .ok_or_else(|| invalid("ntile requires a constant BIGINT buckets argument"))?;
     work.flush().map_err(compile_failure)?;

@@ -630,9 +630,9 @@ fn exact_nested_source_fresh_and_frozen_keep_same_installed_attachment_and_metad
             )
             .unwrap();
         let signatures = [
-            "(any<T>)->any<T>;strict;legacy",
-            "(any<T>,i64)->any<T>;strict;legacy",
-            "(any<T>,i64,any<D>)->any<T>;strict;legacy",
+            "(any<T>)->any<T>",
+            "(any<T>,i64)->any<T>",
+            "(any<T>,i64,any<D>)->any<T>",
         ];
         let installed = signatures.map(|signature| InstalledPureKernel {
             function: fixture.function.clone(),

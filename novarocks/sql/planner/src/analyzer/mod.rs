@@ -7177,7 +7177,7 @@ mod tests {
         };
         assert_eq!(
             binding.selected.overload.as_str(),
-            "builtin.scalar/transform/lambda-v1"
+            "builtin.scalar/transform/(array(T),function(T,U))->array(U)"
         );
         let ExprKind::LambdaFunction { params, body } = &args[1].kind else {
             panic!("bound unary lambda");

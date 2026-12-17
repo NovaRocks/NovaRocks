@@ -25,8 +25,8 @@ use novarocks_scalar_types::{
     PureCompileControl,
 };
 
-use super::catalogue::BuiltinScalarResolver;
 use super::window_value::{PreparedValue, ValueOperation};
+use crate::authoring::fixed::FixedResolver;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,
@@ -65,7 +65,7 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
 pub(super) fn definition(
     name: &str,
     declaration: FunctionBindingDeclaration,
-    resolver: BuiltinScalarResolver,
+    resolver: FixedResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(WindowValueOwner::new(name, declaration, resolver)?);
     FunctionDefinition::try_new_pure_window(name, FunctionVisibility::Public, owner).map_err(
@@ -77,7 +77,7 @@ pub(super) fn definition(
 }
 
 pub(super) struct WindowValueOwner {
-    resolver: Arc<BuiltinScalarResolver>,
+    resolver: Arc<FixedResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
     operation: ValueOperation,
@@ -86,7 +86,7 @@ impl WindowValueOwner {
     fn new(
         name: &str,
         declaration: FunctionBindingDeclaration,
-        resolver: BuiltinScalarResolver,
+        resolver: FixedResolver,
     ) -> Result<Self, FunctionCatalogError> {
         let operation =
             operation(name).ok_or_else(|| FunctionCatalogError::InvalidStableIdentity {

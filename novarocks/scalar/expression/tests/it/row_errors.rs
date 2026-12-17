@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::catalogue::{Collection, Conversion, Legacy, installed};
+use crate::catalogue::{Collection, Conversion, Value, installed};
 use arrow::array::{Array, Decimal128Array, Float64Array};
 use novarocks_expression::{
     EvaluationInput,
@@ -211,7 +211,7 @@ fn map_projection_compares_large_text_keys_only_when_needed() {
         None,
         false,
     ));
-    let functions = installed(&[&Collection, &Legacy, &Conversion]);
+    let functions = installed(&[&Collection, &Value, &Conversion]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let columns = [column("m", 1, maps.data_type().clone(), false)];
@@ -303,7 +303,7 @@ fn beta_errors_keep_selected_ordinals_and_try_preserves_later_success() {
     use novarocks_functions::{DataFailureReason, KernelFailure};
     use std::sync::Arc;
 
-    let functions = installed(&[&Numeric, &Legacy]);
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ctx = context(&functions, &parameters);
     let columns = [column("p", 0, DataType::Float64, false)];

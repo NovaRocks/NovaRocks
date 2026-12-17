@@ -29,7 +29,7 @@ pub const FUNCTION_ID: &str = "builtin.scalar/__json_canonical_key/v1";
 pub const VIEW_FUNCTION_NAME: &str = "__json_canonical_key_view";
 pub const VIEW_FUNCTION_ID: &str = novarocks_scalar_types::JSON_CANONICAL_VIEW_FUNCTION_ID;
 
-pub(crate) fn projection_carrier(function: &str) -> Option<arrow_schema::DataType> {
+pub fn projection_carrier(function: &str) -> Option<arrow_schema::DataType> {
     use arrow_schema::DataType;
 
     match function {
@@ -509,7 +509,7 @@ pub(crate) fn key_allocator(
     }
 }
 
-pub(crate) fn normalize_json_key_in(
+pub fn normalize_json_key_in(
     input: &[u8],
     allocator: HostAggregateAllocator,
     control: &dyn KernelEvaluationControl,

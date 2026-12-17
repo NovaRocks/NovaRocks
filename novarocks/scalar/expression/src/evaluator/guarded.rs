@@ -3114,12 +3114,9 @@ fn temporal_math<T>(
     work: &mut Work<'_, '_, impl Sized>,
     body: impl FnOnce(
         &mut novarocks_functions::EvaluationCheckpoints<'_>,
-    ) -> Result<
-        T,
-        novarocks_functions::builtin::calendar_time_text_shared::TimeTextError,
-    >,
+    ) -> Result<T, novarocks_functions::calendar_time_text_shared::TimeTextError>,
 ) -> Result<T, KernelFailure> {
-    use novarocks_functions::builtin::calendar_time_text_shared::TimeTextError;
+    use novarocks_functions::calendar_time_text_shared::TimeTextError;
     work.flush()?;
     let mut scope = novarocks_functions::EvaluationCheckpoints::new(work.control);
     let value = body(&mut scope);
@@ -3167,13 +3164,13 @@ impl TemporalValues {
             );
         }
         temporal_math(work, |scope| {
-            novarocks_functions::builtin::calendar_time_text_shared::merge_source(
+            novarocks_functions::calendar_time_text_shared::merge_source(
                 &mut current,
                 values,
                 if fill_null {
-                    novarocks_functions::builtin::calendar_time_text_shared::MergeMode::FillNull
+                    novarocks_functions::calendar_time_text_shared::MergeMode::FillNull
                 } else {
-                    novarocks_functions::builtin::calendar_time_text_shared::MergeMode::Override
+                    novarocks_functions::calendar_time_text_shared::MergeMode::Override
                 },
                 scope,
             )
@@ -3193,10 +3190,10 @@ impl TemporalValues {
         array: ArrayRef,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<
-        Option<novarocks_functions::builtin::calendar_time_text_shared::TimeTextDataFailure>,
+        Option<novarocks_functions::calendar_time_text_shared::TimeTextDataFailure>,
         KernelFailure,
     > {
-        use novarocks_functions::builtin::calendar_time_text_shared as math;
+        use novarocks_functions::calendar_time_text_shared as math;
         use novarocks_scalar_types::{TemporalSourceRole as R, TemporalSourceShape as S};
         if array.len() != domain.len() || domain.len() != ordinals.len() {
             return Err(invalid(
@@ -3318,7 +3315,7 @@ impl TemporalValues {
         domain: Selection<'_>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<bool, KernelFailure> {
-        use novarocks_functions::builtin::calendar_time_text_shared as math;
+        use novarocks_functions::calendar_time_text_shared as math;
         if self.seconds.len() != domain.len() {
             return Err(invalid(
                 "temporal guard differs from its current invocation domain",
@@ -3340,7 +3337,7 @@ impl TemporalValues {
         domain: Selection<'_>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<OwnedValue, KernelFailure> {
-        use novarocks_functions::builtin::calendar_time_text_shared as math;
+        use novarocks_functions::calendar_time_text_shared as math;
         let ControlShape::TemporalSource(shape) = shape else {
             return Err(invalid("temporal continuation has an ordinary shape"));
         };

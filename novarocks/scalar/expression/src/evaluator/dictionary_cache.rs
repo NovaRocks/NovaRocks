@@ -1218,7 +1218,7 @@ impl<T> Drop for FundedVec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_catalogue::{Collection, Legacy, Temporal, Text, installed};
+    use crate::test_catalogue::{Collection, Temporal, Text, Value, installed};
     use crate::testkit::HarnessControl;
     use arrow::{array::DictionaryArray, datatypes::Int32Type};
     use novarocks_functions::FunctionValueType;
@@ -1666,7 +1666,7 @@ mod tests {
         };
 
         let parameters = SemanticParameters::try_new([]).unwrap();
-        let functions = installed(&[&Text, &Collection, &Legacy]);
+        let functions = installed(&[&Text, &Collection, &Value]);
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),
@@ -2408,7 +2408,7 @@ mod tests {
             CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
         };
 
-        let functions = installed(&[&Text, &Collection, &Legacy]);
+        let functions = installed(&[&Text, &Collection, &Value]);
         let parameters = SemanticParameters::default();
         let context = TextContext {
             functions: &functions,
