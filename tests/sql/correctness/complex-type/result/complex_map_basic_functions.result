@@ -2,3 +2,8 @@
 -- types	bigint	bigint	integer
 map_size_v	map_cardinality	value_b
 2	2	2
+
+-- query 2
+-- types	map(varchar, array(varchar))	bigint	array(varchar)	array(varchar)	map(varchar, array(varchar))
+grouped	empty_map	overlapping	empty_value	malformed
+{"a":["1","2","2"]}	0	["a"]	[""]	NULL

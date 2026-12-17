@@ -15,6 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
+-- query 1
 -- @order_sensitive=true
 -- Test Objective:
 -- 1. Validate MAP scalar access/size functions.
@@ -27,3 +28,18 @@ SELECT
     cardinality(MAP(ARRAY['a', 'b'], ARRAY[1, 2])) AS map_size_v,
     CARDINALITY(MAP(ARRAY['a', 'b'], ARRAY[1, 2])) AS map_cardinality,
     ELEMENT_AT(MAP(ARRAY['a', 'b'], ARRAY[1, 2]), 'b') AS value_b;
+
+-- query 2
+SELECT split_to_multimap('a:1,a:2,a:2,', ',', ':') AS grouped,
+       cardinality(split_to_multimap('', ',', ':')) AS empty_map,
+       element_at(split_to_multimap('aaa', ',', 'aa'), '') AS overlapping,
+       element_at(split_to_multimap('k:', ',', ':'), 'k') AS empty_value,
+       TRY(split_to_multimap('a:1,b:2,c', ',', ':')) AS malformed;
+
+-- query 3
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT split_to_multimap('aaaa', ',', 'aa');
+
+-- query 4
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT split_to_multimap('', ',', ',');
