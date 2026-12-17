@@ -232,7 +232,7 @@ fn reverse(
         "unexpected intervening publication: {events:?}"
     );
     let log = proxy.request_observations()?;
-    responses(&log[start..], &deletion, &[(Some(204), 204)])?;
+    responses(&log[start..], &deletion, &[(Some(200), 200)])?;
     gauge(context, &scan, "after-delete", 0.0)?;
     mv.verify(context, lake, "reverse-miss", false)
 }
