@@ -512,6 +512,20 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         splits: Vec<S>,
         no_more_splits: bool,
     ) -> Result<SplitOfferOutcome, SplitQueueError> {
+        self.offer_splits_checked(plan_node_id, splits, no_more_splits, || Ok(()))?
+    }
+
+    /// The caller can reject publication after the last reservation. The
+    /// outer error reports queue validation, the inner error is the caller's
+    /// original failure. The check runs under the queue lock and cannot
+    /// wait for consumption, reenter this queue or invoke stop callbacks.
+    pub fn offer_splits_checked<E>(
+        &self,
+        plan_node_id: i32,
+        splits: Vec<S>,
+        no_more_splits: bool,
+        before_commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<SplitOfferOutcome, E>, SplitQueueError> {
         if plan_node_id != self.plan_node_id {
             return Err(self.error(
                 SplitQueueErrorKind::PlanNodeMismatch,
@@ -609,6 +623,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             .iter()
             .filter(|decision| matches!(decision, SplitDecision::Enqueue { .. }))
             .count();
+        let previous_capacity = state.pending.capacity();
         state.pending.try_reserve(fresh).map_err(|error| {
             self.error(
                 SplitQueueErrorKind::ResourceExhausted,
@@ -621,6 +636,10 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             duplicate_sequences: Vec::with_capacity(splits.len() - fresh),
             ..Default::default()
         };
+        if let Err(error) = before_commit() {
+            state.pending.shrink_to(previous_capacity);
+            return Ok(Err(error));
+        }
         for (split, decision) in splits.into_iter().zip(decisions) {
             let sequence_id = split.sequence_id();
             match decision {
@@ -650,7 +669,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         }
         #[cfg(novarocks_dev_controls)]
         self.observe(QueueEvent::Offer, state);
-        Ok(outcome)
+        Ok(Ok(outcome))
     }
 
     #[cfg(novarocks_dev_controls)]

@@ -1927,3 +1927,85 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
     );
     assert_unchanged(&fixture.build());
 }
+
+// Only the provider can inspect the ordered concrete columns before and
+// after canonicalization and compare them to its own pinned input identity.
+#[test]
+fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
+    use novarocks_connector_api::ConnectorReadRelationRecipeCompiler;
+    let mut fixture = Fixture::table();
+    let schema = partitioned_schema();
+    let mut params = table_handle_params(&schema, None);
+    params
+        .storage_properties
+        .insert("description".into(), "x".repeat(59 << 20));
+    fixture.relation = IcebergRuntimeRelation::Table(IcebergTableHandle::try_new(params).unwrap());
+    fixture.source = source_for(&fixture.relation);
+    for column in &mut fixture.columns {
+        let mut raw = column.to_proto();
+        raw.comment = Some(
+            if column.base_field_id() == 1 {
+                "a"
+            } else {
+                "b"
+            }
+            .repeat(3 << 20),
+        );
+        *column = IcebergColumnHandle::from_proto(&raw).unwrap();
+    }
+    let frozen = fixture.build();
+    let recipe = frozen.scan().recipe();
+    let table = recipe.relation().table().payload().len();
+    let view = recipe.relation().view().payload().len();
+    let columns = recipe.columns();
+    assert_eq!(columns[0], columns[2]);
+    assert_ne!(columns[0], columns[1]);
+    let distinct = table + view + columns[0].payload().len() + columns[1].payload().len();
+    let ordered = distinct + columns[2].payload().len();
+    eprintln!("Iceberg private read bytes table={table} ordered={ordered} distinct={distinct}");
+    assert!(table > 16 << 20 && ordered > distinct && distinct > 64 << 20);
+    let normalized =
+        ConnectorReadRelationRecipeCompiler::compile_private(&IcebergReadRecipeCompiler, recipe)
+            .unwrap();
+    assert_eq!(&normalized, recipe);
+    let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
+        &frozen,
+        &IcebergReadRecipeCompiler,
+        &Control::accept(),
+    )
+    .unwrap();
+    let read = compiled.frozen();
+    assert_eq!(
+        read.public_facts().source().input_version(),
+        fixture.source.input_version()
+    );
+    assert_eq!(
+        read.public_facts().source().selection_digest(),
+        fixture.source.selection_digest()
+    );
+    for (ordinal, (payload, expected)) in read
+        .scan()
+        .recipe()
+        .columns()
+        .iter()
+        .zip(&fixture.columns)
+        .enumerate()
+    {
+        let mut ledger = ConnectorDecodeLedger::new(
+            crate::wire::read::decode_limits(payload.payload().len()).unwrap(),
+        );
+        let decoded = IcebergReadTypes::wire_codecs()
+            .decode_column(
+                payload.payload(),
+                &mut ConnectorDecodeContext::new(payload.header(), &mut ledger),
+            )
+            .unwrap();
+        assert_eq!(decoded.base_field_id(), expected.base_field_id());
+        assert_eq!(decoded.comment(), expected.comment());
+        assert_eq!(
+            read.public_facts().schema().field(ordinal).name(),
+            fixture.fields[ordinal].name()
+        );
+    }
+    assert_eq!(compiled.frozen(), &frozen);
+}

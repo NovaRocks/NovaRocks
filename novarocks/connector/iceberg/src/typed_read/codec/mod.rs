@@ -32,7 +32,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
     ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
 };
 
@@ -48,9 +48,6 @@ pub(crate) use program_fields::public_read_schema;
 #[cfg(test)]
 pub(crate) use program_fields::system_public_read_schema;
 pub use recipe::IcebergReadRecipeCompiler;
-
-const MAX_PRIVATE_READ_BYTES: usize = 16 * 1024 * 1024;
-const MAX_PRIVATE_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct IcebergConnectorReadWireAdapter<P>
@@ -97,7 +94,12 @@ where
     }
 
     fn private_rejection(&self, error: ConnectorCodecError) -> ConnectorCodecError {
-        if error.compile_control_error().is_some() {
+        if error.compile_control_error().is_some()
+            || matches!(
+                error.kind(),
+                ConnectorCodecErrorKind::Domain(_) | ConnectorCodecErrorKind::Capacity
+            )
+        {
             return error.with_path(ConnectorFieldPath::root("provider_payload"));
         }
         ConnectorCodecError::new(
@@ -124,21 +126,11 @@ where
         ConnectorEncodedPayload::new(self.header(category), payload)
     }
 
-    fn decode_limits() -> ConnectorDecodeLimits {
-        ConnectorDecodeLimits::try_new(
-            MAX_PRIVATE_READ_BYTES,
-            MAX_PRIVATE_RETAINED_BYTES,
-            MAX_PRIVATE_READ_BYTES,
-            1_000_000,
-            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-        )
-        .expect("Iceberg read decode limits are finite and non-zero")
-    }
-
     fn decode_private<T>(
         &self,
         payload: &ConnectorEncodedPayload,
         category: ConnectorCodecCategory,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
         decode: impl FnOnce(&[u8], &mut ConnectorDecodeContext<'_>) -> Result<T, ConnectorCodecError>,
     ) -> Result<T, ConnectorCodecError> {
         let header = self.header(category);
@@ -146,8 +138,9 @@ where
             .header()
             .validate_expected(header.provider_id(), header.catalog(), header.category())
             .map_err(|error| self.private_rejection(error))?;
-        let mut ledger = ConnectorDecodeLedger::new(Self::decode_limits());
-        let mut context = ConnectorDecodeContext::new(&header, &mut ledger);
+        let limits = crate::wire::read::decode_limits(payload.payload().len())?;
+        let mut ledger = ConnectorDecodeLedger::new(limits);
+        let mut context = ConnectorDecodeContext::try_new_for_read(&header, &mut ledger, control)?;
         decode(payload.payload().as_ref(), &mut context)
             .map_err(|error| self.private_rejection(error))
     }
@@ -170,15 +163,18 @@ where
     fn decode_relation_payload(
         &self,
         relation: &ConnectorReadRelationPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorCodecError> {
         let view = self.decode_private(
             relation.view(),
             ConnectorCodecCategory::ReadView,
+            control,
             |payload, context| IcebergReadTypes::wire_codecs().decode_read_view(payload, context),
         )?;
         let (table, execution) = self.decode_private(
             relation.table(),
             ConnectorCodecCategory::ReadTable,
+            control,
             |payload, context| IcebergReadTypes::wire_codecs().decode_table(payload, context),
         )?;
         let public_kind = relation.kind();
@@ -206,10 +202,12 @@ where
     fn decode_column_payload(
         &self,
         column: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorCodecError> {
         let column = self.decode_private(
             column,
             ConnectorCodecCategory::ReadColumn,
+            control,
             |payload, context| IcebergReadTypes::wire_codecs().decode_column(payload, context),
         )?;
         Ok(self.adapter.wrap_column(column))
@@ -218,10 +216,12 @@ where
     fn decode_transaction_payload(
         &self,
         transaction: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorCodecError> {
         let view = self.decode_private(
             transaction,
             ConnectorCodecCategory::ReadView,
+            control,
             |payload, context| IcebergReadTypes::wire_codecs().decode_read_view(payload, context),
         )?;
         Ok(self.adapter.wrap_transaction(*view.transaction()))
@@ -231,10 +231,12 @@ where
         &self,
         split: &ConnectorReadSplitPayload,
         facts: &ConnectorReadSplitFacts,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorCodecError> {
         let decoded = self.decode_private(
             split.provider_payload(),
             ConnectorCodecCategory::ReadSplit,
+            control,
             |payload, context| {
                 IcebergReadTypes::wire_codecs().decode_split(payload, facts, context)
             },

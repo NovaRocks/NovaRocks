@@ -48,9 +48,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorTableFunctionHandle, HostAddress, SchemaTableName, SplitWeight,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{
-    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
-};
+use novarocks_rpc_codec::connector_read::{MAX_DELETES_PER_SPLIT, MAX_SCAN_ASSIGNMENTS};
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
@@ -510,14 +508,6 @@ impl TableChangesSplit {
                 "iceberg table_changes split belongs to the excluded start snapshot",
             ));
         }
-        if manifest_schema_json.len() > MAX_JSON_BYTES
-            || manifest_partition_spec_json.len() > MAX_JSON_BYTES
-        {
-            return Err(invalid(
-                "iceberg table_changes manifest schema or spec exceeds the byte limit",
-            ));
-        }
-
         let mut split = Self {
             read_identity,
             change_type,
@@ -749,6 +739,14 @@ pub struct IcebergChangeWindowHandle {
 
 impl IcebergChangeWindowHandle {
     pub fn try_new(params: IcebergChangeWindowHandleParams) -> Result<Self, ConnectorError> {
+        Self::try_new_checked(params, &mut || Ok(()))
+    }
+
+    pub(crate) fn try_new_checked(
+        params: IcebergChangeWindowHandleParams,
+        check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+    ) -> Result<Self, ConnectorError> {
+        check()?;
         let IcebergChangeWindowHandleParams {
             schema_table_name,
             table_schema_json,
@@ -762,12 +760,14 @@ impl IcebergChangeWindowHandle {
         } = params;
 
         validate_change_columns(&table_schema_json, &columns, name_mapping_json.as_deref())?;
+        check()?;
         let schema: Schema = crate::metadata_json::from_str(&table_schema_json)
             .map_err(|error| invalid(error.to_string()))?;
         for (snapshot, domain) in [
             (from_snapshot_id_exclusive, &from_read_domain),
             (to_snapshot_id_inclusive, &to_read_domain),
         ] {
+            check()?;
             let endpoint = domain.endpoint();
             if endpoint.snapshot_id() != snapshot
                 || endpoint
@@ -787,10 +787,13 @@ impl IcebergChangeWindowHandle {
                     .ok_or_else(|| {
                         invalid("iceberg change-window domain omits a partition spec")
                     })?;
+                check()?;
                 let expected: serde_json::Value = crate::metadata_json::from_str(expected)
                     .map_err(|error| invalid(error.to_string()))?;
+                check()?;
                 let received: serde_json::Value = crate::metadata_json::from_str(json)
                     .map_err(|error| invalid(error.to_string()))?;
+                check()?;
                 if expected != received {
                     return Err(invalid(
                         "iceberg change-window domain partition spec differs",
@@ -891,10 +894,8 @@ impl IcebergChangeWindowHandle {
                 "iceberg partition spec id {spec_id} is not carried by this change window"
             ))
         })?;
-        if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "iceberg partition spec json must be non-empty and bounded",
-            ));
+        if spec_json.is_empty() {
+            return Err(invalid("iceberg partition spec json must be non-empty"));
         }
         let spec: PartitionSpec = crate::metadata_json::from_str(spec_json)
             .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))?;
@@ -1441,10 +1442,8 @@ fn validate_change_schema(
     table_schema_json: &str,
     name_mapping_json: Option<&str>,
 ) -> Result<(), ConnectorError> {
-    if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg table schema json must be non-empty and bounded",
-        ));
+    if table_schema_json.is_empty() {
+        return Err(invalid("iceberg table schema json must be non-empty"));
     }
     crate::metadata_json::from_str::<Schema>(table_schema_json)
         .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
@@ -1482,9 +1481,9 @@ fn validate_data_file_range(
             "iceberg change split byte range exceeds its file size",
         ));
     }
-    if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
+    if partition_data_json.is_empty() {
         return Err(invalid(
-            "iceberg change split partition data json must be non-empty and bounded",
+            "iceberg change split partition data json must be non-empty",
         ));
     }
     Ok(())

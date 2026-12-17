@@ -142,7 +142,8 @@ fn validate_package_core(
     usage.add_items(semantic_items);
     usage.add_items(input.scans.len());
     for scan in input.scans.values() {
-        usage.add_bytes(scan.retained_bytes());
+        // FrozenConnectorRead already checked its retained layout. The
+        // request and the receiving Task own byte capacity for reads.
         usage.add_items(scan.scan().assignments().len());
     }
     usage.add_items(input.layouts.len());

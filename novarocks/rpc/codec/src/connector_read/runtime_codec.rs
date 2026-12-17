@@ -320,27 +320,32 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_relation(
         &self,
         relation: &CatalogTableHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorReadCodecError>;
 
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError>;
 
     fn decode_transaction(
         &self,
         transaction: &ValidatedTransactionHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError>;
 
     fn decode_split(
         &self,
         split: &ValidatedConnectorSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorReadCodecError>;
 
     fn decode_tuple_domain(
         &self,
         domain: &dto::TupleDomain,
         path: FieldPath,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<TupleDomain<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let validated = decode_tuple_domain(domain, path)
             .map_err(|error| ConnectorReadCodecError::new(self.owner(), error))?;
@@ -349,7 +354,7 @@ pub trait ConnectorReadDecoder: Send + Sync {
         };
         let mut decoded = BTreeMap::new();
         for (column, value) in domains {
-            decoded.insert(self.decode_column(column)?, value.clone());
+            decoded.insert(self.decode_column(column, control)?, value.clone());
         }
         TupleDomain::with_column_domains(decoded).map_err(|error| {
             ConnectorReadCodecError::invalid(
@@ -363,13 +368,14 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_validated_tuple_domain(
         &self,
         domain: &TupleDomain<ValidatedColumnHandle>,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<TupleDomain<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let Some(domains) = domain.domains() else {
             return Ok(TupleDomain::none());
         };
         let mut decoded = BTreeMap::new();
         for (column, value) in domains {
-            decoded.insert(self.decode_column(column)?, value.clone());
+            decoded.insert(self.decode_column(column, control)?, value.clone());
         }
         TupleDomain::with_column_domains(decoded).map_err(|error| {
             ConnectorReadCodecError::invalid(
@@ -384,12 +390,13 @@ pub trait ConnectorReadDecoder: Send + Sync {
         &self,
         assignment: &dto::ScanAssignment,
         path: FieldPath,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Assignment<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let validated = super::ScanAssignment::parse(assignment.clone(), path.clone())
             .map_err(|error| ConnectorReadCodecError::new(self.owner(), error))?;
         Assignment::try_new(
             validated.variable(),
-            self.decode_column(validated.column())?,
+            self.decode_column(validated.column(), control)?,
             validated.value_type(),
         )
         .map_err(|error| ConnectorReadCodecError::invalid(self.owner(), path, error.to_string()))
@@ -398,10 +405,11 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_scheduled_split(
         &self,
         scheduled: &ScheduledSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<DecodedScheduledReadSplit, ConnectorReadCodecError> {
         Ok(DecodedScheduledReadSplit::new(
             ReceivedScheduledSplit::from_scheduled(scheduled),
-            self.decode_split(scheduled.split())?,
+            self.decode_split(scheduled.split(), control)?,
         ))
     }
 }
@@ -417,6 +425,7 @@ where
     fn decode_relation(
         &self,
         relation: &CatalogTableHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorReadCodecError> {
         let kind = match relation.relation_kind() {
             super::ConnectorRelationKind::Table => {
@@ -441,29 +450,32 @@ where
             relation.transaction().provider_payload().clone(),
         );
         validate_decoded_relation(self.owner(), relation, &payload)?;
-        self.decode_relation_payload(&payload)
+        self.decode_relation_payload(&payload, control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError> {
-        self.decode_column_payload(column.provider_payload())
+        self.decode_column_payload(column.provider_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_transaction(
         &self,
         transaction: &ValidatedTransactionHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError> {
-        self.decode_transaction_payload(transaction.provider_payload())
+        self.decode_transaction_payload(transaction.provider_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_split(
         &self,
         split: &ValidatedConnectorSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorReadCodecError> {
         let category = match split.category() {
             super::SplitCategory::Data => ConnectorReadSplitCategory::Data,
@@ -475,6 +487,7 @@ where
         self.decode_split_payload(
             &ConnectorReadSplitPayload::new(category, split.provider_payload().clone()),
             split.facts(),
+            control,
         )
         .map_err(|error| wire_error(self.owner(), error))
     }
@@ -614,8 +627,9 @@ impl DecodedConnectorReadScan {
     pub fn decode(
         codec: &dyn ConnectorReadWireDecoder,
         source: &ConnectorTableScanSource,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, ConnectorReadCodecError> {
-        let relation = codec.decode_relation(source.table())?;
+        let relation = codec.decode_relation(source.table(), control)?;
         let assignments = source
             .assignments()
             .iter()
@@ -626,15 +640,17 @@ impl DecodedConnectorReadScan {
                     FieldPath::root("connector_table_scan_source")
                         .field("assignments")
                         .index(index),
+                    control,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             relation,
             assignments,
-            enforced_predicate: codec.decode_validated_tuple_domain(source.enforced_predicate())?,
+            enforced_predicate: codec
+                .decode_validated_tuple_domain(source.enforced_predicate(), control)?,
             unenforced_predicate: codec
-                .decode_validated_tuple_domain(source.unenforced_predicate())?,
+                .decode_validated_tuple_domain(source.unenforced_predicate(), control)?,
             remaining_expression: source.remaining_expression().cloned(),
         })
     }

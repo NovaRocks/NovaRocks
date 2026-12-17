@@ -76,6 +76,7 @@ use crate::compiled_runtime_filter::{
 /// The Task facts every compiled scan of one task binds with.
 pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) runtime: &'a TypedScanRuntime,
+    pub(crate) control: &'a dyn novarocks_scalar_types::PureCompileControl,
     pub(crate) measurements:
         Option<&'a novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements>,
     #[cfg(novarocks_dev_controls)]
@@ -406,7 +407,7 @@ pub(crate) fn bind_compiled_scan(
     }
     let decoder = execution.decoder();
     let relation = decoder
-        .decode_relation_payload(draft.relation())
+        .decode_relation_payload(draft.relation(), task.control)
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     if relation.kind() != draft.relation().kind() {
         return Err(CompiledScanBindingError::at_domain(
@@ -420,7 +421,7 @@ pub(crate) fn bind_compiled_scan(
     let columns = draft
         .columns()
         .iter()
-        .map(|payload| decoder.decode_column_payload(payload))
+        .map(|payload| decoder.decode_column_payload(payload, task.control))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     require_first_ordinal_facts(frozen, &columns)

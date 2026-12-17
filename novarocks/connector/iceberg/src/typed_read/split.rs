@@ -30,8 +30,7 @@ use novarocks_connector_api::connector::read_stack::{ConnectorSplit, HostAddress
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_rpc_codec::connector_read::{
-    MAX_AFFINITY_KEY_BYTES, MAX_DELETES_PER_SPLIT, MAX_ENCRYPTION_MATERIAL_BYTES,
-    MAX_EQUALITY_FIELD_IDS, MAX_JSON_BYTES, MAX_PATH_BYTES,
+    MAX_AFFINITY_KEY_BYTES, MAX_DELETES_PER_SPLIT, MAX_ENCRYPTION_MATERIAL_BYTES, MAX_PATH_BYTES,
 };
 
 use crate::delete_semantics::{PinnedEndpointFacts, ReadDomain, ReadObservationId};
@@ -68,20 +67,17 @@ pub(crate) fn encode_read_domain(domain: &ReadDomain) -> dto::IcebergReadDomain 
 pub(crate) fn decode_read_domain(
     raw: &dto::IcebergReadDomain,
 ) -> Result<Arc<ReadDomain>, ConnectorError> {
-    if raw.schema_json.len() > MAX_JSON_BYTES
-        || raw.metadata_identity.len() > MAX_PATH_BYTES
-        || raw.partition_type_jsons.len() > MAX_EQUALITY_FIELD_IDS
-        || raw
-            .partition_type_jsons
-            .values()
-            .any(|json| json.len() > MAX_JSON_BYTES)
-        || raw.partition_spec_jsons.len() > MAX_EQUALITY_FIELD_IDS
-        || raw
-            .partition_spec_jsons
-            .values()
-            .any(|json| json.len() > MAX_JSON_BYTES)
-    {
-        return Err(invalid("Iceberg read domain exceeds its field limits"));
+    decode_read_domain_checked(raw, &mut || Ok(()))
+}
+
+pub(crate) fn decode_read_domain_checked(
+    raw: &dto::IcebergReadDomain,
+    check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+) -> Result<Arc<ReadDomain>, ConnectorError> {
+    if raw.metadata_identity.len() > MAX_PATH_BYTES {
+        return Err(invalid(
+            "Iceberg read domain metadata identity exceeds the path limit",
+        ));
     }
     let observation = ReadObservationId::try_new(
         raw.observation_id
@@ -92,14 +88,18 @@ pub(crate) fn decode_read_domain(
     .map_err(|e| invalid(e.to_string()))?;
     let table_uuid = uuid::Uuid::from_slice(&raw.table_uuid)
         .map_err(|_| invalid("Iceberg read table UUID must contain 16 bytes"))?;
+    check()?;
     let schema: Schema =
         crate::metadata_json::from_str(&raw.schema_json).map_err(|e| invalid(e.to_string()))?;
+    check()?;
     let specs = raw
         .partition_spec_jsons
         .iter()
         .map(|(id, json)| {
+            check()?;
             let spec: PartitionSpec =
                 crate::metadata_json::from_str(json).map_err(|e| invalid(e.to_string()))?;
+            check()?;
             if spec.spec_id() != *id {
                 return Err(invalid(
                     "Iceberg domain spec key differs from its definition",
@@ -112,12 +112,16 @@ pub(crate) fn decode_read_domain(
         .partition_type_jsons
         .iter()
         .map(|(id, json)| {
-            crate::metadata_json::from_str(json)
+            check()?;
+            let value = crate::metadata_json::from_str(json)
                 .map(|ty| (*id, ty))
-                .map_err(|e| invalid(format!("invalid partition storage type: {e}")))
+                .map_err(|e| invalid(format!("invalid partition storage type: {e}")));
+            check()?;
+            value
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, ConnectorError>>()?;
-    let endpoint = PinnedEndpointFacts::try_new_with_partition_types(
+    check()?;
+    let endpoint = PinnedEndpointFacts::try_new_with_partition_types_checked(
         table_uuid,
         raw.metadata_identity.clone(),
         raw.snapshot_id
@@ -125,8 +129,13 @@ pub(crate) fn decode_read_domain(
         &schema,
         &specs,
         &partition_types,
+        &mut *check,
     )
-    .map_err(|e| invalid(e.to_string()))?;
+    .map_err(|e| match e {
+        crate::delete_semantics::ConstructionFailure::Original(cause) => cause,
+        crate::delete_semantics::ConstructionFailure::Semantic(cause) => invalid(cause.to_string()),
+    })?;
+    check()?;
     Ok(Arc::new(ReadDomain::new(observation, endpoint)))
 }
 
@@ -415,10 +424,8 @@ impl IcebergDeleteFile {
             decryption_data,
         } = params;
 
-        if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "Iceberg delete partition tuple must be present and bounded",
-            ));
+        if partition_data_json.is_empty() {
+            return Err(invalid("Iceberg delete partition tuple must be present"));
         }
         if path.is_empty() || path.len() > MAX_PATH_BYTES {
             return Err(invalid(
@@ -435,12 +442,6 @@ impl IcebergDeleteFile {
         if record_count < 0 || file_size_in_bytes < 0 || data_sequence_number < 0 {
             return Err(invalid(
                 "iceberg delete file counts, sizes, and sequence numbers must be nonnegative",
-            ));
-        }
-        if equality_field_ids.len() > MAX_EQUALITY_FIELD_IDS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg equality field id count exceeds the hard limit",
             ));
         }
         match content {
@@ -809,9 +810,9 @@ impl IcebergSplit {
         if end > file_size {
             return Err(invalid("iceberg split byte range exceeds its file size"));
         }
-        if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
+        if partition_data_json.is_empty() {
             return Err(invalid(
-                "iceberg split partition data json must be non-empty and bounded",
+                "iceberg split partition data json must be non-empty",
             ));
         }
         if deletes.len() > MAX_DELETES_PER_SPLIT {

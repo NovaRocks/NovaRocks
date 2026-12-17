@@ -24,8 +24,7 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
-    ConnectorReadRelationPayload,
+    ConnectorEncodedPayload, ConnectorFieldPath, ConnectorReadRelationPayload,
 };
 use novarocks_connector_types::{
     ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
@@ -35,7 +34,7 @@ use novarocks_connector_types::{
 use crate::PROVIDER_ID;
 use crate::provider_types::IcebergReadTypes;
 
-use super::{MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES, split_category};
+use super::split_category;
 
 /// Pure codec for static relations and dynamic Task split inputs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -166,14 +165,7 @@ fn decode_with_binding<T>(
         binding.catalog_handle(),
         category,
     )?;
-    let limits = ConnectorDecodeLimits::try_new(
-        MAX_PRIVATE_READ_BYTES,
-        MAX_PRIVATE_RETAINED_BYTES,
-        MAX_PRIVATE_READ_BYTES,
-        1_000_000,
-        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-    )
-    .expect("Iceberg recipe decode limits are finite");
+    let limits = crate::wire::read::decode_limits(payload.payload().len())?;
     let mut ledger = ConnectorDecodeLedger::new(limits);
     let mut context = ConnectorDecodeContext::new(payload.header(), &mut ledger);
     decode_private(payload.payload(), &mut context)

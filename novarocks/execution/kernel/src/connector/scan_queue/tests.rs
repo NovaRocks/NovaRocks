@@ -609,3 +609,30 @@ fn closing_an_attempt_closes_every_plan_node_queue_once() {
     assert!(late.is_closed());
     assert!(matches!(late.poll(), SplitPoll::Exhausted));
 }
+
+#[test]
+fn publication_refusal_after_reservation_keeps_the_open_queue_and_original_watermark() {
+    let queue = queue();
+    queue
+        .offer_splits(NODE, vec![TestSplit::new(1, NODE, b"a")], false)
+        .unwrap();
+    let notified = counting_observer(&queue);
+    let before = queue.stats();
+    let rejection = queue
+        .offer_splits_checked(
+            NODE,
+            (1..100).map(|id| TestSplit::new(id, NODE, b"b")).collect(),
+            true,
+            || Err("original control cause"),
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(rejection, "original control cause");
+    assert_eq!(queue.stats(), before);
+    assert!(!queue.no_more_splits());
+    assert_eq!(notified.load(Ordering::Acquire), 0);
+    queue
+        .offer_splits(NODE, vec![TestSplit::new(2, NODE, b"b")], true)
+        .unwrap();
+    assert_eq!(queue.stats().max_accepted_sequence, Some(2));
+}

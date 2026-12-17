@@ -71,12 +71,26 @@ impl<'a> ConnectorDecodeContext<'a> {
         })
     }
 
+    /// Runtime decoding borrows the installed Task's checkpoints. Only the
+    /// caller can inspect the live stop, deadline and memory limit.
+    pub fn try_new_for_read(
+        expected_header: &'a ConnectorEnvelopeHeader,
+        ledger: &'a mut ConnectorDecodeLedger,
+        control: &'a dyn PureCompileControl,
+    ) -> Result<Self, ConnectorCodecError> {
+        let checkpoints = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
+        Ok(Self {
+            expected_header,
+            ledger,
+            compile_checkpoints: Some(checkpoints),
+        })
+    }
+
     pub const fn is_compile_observed(&self) -> bool {
         self.compile_checkpoints.is_some()
     }
 
-    /// Account one completed bounded decoder operation. Legacy runtime decoding
-    /// has no compile scope; pure preparation must use try_new_for_compile.
+    /// Account one bounded operation against the original compile or Task control.
     pub fn observe_compile_step(&mut self) -> Result<(), ConnectorCodecError> {
         if let Some(checkpoints) = &mut self.compile_checkpoints {
             checkpoints.step()?;
@@ -89,6 +103,17 @@ impl<'a> ConnectorDecodeContext<'a> {
     pub fn flush_compile_control(&mut self) -> Result<(), ConnectorCodecError> {
         if let Some(checkpoints) = &mut self.compile_checkpoints {
             checkpoints.flush()?;
+        }
+        Ok(())
+    }
+
+    /// A domain constructor can return its own error type while the
+    /// checkpoints keep the first interruption for the outer codec.
+    pub fn check_read_control(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
+        if let Some(checkpoints) = &mut self.compile_checkpoints {
+            checkpoints
+                .flush()
+                .map_err(novarocks_connector_types::ConnectorError::compile_interruption)?;
         }
         Ok(())
     }
@@ -160,22 +185,26 @@ pub trait ConnectorReadWireDecoder: Send + Sync {
     fn decode_relation_payload(
         &self,
         payload: &ConnectorReadRelationPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorCodecError>;
 
     fn decode_column_payload(
         &self,
         payload: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorCodecError>;
 
     fn decode_transaction_payload(
         &self,
         payload: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorCodecError>;
 
     fn decode_split_payload(
         &self,
         payload: &ConnectorReadSplitPayload,
         facts: &ConnectorReadSplitFacts,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorCodecError>;
 }
 

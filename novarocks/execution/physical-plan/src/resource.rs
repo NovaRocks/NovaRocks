@@ -903,7 +903,7 @@ fn fragment_usage_core<P: TypeValidationPolicy>(
             return Ok(usage);
         }
         if let crate::ValueOrigin::ProviderField { field, .. } = &value.origin {
-            add_encoded_payload_usage(&field.column_payload, &mut usage);
+            add_payload_header_usage(&field.column_payload, &mut usage);
         }
         validate_value_type_core(
             &value.ty,
@@ -1298,7 +1298,7 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
                 if usage.exhausted() {
                     return Ok(());
                 }
-                add_encoded_payload_usage(&column.column_payload, usage);
+                add_payload_header_usage(&column.column_payload, usage);
             }
             add_relation_usage_core(relation, &format!("{path}.relation"), usage, errors, policy)?;
         }
@@ -1680,7 +1680,7 @@ fn add_relation_usage_core<P: TypeValidationPolicy>(
         if usage.exhausted() {
             return Ok(());
         }
-        add_encoded_payload_usage(&field.column.column_payload, usage);
+        add_payload_header_usage(&field.column.column_payload, usage);
         validate_value_type_core(
             &field.ty,
             &format!("{path}.schema[{index}].type"),
@@ -1693,8 +1693,16 @@ fn add_relation_usage_core<P: TypeValidationPolicy>(
 }
 
 fn add_encoded_payload_usage(payload: &ConnectorEncodedPayload, usage: &mut ResourceUsage) {
+    usage.add_bytes(payload.payload().len());
+    add_payload_header_usage(payload, usage);
+}
+
+// A scan references the same opaque bytes from value origins, outputs and
+// relation fields. The frozen read measures the payload and the transport
+// measures the serialized package. Only the header belongs to this structural
+// limit. Writer payloads still use add_encoded_payload_usage.
+fn add_payload_header_usage(payload: &ConnectorEncodedPayload, usage: &mut ResourceUsage) {
     usage.add_byte_counts([
-        payload.payload().len(),
         payload.header().provider_id().as_str().len(),
         payload.header().catalog().catalog_name().as_str().len(),
     ]);
@@ -1712,8 +1720,8 @@ fn add_read_reference_usage(source: &ProviderReadReference, usage: &mut Resource
             .len(),
         source.input_version.as_bytes().len(),
     ]);
-    add_encoded_payload_usage(source.relation.table(), usage);
-    add_encoded_payload_usage(source.relation.view(), usage);
+    add_payload_header_usage(source.relation.table(), usage);
+    add_payload_header_usage(source.relation.view(), usage);
 }
 
 fn add_sink_usage(sink: &FragmentSink, usage: &mut ResourceUsage) {
