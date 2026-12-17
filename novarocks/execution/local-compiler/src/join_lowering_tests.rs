@@ -537,7 +537,6 @@ fn local_of(program: &LocalProgram, physical: NodeId) -> ProgramNodeId {
         })
         .unwrap()
         .local_id()
-        .unwrap()
 }
 
 fn join_node(program: &LocalProgram) -> (ProgramNodeId, &ProgramNodeKind) {
@@ -552,7 +551,7 @@ fn join_node(program: &LocalProgram) -> (ProgramNodeId, &ProgramNodeKind) {
             )
         })
         .unwrap();
-    (node.local_id().unwrap(), node.kind())
+    (node.local_id(), node.kind())
 }
 
 // Select an actual node field for an oracle; this is not an expression binding table.

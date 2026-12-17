@@ -88,7 +88,7 @@ fn fixed_binary_case_roots_preserve_values_and_input_lifetime() {
                             "the real SQL author must preserve both whole CASE roots"
                         );
                     }
-                    sites.push(node.local_id().unwrap());
+                    sites.push(node.local_id());
                 }
             }
         }

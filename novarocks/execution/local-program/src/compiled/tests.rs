@@ -78,11 +78,11 @@ pub(super) fn finish(
         control,
     )
 }
-fn checked(writer: bool, sink: bool, legacy: bool) -> Fixture {
-    checked_with(writer, sink, legacy, false)
+fn checked(writer: bool, sink: bool) -> Fixture {
+    checked_with(writer, sink, false)
 }
 /// The same graph whose one value channel is nullable when `nullable` holds.
-fn checked_with(writer: bool, sink: bool, legacy: bool, nullable: bool) -> Fixture {
+fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
     let control = Control::default();
     let schema = Arc::new(Schema::new(vec![Field::new(
         "v",
@@ -105,16 +105,12 @@ fn checked_with(writer: bool, sink: bool, legacy: bool, nullable: bool) -> Fixtu
     )
     .unwrap();
     let node = |index, kind| {
-        if legacy {
-            ProgramNode::new(index as i32, kind, layout.clone())
-        } else {
-            ProgramNode::new_local(
-                ProgramNodeId::new(index),
-                vec![DiagnosticSourceNodeId::new(u32::MAX)],
-                kind,
-                layout.clone(),
-            )
-        }
+        ProgramNode::new_local(
+            ProgramNodeId::new(index),
+            vec![DiagnosticSourceNodeId::new(u32::MAX)],
+            kind,
+            layout.clone(),
+        )
     };
     let mut nodes = vec![node(0, ProgramNodeKind::Values { values })];
     let mut units = Vec::new();
@@ -280,7 +276,7 @@ fn recipe(field: Field) -> ConnectorWriteRecipe {
 }
 #[test]
 fn final_owner_has_one_complete_chain_and_sparse_actual_graph_origins() {
-    let checked = checked(false, true, false);
+    let checked = checked(false, true);
     let graph_ptr = checked.graph.nodes().as_ptr();
     let program = finish(
         checked,
@@ -297,11 +293,7 @@ fn final_owner_has_one_complete_chain_and_sparse_actual_graph_origins() {
     )
     .unwrap();
     assert_eq!(program.graph().nodes().as_ptr(), graph_ptr);
-    assert!(program.graph().nodes()[0].legacy_node_id().is_none());
-    assert_eq!(
-        program.graph().nodes()[0].local_id(),
-        Some(ProgramNodeId::new(0))
-    );
+    assert_eq!(program.graph().nodes()[0].local_id(), ProgramNodeId::new(0));
     assert_eq!(
         program
             .provenance()
@@ -314,30 +306,18 @@ fn final_owner_has_one_complete_chain_and_sparse_actual_graph_origins() {
     assert!(program.write_recipes().is_empty());
 }
 #[test]
-fn final_owner_rejects_foreign_origins_legacy_identity_and_missing_sink() {
-    for (legacy, sink, source, expected) in [
+fn final_owner_rejects_foreign_origins_and_missing_sink() {
+    for (sink, source, expected) in [
         (
-            false,
             true,
             0,
             LocalProgramCompileError::Origins(CompiledOriginsError::SourceMismatch),
         ),
-        (
-            true,
-            true,
-            u32::MAX,
-            LocalProgramCompileError::Origins(CompiledOriginsError::InvalidLocalIdentity),
-        ),
-        (
-            false,
-            false,
-            u32::MAX,
-            LocalProgramCompileError::MissingSink,
-        ),
+        (false, u32::MAX, LocalProgramCompileError::MissingSink),
     ] {
         assert_eq!(
             finish(
-                checked(false, sink, legacy),
+                checked(false, sink),
                 operators(false, source),
                 &allowed(),
                 CompiledProgramFacts {
@@ -359,7 +339,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
     let id = ProgramNodeId::new(1);
     assert_eq!(
         finish(
-            checked(true, true, false),
+            checked(true, true),
             operators(true, u32::MAX),
             &allowed(),
             CompiledProgramFacts {
@@ -376,7 +356,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
     );
     let exact = recipe(Field::new("v", DataType::Int64, false));
     let program = finish(
-        checked(true, true, false),
+        checked(true, true),
         operators(true, u32::MAX),
         &allowed(),
         CompiledProgramFacts {
@@ -392,7 +372,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
     assert_eq!(program.write_recipes()[&id], exact);
     assert_eq!(
         finish(
-            checked(false, true, false),
+            checked(false, true),
             operators(false, u32::MAX),
             &allowed(),
             CompiledProgramFacts {
@@ -412,7 +392,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
     let renamed = recipe(Field::new("foreign", DataType::Int64, false));
     assert_eq!(
         finish(
-            checked(true, true, false),
+            checked(true, true),
             operators(true, u32::MAX),
             &allowed(),
             CompiledProgramFacts {
@@ -445,7 +425,7 @@ fn writer_projection_admits_either_nullability_direction_but_nothing_else() {
     // obligation, and a non-null value feeding a nullable one needs none.
     for (nullable_value, nullable_target) in [(true, false), (false, true), (true, true)] {
         let program = finish(
-            checked_with(true, true, false, nullable_value),
+            checked_with(true, true, nullable_value),
             operators(true, u32::MAX),
             &allowed(),
             facts(Field::new("v", DataType::Int64, nullable_target)),
@@ -470,7 +450,7 @@ fn writer_projection_admits_either_nullability_direction_but_nothing_else() {
         Field::new("v", DataType::Int32, false),
     ] {
         let error = finish(
-            checked_with(true, true, false, true),
+            checked_with(true, true, true),
             operators(true, u32::MAX),
             &allowed(),
             facts(foreign),
@@ -492,7 +472,7 @@ fn writer_projection_admits_either_nullability_direction_but_nothing_else() {
 fn every_final_author_callback_propagates_original_control_without_rechecking() {
     let baseline = Control::default();
     finish(
-        checked(true, true, false),
+        checked(true, true),
         operators(true, u32::MAX),
         &allowed(),
         CompiledProgramFacts {
@@ -521,7 +501,7 @@ fn every_final_author_callback_propagates_original_control_without_rechecking() 
                 ..Control::default()
             };
             let error = finish(
-                checked(true, true, false),
+                checked(true, true),
                 operators(true, u32::MAX),
                 &allowed(),
                 CompiledProgramFacts {
@@ -570,7 +550,7 @@ fn exchange_input_addresses_cover_exactly_the_actual_exchange_sources() {
     for node in [ProgramNodeId::new(0), ProgramNodeId::new(9)] {
         assert_eq!(
             finish(
-                checked(false, true, false),
+                checked(false, true),
                 operators(false, u32::MAX),
                 &allowed(),
                 CompiledProgramFacts {
@@ -587,7 +567,7 @@ fn exchange_input_addresses_cover_exactly_the_actual_exchange_sources() {
         );
     }
     let program = finish(
-        checked(false, true, false),
+        checked(false, true),
         operators(false, u32::MAX),
         &allowed(),
         CompiledProgramFacts {
@@ -607,7 +587,7 @@ fn scan_input_address_on_a_non_scan_node_is_refused() {
     // The Values root is neither a scan nor a declared scan requirement.
     assert_eq!(
         finish(
-            checked(false, true, false),
+            checked(false, true),
             operators(false, u32::MAX),
             &allowed(),
             CompiledProgramFacts {
@@ -633,7 +613,7 @@ fn aggregate_facts_cover_exactly_the_actual_aggregate_nodes() {
     for node in [ProgramNodeId::new(0), ProgramNodeId::new(9)] {
         assert_eq!(
             finish(
-                checked(false, true, false),
+                checked(false, true),
                 operators(false, u32::MAX),
                 &allowed(),
                 CompiledProgramFacts {
@@ -653,7 +633,7 @@ fn aggregate_facts_cover_exactly_the_actual_aggregate_nodes() {
         );
     }
     let program = finish(
-        checked(false, true, false),
+        checked(false, true),
         operators(false, u32::MAX),
         &allowed(),
         CompiledProgramFacts::default(),
@@ -776,7 +756,7 @@ fn exchange_wire_rejects_nested_nullability_nominal_and_width_changes() {
 }
 
 fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split: bool) -> Fixture {
-    let source = checked(false, true, false);
+    let source = checked(false, true);
     let layout = source.graph.nodes()[0].output_layout().clone();
     let branch = StaticStreamBranch::try_new(
         7,
@@ -898,7 +878,7 @@ fn final_owner_definition_budget_counts_actual_unit_table_positions() {
     let half = novarocks_expression::MAX_STATIC_EXPRESSIONS / 2;
     let unit = crate::test_support::large_static_unit(half);
     assert_eq!(unit.definitions().nodes().len(), half);
-    let mut exact = checked(false, true, false);
+    let mut exact = checked(false, true);
     exact.units = vec![unit.clone(), unit.clone()];
     let accepted = finish(
         exact,
@@ -917,7 +897,7 @@ fn final_owner_definition_budget_counts_actual_unit_table_positions() {
         novarocks_expression::MAX_STATIC_EXPRESSIONS
     );
     assert!(Arc::ptr_eq(&accepted.units()[0], &accepted.units()[1]));
-    let mut over = checked(false, true, false);
+    let mut over = checked(false, true);
     over.units = vec![
         unit.clone(),
         unit,
@@ -970,7 +950,7 @@ fn final_owner_constant_backing_keeps_shared_and_independent_sources() {
     let shared_source = Arc::downgrade(shared.pool().array());
     let independent_source = Arc::downgrade(independent.pool().array());
     assert!(!shared_source.ptr_eq(&independent_source));
-    let mut fixture = checked(false, true, false);
+    let mut fixture = checked(false, true);
     fixture.units = [&shared, &shared, &independent]
         .into_iter()
         .map(|value| {
@@ -1038,7 +1018,7 @@ fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_
         &[(0, EvaluationDemand::Value)],
     );
     for extra in [false, true] {
-        let mut fixture = checked(false, true, false);
+        let mut fixture = checked(false, true);
         fixture.units = vec![unit.clone(), unit.clone()];
         if extra {
             fixture.units.push(one.clone());
@@ -1077,7 +1057,7 @@ fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_
         &[crate::test_support::integer(7)],
         &roots[..root_count - 1],
     );
-    let mut fixture = checked(false, true, false);
+    let mut fixture = checked(false, true);
     fixture.units = vec![unit, near];
     let program = finish(
         fixture,
@@ -1109,7 +1089,7 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
     use novarocks_scalar_types::{
         EvaluationDemand, MAX_CONTROL_DEPTH, SemanticParameters, ValueTypeStorageLifetime,
     };
-    let source = checked(false, true, false);
+    let source = checked(false, true);
     let narrow = source.graph.nodes()[0].output_layout().clone();
     let ty = FunctionValueType::new(DataType::Int64, false);
     let current = crate::test_support::read_unit(
@@ -1307,7 +1287,7 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
 fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
     use novarocks_expression_types::ValueId;
     use novarocks_scalar_types::EvaluationDemand;
-    let source = checked(false, true, false);
+    let source = checked(false, true);
     let output = source.graph.nodes()[0].output_layout().clone();
     let ty = FunctionValueType::new(DataType::Int64, false);
     let schema = Arc::new(Schema::new(vec![

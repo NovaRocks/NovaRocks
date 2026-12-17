@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::ConnectorReadRelationRecipe;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorReadRelationRecipeDraft, FrozenConnectorRead,
-    PureProviderCompileError,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorReadRelationRecipeDraft,
+    ConnectorReadRelationRecipeError, FrozenConnectorRead, PureProviderCompileError,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -67,8 +66,7 @@ impl<E: Error + 'static> Error for ConnectorReadProgramCompileError<E> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorReadProgramRecipe(FrozenConnectorRead);
 impl ConnectorReadProgramRecipe {
-    /// The only sealing path requires complete-input provider validation. The
-    /// legacy payload-only recipe seal cannot construct this compiled result.
+    /// Seal the complete frozen input after provider validation.
     pub fn try_compile_with_provider<C: ConnectorReadProgramCompiler + ?Sized>(
         frozen: &FrozenConnectorRead,
         compiler: &C,
@@ -89,16 +87,14 @@ impl ConnectorReadProgramRecipe {
                     }
                 },
             )?;
-            ConnectorReadRelationRecipe::validate_canonical_header_shape(
-                frozen.scan().recipe(),
-                &canonical,
-            )
-            .map_err(|error| {
-                ConnectorReadProgramCompileError::Contract(ConnectorError::from_domain(
-                    ConnectorErrorKind::InvalidRequest,
-                    error,
-                ))
-            })?;
+            Self::validate_canonical_header_shape(frozen.scan().recipe(), &canonical).map_err(
+                |error| {
+                    ConnectorReadProgramCompileError::Contract(ConnectorError::from_domain(
+                        ConnectorErrorKind::InvalidRequest,
+                        error,
+                    ))
+                },
+            )?;
             work.step()
                 .map_err(ConnectorReadProgramCompileError::Control)?;
             for (original, canonical) in frozen
@@ -125,6 +121,27 @@ impl ConnectorReadProgramRecipe {
             Ok(Self(canonical))
         })();
         work.finish_result(result, ConnectorReadProgramCompileError::Control)
+    }
+
+    fn validate_canonical_header_shape(
+        draft: &ConnectorReadRelationRecipeDraft,
+        canonical: &ConnectorReadRelationRecipeDraft,
+    ) -> Result<(), ConnectorReadRelationRecipeError> {
+        if canonical.binding() != draft.binding() {
+            return Err(ConnectorReadRelationRecipeError::BindingMismatch);
+        }
+        if canonical.relation().kind() != draft.relation().kind()
+            || canonical.columns().len() != draft.columns().len()
+            || canonical.relation().table().header() != draft.relation().table().header()
+            || canonical.relation().view().header() != draft.relation().view().header()
+        {
+            return Err(ConnectorReadRelationRecipeError::PublicFactsMismatch);
+        }
+        Ok(())
+    }
+
+    pub fn relation_header(&self) -> &ConnectorEnvelopeHeader {
+        self.0.scan().recipe().relation().table().header()
     }
 
     pub const fn frozen(&self) -> &FrozenConnectorRead {

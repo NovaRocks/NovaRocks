@@ -46,9 +46,7 @@ uuid = { workspace = true, features = ["v7"] }
 serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
-arrow.workspace = true
 bytes.workspace = true
-novarocks-starrocks.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

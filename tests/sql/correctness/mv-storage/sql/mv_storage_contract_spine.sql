@@ -20,8 +20,8 @@
 -- The aggregate storage contract against the product topology.
 -- CREATE records the bound source, first refresh publishes a visible result,
 -- and a cheap base query rewrites onto it. After a normal restart the
--- frontend reads and manages the same view from the lake. Three former private
--- management calls stay retired. An ordinary full refresh publishes again.
+-- frontend reads and manages the same view from the lake. An ordinary full
+-- refresh publishes again.
 -- The external-refresh-and-cold-recovery and concurrent-external-refresh System
 -- scenarios exercise dispatch faults, original request evidence, and T/S continuation.
 
@@ -148,33 +148,35 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name = 'orde
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" capture '${iceberg_rest_uri}' 'ns_${uuid0}' orders_rollup "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/orders_rollup"
 
 -- query 20
--- @skip_result_check=true
--- @expect_error=Procedure not registered: system.novarocks_mv_management_status
-CALL novarocks_mv_management_status('ice_rest', 'ns_${uuid0}', 'orders_rollup');
-
--- query 21
--- @skip_result_check=true
--- @expect_error=Procedure not registered: system.novarocks_mv_resume_management
-CALL novarocks_mv_resume_management('ice_rest', 'ns_${uuid0}', 'orders_rollup', 'retired', 'retired', 'retired');
-
--- query 22
--- @skip_result_check=true
--- @expect_error=Procedure not registered: system.novarocks_mv_set_owner
-CALL novarocks_mv_set_owner('ice_rest', 'ns_${uuid0}', 'orders_rollup', 'retired');
-
--- query 23
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER MATERIALIZED VIEW orders_rollup EXECUTE rebuild;
 
--- query 24
+-- query 21
 -- @skip_result_check=true
 -- @result_contains=MANAGEABLE
 -- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,slot-changes=0,table-commits=2,full-refreshes=1
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
+-- query 22
+-- @skip_result_check=true
+-- @result_contains=MV refresh: NoChange
+EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
+
+-- query 23
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=4
+REFRESH MATERIALIZED VIEW orders_rollup;
+
+-- query 24
+-- @skip_result_check=true
+SET SESSION ice_rest.incremental_refresh_enabled = false;
+
 -- query 25
 -- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
+-- @result_contains=Aggregate state write: None
+-- @result_contains=Aggregate result publication: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 26
@@ -185,130 +187,113 @@ REFRESH MATERIALIZED VIEW orders_rollup;
 
 -- query 27
 -- @skip_result_check=true
-SET SESSION ice_rest.incremental_refresh_enabled = false;
-
--- query 28
--- @skip_result_check=true
--- @result_contains=MV refresh: NoChange
--- @result_contains=Aggregate state write: None
--- @result_contains=Aggregate result publication: NoChange
-EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
-
--- query 29
--- @skip_result_check=true
--- @expect_update_count=0
--- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=1,view=true,table-commits=2,full-refreshes=1,source=orders,logical-rows=4
-REFRESH MATERIALIZED VIEW orders_rollup;
-
--- query 30
--- @skip_result_check=true
 -- @result_contains=MV_PUBLICATION_UNCHANGED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" unchanged '${iceberg_rest_uri}' 'ns_${uuid0}' orders_rollup "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/orders_rollup"
 
--- query 31
+-- query 28
 -- @skip_result_check=true
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW('east', 'online', 1000), ROW('west', 'store', 2000);
 
--- query 32
+-- query 29
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 -- @result_contains=Aggregate state write: Complete
 -- @result_contains=Aggregate result publication: Replace
 EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 
--- query 33
+-- query 30
 -- @skip_result_check=true
 -- @expect_update_count=4
 -- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
 REFRESH MATERIALIZED VIEW orders_rollup;
 
--- query 34
+-- query 31
 -- @skip_result_check=true
 -- @result_contains=MV_PUBLICATION_REPLACE
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" replace '${iceberg_rest_uri}' 'ns_${uuid0}' orders_rollup "${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-publication/${uuid0}/orders_rollup"
 
--- query 35
+-- query 32
 -- @skip_result_check=true
 RESET SESSION ice_rest.incremental_refresh_enabled;
 
--- query 36
+-- query 33
 -- @skip_result_check=true
 -- @result_contains=MV refresh: NoChange
 EXPLAIN REFRESH MATERIALIZED VIEW orders_rollup;
 
--- query 37
+-- query 34
 -- @skip_result_check=true
 -- @expect_update_count=0
 -- @mv_rest_document_graph=ns_${uuid0}.orders_rollup,publications=2,view=true,table-commits=3,full-refreshes=2,source=orders,logical-rows=4,full-refresh-last=true
 REFRESH MATERIALIZED VIEW orders_rollup;
 
--- query 38
+-- query 35
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = false;
 
--- query 39
+-- query 36
 SELECT region, channel, total, rows_in FROM orders_rollup ORDER BY region, channel;
 
--- query 40
+-- query 37
 SELECT region, channel, SUM(amount) AS total, COUNT(*) AS rows_in
 FROM orders GROUP BY region, channel ORDER BY region, channel;
 
--- query 41
+-- query 38
 -- Compare the same source snapshot across replacement, rename and drop.
 -- @order_sensitive=false
 -- @explain_not_contains=rewritten with mv:
 SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 42
+-- query 39
 -- @skip_result_check=true
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 CREATE OR REPLACE MATERIALIZED VIEW orders_rollup AS SELECT region, channel, SUM(amount) AS replacement_total, COUNT(*) AS rows_in
 FROM orders
 GROUP BY region, channel;
 
--- query 43
+-- query 40
 -- @skip_result_check=true
 -- @result_contains=replacement_total
 SHOW CREATE MATERIALIZED VIEW orders_rollup;
 
--- query 44
+-- query 41
 -- @skip_result_check=true
 REFRESH MATERIALIZED VIEW orders_rollup;
 
--- query 45
+-- query 42
 -- @order_sensitive=false
 -- @explain_contains=rewritten with mv: orders_rollup
 SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 46
+-- query 43
 -- @skip_result_check=true
 ALTER MATERIALIZED VIEW orders_rollup RENAME TO orders_rollup_renamed;
 
--- query 47
+-- query 44
 -- @skip_result_check=true
 -- @result_contains=rewritten with mv: orders_rollup_renamed
 EXPLAIN SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 48
+-- query 45
 -- @order_sensitive=false
 SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 49
+-- query 46
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW orders_rollup_renamed;
 
--- query 50
+-- query 47
 -- @skip_result_check=true
 -- @result_contains=SCAN ns_${uuid0}.orders
 -- @result_not_contains=SCAN ns_${uuid0}.__novarocks_mv_storage_
 EXPLAIN ANALYZE SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 51
+-- query 48
 -- @order_sensitive=false
 -- @explain_not_contains=rewritten with mv:
 SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
--- query 52
+-- query 49
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.ns_${uuid0}.orders_rollup_renamed;

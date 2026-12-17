@@ -190,7 +190,7 @@ fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_ro
         panic!("the actual caller is a Project")
     };
     let site = exprs[0];
-    let actual_node = node.local_id().unwrap();
+    let actual_node = node.local_id();
     let unit = local.unit(site.unit).unwrap();
     assert!(Arc::ptr_eq(unit, &program.unit));
     assert_eq!(site.root, program.roots[0]);

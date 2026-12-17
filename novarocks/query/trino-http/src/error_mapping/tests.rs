@@ -136,40 +136,24 @@ fn assert_wire(error: &TrinoQueryError, name: &str) {
 }
 
 #[test]
-fn retired_metadata_commands_are_syntax_errors_at_the_trino_boundary() {
-    for sql in [
-        "SHOW VIEWS",
-        "SHOW VIEWS FROM x",
-        "SHOW VIEWS IN x",
-        "SHOW BASIC STATS META",
-        "SHOW HISTOGRAM STATS META",
-        "SHOW ALTER TABLE OPTIMIZE",
-        "SHOW ANALYZE",
-        "SHOW ANALYZE JOBS",
-        "SHOW TABLE STATS t",
-        "SHOW MATERIALIZED VIEWS",
-        "SHOW BACKENDS",
-        "CANCEL ANALYZE 1",
-        "KILL ANALYZE 1",
-        "ADMIN RAISE ENGINE ERROR 'CommitUnknown'",
-        "DROP STATS t",
-        "DROP HISTOGRAM ON t (c)",
-        "DROP MULTIPLE COLUMNS STATS t",
-        "ANALYZE FULL TABLE t",
-        "ANALYZE SAMPLE TABLE t",
-        "ANALYZE TABLE t WITH SYNC MODE",
-    ] {
-        let parse = novarocks_sql_parser::parser::parse_statement(sql)
-            .expect_err("retired metadata command must fail in parsing");
-        let user = parse.to_user_error(sql);
-        assert_eq!(user.code().as_str(), "sql.parse.unexpected_token", "{sql}");
-        let service = QueryServiceError::from_user_error(user);
-        let wire = query_error(TrinoErrorSource::Service {
-            error: &service,
-            sql,
-        });
-        assert_wire(&wire, "SYNTAX_ERROR");
-    }
+fn malformed_show_reports_the_unexpected_token_at_the_trino_boundary() {
+    let sql = "SHOW TABLES FROM )";
+    let parse = novarocks_sql_parser::parser::parse_statement(sql).unwrap_err();
+    let user = parse.to_user_error(sql);
+    assert_eq!(user.code().as_str(), "sql.parse.unexpected_token");
+    let service = QueryServiceError::from_user_error(user);
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &service,
+        sql,
+    });
+    assert_wire(&wire, "SYNTAX_ERROR");
+    assert_eq!(
+        wire.error_location,
+        Some(TrinoErrorLocation {
+            line_number: 1,
+            column_number: 18,
+        })
+    );
 }
 
 #[test]

@@ -15,63 +15,38 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
--- @order_sensitive=true
--- Correctness owner: sql-reject. Trino B05-B08 reject these complete
--- statements with SYNTAX_ERROR/USER_ERROR. No external fixture is required.
-
 -- query 1
--- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SHOW VIEWS;
-
--- query 2
--- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SHOW VIEWS FROM x;
-
--- query 3
--- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SHOW BASIC STATS META;
-
--- query 4
--- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SHOW HISTOGRAM STATS META;
-
--- query 5
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CREATE SCHEMA reject_ice.reject_ns;
 
--- query 6
+-- query 2
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CREATE FUNCTION reject_ice.reject_ns.f;
 
--- query 7
+-- query 3
 -- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
 SHOW TABLES FROM trc7_missing_catalog.reject_ns;
 
--- query 8
+-- query 4
 -- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
 SHOW SCHEMAS FROM trc7_missing_catalog;
 
--- query 9
+-- query 5
 -- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
 SHOW COLUMNS FROM trc7_missing_catalog.reject_ns.t;
 
--- query 10
+-- query 6
 -- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
 DESCRIBE trc7_missing_catalog.reject_ns.t;
 
--- query 11
+-- query 7
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW STATS FOR (SELECT 1 AS id);
 
--- query 12
+-- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW CURRENT ROLES FROM reject_ice;
 
--- query 13
+-- query 9
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW ROLE GRANTS FROM reject_ice;
-
--- query 14
--- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
-SHOW PROCESSLIST;

@@ -38,7 +38,7 @@ east	store	65334
 west	online	33367
 west	store	66633
 
--- query 39
+-- query 36
 -- types	varchar	varchar	bigint	bigint
 region	channel	total	rows_in
 east	online	33666	667
@@ -46,7 +46,7 @@ east	store	65334	1334
 west	online	33367	667
 west	store	68633	1334
 
--- query 40
+-- query 37
 -- types	varchar	varchar	bigint	bigint
 region	channel	total	rows_in
 east	online	33666	667
@@ -54,7 +54,15 @@ east	store	65334	1334
 west	online	33367	667
 west	store	68633	1334
 
--- query 41
+-- query 38
+-- types	varchar	varchar	bigint
+region	channel	total
+east	online	33666
+east	store	65334
+west	online	33367
+west	store	68633
+
+-- query 42
 -- types	varchar	varchar	bigint
 region	channel	total
 east	online	33666
@@ -71,14 +79,6 @@ west	online	33367
 west	store	68633
 
 -- query 48
--- types	varchar	varchar	bigint
-region	channel	total
-east	online	33666
-east	store	65334
-west	online	33367
-west	store	68633
-
--- query 51
 -- types	varchar	varchar	bigint
 region	channel	total
 east	online	33666

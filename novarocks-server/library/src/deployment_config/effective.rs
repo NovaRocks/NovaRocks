@@ -606,7 +606,7 @@ fn required_changes(
     use std::collections::BTreeSet;
     use std::fs;
 
-    use super::declarations::{Domain, KeyKind, retired_role_key};
+    use super::declarations::{Domain, KeyKind};
     use super::{DISCOVERY_URI, DefaultPolicy, Policy, properties, roles_include};
 
     let etc_dir = &slot.etc_dir;
@@ -677,12 +677,7 @@ fn required_changes(
                 Policy::Resource(request) => super::resource::default_host_gap(role, request),
                 _ => None,
             });
-            let replacement = (purpose == FilePurpose::Sidecar)
-                .then(|| retired_role_key(canonical))
-                .flatten();
-            let reason = if replacement.is_some() {
-                Some("Retired deployment role property")
-            } else if gap.is_some() {
+            let reason = if gap.is_some() {
                 Some("Requested memory protection is unavailable for this role")
             } else if inventory.is_some_and(|entry| {
                 entry.kind == KeyKind::Defunct || entry.legacy_setter.is_some()
@@ -711,11 +706,11 @@ fn required_changes(
             };
             if let Some(reason) = reason {
                 changes.push(json!({
-                    "action": if replacement.is_some() { "rename-key" } else { "delete-key" },
+                    "action": "delete-key",
                     "file": file, "catalog": null, "key": spelling,
                     "line": raw.line, "reason": reason,
                     "owner": if gap.is_some() { novarocks_memory::protection::COMPONENT } else { declaration.map_or(SERVER.name, |entry| entry.owner.name) },
-                    "recovery": replacement.or(gap).or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
+                    "recovery": gap.or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
                 }));
             }
         }
@@ -880,22 +875,6 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                 note: declaration
                     .recovery
                     .map_or(declaration.description, |recovery| recovery.0),
-            },
-        );
-    }
-
-    for &(old, replacement) in super::declarations::RETIRED_ROLE_KEYS {
-        let declaration = registry
-            .declaration(FilePurpose::Sidecar, replacement)
-            .expect("a retired deployment property names its declared replacement");
-        rows.insert(
-            ("novarocks.properties", old, ""),
-            MatrixRow {
-                roles: matrix_roles(declaration.roles),
-                status: "retired (rename explicit key)",
-                impact: "",
-                owner: SERVER.name,
-                note: replacement,
             },
         );
     }

@@ -512,11 +512,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
             if matches!(node.kind(), ProgramNodeKind::Filter { .. })
                 || matches!(node.kind(), ProgramNodeKind::Scan { residuals, .. } if !residuals.is_empty())
             {
-                assert!(
-                    owner
-                        .replace((program.clone(), node.local_id().unwrap()))
-                        .is_none()
-                );
+                assert!(owner.replace((program.clone(), node.local_id())).is_none());
             }
         }
     }

@@ -601,10 +601,6 @@ mod tests {
         let (be1, _) = input
             .write(ClusterProcessRole::Worker, 1, Some((21, 22)))
             .unwrap();
-        for role in [&fe, &be0, &be1] {
-            let properties = fs::read_to_string(role.join("novarocks.properties")).unwrap();
-            assert!(!properties.contains("novarocks.state-store"));
-        }
         let config = |path, file, key| read_setting(path, &file, key).unwrap();
         assert_eq!(
             config(&fe, RoleFile::Config, "http-server.http.port").as_deref(),

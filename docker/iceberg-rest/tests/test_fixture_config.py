@@ -49,19 +49,15 @@ class FixtureConfigTests(unittest.TestCase):
                          exclusive["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"])
         self.assertEqual(config["exclusive_fixture"]["publication_hook_control_uri"], "http://127.0.0.1:29005")
 
-    def test_upgrade_releases_only_the_retired_sql_port(self):
+    def test_invalid_port_bindings_are_rejected_without_rewriting(self):
         self.render()
         path = self.output / "role-bindings.json"
-        original = json.loads(path.read_text())
-        previous = json.loads(path.read_text())
-        previous["ports"]["trino"] = 8640
-        path.write_text(json.dumps(previous))
-        config = tomllib.loads(self.render().read_text())
-        self.assertEqual(json.loads(path.read_text()), original)
-        env = env_values(self.output / "env.sh")
-        self.assertEqual(env["NOVA_ENV_TRINO_PORT"], env["NOVA_ENV_FE_HTTP_PORT"])
-        self.assertEqual(int(config["cluster"]["trino_port"]), original["ports"]["fe_http"])
-        self.assertNotIn("local-client", (self.output / "roles/coordinator/novarocks.properties").read_text())
+        state = json.loads(path.read_text())
+        state["ports"]["unknown"] = 8640
+        path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, "invalid role port map"):
+            self.render()
+        self.assertEqual(json.loads(path.read_text()), state)
 
     def test_regeneration_preserves_role_identities_and_runtime_data(self):
         self.render()
@@ -69,13 +65,12 @@ class FixtureConfigTests(unittest.TestCase):
         roles = sorted((self.output / "roles").glob("*/node.properties"))
         role_values = [role.read_bytes() for role in roles]
         self.assertEqual(len(set(role_values)), 4)
-        marker = self.output / "coordinator-state.sqlite"
-        self.assertFalse(marker.exists())
-        self.assertNotIn("NOVAROCKS_STATE_STORE_PATH", env_values(self.output / "env.sh"))
-        for role in roles:
-            self.assertNotIn("novarocks.state-store", role.with_name("novarocks.properties").read_text())
+        marker = self.output / "caller-owned.txt"
         marker.write_bytes(b"caller-owned state")
-        self.render()
+        config = tomllib.loads(self.render().read_text())
+        env = env_values(self.output / "env.sh")
+        self.assertEqual(env["NOVA_ENV_TRINO_PORT"], env["NOVA_ENV_FE_HTTP_PORT"])
+        self.assertEqual(int(config["cluster"]["trino_port"]), json.loads(before)["ports"]["fe_http"])
         self.assertEqual((self.output / "role-bindings.json").read_bytes(), before)
         self.assertEqual([role.read_bytes() for role in roles], role_values)
         self.assertEqual(marker.read_bytes(), b"caller-owned state")

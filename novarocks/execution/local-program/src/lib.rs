@@ -66,7 +66,6 @@ pub use contract::{
 };
 pub use creation::ProgramCreationFailure;
 pub use layout::{LayoutCompileError, LayoutCreationFailure, LayoutError, StaticLayout};
-pub use novarocks_connector_api::StaticConnectorScan;
 pub use novarocks_connector_types::{
     ScanColumnId, StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };

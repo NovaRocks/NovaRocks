@@ -104,7 +104,7 @@ fn table_statement_modes_and_like_options_remain_distinct() {
 }
 
 #[test]
-fn drop_and_analyze_preserve_original_shape_and_reject_legacy_suffixes() {
+fn drop_and_analyze_preserve_original_shape() {
     let TrinoStatement::DropTable(drop) = roundtrip("DROP TABLE IF EXISTS cat.s.\"A.B\"") else {
         panic!("expected DROP TABLE");
     };
@@ -130,10 +130,7 @@ fn drop_and_analyze_preserve_original_shape_and_reject_legacy_suffixes() {
         "CREATE TABLE t ()",
         "CREATE TABLE t (id bigint DEFAULT 1 + 2)",
         "CREATE TABLE t (id bigint NOT NULL DEFAULT 5)",
-        "CREATE TABLE t (id bigint) DISTRIBUTED BY HASH(id)",
         "CREATE TABLE t (id bigint);",
-        "DROP TABLE t FORCE",
-        "ANALYZE TABLE t (id)",
     ] {
         assert!(parser::parse_statement(source).is_err(), "{source}");
     }

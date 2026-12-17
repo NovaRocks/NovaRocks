@@ -18,7 +18,7 @@
 use novarocks_connector_types::ConnectorReadBinding;
 use std::sync::Arc;
 
-use crate::{ConnectorReadRelationRecipeCompiler, ConnectorWriteLayoutRecipe};
+use crate::ConnectorWriteLayoutRecipe;
 use arrow_array::Int64Array;
 use arrow_array::RecordBatch;
 use arrow_schema::Schema;
@@ -33,10 +33,9 @@ use crate::connector::write_stack::{
     ConnectorWriteExecution as ConnectorWriteStackExecution,
 };
 use crate::connector::{
-    ConnectorCodecError, ConnectorControlBinding, ConnectorError, ConnectorReadWireDecoder,
-    ConnectorReadWireEncoder, ConnectorWriteControl, ConnectorWriteFragmentWireDecoder,
-    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
-    ConnectorWriteHandleWireEncoder, NormalizedCatalogProperties,
+    ConnectorControlBinding, ConnectorError, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+    ConnectorWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
+    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder, NormalizedCatalogProperties,
 };
 
 /// The complete FE typed-read group for one exact control generation.
@@ -389,29 +388,24 @@ impl ConnectorControlRoleBinding {
     }
 }
 
-/// The complete BE typed-read group for one exact execution binding.
-/// Its pure recipe compiler validates static private facts before task-owned
-/// resources are opened. Design: ADR-0156. The factory requires task-admitted
-/// resources.
+/// Task-time read capabilities for one exact BE execution binding.
+/// The factory opens resources only after Task admission.
 #[derive(Clone)]
 pub struct ConnectorExecutionReadBinding {
     binding: ConnectorReadBinding,
     provider_factory: Arc<dyn ConnectorAdmittedReadProviderFactory>,
     decoder: Arc<dyn ConnectorReadWireDecoder>,
-    recipe_compiler: Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>>,
 }
 
 impl ConnectorExecutionReadBinding {
     pub fn new(
         provider_factory: Arc<dyn ConnectorAdmittedReadProviderFactory>,
         decoder: Arc<dyn ConnectorReadWireDecoder>,
-        recipe_compiler: Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>>,
     ) -> Self {
         Self {
             binding: provider_factory.binding().clone(),
             provider_factory,
             decoder,
-            recipe_compiler,
         }
     }
 
@@ -425,13 +419,6 @@ impl ConnectorExecutionReadBinding {
 
     pub fn decoder(&self) -> Arc<dyn ConnectorReadWireDecoder> {
         Arc::clone(&self.decoder)
-    }
-
-    /// Pure private validation from this exact installed read generation.
-    pub fn recipe_compiler(
-        &self,
-    ) -> Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>> {
-        Arc::clone(&self.recipe_compiler)
     }
 }
 

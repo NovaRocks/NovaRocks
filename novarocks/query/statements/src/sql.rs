@@ -55,9 +55,7 @@ pub mod table_procedure;
 
 /// Typed table and statistics command lowering after Trino parsing.
 pub mod trino_table_command;
-pub use maintenance_call::{
-    PreparedMaintenanceArgument, PreparedMaintenanceCall, PreparedMaintenanceValue,
-};
+pub use maintenance_call::{PreparedMaintenanceArgument, PreparedMaintenanceCall};
 
 /// Typed DML statement-shape admission errors and their stable user-error descriptors.
 pub mod dml_admission;

@@ -34,9 +34,7 @@ use std::{
     fmt,
 };
 
-/// Compiled-only receiver address of one actual `ExchangeSource` node. A
-/// compiled node has no legacy identity, so the program carries the
-/// physical routing facts explicitly instead of deriving them from a node ID.
+/// Physical routing for an `ExchangeSource`, recorded independently of its local ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompiledExchangeRouting {
     Unpartitioned,
@@ -75,10 +73,8 @@ pub struct CompiledExchangeInput {
     pub hash_partition_slots: Box<[SlotId]>,
 }
 
-/// Compiled-only physical address of one actual provider `Scan` node. A
-/// compiled node has no legacy identity, so the program names the
-/// physical node that keys every relation's task-local work-unit queue, range scope and
-/// scan assignment instead of deriving it from a node ID.
+/// Physical address of a provider `Scan`. It keys the task-local work-unit
+/// queue, range scope and scan assignment independently of the local ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompiledScanInput {
     /// Physical NodeId of the scan; runtime splits are addressed to it.

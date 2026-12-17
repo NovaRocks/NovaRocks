@@ -20,16 +20,11 @@
 //! `novarocks_imv_stateless_rebuild` observes the public V and its exact
 //! managed storage documents directly from the lake and reports its exact document revisions.
 //!
-//! Because this "bypass the runtime caches and rebuild from the lake" surface
-//! must never exist on a production path, the procedure is guarded behind the
-//! explicit finite MV domain grants for the current FE launch. It is
-//! wired only through the standalone CALL dispatch and is exercised by the
-//! sql-test runner's `@imv_stateless_rebuild` directive.
+//! The development FE requires a finite grant for the current launch.
+//! The SQL runner invokes this procedure through `@imv_stateless_rebuild`.
 //!
-//! The historical `package` and `provenance` level names remain in the
-//! test-only procedure vocabulary. They now mean readable V/B/L/C and an exact
-//! published P respectively. An MV created but never refreshed has no P and
-//! reports `package`.
+//! `package` requires readable V/B/L/C and `provenance` requires an exact
+//! published P. An MV created but never refreshed has no P and reports `package`.
 
 use std::sync::Arc;
 
@@ -110,10 +105,10 @@ impl ImvStatelessRebuildRequest {
             return Err("Iceberg procedures must use system namespace".to_string());
         }
 
-        let table = typed_string_argument(statement, "table")
+        let table = typed_string_argument(statement, "table")?
             .ok_or_else(|| format!("{PROCEDURE_NAME} requires a `table` argument"))?;
         let (namespace, mv) = split_table_reference(table, current_database)?;
-        let required_level = match typed_string_argument(statement, "level") {
+        let required_level = match typed_string_argument(statement, "level")? {
             Some(level) => StatelessLevel::from_sql(level)?,
             None => StatelessLevel::Package,
         };
@@ -129,17 +124,22 @@ impl ImvStatelessRebuildRequest {
 fn typed_string_argument<'a>(
     statement: &'a PreparedMaintenanceCall,
     name: &str,
-) -> Option<&'a str> {
-    statement.arguments.iter().find_map(|argument| {
-        let argument_name = argument.name.as_ref()?;
-        (normalize_identifier(&argument_name.value).ok()?.as_str() == name).then(|| {
-            let literal = argument.value.literal()?;
-            let LiteralKind::String(value) = &literal.kind else {
-                return None;
-            };
-            Some(value.as_str())
-        })?
-    })
+) -> Result<Option<&'a str>, String> {
+    for argument in &statement.arguments {
+        let Some(argument_name) = &argument.name else {
+            continue;
+        };
+        if normalize_identifier(&argument_name.value)? != name {
+            continue;
+        }
+        let LiteralKind::String(value) = &argument.value.kind else {
+            return Err(format!(
+                "{PROCEDURE_NAME} `{name}` must be a string literal"
+            ));
+        };
+        return Ok(Some(value.as_str()));
+    }
+    Ok(None)
 }
 
 /// Split a `table` argument into `(namespace, mv)`. A bare name inherits the
@@ -435,30 +435,29 @@ mod tests {
     }
 
     #[test]
-    fn trino_rebuild_arguments_use_the_original_request_decoder() {
+    fn explicit_rebuild_level_must_be_a_supported_string_literal() {
         use novarocks_query::api::CommandErrorKind;
         use novarocks_sql_parser::{ast::TrinoStatement, parser};
 
-        let legacy = parse_request(
-            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'orders', level => 'provenance')",
-            "analytics",
-        ).unwrap();
         let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'orders', level => 'provenance')"#;
-        let TrinoStatement::Call(parsed) = parser::parse_statement(sql).unwrap() else {
-            panic!("expected CALL");
-        };
-        let call = PreparedMaintenanceCall::from_trino(&parsed).unwrap();
         let expected = ImvStatelessRebuildRequest {
             catalog: "ice".into(),
             namespace: "analytics".into(),
             mv: "orders".into(),
             required_level: StatelessLevel::Provenance,
         };
-        assert_eq!(legacy, expected);
-        assert_eq!(
-            ImvStatelessRebuildRequest::from_typed_call(&call, "analytics").unwrap(),
-            Some(expected)
-        );
+        assert_eq!(parse_request(sql, "analytics").unwrap(), expected);
+        for (level, reason) in [
+            ("NULL", "`level` must be a string literal"),
+            ("1", "`level` must be a string literal"),
+            ("'other'", "unknown stateless rebuild level"),
+        ] {
+            let sql = format!(
+                r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'orders', level => {level})"#
+            );
+            let error = parse_request(&sql, "analytics").unwrap_err();
+            assert!(error.contains(reason), "{sql}: {error}");
+        }
         let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'orders', level => lower('PACKAGE'))"#;
         let TrinoStatement::Call(parsed) = parser::parse_statement(sql).unwrap() else {
             panic!("expected CALL");
@@ -469,7 +468,7 @@ mod tests {
 
     #[test]
     fn typed_call_lowerer_defers_non_target_procedures() {
-        let source = r#"CALL ice.system.rewrite_manifests("table" => 'analytics.mv_orders')"#;
+        let source = r#"CALL ice.system.unknown_proc("table" => 'analytics.mv_orders')"#;
         let TrinoStatement::Call(statement) = parse_statement(source).unwrap() else {
             panic!("expected typed CALL statement");
         };

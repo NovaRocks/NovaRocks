@@ -43,11 +43,10 @@ use super::{HiveTransactionHandle, IcebergColumnHandle, IcebergReadSplit, Iceber
 
 mod program_fields;
 mod program_recipe;
-mod recipe;
 pub(crate) use program_fields::public_read_schema;
 #[cfg(test)]
 pub(crate) use program_fields::system_public_read_schema;
-pub use recipe::IcebergReadRecipeCompiler;
+pub use program_recipe::IcebergReadRecipeCompiler;
 
 const MAX_PRIVATE_READ_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PRIVATE_RETAINED_BYTES: usize = 64 * 1024 * 1024;

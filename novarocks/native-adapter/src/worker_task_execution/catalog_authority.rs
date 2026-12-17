@@ -201,9 +201,7 @@ pub(super) fn validate_compiled_task_catalogs(
     for node in program.graph().nodes() {
         match node.kind() {
             ProgramNodeKind::Scan { source, .. } => {
-                if let Some(recipe) = source.compiled() {
-                    actual.insert(recipe.frozen().scan().recipe().binding().catalog_handle());
-                }
+                actual.insert(source.frozen().scan().recipe().binding().catalog_handle());
             }
             ProgramNodeKind::WriteLayoutKey { recipe, .. } => {
                 actual.insert(recipe.draft().binding().catalog_handle());

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded, provider-validated relation recipes and Task split inputs.
+//! Bounded relation recipe drafts for provider validation.
 //!
 //! The neutral carrier never interprets private bytes. An exact provider codec
 //! decodes every field of a draft, checks its private facts, and re-encodes a
@@ -34,9 +34,6 @@ use crate::{
 
 pub const MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CONNECTOR_RECIPE_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_CONNECTOR_RECIPE_ADDRESSES: usize = 256;
-pub const MAX_CONNECTOR_RECIPE_AFFINITY_BYTES: usize = 4_096;
-pub const MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT: u64 = 100_000_000;
 const RECIPE_IDENTITY_AND_ALLOCATION_CHARGE: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,7 +41,6 @@ pub enum ConnectorReadRelationRecipeError {
     Header(ConnectorCodecContractError),
     BindingMismatch,
     PublicFactsMismatch,
-    InvalidSplitFacts,
     PayloadTooLarge,
     RecipeTooLarge,
 }
@@ -57,7 +53,6 @@ impl fmt::Display for ConnectorReadRelationRecipeError {
             Self::PublicFactsMismatch => {
                 "connector read recipe public facts changed during canonicalization"
             }
-            Self::InvalidSplitFacts => "connector read recipe split facts are invalid",
             Self::PayloadTooLarge => "connector read recipe payload exceeds the hard limit",
             Self::RecipeTooLarge => "connector read recipe exceeds the retained byte limit",
         })
@@ -70,136 +65,6 @@ impl std::error::Error for ConnectorReadRelationRecipeError {
             Self::Header(source) => Some(source),
             _ => None,
         }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorRecipeHostAddress {
-    host: Arc<str>,
-    port: u16,
-}
-
-impl ConnectorRecipeHostAddress {
-    pub fn try_new(
-        host: impl AsRef<str>,
-        port: u16,
-    ) -> Result<Self, ConnectorReadRelationRecipeError> {
-        let host = host.as_ref();
-        if host.is_empty() || host.len() > 255 {
-            return Err(ConnectorReadRelationRecipeError::InvalidSplitFacts);
-        }
-        Ok(Self {
-            host: Arc::from(host),
-            port,
-        })
-    }
-
-    pub fn host(&self) -> &str {
-        &self.host
-    }
-
-    pub const fn port(&self) -> u16 {
-        self.port
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadRecipeSplitFacts {
-    remotely_accessible: bool,
-    addresses: Arc<[ConnectorRecipeHostAddress]>,
-    affinity_key: Option<Arc<str>>,
-    split_weight: u64,
-    retained_size_in_bytes: u64,
-}
-
-impl ConnectorReadRecipeSplitFacts {
-    pub fn try_new(
-        remotely_accessible: bool,
-        addresses: Vec<ConnectorRecipeHostAddress>,
-        affinity_key: Option<impl AsRef<str>>,
-        split_weight: u64,
-        retained_size_in_bytes: u64,
-    ) -> Result<Self, ConnectorReadRelationRecipeError> {
-        let affinity_key = affinity_key.map(|value| Arc::<str>::from(value.as_ref()));
-        if addresses.len() > MAX_CONNECTOR_RECIPE_ADDRESSES
-            || affinity_key
-                .as_ref()
-                .is_some_and(|value| value.len() > MAX_CONNECTOR_RECIPE_AFFINITY_BYTES)
-            || split_weight == 0
-            || split_weight > MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT
-            || retained_size_in_bytes > MAX_CONNECTOR_RECIPE_BYTES as u64
-        {
-            return Err(ConnectorReadRelationRecipeError::InvalidSplitFacts);
-        }
-        Ok(Self {
-            remotely_accessible,
-            addresses: Arc::from(addresses),
-            affinity_key,
-            split_weight,
-            retained_size_in_bytes,
-        })
-    }
-
-    pub const fn remotely_accessible(&self) -> bool {
-        self.remotely_accessible
-    }
-
-    pub fn addresses(&self) -> &[ConnectorRecipeHostAddress] {
-        &self.addresses
-    }
-
-    pub fn affinity_key(&self) -> Option<&str> {
-        self.affinity_key.as_deref()
-    }
-
-    pub const fn split_weight(&self) -> u64 {
-        self.split_weight
-    }
-
-    pub const fn retained_size_in_bytes(&self) -> u64 {
-        self.retained_size_in_bytes
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorReadRecipeSplitKind {
-    Data,
-    TableChanges,
-    ChangeWindow,
-    SystemManifest,
-    SystemRelation,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadRecipeSplitDraft {
-    kind: ConnectorReadRecipeSplitKind,
-    payload: ConnectorEncodedPayload,
-    facts: ConnectorReadRecipeSplitFacts,
-}
-
-impl ConnectorReadRecipeSplitDraft {
-    pub const fn new(
-        kind: ConnectorReadRecipeSplitKind,
-        payload: ConnectorEncodedPayload,
-        facts: ConnectorReadRecipeSplitFacts,
-    ) -> Self {
-        Self {
-            kind,
-            payload,
-            facts,
-        }
-    }
-
-    pub const fn kind(&self) -> ConnectorReadRecipeSplitKind {
-        self.kind
-    }
-
-    pub const fn payload(&self) -> &ConnectorEncodedPayload {
-        &self.payload
-    }
-
-    pub const fn facts(&self) -> &ConnectorReadRecipeSplitFacts {
-        &self.facts
     }
 }
 
@@ -633,7 +498,7 @@ mod tests {
     use super::*;
     use crate::{
         CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId,
+        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationKind,
     };
     use bytes::Bytes;
     pub(super) fn binding(version: u8) -> ConnectorReadBinding {
@@ -660,5 +525,40 @@ mod tests {
             ),
             bytes,
         )
+    }
+
+    #[test]
+    fn draft_rejects_cross_generation_and_oversized_payload() {
+        let current = binding(1);
+        let other = binding(2);
+        let relation = ConnectorReadRelationPayload::new(
+            ConnectorReadRelationKind::Table,
+            payload(&current, ConnectorCodecCategory::ReadTable, Bytes::new()),
+            payload(
+                &other,
+                ConnectorCodecCategory::ReadView,
+                Bytes::from_static(b"view"),
+            ),
+        );
+        assert_eq!(
+            ConnectorReadRelationRecipeDraft::try_new(current.clone(), relation, vec![]),
+            Err(ConnectorReadRelationRecipeError::Header(
+                ConnectorCodecContractError::CatalogMismatch
+            ))
+        );
+        let oversized = payload(
+            &current,
+            ConnectorCodecCategory::ReadTable,
+            Bytes::from(vec![0; MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES + 1]),
+        );
+        let relation = ConnectorReadRelationPayload::new(
+            ConnectorReadRelationKind::Table,
+            oversized,
+            payload(&current, ConnectorCodecCategory::ReadView, Bytes::new()),
+        );
+        assert_eq!(
+            ConnectorReadRelationRecipeDraft::try_new(current, relation, vec![]),
+            Err(ConnectorReadRelationRecipeError::PayloadTooLarge)
+        );
     }
 }

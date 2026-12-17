@@ -29,7 +29,7 @@ use novarocks_connector_types::{
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use super::{IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
+use super::{MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
 use crate::provider_types::IcebergReadTypes;
 use crate::typed_read::{
     IcebergRuntimeRelation,
@@ -37,6 +37,10 @@ use crate::typed_read::{
 };
 
 type Failure = PureProviderCompileError<ConnectorCodecError>;
+
+/// Pure validation of the complete frozen Iceberg read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IcebergReadRecipeCompiler;
 
 impl ConnectorReadProgramCompiler for IcebergReadRecipeCompiler {
     type Error = ConnectorCodecError;

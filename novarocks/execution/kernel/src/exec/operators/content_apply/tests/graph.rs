@@ -428,7 +428,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             (0..layout.slots().len()).map(move |ordinal| {
                 (
                     ProgramChannelSite::Layout {
-                        node: node.local_id().unwrap(),
+                        node: node.local_id(),
                         role: ProgramChannelLayoutRole::NodeOutput,
                         ordinal: ordinal as u32,
                     },
@@ -441,10 +441,10 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
         .nodes()
         .iter()
         .map(|node| {
-            let id = LocalOperatorId::new(node.local_id().unwrap().index() as u32);
+            let id = LocalOperatorId::new(node.local_id().index() as u32);
             LocalOperatorProvenance {
                 id,
-                lowered_nodes: Box::from([node.local_id().unwrap()]),
+                lowered_nodes: Box::from([node.local_id()]),
                 sources: node.physical_sources().into(),
                 origin: LocalOperatorOrigin::Direct,
                 cost_owner: id,

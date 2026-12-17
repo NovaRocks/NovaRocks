@@ -30,7 +30,7 @@ use novarocks_connector_types::CatalogManagementMode;
 
 use crate::launch::{LaunchLocation, role_name};
 
-use super::declarations::{Domain, InventoryKey, KeyKind, retired_role_key};
+use super::declarations::{Domain, InventoryKey, KeyKind};
 use super::properties::{self, RawProperty};
 use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenceIdentity};
 use super::report::property_report;
@@ -407,28 +407,6 @@ impl RoleDirectory {
             )?,
         };
         input.record_data_directory(path, source);
-        for (key, entry) in &input.sidecar {
-            if let Some(replacement) = retired_role_key(key) {
-                return Err(input
-                    .error(&entry.source, DiagnosticKind::DefunctKey, Some(replacement))
-                    .into());
-            }
-            if let Some(declaration) = registry.declaration(FilePurpose::Sidecar, key)
-                && let Policy::Unsupported(impact) = declaration.policy
-            {
-                return Err(input
-                    .error(
-                        &entry.source,
-                        DiagnosticKind::Unsupported(impact),
-                        Some(
-                            declaration
-                                .recovery
-                                .map_or(declaration.description, |recovery| recovery.0),
-                        ),
-                    )
-                    .into());
-            }
-        }
         let mut published_sources = BTreeMap::new();
         let registrations = input
             .sidecar
@@ -1051,20 +1029,7 @@ impl RoleDirectory {
     }
 
     pub(crate) fn finish(mut self) -> Result<EffectiveReport, Diagnostic> {
-        if let Some((key, entry)) = self.sidecar.first_key_value() {
-            if let Some(declaration) = self.declaration(FilePurpose::Sidecar, key)
-                && let Policy::Unsupported(impact) = declaration.policy
-            {
-                return Err(self.error(
-                    &entry.source,
-                    DiagnosticKind::Unsupported(impact),
-                    Some(
-                        declaration
-                            .recovery
-                            .map_or(declaration.description, |recovery| recovery.0),
-                    ),
-                ));
-            }
+        if let Some(entry) = self.sidecar.values().next() {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::UnknownKey,

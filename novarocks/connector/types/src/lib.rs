@@ -82,11 +82,8 @@ pub use read_facts::{
 pub use read_program::FrozenConnectorRead;
 pub use read_public::{ConnectorReadPublicFacts, TypedReadCreationFailure};
 pub use recipe::{
-    ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts, ConnectorReadRecipeSplitKind,
-    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ConnectorRecipeHostAddress,
-    MAX_CONNECTOR_RECIPE_ADDRESSES, MAX_CONNECTOR_RECIPE_AFFINITY_BYTES,
-    MAX_CONNECTOR_RECIPE_BYTES, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT, ReadRecipeOwnedError,
+    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, MAX_CONNECTOR_RECIPE_BYTES,
+    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES, ReadRecipeOwnedError,
 };
 pub use source_schema_facts::{
     ConnectorReadExecutionSchema, ConnectorSourceFieldFacts, ConnectorSourceInitialDefault,

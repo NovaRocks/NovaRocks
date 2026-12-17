@@ -222,65 +222,6 @@ fn resolve_parts(
     Ok((value, carrier))
 }
 
-/// Report a retired declaration in persisted SQL using the same AST words
-/// accepted by the Trino declaration resolver.
-pub fn find_retired_type_in_query(query: &ast::Query) -> Option<(Span, String)> {
-    struct RetiredType(Option<(Span, String)>);
-    impl ast::Visit for RetiredType {
-        fn visit_type_name(&mut self, syntax: &ast::TypeName) {
-            if self.0.is_some() {
-                return;
-            }
-            if let ast::TypeKind::Generic(generic) = &syntax.kind {
-                let name = generic.name.value.to_ascii_lowercase();
-                if is_retired_type_name(&name)
-                    || (name == "decimal"
-                        && matches!(generic.arguments.first(), Some(ast::DataTypeParameter::Numeric(p)) if p.parsed_value > 38))
-                {
-                    self.0 = Some((syntax.span, generic.name.value.clone()));
-                    return;
-                }
-            }
-            ast::walk_type_name(self, syntax);
-        }
-
-        fn visit_expr(&mut self, expr: &ast::Expr) {
-            if self.0.is_some() {
-                return;
-            }
-            if let ast::Expr::Literal(ast::Literal {
-                kind: ast::LiteralKind::Generic(literal),
-                span,
-            }) = expr
-                && is_retired_type_name(&literal.type_name.to_ascii_lowercase())
-            {
-                self.0 = Some((*span, literal.type_name.clone()));
-                return;
-            }
-            ast::walk_expr(self, expr);
-        }
-    }
-    let mut visitor = RetiredType(None);
-    ast::walk_query(&mut visitor, query);
-    visitor.0
-}
-
-fn is_retired_type_name(name: &str) -> bool {
-    matches!(
-        name,
-        "largeint"
-            | "string"
-            | "float"
-            | "datetime"
-            | "binary"
-            | "dec"
-            | "numeric"
-            | "bool"
-            | "character"
-            | "decimal256"
-    )
-}
-
 pub(super) fn supports_literal_type_name(name: &str) -> bool {
     validate_typed_string_type_name(name, novarocks_sql_parser::SYNTHETIC).is_ok()
 }
