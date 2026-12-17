@@ -93,7 +93,6 @@ impl UnitReceiverOwner {
 }
 
 #[cfg(novarocks_dev_controls)]
-#[derive(Clone)]
 pub(in crate::runtime) struct ExchangeProgress {
     observer: Arc<dyn TestEventObserver>,
     pub(in crate::runtime) origin: Instant,
@@ -350,10 +349,10 @@ impl ExecutionExchangeRegistry {
             let state = receiver.mu.lock().expect("exchange receiver");
             if let (Some(observer), Some(origin)) = (&state.test_observer, state.observation_origin)
             {
-                slots.progress = Some(ExchangeProgress {
+                slots.progress = Some(Arc::new(ExchangeProgress {
                     observer: observer.clone(),
                     origin,
-                });
+                }));
             }
             slots
         };

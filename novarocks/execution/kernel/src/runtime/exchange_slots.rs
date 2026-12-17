@@ -761,7 +761,7 @@ impl ExchangeSlotRegistry {
 #[derive(Clone)]
 pub struct ExchangeSlotInstance {
     #[cfg(novarocks_dev_controls)]
-    pub(super) progress: Option<super::exchange::ExchangeProgress>,
+    pub(super) progress: Option<Arc<super::exchange::ExchangeProgress>>,
     core: Arc<Registry>,
     instance: Arc<Instance>,
 }

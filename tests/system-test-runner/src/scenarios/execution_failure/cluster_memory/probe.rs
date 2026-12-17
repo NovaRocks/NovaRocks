@@ -677,11 +677,19 @@ impl History {
     }
     pub fn windows(&self, index: usize) -> Result<Vec<(u64, u64, bool)>> {
         let id = self.id(index);
+        let high = id[0]
+            .as_i64()
+            .context("missing query namespace")?
+            .to_string();
+        let low = id[1]
+            .as_u64()
+            .context("missing query sequence")?
+            .to_string();
         let mut windows = Vec::new();
         for park in self.events.iter().filter(|row| {
             row["event"] == "growth_park"
-                && row["query_high"] == id[0].to_string()
-                && row["query_low"] == id[1].to_string()
+                && row["query_high"] == high
+                && row["query_low"] == low
                 && row["parks"] == "1"
         }) {
             ensure!(
