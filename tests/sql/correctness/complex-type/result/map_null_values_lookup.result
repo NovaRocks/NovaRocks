@@ -9,3 +9,23 @@ id	found_value	missing_value
 1	NULL	NULL
 2	NULL	NULL
 3	NULL	NULL
+
+-- query 4
+-- types	boolean	double	double	double	boolean	boolean
+reordered	partial_match	unmatched_null	null_map	empty_maps	empty_left
+true	0.64	NULL	NULL	true	true
+
+-- query 5
+-- types	double	boolean	boolean	boolean
+missing_key	matched_zero	zero_norm	left_order
+1.0	true	true	true
+
+-- query 11
+-- types	integer	boolean	boolean	boolean	boolean	boolean	boolean	boolean
+id	dot_ok	dense_one	dense_neg_inf	sparse_zero	sparse_neg_inf	sparse_nan	opposite
+1	true	true	false	true	false	false	false
+2	true	false	true	true	false	false	false
+3	true	NULL	NULL	false	true	false	false
+4	true	NULL	NULL	false	false	true	false
+5	true	NULL	NULL	NULL	NULL	NULL	NULL
+6	true	false	false	false	false	false	true
