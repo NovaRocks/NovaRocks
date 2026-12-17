@@ -38,6 +38,8 @@ use crate::position_delete::{FILE_PATH_COLUMN, POS_COLUMN};
 use super::super::split::{IcebergDeleteFileParams, IcebergSplitParams};
 use super::*;
 
+mod key_storage;
+
 const DATA_FILE: &str = "/warehouse/data/a.parquet";
 const OTHER_DATA_FILE: &str = "/warehouse/data/b.parquet";
 

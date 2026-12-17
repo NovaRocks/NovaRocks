@@ -3595,6 +3595,7 @@ dependencies = [
 name = "novarocks-iceberg"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "anyhow",
  "apache-avro",
  "arrow",
@@ -3604,6 +3605,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
+ "hashbrown 0.14.5",
  "iceberg",
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",

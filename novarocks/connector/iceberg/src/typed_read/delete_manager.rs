@@ -125,6 +125,9 @@ impl<T: Send + Sync + 'static> SharedLoad<T> {
     }
 }
 
+#[cfg(test)]
+mod key_storage;
+
 const UNION_SHARDS: usize = 32;
 struct EqualityUnion {
     group: EqualityFieldGroup,

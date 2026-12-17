@@ -37,6 +37,7 @@ novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
 novarocks-observation-markers.workspace = true
+allocator-api2.workspace = true
 anyhow.workspace = true
 apache-avro.workspace = true
 base64.workspace = true
@@ -49,6 +50,7 @@ bytes.workspace = true
 crc32fast = "1"
 flate2 = "1.1.5"
 futures.workspace = true
+hashbrown.workspace = true
 ordered-float = "4"
 parquet = { workspace = true, features = ["arrow", "variant_experimental"] }
 prost.workspace = true
