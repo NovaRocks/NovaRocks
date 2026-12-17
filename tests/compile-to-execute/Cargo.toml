@@ -11,7 +11,6 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-builtin-functions.workspace = true
 novarocks-connector-api.workspace = true
 arrow.workspace = true
 novarocks-sql.workspace = true
@@ -29,6 +28,7 @@ runtime-inputs = []
 env-inputs = []
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-sql-parser.workspace = true

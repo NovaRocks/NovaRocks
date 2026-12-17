@@ -360,7 +360,7 @@ fn public_n_state_column_runs_selected_single_and_partial_final_with_last_alias_
                 Arc::clone(list.values())
             };
             assert!(!host.ledger.lock().unwrap().loans.is_empty());
-            std::thread::spawn(move || drop(child)).join().unwrap();
+            std::thread::scope(|scope| scope.spawn(move || drop(child)).join().unwrap());
             clean(&host);
         }
     }

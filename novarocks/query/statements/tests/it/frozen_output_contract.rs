@@ -16,19 +16,22 @@
 // under the License.
 use super::fixtures::{freeze, freeze_root_purpose, table_free_sql};
 use arrow::datatypes::DataType;
+use novarocks_functions::testkit::installed_bundles;
+use novarocks_numeric_functions::NumericFunctions;
 use novarocks_query::{
     api::QueryExecutionKind,
     preparation::{CompletedPhysicalPlanCandidate, OutputContract},
 };
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_sql_testkit::sql_source as nonnull_source;
+use novarocks_sql_testkit::sql_source_in;
 use std::ptr;
 #[test]
 fn numeric_unary_public_transport_same_original_source_and_all_consumers() {
+    let functions = installed_bundles(&[&NumericFunctions]);
     for dt in [DataType::Int8, DataType::Int16, DataType::Int32] {
         let sql = "SELECT -k AS original_negated, k AS original_source, -k AS repeated_alias FROM fixture";
-        let original = nonnull_source(sql, dt.clone());
-        let source = nonnull_source(sql, dt.clone());
+        let original = sql_source_in(functions.clone(), sql, dt.clone());
+        let source = sql_source_in(functions.clone(), sql, dt.clone());
         let borrowed = source
             .checked_original_result_declaration_observed(&SqlCompileControl::unbounded())
             .unwrap()
@@ -88,7 +91,7 @@ fn numeric_unary_public_transport_same_original_source_and_all_consumers() {
         // Preserve the original false-public-obligation rejection at the
         // exact root boundary. Only the two computed negations are forged.
         let wrong_candidate = CompletedPhysicalPlanCandidate::for_sql_program(
-            nonnull_source(sql, dt.clone()),
+            sql_source_in(functions.clone(), sql, dt.clone()),
             &SqlCompileControl::unbounded(),
         )
         .unwrap();
@@ -212,8 +215,9 @@ fn assert_decimal_float32_source_output(scale: i8) {
     let sql = "SELECT CAST(k AS REAL) AS original_cast FROM fixture";
     let dtype = DataType::Decimal128(38, scale);
     // The shared connector source authors a nonnullable input column.
-    let before = nonnull_source(sql, dtype.clone());
-    let source = nonnull_source(sql, dtype);
+    let functions = installed_bundles(&[&novarocks_functions::testkit::TextIdentity]);
+    let before = sql_source_in(functions.clone(), sql, dtype.clone());
+    let source = sql_source_in(functions, sql, dtype);
     let original = source
         .checked_original_result_declaration_observed(&control)
         .unwrap()
@@ -250,7 +254,11 @@ fn decimal_real_sql_explicit_cast_boundary_literal_output_declaration() {
     for prefix in ["", "-"] {
         let literal = "DECIMAL '40000000000000000000000000000000000000'";
         let sql = format!("SELECT CAST({prefix}{literal} AS REAL) AS boundary_literal");
-        let source = nonnull_source(&sql, DataType::Int8);
+        let source = sql_source_in(
+            installed_bundles(&[&NumericFunctions]),
+            &sql,
+            DataType::Int8,
+        );
         let original = source.original_public_result_declaration().unwrap();
         assert_eq!(original.fields()[0].ty.data_type(), &DataType::Float32);
         assert!(!original.fields()[0].ty.nullable());

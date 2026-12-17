@@ -354,6 +354,7 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 | owner | 输入契约 | 允许依赖的生产者 | 生产组合点 | 依据 |
 |---|---|---|---|---|
 | `novarocks-execution` | `LocalProgram`（`novarocks-local-program`） | `novarocks-local-compiler`，及其生产闭包内的 `novarocks-physical-plan` | BE 一侧 `novarocks-native-adapter` 负责编译并绑定本地程序 | Execution 的算子、管线和宿主测试经物理计划片段与局部编译器取得 `LocalProgram` |
+| 消费函数目录的 Expression、SQL、Query、Coordinator、MV、LocalCompiler、LocalProgram、Execution 和 Native Adapter | `novarocks-functions` 的 `EngineFunctionCatalog`、`PureEngineFunctionCatalog` 及所选绑定 | 测试调用涉及的 `novarocks-*-functions` 族包，不含组装包 | Server 在 `compiled_composition.rs` 通过 `FunctionBundleContributor::contribute` 的产物组装语句目录与受检目录，分别交给原 FE、BE 路径 | 契约在各自生产闭包内。真实重载的签名、算法与声明来源只能由相应族提供，框架自身无法构造该作者。族包的生产依赖不含 FE 或 BE 应用。测试用 `bundle_metadata`、`installed_bundles` 或 `scalar_subset` 只取所需输入。 |
 
 新增一行需要同时满足四个条件，并在改动中给出证据：
 
@@ -362,7 +363,7 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 3. 生产者的公开生产 API 直接产出该类型，并且生产上由同一角色的组合点把生产者的输出交给 owner；
 4. 生产者自己的生产闭包不含另一角色一侧的 crate。
 
-新增一行是一次普通的指南修订；改变这四个条件要写新的 ADR，部分替代 ADR-0229。SQL、parser 与应用层 crate 不在表内，
+新增一行是一次普通的指南修订；改变这四个条件要写新的 ADR，部分替代 ADR-0229。SQL、parser 与应用层 crate 仍不能作为生产者，
 以 SQL 文本为输入的测试仍按替换检验归 owner 或进接缝测试 package。Plan Codec 也不在表内：Execution 不消费 package。
 检查 package 编解码本身、或要靠非法 package 触发的测试属于接缝测试；package 只是用来构造输入的，按替换检验去掉 package
 往返，改为从物理计划片段经局部编译器取输入，留在 Execution。

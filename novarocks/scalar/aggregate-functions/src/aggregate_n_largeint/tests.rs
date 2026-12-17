@@ -473,7 +473,7 @@ fn reached_out_of_range_limit_retains_its_typed_data_until_last_clone() {
     let alias = data.clone();
     drop(data);
     assert!(!host.ledger.lock().unwrap().blocks.is_empty());
-    std::thread::spawn(move || drop(alias)).join().unwrap();
+    std::thread::scope(|scope| scope.spawn(move || drop(alias)).join().unwrap());
     clean(&host);
 }
 #[test]
@@ -546,7 +546,7 @@ fn empty_and_nonempty_child_aliases_hold_original_output_until_cross_thread_last
             Arc::clone(list.values())
         };
         assert!(!host.ledger.lock().unwrap().loans.is_empty());
-        std::thread::spawn(move || drop(child)).join().unwrap();
+        std::thread::scope(|scope| scope.spawn(move || drop(child)).join().unwrap());
         clean(&host);
     }
 }

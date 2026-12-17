@@ -41,7 +41,7 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         query: Box::new(query.clone()),
         current_database: "db".to_owned(),
         catalog: &catalog,
-        functions: functions,
+        functions,
         sealed_functions: sealed.clone(),
         constant_policy: crate::application::test_constant_policy(),
         control: SqlCompileControl::unbounded(),

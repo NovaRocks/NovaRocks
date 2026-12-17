@@ -216,3 +216,47 @@ fn real_unknown_binding_and_resolver_errors_precede_armed_completion_control() {
         );
     }
 }
+
+#[test]
+fn control_signatures_keep_widening_and_exact_common_targets() {
+    use arrow_schema::DataType::{Boolean, Float64, Int8, Int64};
+    use novarocks_functions::{FunctionArgumentType, FunctionResultType, binding_test_control};
+    let catalog = catalog();
+    for (name, types, expected) in [
+        ("coalesce", vec![Int8, Int64], Int64),
+        ("if", vec![Boolean, Int8, Int64], Int64),
+        ("ifnull", vec![Int8, Float64], Float64),
+        ("coalesce", vec![Int64, Int64, Int64], Int64),
+    ] {
+        let args = types
+            .into_iter()
+            .map(|ty| value(FunctionValueType::new(ty, true)))
+            .collect::<Vec<_>>();
+        let binding = catalog
+            .resolve_bound_user(
+                name,
+                FunctionKind::Scalar,
+                request(&args),
+                binding_test_control(),
+            )
+            .unwrap();
+        let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
+            panic!("scalar result")
+        };
+        assert_eq!(result.data_type(), &expected);
+        for (index, arg) in binding.selected.argument_types.iter().enumerate() {
+            let FunctionArgumentType::Value(target) = arg else {
+                panic!("value target")
+            };
+            let source_is_condition = name == "if" && index == 0;
+            assert_eq!(
+                target.data_type(),
+                if source_is_condition {
+                    &Boolean
+                } else {
+                    &expected
+                }
+            );
+        }
+    }
+}

@@ -50,7 +50,7 @@ type Build = fn(
 ) -> Result<FunctionDefinition, FunctionCatalogError>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Variant {
+enum AggregateVariant {
     Primary,
     TopN,
     VariantKeys,
@@ -66,7 +66,7 @@ pub(super) struct Aggregate {
     visibility: FunctionVisibility,
     semantics: Option<AggregateSemantics>,
     distinct: Option<&'static str>,
-    variant: Variant,
+    variant: AggregateVariant,
     ordered: bool,
     nullable: bool,
     state_nullable: bool,
@@ -93,7 +93,7 @@ impl Aggregate {
             visibility: FunctionVisibility::Public,
             semantics: None,
             distinct: None,
-            variant: Variant::Primary,
+            variant: AggregateVariant::Primary,
             ordered: false,
             nullable: true,
             state_nullable: true,
@@ -140,20 +140,20 @@ impl Aggregate {
         self
     }
     pub(super) fn top_n(mut self) -> Self {
-        self.variant = Variant::TopN;
+        self.variant = AggregateVariant::TopN;
         self.state("top-n-state-v1")
     }
     pub(super) fn variant_keys(mut self) -> Self {
-        self.variant = Variant::VariantKeys;
+        self.variant = AggregateVariant::VariantKeys;
         self.state("variant-key-state-v1")
     }
     fn is_top_n(&self) -> bool {
-        self.variant == Variant::TopN
+        self.variant == AggregateVariant::TopN
     }
     fn operation(&self) -> &'static str {
         match (self.variant, self.name) {
-            (Variant::TopN, "min") => "min_n",
-            (Variant::TopN, "max") => "max_n",
+            (AggregateVariant::TopN, "min") => "min_n",
+            (AggregateVariant::TopN, "max") => "max_n",
             _ => self.name,
         }
     }
@@ -163,9 +163,9 @@ impl Aggregate {
         abi: PureKernelAbi,
     ) -> Result<ProtocolOverload<Self>, FunctionCatalogError> {
         let version = match self.variant {
-            Variant::Primary => "selected-v1",
-            Variant::TopN => "top-n-selected-v1",
-            Variant::VariantKeys => "variant-key-selected-v1",
+            AggregateVariant::Primary => "selected-v1",
+            AggregateVariant::TopN => "top-n-selected-v1",
+            AggregateVariant::VariantKeys => "variant-key-selected-v1",
         };
         self.entry(Implementation::Installed {
             effects,
@@ -558,7 +558,7 @@ impl AggregateResolver {
                 declaration = self
                     .variants
                     .iter()
-                    .find(|v| v.variant == Variant::VariantKeys)
+                    .find(|v| v.variant == AggregateVariant::VariantKeys)
                     .ok_or(FunctionBindingError::NoMatchingOverload)?;
             }
         }

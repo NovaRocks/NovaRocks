@@ -4576,7 +4576,6 @@ name = "novarocks-sql-testkit"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-connector-types",
  "novarocks-expression-types",

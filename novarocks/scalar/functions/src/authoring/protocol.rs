@@ -54,6 +54,7 @@ pub struct RegisteredOverloads<V> {
     pub declared_only: Vec<FunctionOverloadId>,
 }
 
+// Design: ADR-0322 (docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)
 /// Assemble the whole name before publishing it to the catalogue. The caller
 /// supplies the typed resolver and kernel for the resulting keyed variants.
 pub fn register_overloads<V>(

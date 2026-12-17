@@ -409,35 +409,3 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
         coverage_evidence: Box::default(),
     }
 }
-
-pub fn sql_source(sql: &str, dtype: DataType) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_in(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        sql,
-        dtype,
-    )
-}
-
-pub fn sql_source_with_semantics(
-    sql: &str,
-    dtype: DataType,
-    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
-) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_semantics_in(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        sql,
-        dtype,
-        sql_semantics,
-    )
-}
-
-pub fn sql_source_with_declared_fields(
-    sql: &str,
-    fields: &[Field],
-) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_declared_fields_in(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        sql,
-        fields,
-    )
-}

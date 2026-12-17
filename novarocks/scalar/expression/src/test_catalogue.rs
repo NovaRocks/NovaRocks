@@ -97,7 +97,7 @@ pub(crate) fn array_probe() -> PureEngineFunctionCatalog {
     let probe = novarocks_collection_functions::array_projection_diagnostic_private_test_catalog(
         &novarocks_value_functions::ValueFunctions,
     );
-    let functions = novarocks_functions::testkit::installed_functions(|builder| {
+    novarocks_functions::testkit::installed_functions(|builder| {
         for definition in probe
             .definitions()
             .iter()
@@ -106,8 +106,7 @@ pub(crate) fn array_probe() -> PureEngineFunctionCatalog {
             builder.register(definition.clone())?;
         }
         Ok(())
-    });
-    functions
+    })
 }
 
 pub(crate) fn array_source() -> PureEngineFunctionCatalog {

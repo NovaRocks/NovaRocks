@@ -30,9 +30,7 @@ use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source_in;
-use novarocks_test_compile_to_execute::programs::{
-    batch, producer_root, programs, programs_with_catalogue,
-};
+use novarocks_test_compile_to_execute::programs::{batch, producer_root, programs_with_catalogue};
 use std::{sync::Arc, time::Duration};
 
 struct Control;
@@ -86,7 +84,10 @@ fn same_source_case(scale: i8) {
     let dtype = DataType::Decimal128(38, scale);
     let sql = "SELECT CAST(k AS REAL) AS original_cast FROM fixture";
     // ColumnDef and Arrow Field are authored false by the existing real connector seam.
-    let source = sql_source_in(crate::fixtures::product_functions(), sql, dtype.clone());
+    let functions = Arc::new(novarocks_builtin_functions::testkit::scalar_subset(&[
+        "if", "coalesce",
+    ]));
+    let source = sql_source_in(functions.clone(), sql, dtype.clone());
     let mut casts = 0;
     for fragment in source.plan().fragments().values() {
         for physical in fragment.nodes().values() {
@@ -110,7 +111,7 @@ fn same_source_case(scale: i8) {
         casts > 0,
         "actual SQL must retain the real DECIMAL-to-REAL cast"
     );
-    let programs = programs(&source);
+    let programs = programs_with_catalogue(&source, &functions);
     let (program, root) = producer_root(&programs);
     let values = Arc::new(
         Decimal128Array::from(vec![0_i128, 4, -4, 1])

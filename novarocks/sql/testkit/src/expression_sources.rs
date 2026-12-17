@@ -154,11 +154,3 @@ pub fn inspect_ordered_scan_source(source: &SqlAuthoredPhysicalPlan) -> usize {
     );
     counts[0]
 }
-
-pub fn signed_inlist_source(sql: &str, dtype: DataType) -> SqlAuthoredPhysicalPlan {
-    signed_inlist_source_in(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        sql,
-        dtype,
-    )
-}

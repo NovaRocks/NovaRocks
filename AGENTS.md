@@ -411,6 +411,14 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
   [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
 
+- `novarocks/scalar/functions/src/authoring/protocol.rs` 按作者顺序登记重载，派生键并保存变体。
+  系统族贡献会话声明，名字诊断随语句目录传递。SQL 的 `analyzer/resolve_expr.rs` 在逻辑选型后
+  检查普通调用的语法实参数，再分析排序键。控制调用与正则的按需求值协议在 Functions，
+  正则匹配算法在字符串族。集合族提供高阶重载与 UNNEST，窗口族提供专用窗口。
+  `aggregate-functions/src/registration.rs` 和 `mv-functions/src/aggregate.rs` 分别登记聚合与
+  隐藏维护调用。函数依赖经原目录解析，优化与维护消费原绑定的聚合语义。
+  共享状态操作见 `functions/src/aggregate_values/`。重载键只按原字节传递，见 ADR-0322、ADR-0285。
+
 - `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。
   `temporal-functions` 提供时钟、AT 与日历重载，`conversion-functions` 贡献隐藏转换，
   `json-functions` 贡献 JSON 标量与构造器。共用时间、类型关系和 JSON 值操作在 Functions。
