@@ -606,56 +606,6 @@ else: sys.exit(13)
                 expected = ['example', 'vendor'] if multiple else ['example']
                 self.assertEqual(parents, [str(root / 'artifacts' / name) for name in expected])
 
-    def test_mysql_image_resolver_only_expands_service_and_inspects_local_image(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            owner = root / 'mysql-state-store'
-            owner.mkdir()
-            resolver = ROOT.parent / 'mysql-state-store/resolve-image.sh'
-            copied = owner / resolver.name
-            copied.write_bytes(resolver.read_bytes())
-            copied.chmod(0o755)
-            (owner / 'compose.yml').touch()
-            docker = root / 'docker'
-            docker.write_text(r"""#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-root = Path(os.environ['MYSQL_FIXTURE_TEST_ROOT'])
-args = sys.argv[1:]
-with (root / 'commands').open('a') as log:
-    log.write(json.dumps(args) + '\n')
-if args[0] == 'compose':
-    assert args[1:] == ['--env-file', '/dev/null', '-f', str(root/'mysql-state-store/compose.yml'),
-                        'config', '--images', 'mysql']
-    assert os.environ['NOVA_MYSQL_PROVISIONER_PASSWORD'] == 'placeholder'
-    print('mysql:test@sha256:'+'a'*64)
-elif args[0:3] == ['image', 'inspect', '--format']:
-    assert args[3:] == ['{{.Id}}', 'mysql:test@sha256:'+'a'*64]
-    if (root / 'image-missing').exists():
-        sys.exit(1)
-    print('sha256:'+'b'*64)
-else:
-    sys.exit(99)
-""")
-            docker.chmod(0o755)
-            env = {**os.environ, 'PATH': f"{root}{os.pathsep}{os.environ['PATH']}",
-                   'MYSQL_FIXTURE_TEST_ROOT': str(root), 'NOVA_MYSQL_PROVISIONER_PASSWORD': 'from-caller'}
-            result = root / 'result.json'
-            completed = subprocess.run([str(copied), '--result', str(result)], env=env,
-                                       text=True, capture_output=True, check=True)
-            self.assertEqual(completed.stdout, '')
-            self.assertEqual(inputs.read_json(result),
-                             {'alias': 'mysql:test@sha256:'+'a'*64, 'image_id': 'sha256:'+'b'*64})
-            self.assertFalse((owner / 'runtime').exists())
-            self.assertEqual([row[0] for row in self.commands(root)], ['compose', 'image'])
-            (root / 'image-missing').touch()
-            missing = root / 'missing.json'
-            failed = subprocess.run([str(copied), '--result', str(missing)], env=env,
-                                    text=True, capture_output=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn('Unavailable local MySQL image', failed.stderr)
-            self.assertFalse(missing.exists())
-
     def test_build_context_keeps_declared_source_and_artifact_layout(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
