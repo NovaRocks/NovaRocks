@@ -417,6 +417,16 @@ impl CaseRequirements {
                     &at("runner-owned action or observation"),
                 );
             }
+            if meta
+                .tags
+                .iter()
+                .any(|tag| tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG)
+            {
+                self.exclusive = true;
+                self.fault_profile = true;
+                self.source("exclusive", &at("FE first scan hold"));
+                self.source("fault_profile", &at("FE first scan hold"));
+            }
             if process_action || process_log {
                 self.exclusive = true;
                 self.source(

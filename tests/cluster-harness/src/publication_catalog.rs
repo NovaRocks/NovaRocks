@@ -1070,6 +1070,16 @@ impl FixtureFaultGuard {
             .wait_for_trace_event(&self.arm_id, "retained-before-forwarding", deadline)
     }
 
+    pub fn wait_until_stream_paused(&self, deadline: Instant) -> Result<()> {
+        self.control
+            .wait_for_trace_event(&self.arm_id, "response-stream-paused", deadline)
+    }
+
+    pub fn wait_until_stream_exited(&self, deadline: Instant) -> Result<()> {
+        self.control
+            .wait_for_trace_event(&self.arm_id, "response-stream-exited", deadline)
+    }
+
     pub fn wait_until_downstream_successful_hold(&self, deadline: Instant) -> Result<()> {
         self.control.wait_for_trace_event(
             &self.arm_id,
@@ -1334,6 +1344,7 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
             | CatalogWireAction::HeadView
     );
     match fault {
+        PublicationFault::StreamResponse => action == CatalogWireAction::NamespaceList,
         PublicationFault::HoldStateCreateSuccess => action == CatalogWireAction::PublishStagedTable,
         PublicationFault::BeforeDispatch
         | PublicationFault::BeforeDispatchForbidden
@@ -1773,6 +1784,41 @@ async fn stream_response(state: AppState, armed: ArmedNextFault, response: Respo
         state: state.clone(),
         armed: armed.clone(),
     });
+    // The exact discovery fault owns an incomplete body until its client
+    // disconnects, the caller releases the arm, or the fixture stops.
+    if armed
+        .wire_target
+        .as_ref()
+        .is_some_and(|t| t.action == CatalogWireAction::NamespaceList)
+    {
+        if bytes.len() < 2 {
+            return temporary_failure("cannot split the namespace listing");
+        }
+        let first = bytes.slice(..1);
+        let rest = bytes.slice(1..);
+        let stream = tokio_stream::iter([(0, first), (1, rest)]).then(move |(index, bytes)| {
+            let exit = exit.clone();
+            async move {
+                if index == 0 {
+                    record_fault_event(&exit.state, &exit.armed, "response-stream-chunk");
+                    return Ok::<Bytes, std::io::Error>(bytes);
+                }
+                let mut stopped = exit.state.stopped.clone();
+                record_fault_event(&exit.state, &exit.armed, "response-stream-paused");
+                if !exit.armed.released.load(Ordering::Acquire) && !*stopped.borrow() {
+                    tokio::select! {
+                        _=exit.armed.release.notified()=>{},
+                        _=stopped.changed()=>{},
+                    }
+                }
+                if *stopped.borrow() {
+                    return Err(std::io::Error::other("discovery stream stopped"));
+                }
+                Ok(bytes)
+            }
+        });
+        return Response::from_parts(parts, Body::from_stream(stream));
+    }
     let stream = tokio_stream::iter(bytes.to_vec()).then(move |byte| {
         let exit = Arc::clone(&exit);
         let mut stopped = state.stopped.clone();
@@ -4132,6 +4178,72 @@ mod tests {
         );
         assert_eq!(traffic, TrafficCounters::default());
         assert_eq!(counts, MutationCounts::default());
+    }
+
+    #[test]
+    fn discovery_stream_distinguishes_client_disconnect_release_and_shutdown() {
+        use std::io::{Read, Write};
+        for mode in ["disconnect", "release", "shutdown"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let downstream = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                consume_downstream_request(&mut stream);
+                let body = r#"{"namespaces":[]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+            let mut fixture =
+                PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+            let control = fixture.control().unwrap();
+            let mut guard = control
+                .arm_wire_target(
+                    CatalogWireTarget {
+                        action: CatalogWireAction::NamespaceList,
+                        namespace: vec![],
+                        name: None,
+                        destination: None,
+                    },
+                    PublicationFault::StreamResponse,
+                )
+                .unwrap();
+            let mut response = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap()
+                .get(format!("{}/v1/namespaces", fixture.uri()))
+                .send()
+                .unwrap();
+            let mut first = [0; 1];
+            response.read_exact(&mut first).unwrap();
+            assert_eq!(first, [b'{']);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            guard.wait_until_stream_paused(deadline).unwrap();
+            assert!(!guard.trace().to_string().contains("response-stream-exited"));
+            match mode {
+                "disconnect" => drop(response),
+                "release" => {
+                    assert!(guard.release().unwrap());
+                    assert_eq!(response.text().unwrap(), r#""namespaces":[]}"#);
+                }
+                _ => {
+                    fixture.shutdown().unwrap();
+                    drop(response);
+                }
+            }
+            guard.wait_until_stream_exited(deadline).unwrap();
+            if mode != "shutdown" {
+                guard.finish().unwrap();
+                fixture.shutdown().unwrap();
+            }
+            downstream.join().unwrap();
+        }
     }
 
     #[test]

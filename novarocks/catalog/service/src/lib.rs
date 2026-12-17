@@ -49,6 +49,8 @@ pub use desired_state::{
 pub use generation::{
     CatalogGenerationError, CatalogGenerationOwner, CatalogGenerationPin, PreparedCatalogGeneration,
 };
+#[cfg(novarocks_dev_controls)]
+pub use service::MaterializationObserver;
 pub use service::{
     CatalogApplicationService, CatalogMaterializationConfig, CatalogProjectionCounts,
 };

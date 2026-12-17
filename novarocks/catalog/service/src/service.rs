@@ -228,7 +228,42 @@ pub struct CatalogApplicationService {
     catalog_materializers: Mutex<CatalogMaterializers>,
     complete_reachable_catalogs: Mutex<Option<BTreeSet<CatalogHandle>>>,
     next_generation: AtomicU64,
+    #[cfg(novarocks_dev_controls)]
+    observer: Option<Arc<dyn MaterializationObserver>>,
     scheduler: ProjectionScheduler,
+}
+
+/// A development session can delay the original attempt before opening the Provider.
+#[cfg(novarocks_dev_controls)]
+pub trait MaterializationObserver: Send + Sync {
+    fn before<'a>(
+        &'a self,
+        key: &'a CatalogHandle,
+        attempt: u64,
+        context: &'a MaterializationContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        (),
+                        novarocks_connector_api::connector::ConnectorMaterializationError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    >;
+    fn admitted(&self, key: &CatalogHandle, attempt: u64);
+}
+
+#[cfg(novarocks_dev_controls)]
+impl CatalogApplicationService {
+    pub fn with_materialization_observer(
+        mut self,
+        observer: Arc<dyn MaterializationObserver>,
+    ) -> Self {
+        self.observer = Some(observer);
+        self
+    }
 }
 
 impl CatalogApplicationService {
@@ -246,6 +281,8 @@ impl CatalogApplicationService {
             catalog_materializers: Mutex::new(CatalogMaterializers::default()),
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
+            #[cfg(novarocks_dev_controls)]
+            observer: None,
             scheduler: ProjectionScheduler::new(CatalogMaterializationConfig::default()),
         }
     }
@@ -281,6 +318,8 @@ impl CatalogApplicationService {
             catalog_materializers: Mutex::new(CatalogMaterializers::default()),
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
+            #[cfg(novarocks_dev_controls)]
+            observer: None,
             scheduler: ProjectionScheduler::new(materialization_config),
         }
     }
@@ -947,7 +986,14 @@ impl CatalogApplicationService {
             };
             let result = tokio::time::timeout_at(
                 tokio::time::Instant::from_std(context.deadline()),
-                factory.materialize(properties.clone(), context.clone()),
+                async {
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(observer)=&self.observer {
+                        observer.before(&key,attempts,&context).await?;
+                        context.check_active()?;
+                    }
+                    factory.materialize(properties.clone(), context.clone()).await
+                },
             )
             .await
             .unwrap_or_else(|_| {
@@ -978,6 +1024,12 @@ impl CatalogApplicationService {
                             self.admit_catalog(entry.config().instance_id())
                                 .require_ready(entry.config().instance_id())
                         };
+                        #[cfg(novarocks_dev_controls)]
+                        if completion.is_ok()
+                            && let Some(observer) = &self.observer
+                        {
+                            observer.admitted(&key, attempts);
+                        }
                         for waiter in self.take_completion_waiters(&key, token) {
                             let _ = waiter.send(completion.clone());
                         }

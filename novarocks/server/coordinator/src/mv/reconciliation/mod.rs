@@ -21,6 +21,8 @@ pub(crate) mod schedule;
 
 mod round;
 mod scan;
+#[cfg(novarocks_dev_controls)]
+pub(crate) mod test_controls;
 
 use crate::{
     application::CoordinatorApplicationHost,
@@ -60,6 +62,12 @@ impl Reconciler {
                         .desired_catalogs()
                         .map_err(|_| "desired catalog enumeration failed".to_string())
                 }),
+                #[cfg(novarocks_dev_controls)]
+                controls_test: host
+                    .test_session
+                    .as_ref()
+                    .and_then(|s| s.mv.as_ref())
+                    .and_then(|m| m.index.clone()),
                 application: host.catalog_application_port(),
                 controls: host.typed_connector_control(),
                 index,
@@ -110,6 +118,12 @@ impl Reconciler {
     }
 
     pub(crate) fn stop(&self) {
+        #[cfg(novarocks_dev_controls)]
+        if !self.sources.wake.stop_view().is_stopped()
+            && let Some(c) = &self.sources.controls_test
+        {
+            c.event("stop", serde_json::Value::Null);
+        }
         self.sources.wake.stop();
     }
 
@@ -122,6 +136,13 @@ impl Reconciler {
             .await
             .map_err(|_| "MV reconciliation shutdown timed out".to_owned())?;
         self.join = None;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = &self.sources.controls_test {
+            c.event(
+                "joined",
+                serde_json::json!({"success":matches!(result,Ok(Ok(())))}),
+            );
+        }
         result.map_err(|error| format!("MV reconciliation task failed: {error}"))?
     }
 }

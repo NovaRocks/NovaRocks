@@ -43,6 +43,8 @@ pub(super) struct Sources {
     pub(super) application: Arc<dyn CatalogApplicationPort>,
     pub(super) controls: Arc<dyn ConnectorControlResolver>,
     pub(super) index: RewriteIndex,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) controls_test: Option<Arc<super::test_controls::Controls>>,
     pub(super) wake: Arc<AdmissionWake>,
 }
 
@@ -119,6 +121,16 @@ impl Sources {
             targets.extend(desired.keys().cloned());
             targets.extend(base.starts().keys().cloned());
         }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = &self.controls_test {
+            let selected=targets.iter().filter(|n|c.observes(n)).map(|n|serde_json::json!({
+                "catalog":n.as_str(),
+                "start":base.starts().get(n).map(|r|uuid::Uuid::from_bytes(r.to_bytes())),
+                "pending":batch.requested.contains(n),
+                "due":batch.due.iter().filter(|(name,_)|name==n).map(|(_,r)|uuid::Uuid::from_bytes(r.to_bytes())).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>();
+            c.event("begin",serde_json::json!({"trigger":batch.trigger.label(),"targets":selected,"entries":c.entries(&self.index)}));
+        }
         let mut partial = false;
         let mut observations = BTreeMap::new();
         for name in &targets {
@@ -144,6 +156,15 @@ impl Sources {
                                 Ok(Some(coverage)) => {
                                     partial |= !coverage.failed_namespaces.is_empty()
                                         || !coverage.failed_views.is_empty();
+                                    #[cfg(novarocks_dev_controls)]
+                                    if let Some(c) = &self.controls_test
+                                        && c.observes(name)
+                                    {
+                                        c.event("coverage",serde_json::json!({"catalog":name.as_str(),"runtime":uuid::Uuid::from_bytes(runtime.to_bytes()),
+                                            "views":coverage.candidates.iter().map(|v|uuid::Uuid::from_bytes(v.view_uuid)).collect::<Vec<_>>(),
+                                            "failed_namespaces":coverage.failed_namespaces.iter().map(|n|n.as_ref()).collect::<Vec<_>>(),
+                                            "failed_views":coverage.failed_views.iter().map(|v|(v.namespace.as_ref(),v.view.as_ref())).collect::<Vec<_>>()}));
+                                    }
                                     base.prepare(name.clone(), runtime, coverage)?;
                                     Observation::Covered(runtime)
                                 }
@@ -162,8 +183,30 @@ impl Sources {
                 Observation::Unavailable | Observation::Failed(_) | Observation::StaleRetry
             );
             tracing::debug!(?name, ?result, "MV reconciliation catalog processed");
+            #[cfg(novarocks_dev_controls)]
+            if let Some(c) = &self.controls_test
+                && c.observes(name)
+            {
+                let (state, id) = match result {
+                    Observation::Failed(id) => ("failed", Some(id)),
+                    Observation::Covered(id) => ("covered", Some(id)),
+                    Observation::Unavailable => ("unavailable", None),
+                    Observation::Static => ("static", None),
+                    Observation::StaleRetry => ("stale-retry", None),
+                    Observation::Deleted => ("deleted", None),
+                };
+                c.event("catalog",serde_json::json!({"catalog":name.as_str(),"status":state,"runtime":id.map(|id|uuid::Uuid::from_bytes(id.to_bytes()))}));
+            }
             observations.insert(name.clone(), result);
             metrics.catalog_processed();
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = &self.controls_test
+            && let Err(e) = c.merge().await
+        {
+            tracing::warn!(%e,"MV reconciliation merge barrier failed");
+            self.wake.stop_view().stopped().await;
+            return Ok((Outcome::Abandoned, vec![]));
         }
         self.publish(base, observations, schedule, partial)
     }
@@ -230,21 +273,44 @@ impl Sources {
                 self.wake.request(name);
             }
         }
-        Ok((
-            if partial {
-                Outcome::Partial
-            } else {
-                Outcome::Complete
-            },
-            updates,
-        ))
+        let outcome = if partial {
+            Outcome::Partial
+        } else {
+            Outcome::Complete
+        };
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = &self.controls_test {
+            let changes=receipt.changes.iter().filter(|(n,_)|c.observes(n)).map(|(n,change)|serde_json::json!({
+                "catalog":n.as_str(),"adopted":change.adopted,"retired":change.retired,"discarded":change.discarded
+            })).collect::<Vec<_>>();
+            c.event("published",serde_json::json!({"outcome":outcome.label(),"changes":changes,"entries":c.entries(&self.index)}));
+        }
+        Ok((outcome, updates))
     }
 
     pub(super) async fn run(self, interval: Duration, metrics: Arc<Metrics>) -> Result<(), String> {
         let mut schedule = Schedule::new(interval);
         let stop = self.wake.stop_view();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = &self.controls_test {
+            tokio::select! {
+                biased;
+                _ = stop.stopped()=>return Ok(()),
+                result=c.wait(super::test_controls::Stage::First,None)=>{
+                    if let Err(e)=result{
+                        tracing::warn!(%e,"MV reconciliation startup barrier failed");
+                        stop.stopped().await;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         while let Some(batch) = schedule.next(&self.wake).await {
             let start = Instant::now();
+            #[cfg(novarocks_dev_controls)]
+            if let Some(c) = &self.controls_test {
+                c.start();
+            }
             metrics.start();
             let (outcome, updates) = tokio::select! {
                 biased;
@@ -257,6 +323,15 @@ impl Sources {
                     }
                 }
             };
+            #[cfg(novarocks_dev_controls)]
+            if outcome == Outcome::Abandoned
+                && let Some(c) = &self.controls_test
+            {
+                c.event(
+                    "abandoned",
+                    serde_json::json!({"stopped":stop.is_stopped()}),
+                );
+            }
             metrics.finish(batch.trigger, outcome, start.elapsed());
             tracing::info!(trigger=batch.trigger.label(),outcome=outcome.label(),elapsed=?start.elapsed(),"MV reconciliation round finished");
             if stop.is_stopped() {

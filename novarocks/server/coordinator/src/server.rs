@@ -162,6 +162,15 @@ impl CoordinatorRoleProducts {
         {
             self.catalog_shutdown_calls += 1;
         }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = self
+            .mv_rewrite
+            .controls
+            .as_ref()
+            .and_then(|m| m.index.as_ref())
+        {
+            c.event("catalog-close", serde_json::Value::Null);
+        }
         crate::application::trace_shutdown_stage("product_catalog_join_started");
         let result = self.catalog_runtime.shutdown_until(deadline).await;
         crate::application::trace_shutdown_stage("product_catalog_join_returned");

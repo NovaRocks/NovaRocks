@@ -414,3 +414,45 @@ impl ObservedQuery {
         }
     }
 }
+
+/// Each token belongs to one declared coordinator launch.
+pub(in crate::scenarios) fn index_first(directory: &Path, token: &str) -> Result<DomainGrant> {
+    ensure!(
+        directory.is_absolute(),
+        "MV first scan directory must be absolute"
+    );
+    std::fs::create_dir_all(directory)?;
+    Ok(action(
+        token,
+        json!({"action":"index-first","token":token,"directory":directory}),
+    ))
+}
+
+pub(in crate::scenarios) fn index_release(directory: &Path, token: &str) -> Result<()> {
+    let staged = directory.join(format!("{token}.pending"));
+    std::fs::write(&staged, token)?;
+    std::fs::rename(staged, directory.join(format!("{token}.release")))?;
+    Ok(())
+}
+
+pub(in crate::scenarios) fn index_events(log: &str, token: &str) -> Result<Vec<Value>> {
+    let mut events = Vec::new();
+    for line in log.split_inclusive('\n').filter(|l| l.ends_with('\n')) {
+        if let Some((_, payload)) = line.split_once(novarocks_observation_markers::MV_INDEX_EVENT) {
+            let event: Value = serde_json::from_str(payload.trim())?;
+            if event["token"] == token {
+                if let Some(first) = events.first() {
+                    let first: &Value = first;
+                    for key in ["session", "launch", "process"] {
+                        ensure!(
+                            first[key] == event[key],
+                            "MV index token spans multiple {key} identities"
+                        );
+                    }
+                }
+                events.push(event);
+            }
+        }
+    }
+    Ok(events)
+}

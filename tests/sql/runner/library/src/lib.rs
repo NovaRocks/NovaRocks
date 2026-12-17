@@ -3930,6 +3930,11 @@ fn run_case_observed(
     let fault_cleanup_errors = fault_injection::FaultStepCleanupErrors::default();
     let mut view_fixtures = iceberg_view_fixture::CaseViewFixtures::default();
 
+    let mut index_windows = ctx.controls.as_ref().map(|execution| {
+        execution
+            .index_windows
+            .enter(&ctx.suite_name, &case.case_id)
+    });
     let mut cleanup_transport = false;
     for step in &case.steps {
         if cleanup_only && !step.meta.cleanup {
@@ -3952,6 +3957,20 @@ fn run_case_observed(
         } else {
             ctx.work_deadline()
         };
+        if let Some(windows) = &mut index_windows
+            && let Err(error) = if cleanup_only {
+                windows.release_before(None)
+            } else {
+                windows.before_step(step.query_number, step_deadline)
+            }
+        {
+            case_failed = true;
+            evidence.record_independent_failure(
+                Some(step.query_number),
+                format!("MV first scan control: {error:#}"),
+            );
+            break;
+        }
         if step.meta.cleanup && !cleanup_transport {
             cleanup_transport = true;
             for (role, result) in std::iter::once((
@@ -5820,6 +5839,13 @@ fn run_case_observed(
         }
     }
 
+    if let Some(windows) = &mut index_windows
+        && let Err(error) = windows.release_before(None)
+    {
+        case_failed = true;
+        evidence
+            .record_independent_failure(None, format!("release MV first scan control: {error:#}"));
+    }
     evidence.finish_execution(case_failed);
 
     if case_failed {

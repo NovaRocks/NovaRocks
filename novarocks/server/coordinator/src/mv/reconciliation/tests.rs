@@ -100,6 +100,8 @@ impl Fixture {
         let desired = Arc::new(Mutex::new(BTreeMap::new()));
         let list = desired.clone();
         let sources = Sources {
+            #[cfg(novarocks_dev_controls)]
+            controls_test: None,
             application: application.clone(),
             controls: controls.clone(),
             index: Default::default(),

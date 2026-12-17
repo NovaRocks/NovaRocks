@@ -94,8 +94,8 @@ pub(crate) struct Batch {
     pub(crate) trigger: Trigger,
     /// A regular round also visits the desired catalogs and the old partitions.
     pub(crate) targets: BTreeSet<Catalog>,
-    requested: BTreeSet<Catalog>,
-    due: BTreeSet<Binding>,
+    pub(super) requested: BTreeSet<Catalog>,
+    pub(super) due: BTreeSet<Binding>,
 }
 
 impl Batch {

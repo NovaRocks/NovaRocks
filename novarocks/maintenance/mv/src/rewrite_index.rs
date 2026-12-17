@@ -464,6 +464,21 @@ impl RewriteIndex {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn observed_entries(&self, catalog: &ConnectorInstanceId) -> Vec<RewriteHit> {
+        self.lock()
+            .partitions
+            .get(catalog)
+            .into_iter()
+            .flat_map(|p| {
+                p.by_name.values().map(|entry| RewriteHit {
+                    runtime: p.runtime,
+                    candidate: entry.clone(),
+                })
+            })
+            .collect()
+    }
+
     pub fn partition_counts(&self) -> Vec<(ConnectorInstanceId, ConnectorControlRuntimeId, usize)> {
         self.lock()
             .partitions

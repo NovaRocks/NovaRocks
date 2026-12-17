@@ -178,6 +178,17 @@ impl ControlSource {
             &drop.view.identity,
             drop.view.version.uuid,
         );
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = ports
+            .rewrite()
+            .controls
+            .as_ref()
+            .and_then(|m| m.index.as_ref())
+            && c.observes(&drop.view.identity.instance_id)
+        {
+            c.event("drop",serde_json::json!({"catalog":drop.view.identity.instance_id.as_str(),"view":drop.view.identity.view.as_ref(),
+                "uuid":uuid::Uuid::from_bytes(drop.view.version.uuid),"entries":c.entries(&ports.rewrite().index)}));
+        }
         let Some(storage) = &drop.storage else {
             return;
         };
