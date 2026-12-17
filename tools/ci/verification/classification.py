@@ -24,16 +24,15 @@ import sys
 
 from .compose import compose
 from .dispositions import Dispositions
-from .materials import read_sql
+from .materials import MaterialError, read_sql
 from .model import Attempt, Scope, UnitKey
 
 
 def classify(path, dispositions=None, admission_membership=False):
     path = Path(path)
     disposition = dispositions if isinstance(dispositions, Dispositions) else Dispositions(dispositions)
-    observations, errors = read_sql(path, path.stem)
     # Selection is authoritative even when execution has no terminal records.
-    records = []
+    records, errors = [], []
     try:
         for line in path.read_bytes().splitlines(keepends=True):
             if not line.endswith(b'\n'):
@@ -43,7 +42,27 @@ def classify(path, dispositions=None, admission_membership=False):
         errors.append(str(error))
     run = records[0] if records and records[0].get('kind') == 'run' else {}
     run_id = (run.get('verification_run') or {}).get('run_id') or path.stem
-    selection = next((row for row in records if row.get('kind') == 'selection'), {})
+    # Each launch selects its own part of a suite and closes that lifecycle
+    # independently. Require all launches without merging their evidence.
+    selections = [row for row in records if row.get('kind') == 'selection']
+    scopes = []
+    for index, selection in enumerate(selections, 1):
+        for suite in selection.get('suites', []):
+            key = 'sql-suite:' + suite['suite']
+            if len(selections) > 1:
+                # The local scope distinguishes selection records. read_sql
+                # validates the native batch IDs, including duplicates.
+                key += f":selection:{index}"
+            units = tuple(UnitKey('sql-case', suite['suite'] + '/' + case['case'])
+                          for case in suite['cases'])
+            if units:
+                scopes.append(Scope(key, units))
+    try:
+        observations, native_errors = read_sql(path, path.stem, scopes)
+        errors.extend(native_errors)
+    except MaterialError as error:
+        errors.append(str(error))
+        observations = []
     # A code observed while a negative oracle fails is not a direct refusal.
     # Other failed oracles remain independent facts after the primary refusal;
     # missing oracles alone are not failures because the refusal may stop work.
@@ -66,13 +85,6 @@ def classify(path, dispositions=None, admission_membership=False):
                 and value.get('step') == primary.get('statement_index'))]
             if independent:
                 independent_assertions[key] = independent
-    scopes = []
-    for suite in selection.get('suites', []):
-        units = tuple(UnitKey('sql-case', suite['suite'] + '/' + case['case']) for case in suite['cases'])
-        if not units:
-            continue
-        # Local CI is a rehearsal. It does not mint formal-attempt authority.
-        scopes.append(Scope('sql-suite:' + suite['suite'], units))
     attempt = Attempt(path.stem, run_id, observations, current=True, errors=errors)
     composition = compose({'run_id': run_id}, 'dev', [attempt], scopes, disposition)
     # A local admission rehearsal uses the same membership exclusions while
