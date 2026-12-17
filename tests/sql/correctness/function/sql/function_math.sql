@@ -403,3 +403,49 @@ SELECT wilson_interval_lower(-1,0,-1);
 -- query 65
 -- @skip_result_check=true
 DROP TABLE ${case_db}.probabilities;
+
+-- query 66
+SELECT dot_product(ARRAY[1,2], ARRAY[3,4]) AS dot,
+       dot_product(ARRAY[1,NULL], ARRAY[3,4]) AS missing,
+       dot_product(ARRAY[], ARRAY[]) AS empty_dot,
+       is_nan(dot_product(ARRAY[NULL], ARRAY[infinity()])) AS missing_times_inf,
+       cosine_distance(ARRAY[REAL '1', REAL '0'], ARRAY[0,1]) AS orthogonal,
+       to_ieee754_64(cosine_distance(ARRAY[3,4], ARRAY[4,3])) = X'3FA47AE147AE1480' AS exact_distance,
+       cosine_similarity(ARRAY[3,4], ARRAY[6,8]) AS similarity,
+       euclidean_distance(ARRAY[3,4], ARRAY[6,8]) AS euclidean;
+
+-- query 67
+SELECT dot_product(NULL, ARRAY[1]) AS null_dot,
+       cosine_distance(CAST(NULL AS ARRAY(DOUBLE)), ARRAY[0]) AS null_cos,
+       cosine_distance(ARRAY[NULL], ARRAY[0]) AS null_coordinate,
+       TRY(dot_product(ARRAY[NULL], ARRAY[1,2])) AS bad_dot,
+       TRY(cosine_distance(ARRAY[NULL], ARRAY[1,2])) AS bad_length,
+       TRY(cosine_distance(ARRAY[], ARRAY[])) AS empty_distance,
+       IF(false, cosine_distance(ARRAY[0], ARRAY[1]), 42e0) AS guarded;
+
+-- query 68
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT dot_product(ARRAY[NULL], ARRAY[1,2]);
+
+-- query 69
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT cosine_distance(ARRAY[NULL], ARRAY[1,2]);
+
+-- query 70
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT cosine_distance(ARRAY[0], ARRAY[1]);
+
+-- query 71
+SELECT cosine_distance(ARRAY[x], ARRAY[x]) AS large_distance,
+       cosine_distance(MAP(ARRAY['k'], ARRAY[x]), MAP(ARRAY['k'], ARRAY[x])) AS large_map,
+       is_infinite(d) AND d < 0e0 AS negative_infinity,
+       cosine_distance(MAP(ARRAY['k'], ARRAY[y]), MAP(ARRAY['k'], ARRAY[y])) AS small_map,
+       TRY(cosine_distance(ARRAY[z], ARRAY[1e0])) AS tiny_distance,
+       is_infinite(t) AND t < 0e0 AS tiny_map
+FROM (SELECT x, y, z, cosine_distance(ARRAY[y], ARRAY[y]) AS d,
+             cosine_distance(MAP(ARRAY['k'], ARRAY[z]), MAP(ARRAY['k'], ARRAY[1e0])) AS t
+      FROM (SELECT power(2e0, 300e0) AS x, power(2e0, -300e0) AS y, power(2e0, -600e0) AS z) v) distances;
+
+-- query 72
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT cosine_distance(ARRAY[power(2e0, -600e0)], ARRAY[1e0]);

@@ -1144,7 +1144,7 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
         FunctionVolatility, PreparedPureKernel,
         authoring::{
             ArgumentControl, CharacterKind, CharacterWidth, FunctionInstanceState,
-            FunctionNullBehavior, Signature, TypeSpec,
+            FunctionNullBehavior, NestedOperation, Signature, TypePath, TypeSpec, TypeStep,
         },
     };
     let catalogue = shared_installed_builtin_owner_catalogue();
@@ -1212,6 +1212,7 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert!(raw.is_err());
         }
         let list = |ty| TypeSpec::List(Box::new(ty));
+        let sparse = matches!(values[0].data_type(), DataType::Map(..));
         let (signature, expected_result) = match name {
             "split" => {
                 let x = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
@@ -1235,11 +1236,22 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
                     target[0].with_nullable(true).unwrap(),
                 )
             }
-            "euclidean_distance" | "cosine_similarity" => (
+            "cosine_distance" if sparse => {
+                let map = TypeSpec::Map(Box::new(TypeSpec::Utf8), Box::new(TypeSpec::Float64));
+                let mut signature = Signature::new(vec![map; 2], TypeSpec::Float64);
+                for arg in 0..2 {
+                    let key = TypePath::new(arg, &[TypeStep::Key]);
+                    signature = signature
+                        .with_operation(key, NestedOperation::MapHash)
+                        .with_operation(key, NestedOperation::MapIdentical);
+                }
+                (signature, FunctionValueType::new(DataType::Float64, true))
+            }
+            "euclidean_distance" | "cosine_similarity" | "cosine_distance" | "dot_product" => (
                 Signature::new(vec![list(TypeSpec::Float64); 2], TypeSpec::Float64),
                 FunctionValueType::new(
                     DataType::Float64,
-                    name == "cosine_similarity" || values.iter().any(FunctionValueType::nullable),
+                    name.starts_with("cosine_") || values.iter().any(FunctionValueType::nullable),
                 ),
             ),
             _ => unreachable!(),
@@ -1299,7 +1311,7 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
             assert_eq!(
                 effects.own_row_error,
-                if !is_array_reverse {
+                if !is_array_reverse && !sparse {
                     FunctionIntrinsicRowError::MayRaise
                 } else {
                     FunctionIntrinsicRowError::NoRowError
@@ -1330,13 +1342,68 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
                 DataType::List(Arc::new(Field::new_list_field(DataType::Float64, true))),
                 nullable,
             );
-            for name in ["euclidean_distance", "cosine_similarity"] {
+            for name in [
+                "euclidean_distance",
+                "cosine_similarity",
+                "cosine_distance",
+                "dot_product",
+            ] {
                 check(name, vec![ty.clone(); 2], vec![target.clone(); 2]);
             }
             if input == DataType::Float64 {
                 check("reverse", vec![ty.clone()], vec![ty]);
             }
         }
+    }
+    use super::collection_binding::declared_map;
+    use novarocks_scalar_types::{
+        CharacterType, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let storage = ValueTypeStorageLifetime::pure();
+    let bounded = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 3).unwrap()),
+            false,
+            storage.clone(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&DataType::Utf8View, storage).unwrap(),
+    )
+    .unwrap();
+    for nullable in [false, true] {
+        let map = declared_map(
+            &FunctionValueType::new(DataType::Utf8View, false),
+            &FunctionValueType::new(DataType::Float64, true),
+            nullable,
+        )
+        .unwrap();
+        let narrow = declared_map(
+            &bounded,
+            &FunctionValueType::new(DataType::Int32, true),
+            nullable,
+        )
+        .unwrap();
+        check(
+            "cosine_distance",
+            vec![narrow, map.clone()],
+            vec![map.clone(); 2],
+        );
+        check(
+            "cosine_distance",
+            vec![map.clone(); 2],
+            vec![map.clone(); 2],
+        );
+        let args = [arg(map.clone()), arg(map)];
+        assert!(
+            CallCase::scalar(
+                "dot_product",
+                &catalogue,
+                CallBinding::User("dot_product"),
+                &args
+            )
+            .bind(&control)
+            .is_err()
+        );
     }
     for input in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
         for limited in [false, true] {

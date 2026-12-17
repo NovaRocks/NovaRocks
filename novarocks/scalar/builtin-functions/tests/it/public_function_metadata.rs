@@ -466,6 +466,19 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
     ]));
 }
 
+#[test]
+fn vector_functions_publish_only_the_supported_signatures() {
+    assert_numeric_signatures(BTreeSet::from([
+        ("dot_product", "array(double), array(double)", "double"),
+        ("cosine_distance", "array(double), array(double)", "double"),
+        (
+            "cosine_distance",
+            "map(varchar,double), map(varchar,double)",
+            "double",
+        ),
+    ]));
+}
+
 fn assert_numeric_signatures(expected: BTreeSet<(&str, &str, &str)>) {
     let catalog = shared_installed_builtin_owner_catalogue();
     let mut actual = BTreeSet::new();

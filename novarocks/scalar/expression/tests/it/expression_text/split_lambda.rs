@@ -100,7 +100,12 @@ fn vector_inputs_are_coerced_before_the_original_call() {
     let functions = installed(&[&Numeric, &Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
-    for (name, expected) in [("euclidean_distance", 5.), ("cosine_similarity", 1.)] {
+    for (name, expected) in [
+        ("euclidean_distance", 5.),
+        ("cosine_similarity", 1.),
+        ("cosine_distance", 0.),
+        ("dot_product", 50.),
+    ] {
         let typed = compile(&format!("{name}(v1,v2)"), &columns, &ctx);
         let output = evaluate(&typed, &data);
         assert!(output.batch.errors.is_empty());
@@ -221,7 +226,12 @@ fn required_double_elements_keep_the_selected_vector_overload() {
     let functions = installed(&[&Numeric, &Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
-    for (name, expected) in [("euclidean_distance", 0.), ("cosine_similarity", 1.)] {
+    for (name, expected) in [
+        ("euclidean_distance", 0.),
+        ("cosine_similarity", 1.),
+        ("cosine_distance", 0.),
+        ("dot_product", 25.),
+    ] {
         let typed = compile(&format!("{name}(coords,coords)"), &columns, &ctx);
         let unit = typed.unit();
         let root = unit.definition(unit.roots()[0].definition).unwrap();
@@ -243,7 +253,7 @@ fn required_double_elements_keep_the_selected_vector_overload() {
         assert_eq!(function.function_id, selected.function_id);
         assert_eq!(
             root.ty,
-            FunctionValueType::new(DataType::Float64, name == "cosine_similarity")
+            FunctionValueType::new(DataType::Float64, name.starts_with("cosine_"))
         );
         let output = evaluate(&typed, &data);
         assert!(output.batch.errors.is_empty());
