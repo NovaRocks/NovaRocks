@@ -91,3 +91,32 @@ select SUBSTRING('' FROM 9223372036854775807);
 
 -- query 20
 select SUBSTRING('' FROM -9223372036854775807 FOR 1);
+
+-- query 21
+SELECT starts_with('中文abc', '中') AS starts_ok, ends_with('中文abc', 'abc') AS ends_ok,
+       starts_with('abc', '') AS empty_prefix, ends_with('abc', 'abcd') AS too_long,
+       hamming_distance('猫a𐐀', '猫b中') AS mismatches, levenshtein_distance('kitten', 'sitting') AS edits,
+       luhn_check('79927398713') AS valid_digits, luhn_check('') AS empty_digits,
+       soundex('Robert猫') AS full_code, soundex('ß') AS expanded, soundex('𐐀') AS filtered;
+
+-- query 22
+SELECT levenshtein_distance(rpad('a', 2000, 'a'), rpad('a', 501, 'a')) AS at_limit,
+       TRY(levenshtein_distance(rpad('a', 9901, 'a'), rpad('a', 102, 'a'))) AS over_limit,
+       TRY(hamming_distance('é', 'é')) AS unequal, TRY(soundex('猫')) AS unmapped,
+       IF(false, luhn_check('!'), true) AS skipped;
+
+-- query 23
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT hamming_distance('猫', '中文');
+
+-- query 24
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT levenshtein_distance(rpad('a', 9901, 'a'), rpad('a', 102, 'a'));
+
+-- query 25
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT luhn_check('０');
+
+-- query 26
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT soundex('猫');
