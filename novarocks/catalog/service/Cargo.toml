@@ -37,22 +37,18 @@ hex.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-connector-types.workspace = true
-novarocks-state-store.workspace = true
-novarocks-state-store-runtime.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
-uuid = { workspace = true, features = ["v7", "serde"] }
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
 arrow.workspace = true
 bytes.workspace = true
 novarocks-starrocks.workspace = true
-novarocks-state-store-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

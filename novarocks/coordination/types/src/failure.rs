@@ -200,7 +200,6 @@ impl ExecutionFailureInput {
 pub enum ExecutorKind {
     Dispatcher,
     ConnectorIo,
-    StateStore,
 }
 
 impl ExecutorKind {
@@ -208,7 +207,6 @@ impl ExecutorKind {
         match self {
             Self::Dispatcher => "dispatcher",
             Self::ConnectorIo => "connector_io",
-            Self::StateStore => "state_store",
         }
     }
 }

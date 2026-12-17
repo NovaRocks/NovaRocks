@@ -57,8 +57,7 @@ struct ChannelState {
     winner: Option<Vec<u8>>,
 }
 
-/// A query-owned feedback admission gate. It intentionally retains no
-/// StateStore reference or process-global registration.
+/// A query-owned feedback admission gate without process-global registration.
 pub(crate) struct RuntimeFilterFeedbackState {
     execution_id: QueryExecutionId,
     state: Mutex<FeedbackState>,

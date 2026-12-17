@@ -25,7 +25,7 @@ use uuid::Uuid;
 /// lease, permission or Provider I/O capability. FE supplies the original fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogPropertyIdentity {
-    pub attachment_id: Uuid,
+    pub source_entry_id: Uuid,
     pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     pub instance_id: ConnectorInstanceId,
     pub provider_id: ConnectorProviderId,
