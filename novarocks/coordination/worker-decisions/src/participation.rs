@@ -478,6 +478,7 @@ pub enum ParticipationInput {
         truncated: bool,
     },
     ExecutionCounters {
+        split_progress: novarocks_execution_types::SplitProgressSnapshot,
         task: TaskIdentity,
         counters: novarocks_execution_types::TaskExecutionCounters,
         operators: Option<TerminalStatistics>,
@@ -521,6 +522,7 @@ pub enum ParticipationInput {
     },
     /// Real queued depths from applying the Core's original initial plan.
     InstalledTask {
+        split_progress: novarocks_execution_types::SplitProgressSnapshot,
         task: TaskIdentity,
         initial_queued: Vec<Option<u64>>,
     },
@@ -1716,6 +1718,7 @@ impl LiveParticipationCore {
                 self.try_finish_completion_intent(task, &mut step)?;
             }
             ParticipationInput::ExecutionCounters {
+                split_progress,
                 task,
                 counters,
                 operators,
@@ -1729,6 +1732,13 @@ impl LiveParticipationCore {
                 if let Some(operators) = operators {
                     Self::record_operator_statistics(record, operators)?;
                 }
+                let progress_changed = !record.statistics_sealed
+                    && !split_progress.is_empty()
+                    && record
+                        .pending_split_progress
+                        .as_ref()
+                        .unwrap_or(&record.split_progress)
+                        != &split_progress;
                 let resources = memory.map_or(record.resources, |sample| {
                     record.resources.with_memory_report(sample)
                 });
@@ -1738,8 +1748,12 @@ impl LiveParticipationCore {
                         .pending_execution_counters
                         .or(record.execution_counters)
                         != Some(counters)
+                        || progress_changed
                         || record.resources != resources)
                 {
+                    if progress_changed {
+                        record.pending_split_progress = Some(split_progress);
+                    }
                     record.pending_execution_counters = Some(counters);
                     record.resources = resources;
                     let due = self.metric_due.entry(task).or_insert(now);
@@ -1928,10 +1942,11 @@ impl LiveParticipationCore {
                 self.publish_installation(task, &mut step)?;
             }
             ParticipationInput::InstalledTask {
+                split_progress,
                 task,
                 initial_queued,
             } => {
-                self.installed_task(task, initial_queued, &mut step)?;
+                self.installed_task(task, initial_queued, split_progress, &mut step)?;
             }
             ParticipationInput::Running { task } | ParticipationInput::Flushing { task } => {
                 let target = if matches!(input, ParticipationInput::Running { .. }) {

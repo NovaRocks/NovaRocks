@@ -57,6 +57,8 @@ pub fn check_operation_reply(
 #[derive(Default)]
 struct AckCounts {
     create_domains: usize,
+    create_nodes: usize,
+    cancel_nodes: usize,
     update_domains: usize,
     participation_domains: usize,
     profile_sections: [usize; 4],
@@ -68,7 +70,16 @@ impl AckCounts {
                 return Ok(());
             };
             match field {
-                5 => task_ack(ack, &mut self.create_domains),
+                5 => {
+                    task_ack(ack, &mut self.create_domains)?;
+                    for_fields(ack, |field, value| {
+                        if let (3, Value::Bytes(status)) = (field, value) {
+                            status_progress(status, &mut self.create_nodes)?;
+                        }
+                        Ok(())
+                    })
+                }
+                9 => status_progress(ack, &mut self.cancel_nodes),
                 6 => task_ack(ack, &mut self.update_domains),
                 7 => for_fields(ack, |field, value| {
                     if let (4, Value::Bytes(_)) = (field, value) {
@@ -110,6 +121,19 @@ impl AckCounts {
         })
     }
 }
+fn status_progress(raw: &[u8], nodes: &mut usize) -> ScanResult {
+    for_fields(raw, |field, value| {
+        if let (12, Value::Bytes(_)) = (field, value) {
+            checked_increment(
+                nodes,
+                novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES,
+                "split progress exceeds fragment node bound",
+            )?;
+        }
+        Ok(())
+    })
+}
+
 fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         if let (2, Value::Bytes(domain)) = (field, value) {

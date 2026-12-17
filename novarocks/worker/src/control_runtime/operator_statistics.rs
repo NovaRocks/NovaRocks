@@ -37,20 +37,24 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, TaskExecutionCounters, TaskIdentity, TaskResourceFacts,
+    FINAL_TASK_INFO_MAX_OPERATORS, SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity,
+    TaskResourceFacts,
 };
 use novarocks_worker_decisions::participation::{ParticipationInput, TerminalStatistics};
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) const STATISTICS_INPUT_POSITIONS: usize = 1;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct ExecutionSample {
+    split_progress: SplitProgressSnapshot,
     counters: TaskExecutionCounters,
     memory: Option<TaskResourceFacts>,
 }
 
 struct State {
+    split_sampler: Option<Box<dyn Fn() -> SplitProgressSnapshot + Send + Sync>>,
+    initial_sample_taken: bool,
     pending: Option<Arc<TerminalStatistics>>,
     latest: Option<Arc<TerminalStatistics>>,
     pending_counters: Option<ExecutionSample>,
@@ -97,7 +101,11 @@ impl TaskStatisticsFinalizer {
     pub fn seal_with_profile_diagnostics(
         self,
         profile: Option<&novarocks_execution::runtime::profile::RuntimeProfileTree>,
-    ) -> (Option<TerminalStatistics>, Option<TaskResourceFacts>) {
+    ) -> (
+        Option<TerminalStatistics>,
+        Option<TaskResourceFacts>,
+        SplitProgressSnapshot,
+    ) {
         if let Some(profile) = profile {
             let rows =
                 novarocks_execution::runtime::operator_statistics::project_operator_statistics(
@@ -130,12 +138,47 @@ fn normalize_statistics(mut snapshot: TerminalStatistics) -> TerminalStatistics 
     snapshot
 }
 impl TaskStatisticsProducer {
-    pub fn memory_sampler(&self) -> Option<TaskMemorySampler> {
-        self.0
+    /// Bind the actual queues once after validating the compiled scan set.
+    pub fn bind_split_sampler(
+        &self,
+        sampler: impl Fn() -> SplitProgressSnapshot + Send + Sync + 'static,
+    ) {
+        let mut state = self
+            .0
             .custody
-            .measurements
-            .observes_memory()
-            .then(|| TaskMemorySampler(Arc::downgrade(&self.0)))
+            .state
+            .lock()
+            .expect("original Task statistics");
+        assert!(!state.initial_sample_taken && state.split_sampler.is_none());
+        state.split_sampler = Some(Box::new(sampler));
+    }
+
+    pub(crate) fn initial_split_progress(&self) -> SplitProgressSnapshot {
+        let mut state = self
+            .0
+            .custody
+            .state
+            .lock()
+            .expect("original Task statistics");
+        state.initial_sample_taken = true;
+        state
+            .split_sampler
+            .as_ref()
+            .map(|sample| sample())
+            .unwrap_or_default()
+    }
+
+    pub fn memory_sampler(&self) -> Option<TaskMemorySampler> {
+        (self.0.custody.measurements.observes_memory()
+            || self
+                .0
+                .custody
+                .state
+                .lock()
+                .expect("original Task statistics")
+                .split_sampler
+                .is_some())
+        .then(|| TaskMemorySampler(Arc::downgrade(&self.0)))
     }
 
     pub fn identity(&self) -> TaskIdentity {
@@ -166,11 +209,20 @@ impl TaskStatisticsProducer {
         }
         let counters_changed = if sample_execution {
             let sample = ExecutionSample {
+                split_progress: if state.initial_sample_taken {
+                    state
+                        .split_sampler
+                        .as_ref()
+                        .map(|sample| sample())
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                },
                 counters: self.0.custody.measurements.snapshot(),
                 memory: self.0.custody.measurements.sample_memory(),
             };
-            if state.sampled_counters != Some(sample) {
-                state.sampled_counters = Some(sample);
+            if state.sampled_counters.as_ref() != Some(&sample) {
+                state.sampled_counters = Some(sample.clone());
                 state.pending_counters = Some(sample);
                 true
             } else {
@@ -201,9 +253,13 @@ impl TaskStatisticsProducer {
     fn seal(
         &self,
         final_snapshot: Option<TerminalStatistics>,
-    ) -> (Option<TerminalStatistics>, Option<TaskResourceFacts>) {
+    ) -> (
+        Option<TerminalStatistics>,
+        Option<TaskResourceFacts>,
+        SplitProgressSnapshot,
+    ) {
         let final_snapshot = final_snapshot.map(normalize_statistics);
-        let (old_pending, latest, truncated, memory) = {
+        let (old_pending, latest, truncated, memory, split_sampler) = {
             let mut state = self
                 .0
                 .custody
@@ -214,7 +270,13 @@ impl TaskStatisticsProducer {
             state.pending_counters = None;
             let old_pending = state.pending.take();
             let memory = self.0.custody.measurements.sample_memory();
-            (old_pending, state.latest.take(), state.truncated, memory)
+            (
+                old_pending,
+                state.latest.take(),
+                state.truncated,
+                memory,
+                state.split_sampler.take(),
+            )
         };
         let mut actual = final_snapshot.or_else(|| latest.as_deref().cloned());
         if let Some(snapshot) = actual.as_mut() {
@@ -222,7 +284,11 @@ impl TaskStatisticsProducer {
         }
         drop((old_pending, latest));
         self.0.custody.pending.pending();
-        (actual, memory)
+        (
+            actual,
+            memory,
+            split_sampler.map(|sample| sample()).unwrap_or_default(),
+        )
     }
 }
 
@@ -375,6 +441,8 @@ impl TaskStatisticsInbox {
             exit_custody,
             report,
             state: Mutex::new(State {
+                split_sampler: None,
+                initial_sample_taken: false,
                 pending: None,
                 latest: None,
                 pending_counters: None,
@@ -632,6 +700,7 @@ impl TaskStatisticsInbox {
             (snapshot, Some(sample)) => Some(ParticipationInput::ExecutionCounters {
                 task: self.custody.task,
                 counters: sample.counters,
+                split_progress: sample.split_progress,
                 memory: sample.memory,
                 operators: snapshot.as_deref().cloned(),
             }),

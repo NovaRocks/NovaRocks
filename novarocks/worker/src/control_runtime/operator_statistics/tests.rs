@@ -206,6 +206,7 @@ fn final_info_with_snapshot(
                 normal_close_validated: false,
                 output_released: true,
                 final_memory: None,
+                final_split_progress: Default::default(),
                 final_statistics: None,
             },
         },
@@ -725,4 +726,50 @@ fn an_actual_failed_owner_input_is_reported_without_claiming_core_consumption() 
     );
     assert_eq!(inbox.input.in_flight().unwrap(), Some(statistics_input));
     assert!(!inbox.is_retired());
+}
+
+#[test]
+fn split_sampling_observes_initial_input_and_the_last_change_before_seal() {
+    use novarocks_execution_types::{PlanNodeId, SplitProgress};
+    for initial in [None, Some(0)] {
+        let (f, mut inbox, producer, finalizer) = fixture();
+        let queue = Arc::new(Mutex::new(SplitProgress {
+            plan_node_id: PlanNodeId::new(7).unwrap(),
+            received_through: initial,
+            dequeued_through: None,
+            queued_items: u64::from(initial.is_some()),
+            queued_bytes: if initial.is_some() { 12 } else { 0 },
+            window_bytes: 64,
+            closed: false,
+        }));
+        let source = queue.clone();
+        producer.bind_split_sampler(move || Arc::from([*source.lock().unwrap()]));
+        assert_eq!(producer.initial_split_progress()[0], *queue.lock().unwrap());
+        if initial.is_some() {
+            producer.sample_execution(None);
+            {
+                let mut state = queue.lock().unwrap();
+                state.dequeued_through = initial;
+                state.queued_bytes = 0;
+                state.queued_items = 0;
+            }
+            producer.sample_execution(None);
+            let state = producer.0.custody.state.lock().unwrap();
+            assert_eq!(
+                state.pending_counters.as_ref().unwrap().split_progress[0].dequeued_through,
+                Some(0)
+            );
+        }
+        queue.lock().unwrap().closed = true;
+        let (_, _, final_progress) = finalizer.seal_with_profile_diagnostics(None);
+        assert_eq!(final_progress[0], *queue.lock().unwrap());
+        assert_eq!(
+            producer.sample_execution(None),
+            StatisticsSubmission::Sealed
+        );
+        drop(producer);
+        assert!(inbox.advance().unwrap().retired);
+        drop(inbox);
+        f.finish();
+    }
 }

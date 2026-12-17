@@ -117,6 +117,10 @@ fn typed_size(id: &str) -> usize {
         "novarocks.TaskDomainReceipt" => size_of::<TaskDomainReceipt>(),
         "novarocks.TaskSplitPlanNodeReceipt" => size_of::<PlanNodeSplitReceipt>(),
         "novarocks.ParticipationDomainReceipt" => size_of::<ParticipationDomainReceipt>(),
+        // Decoding builds the ordered typed vector and freezes it in an Arc.
+        "novarocks.SplitProgress" => {
+            2 * size_of::<novarocks_execution_types::SplitProgress>() + 2 * size_of::<usize>()
+        }
         "novarocks.TaskIdentity" => size_of::<TaskIdentity>(),
         _ => 0,
     }

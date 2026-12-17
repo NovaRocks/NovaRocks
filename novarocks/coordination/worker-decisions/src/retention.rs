@@ -78,6 +78,7 @@ impl DecidedTask {
             self.status.writer(),
             self.status.dynamic_filters(),
         )?;
+        let status = status.with_split_progress(self.status.split_progress().clone());
         Ok(match self.status.execution_counters() {
             Some(counters) => status.with_execution_counters(counters),
             None => status,

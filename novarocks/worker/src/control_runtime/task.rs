@@ -2423,6 +2423,7 @@ impl ProductionPreparation {
                                     | crate::TaskPreparationOutputExit::ActualOutputExited
                             ),
                             final_memory: None,
+                            final_split_progress: Default::default(),
                             final_statistics: None,
                         });
                         exit.completed();
@@ -2587,6 +2588,7 @@ impl TaskPreparationJob {
                         crate::host::PreparationOwnerUnavailable,
                     )
                 })?;
+                let statistics = binding.preparation_capture.statistics.clone();
                 let preparation = crate::TaskPreparationContext::from_admitted(
                     binding.port.execution_port(),
                     &binding.children,
@@ -2717,6 +2719,7 @@ impl TaskPreparationJob {
                     request.envelope().operation_id(),
                 )
                 .map_err(|error| error.into_host())?;
+                let split_progress = statistics.initial_split_progress();
                 let runnable = host.submit_runnable(request.descriptor(), reporter.clone())?;
                 owner
                     .state
@@ -2727,6 +2730,7 @@ impl TaskPreparationJob {
                     novarocks_worker_decisions::participation::ParticipationInput::InstalledTask {
                         task: request.identity(),
                         initial_queued: queued,
+                        split_progress,
                     };
                 let author = sent
                     .lock()

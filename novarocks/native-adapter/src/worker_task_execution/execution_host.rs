@@ -872,7 +872,7 @@ impl RpcTaskExecutionHost {
         let splits = self.split_queues.open_attempt(
             attempt,
             SplitQueueConfig {
-                max_queued_bytes: MAX_ASSIGNMENT_RETAINED_BYTES,
+                window_bytes: MAX_ASSIGNMENT_RETAINED_BYTES,
             },
         );
         // The queue set is opened before the scans bind so a scan can start
@@ -1124,6 +1124,50 @@ impl RpcTaskExecutionHost {
             .then(|| fragment_root_profiler(root_display_id));
         let edges = ExchangeEdgeGates::from_frozen_edges(descriptor.topology().outbound())
             .map_err(protocol_failure)?;
+        // Hold only the validated queue handles. Registry close drains the
+        // map, but the final sample must still see the real FIFO watermarks.
+        if !descriptor.split_plan_nodes().is_empty() {
+            let mut queues: Vec<_> = descriptor
+                .split_plan_nodes()
+                .iter()
+                .map(|&node| (node, splits.queue(node.get())))
+                .collect();
+            queues.sort_unstable_by_key(|(node, _)| *node);
+            #[cfg(novarocks_dev_controls)]
+            if let Some(observations) = self.queries.observation_controls()
+                && let Some(observer) = observations
+                    .observation_for(
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+                        execution,
+                    )
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+            {
+                for &(node, ref queue) in &queues {
+                    let observer = observer.clone();
+                    queue.bind_observer(move |event, stats| {
+                        use novarocks_execution::connector::scan_queue::QueueEvent;
+                        use novarocks_observation_markers as markers;
+                        let marker = match event {
+                            QueueEvent::Offer => markers::TASK_SPLIT_QUEUE_OFFER,
+                            QueueEvent::Dequeue => markers::TASK_SPLIT_QUEUE_DEQUEUE,
+                            QueueEvent::Close => markers::TASK_SPLIT_QUEUE_CLOSE,
+                        };
+                        observer.observe(&format!("{marker} task={identity} attempt={} plan_node={node} queued_bytes={} queued_items={} received={:?} dequeued={:?} closed={}", execution.attempt_id().get(), stats.queued_bytes, stats.queued_splits, stats.max_accepted_sequence, stats.dequeued_through, stats.closed));
+                    });
+                }
+            }
+            statistics.bind_split_sampler(move || {
+                queues
+                    .iter()
+                    .map(|(node, queue)| queue.progress(*node))
+                    .collect()
+            });
+        }
         let execution_counter_sink = Arc::new(TaskExecutionCounterSink::new(
             descriptor_task_key,
             statistics,
@@ -2135,7 +2179,8 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         Err(error) => Some(error),
                     };
                     let normal_close_validated = close_failure.is_none();
-                    let (final_statistics, final_memory) = final_statistics
+                    split_queues.close_attempt(attempt);
+                    let (final_statistics, final_memory, final_split_progress) = final_statistics
                         .take()
                         .expect("one original terminal observation")
                         .seal_with_profile_diagnostics(fact.profile());
@@ -2150,6 +2195,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                     );
                     observed.normal_close_validated = normal_close_validated;
                     observed.final_memory = final_memory;
+                    observed.final_split_progress = final_split_progress;
                     if let Some(error) = close_failure
                         && matches!(observed.intent, novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. })
                     {
@@ -2161,7 +2207,6 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         std::panic::panic_any(BackendPreparationUnresolved)
                     });
                     completion_worker.finish();
-                    split_queues.close_attempt(attempt);
                 }),
             )
             .with_memory_observation(runtime.preparation.memory_observation())
@@ -3019,6 +3064,7 @@ fn observe_compiled_terminal(
         output_released: true,
         normal_close_validated: false,
         final_memory: None,
+        final_split_progress: Default::default(),
         final_statistics,
     }
 }
@@ -3142,6 +3188,10 @@ fn compiled_scan_assignments(
     program: &LocalProgram,
     instance: &RpcTaskInstanceInput,
 ) -> Result<ScanAssignments, HostRejection> {
+    const _: () = assert!(
+        novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
+            == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
+    );
     let scan_nodes = compiled_scan_nodes(program)
         .map_err(protocol_failure)?
         .into_values()

@@ -449,6 +449,7 @@ fn rollback_terminal_observation() -> TerminalObservation {
         normal_close_validated: false,
         output_released: true,
         final_memory: None,
+        final_split_progress: Default::default(),
         final_statistics: None,
     }
 }

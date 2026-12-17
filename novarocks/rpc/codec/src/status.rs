@@ -17,11 +17,13 @@
 
 //! Task status and final task info codec.
 
-use novarocks_execution_types::TaskExecutionCounters;
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureFact, FailureReason, FailureRowPosition,
     RepresentationBoundary, RepresentationFacts, RepresentationLayout, ResourceDimension,
     ResourceFacts, ResourceScope,
+};
+use novarocks_execution_types::{
+    MAX_SPLIT_PROGRESS_NODES, PlanNodeId, SplitProgress, TaskExecutionCounters,
 };
 use std::time::Duration;
 
@@ -502,6 +504,44 @@ pub fn decode_task_status(
         TaskStatus::try_new_with_installed(identity, version, state, termination, facts, installed)
             .map_err(|error| inconsistent(path.clone(), error.to_string()))?;
 
+    if src.split_progress.len() > MAX_SPLIT_PROGRESS_NODES
+        || (!installed && !src.split_progress.is_empty())
+    {
+        return Err(inconsistent(
+            path.clone().field("split_progress"),
+            "split progress exceeds the installed fragment",
+        ));
+    }
+    let mut progress = Vec::<SplitProgress>::with_capacity(src.split_progress.len());
+    for item in &src.split_progress {
+        let node = PlanNodeId::new(item.plan_node_id)
+            .map_err(|error| invalid(path.clone().field("split_progress"), error.to_string()))?;
+        if progress
+            .last()
+            .is_some_and(|last| last.plan_node_id >= node)
+            || item.dequeued_through > item.received_through
+            || item.window_bytes == 0
+            || (item.closed && item.queued_items != 0)
+            || (item.queued_items == 0 && item.queued_bytes != 0)
+            || (!item.closed
+                && (item.queued_items == 0) != (item.dequeued_through == item.received_through))
+        {
+            return Err(inconsistent(
+                path.clone().field("split_progress"),
+                "inconsistent split queue snapshot",
+            ));
+        }
+        progress.push(SplitProgress {
+            plan_node_id: node,
+            received_through: item.received_through,
+            dequeued_through: item.dequeued_through,
+            queued_items: item.queued_items,
+            queued_bytes: item.queued_bytes,
+            window_bytes: item.window_bytes,
+            closed: item.closed,
+        });
+    }
+    let status = status.with_split_progress(progress.into());
     let status = match (src.dynamic_filter_version, src.dynamic_filter_domain_count) {
         (Some(version), Some(count)) => {
             let version = DomainVersion::new(version).map_err(|error| {
@@ -572,9 +612,6 @@ fn decode_resources(
     path: FieldPath,
 ) -> Result<TaskResourceFacts, ProtocolError> {
     let mut facts = TaskResourceFacts::empty();
-    if let Some(value) = src.queued_splits {
-        facts = facts.with_queued_splits(value);
-    }
     if let Some(value) = src.running_drivers {
         facts = facts.with_running_drivers(value);
     }
@@ -639,7 +676,6 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             buffered_bytes: value.output().buffered_bytes(),
         }),
         resources: Some(novarocks::TaskResourceFacts {
-            queued_splits: resources.queued_splits(),
             running_drivers: resources.running_drivers(),
             memory_reservation_bytes: resources.memory_reservation_bytes(),
             cpu_time_millis: resources.cpu_time().map(|value| value.as_millis() as u64),
@@ -652,6 +688,19 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             prepared_write_entries: writer.prepared_write_entries(),
         }),
         installed: Some(value.installed()),
+        split_progress: value
+            .split_progress()
+            .iter()
+            .map(|item| novarocks::SplitProgress {
+                plan_node_id: item.plan_node_id.get(),
+                received_through: item.received_through,
+                dequeued_through: item.dequeued_through,
+                queued_items: item.queued_items,
+                queued_bytes: item.queued_bytes,
+                window_bytes: item.window_bytes,
+                closed: item.closed,
+            })
+            .collect(),
         execution_counters: value.execution_counters().map(encode_execution_counters),
     }
 }

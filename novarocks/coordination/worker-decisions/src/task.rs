@@ -57,6 +57,8 @@ pub struct TaskRecord {
     pub published: TaskStatus,
     pub resources: TaskResourceFacts,
     pub execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
+    pub(crate) pending_split_progress: Option<novarocks_execution_types::SplitProgressSnapshot>,
+    pub(crate) split_progress: novarocks_execution_types::SplitProgressSnapshot,
     pub pending_execution_counters: Option<novarocks_execution_types::TaskExecutionCounters>,
     pub writer: Option<TaskWriterFacts>,
     pub filter_advertisement: Option<DynamicFilterAdvertisement>,
@@ -132,6 +134,8 @@ impl TaskRecord {
             resources: TaskResourceFacts::empty(),
             execution_counters: None,
             pending_execution_counters: None,
+            pending_split_progress: None,
+            split_progress: Default::default(),
             writer: None,
             filter_advertisement: None,
             operator_statistics: Vec::new(),
@@ -196,6 +200,7 @@ impl TaskRecord {
             self.writer,
             self.filter_advertisement,
         )?;
+        let status = status.with_split_progress(self.split_progress.clone());
         Ok(match self.execution_counters {
             Some(counters) => status.with_execution_counters(counters),
             None => status,
@@ -236,6 +241,11 @@ impl TaskRecord {
         self.version = self.version.checked_add(1).expect("task version exhausted");
     }
     pub(crate) fn adopt_execution_sample(&mut self) {
+        if self.installed
+            && let Some(progress) = self.pending_split_progress.take()
+        {
+            self.split_progress = progress;
+        }
         if let Some(sample) = self.pending_execution_counters.take() {
             self.execution_counters = Some(sample);
         }

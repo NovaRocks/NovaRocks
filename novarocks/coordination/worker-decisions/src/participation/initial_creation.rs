@@ -132,6 +132,7 @@ impl LiveParticipationCore {
         &mut self,
         task: TaskIdentity,
         initial_queued: Vec<Option<u64>>,
+        split_progress: novarocks_execution_types::SplitProgressSnapshot,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
         self.validate_installation(task, step)?;
@@ -148,6 +149,9 @@ impl LiveParticipationCore {
             record.initial_creation = Some(InitialCreation::AwaitingInstallation { transaction });
             return Err(CoreError::IllegalFact);
         }
+        // The execution sampler is enabled only after capturing the initial
+        // queue set. An already delivered periodic sample is therefore newer.
+        record.pending_split_progress.get_or_insert(split_progress);
         self.continue_initial_creation(task, InitialCreation::Completing { transaction }, step);
         Ok(())
     }

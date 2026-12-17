@@ -2075,3 +2075,30 @@ fn membership_and_create_outcomes_reserve_retired_names_and_numbers() {
             .any(|name| name == "TASK_OPERATION_OUTCOME_PREPARATION_BUSY")
     );
 }
+
+#[test]
+fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let status = pool.get_message_by_name("novarocks.TaskStatus").unwrap();
+    let progress = status.get_field_by_name("split_progress").unwrap();
+    assert!(progress.is_list());
+    let node = pool.get_message_by_name("novarocks.SplitProgress").unwrap();
+    for name in ["received_through", "dequeued_through"] {
+        assert!(node.get_field_by_name(name).unwrap().supports_presence());
+    }
+    let resources = pool
+        .get_message_by_name("novarocks.TaskResourceFacts")
+        .unwrap();
+    assert!(resources.reserved_ranges().any(|range| range.contains(&1)));
+    assert!(
+        resources
+            .reserved_names()
+            .any(|name| name == "queued_splits")
+    );
+    assert!(
+        pool.get_message_by_name("novarocks.TaskSplitPlanNodeReceipt")
+            .unwrap()
+            .get_field_by_name("queued_splits")
+            .is_some()
+    );
+}
