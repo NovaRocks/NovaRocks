@@ -356,10 +356,13 @@ impl MutationAction {
                         return Poll::Pending;
                     }
                     if self.preparation.result.as_ref().is_some_and(Result::is_err) {
-                        self.failure = Some(self.preparation.result.take().unwrap().err().unwrap());
-                        // The exact typed cause remains in this stable source;
-                        // its borrowed client projection is made only at exit.
-                        self.fail(internal_error("mutation phase failed"));
+                        // The next poll of the decision records the first error before
+                        // abort. Project that exact cause now and retain its source.
+                        let failure = self
+                            .failure
+                            .insert(self.preparation.result.take().unwrap().err().unwrap());
+                        let error = project_failure(failure, &self.original.sql);
+                        self.fail(error);
                         if self.provider.is_some() {
                             self.phase = Phase::CloseProvider;
                         } else {
@@ -535,7 +538,7 @@ impl MutationAction {
                     {
                         observer.observe_finish_invocations(session.finish_invocations());
                     }
-                    if self.failure.is_none() && self.selected.is_none() {
+                    if self.selected.is_none() {
                         self.selected = Some(
                             self.publication
                                 .as_ref()
@@ -546,15 +549,11 @@ impl MutationAction {
                     self.phase = Phase::Done;
                 }
                 Phase::Done => {
-                    let result = if let Some(error) = self.failure.as_ref() {
-                        Err(project_failure(error, &self.original.sql))
-                    } else {
-                        self.selected.take().unwrap_or_else(|| {
-                            Err(internal_error(
-                                "mutation has no original business selection",
-                            ))
-                        })
-                    };
+                    let result = self.selected.take().unwrap_or_else(|| {
+                        Err(internal_error(
+                            "mutation has no original business selection",
+                        ))
+                    });
                     return Poll::Ready(
                         super::write_action::selected_command_completion(
                             result,
