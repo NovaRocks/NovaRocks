@@ -337,48 +337,83 @@ impl Scenario for MvExternallyTriggeredRefresh {
             context.handle().begin_fe_drain()?;
             context.handle().wait_fe_exit_until(deadline)?;
             let request_offset = proxy.request_observations()?.len();
-            context.handle().restart_fe_until(deadline)?;
-            let mut first = connect(context)?;
-            execute(
-                context,
-                &mut first,
-                "refresh the fully qualified target as the first business statement",
-                Self::REFRESH,
+            let discovery = forwarding.arm_wire_target(
+                CatalogWireTarget {
+                    action: CatalogWireAction::NamespaceList,
+                    namespace: vec![],
+                    name: None,
+                    destination: None,
+                },
+                PublicationFault::BeforeDispatchHoldForConcurrentShell,
             )?;
-            let observed = proxy.request_observations()?;
-            ensure!(
-                observed[request_offset..]
+            let result = (|| -> Result<SqlSession> {
+                context.handle().restart_fe_until(deadline)?;
+                discovery.wait_until_entered(deadline)?;
+                let mut first = connect(context)?;
+                execute(
+                    context,
+                    &mut first,
+                    "refresh the fully qualified target as the first business statement",
+                    Self::REFRESH,
+                )?;
+                let observed = proxy.request_observations()?;
+                let listings = observed[request_offset..]
                     .iter()
-                    .all(|event| match &event.event {
-                        CatalogRequestEvent::Received { path, .. }
-                            if path.contains("/namespaces") =>
-                        {
-                            path.ends_with("/namespaces/ns/views/orders_mv")
-                                || path
-                                    .ends_with(&format!("/namespaces/ns/tables/{orders_storage}"))
-                                || path.ends_with("/namespaces/ns/tables/orders")
-                        }
-                        _ => true,
-                    }),
-                "cold startup or point refresh touched an unrelated catalog path"
-            );
-            let current = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
-            ensure!(
-                current["table-uuid"] == initial["table-uuid"],
-                "cold refresh replaced the target object"
-            );
-            ensure!(
-                current["current-snapshot-id"] != initial["current-snapshot-id"],
-                "cold refresh did not advance S"
-            );
-            assert_rows(
-                context,
-                &mut first,
-                "SELECT k1, v2 FROM system_mv_external.ns.orders_mv ORDER BY k1",
-                &rows,
-                &format!("verify the full row bag through source row {latest}"),
-            )?;
-            conn = first;
+                    .filter(|entry| {
+                        matches!(&entry.event, CatalogRequestEvent::Received { method, path, .. }
+                            if method == "GET" && path.ends_with("/namespaces"))
+                    })
+                    .count();
+                ensure!(
+                    listings == 1,
+                    "expected one held background LIST, observed {listings}"
+                );
+                ensure!(
+                    observed[request_offset..]
+                        .iter()
+                        .all(|event| match &event.event {
+                            CatalogRequestEvent::Received { path, .. }
+                                if path.contains("/namespaces") =>
+                            {
+                                path.ends_with("/namespaces")
+                                    || path.ends_with("/namespaces/ns/views/orders_mv")
+                                    || path.ends_with(&format!(
+                                        "/namespaces/ns/tables/{orders_storage}"
+                                    ))
+                                    || path.ends_with("/namespaces/ns/tables/orders")
+                            }
+                            _ => true,
+                        }),
+                    "cold startup or point refresh touched an unrelated catalog path"
+                );
+                let current = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+                ensure!(
+                    current["table-uuid"] == initial["table-uuid"],
+                    "cold refresh replaced the target object"
+                );
+                ensure!(
+                    current["current-snapshot-id"] != initial["current-snapshot-id"],
+                    "cold refresh did not advance S"
+                );
+                assert_rows(
+                    context,
+                    &mut first,
+                    "SELECT k1, v2 FROM system_mv_external.ns.orders_mv ORDER BY k1",
+                    &rows,
+                    &format!("verify the full row bag through source row {latest}"),
+                )?;
+                Ok(first)
+            })();
+            let released = discovery.finish().and_then(|receipt| {
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("cold-refresh-list-{latest}.json")),
+                    serde_json::to_vec_pretty(receipt.trace())?,
+                )?;
+                Ok(())
+            });
+            conn = control_plan::with_cleanup(result, released)?;
         }
         ensure!(
             !unrelated.release()?,
@@ -934,9 +969,18 @@ impl Scenario for MvConcurrentExternalRefresh {
             deadline,
             vec![
                 FeLaunchIntent::MvActions(same_fe::grants(scenario_root)?),
-                FeLaunchIntent::MvActions(vec![grant]),
-                FeLaunchIntent::Ordinary,
-                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::MvActions(vec![
+                    grant,
+                    control_plan::index_first(scenario_root, "hot-named")?,
+                ]),
+                FeLaunchIntent::MvActions(vec![control_plan::index_first(
+                    scenario_root,
+                    "cold-8",
+                )?]),
+                FeLaunchIntent::MvActions(vec![control_plan::index_first(
+                    scenario_root,
+                    "cold-9",
+                )?]),
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::MvActions(private_aggregate_concurrent::state_basis_test_grants(
                     scenario_root,
@@ -1027,7 +1071,9 @@ impl Scenario for MvConcurrentExternalRefresh {
                 &rest_uri,
                 CATALOG,
             )?;
-            verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)?;
+            control_plan::before_first_scan(context, "hot-named", |context| {
+                verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)
+            })?;
             execute(
                 context,
                 &mut a,
@@ -2195,61 +2241,65 @@ fn verify_cold_refresh(
         let offset = proxy.request_observations()?.len();
         let deadline = context.deadline();
         context.handle().restart_fe_until(deadline)?;
-        let mut successor = connect(context)?;
-        execute(
-            context,
-            &mut successor,
-            "replay the original refresh on the first business statement",
-            REFRESH,
-        )?;
-        let requests = proxy.request_observations()?;
-        ensure!(
-            requests[offset..]
-                .iter()
-                .all(|observation| match &observation.event {
-                    CatalogRequestEvent::Received { path, .. } if path.contains("/namespaces") =>
-                        path.ends_with("/namespaces/ns/views/shared_mv")
-                            || path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
-                            || path.ends_with("/namespaces/ns/tables/shared_source"),
-                    _ => true,
-                }),
-            "cold content refresh discovered an unrelated catalog target"
-        );
-        let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
-        let (snapshot, record) = current_content_publication(&after)?;
-        ensure!(
-            after["table-uuid"] == retained_base["table-uuid"]
-                && after["current-snapshot-id"] != retained_base["current-snapshot-id"]
-                && record != current_content_publication(&before)?.1,
-            "the replacement FE failed to publish on the same object"
-        );
-        let receipt = hold.finish()?;
-        ensure!(
-            receipt.summary().contains("downstream-conflict")
-                && after == load_mv_storage_metadata(context, rest, "ns", TARGET)?,
-            "the late original data request changed the strictly replayed output"
-        );
-        assert_rows(
-            context,
-            &mut successor,
-            "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2",
-            &expected,
-            "compare the cold replay's full bag",
-        )?;
-        fs::write(
-            context
-                .scenario_root()
-                .join(format!("refresh-cold-replay-{add}.json")),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "target_uuid": after["table-uuid"],
-                "original_snapshot": retained_base["current-snapshot-id"],
-                "replayed_snapshot": snapshot,
-                "publication": record.frame,
-                "first_statement_requests": &requests[offset..],
-                "late_request": receipt.trace(),
-            }))?,
-        )?;
-        *a = successor;
+        control_plan::before_first_scan(context, &format!("cold-{add}"), |context| {
+            let mut successor = connect(context)?;
+            execute(
+                context,
+                &mut successor,
+                "replay the original refresh on the first business statement",
+                REFRESH,
+            )?;
+            let requests = proxy.request_observations()?;
+            ensure!(
+                requests[offset..]
+                    .iter()
+                    .all(|observation| match &observation.event {
+                        CatalogRequestEvent::Received { path, .. }
+                            if path.contains("/namespaces") =>
+                            path.ends_with("/namespaces/ns/views/shared_mv")
+                                || path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
+                                || path.ends_with("/namespaces/ns/tables/shared_source"),
+                        _ => true,
+                    }),
+                "cold content refresh discovered an unrelated catalog target"
+            );
+            let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+            let (snapshot, record) = current_content_publication(&after)?;
+            ensure!(
+                after["table-uuid"] == retained_base["table-uuid"]
+                    && after["current-snapshot-id"] != retained_base["current-snapshot-id"]
+                    && record != current_content_publication(&before)?.1,
+                "the replacement FE failed to publish on the same object"
+            );
+            let receipt = hold.finish()?;
+            ensure!(
+                receipt.summary().contains("downstream-conflict")
+                    && after == load_mv_storage_metadata(context, rest, "ns", TARGET)?,
+                "the late original data request changed the strictly replayed output"
+            );
+            assert_rows(
+                context,
+                &mut successor,
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2",
+                &expected,
+                "compare the cold replay's full bag",
+            )?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join(format!("refresh-cold-replay-{add}.json")),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "target_uuid": after["table-uuid"],
+                    "original_snapshot": retained_base["current-snapshot-id"],
+                    "replayed_snapshot": snapshot,
+                    "publication": record.frame,
+                    "first_statement_requests": &requests[offset..],
+                    "late_request": receipt.trace(),
+                }))?,
+            )?;
+            *a = successor;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -4301,7 +4351,10 @@ impl Scenario for MvRewriteBindingBarrier {
             control_plan::REWRITE_BINDING_TOKEN,
             &scenario_root.join("mv-rewrite-barrier"),
         );
-        let mut actions = vec![completed.clone()];
+        let mut actions = vec![
+            completed.clone(),
+            control_plan::index_first(scenario_root, "binding-cold")?,
+        ];
         if self.selective_projection {
             let mut earlier = completed;
             earlier.grant_id = "verified-candidate".into();
@@ -4318,6 +4371,18 @@ impl Scenario for MvRewriteBindingBarrier {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        control_plan::before_first_scan(context, "binding-cold", |context| {
+            self.run_with_discovery_held(context)
+        })
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.close_fixture()
+    }
+}
+
+impl MvRewriteBindingBarrier {
+    fn run_with_discovery_held(&self, context: &mut ScenarioContext) -> Result<()> {
         if self.selective_projection {
             return self.run_projection_race(context);
         }
@@ -4411,7 +4476,7 @@ impl Scenario for MvRewriteBindingBarrier {
         Ok(())
     }
 
-    fn teardown(&self) -> Result<()> {
+    fn close_fixture(&self) -> Result<()> {
         let fixture = self
             .fixture
             .lock()

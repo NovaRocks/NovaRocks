@@ -22,12 +22,13 @@ use crate::scenario::ScenarioContext;
 use crate::scenarios::paimon::scan_statement_actor::{ScanActor, combine};
 use crate::scenarios::sql_execution_controls::SelectedStatement;
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_dev_controls::session::DomainGrant;
 use novarocks_observation_markers::ObservationAction;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(in crate::scenarios) const REWRITE_SQL: &str =
     "SELECT k1, SUM(v2) FROM orders GROUP BY k1 ORDER BY k1";
@@ -455,4 +456,61 @@ pub(in crate::scenarios) fn index_events(log: &str, token: &str) -> Result<Vec<V
         }
     }
     Ok(events)
+}
+
+pub(in crate::scenarios) fn await_first_scan_hold(
+    context: &mut ScenarioContext,
+    token: &str,
+) -> Result<()> {
+    let hit = context.scenario_root().join(format!("{token}.hit"));
+    while !hit.try_exists()? {
+        let remaining = context.remaining("MV index first scan barrier")?;
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    verify_first_scan_hold(context, token)
+}
+
+pub(in crate::scenarios) fn verify_first_scan_hold(
+    context: &mut ScenarioContext,
+    token: &str,
+) -> Result<()> {
+    let events = index_events(&context.handle().fe_log_contents()?, token)?;
+    ensure!(
+        events.len() == 1
+            && events[0]["event"] == "hold"
+            && events[0]["round"] == 0
+            && events[0]["detail"]["stage"] == "First",
+        "expected one unreleased first scan on the original FE: {events:?}"
+    );
+    context.action(format!("observed first scan barrier {}", events[0]));
+    Ok(())
+}
+
+pub(in crate::scenarios) fn before_first_scan(
+    context: &mut ScenarioContext,
+    token: &str,
+    foreground: impl FnOnce(&mut ScenarioContext) -> Result<()>,
+) -> Result<()> {
+    let result = await_first_scan_hold(context, token).and_then(|()| foreground(context));
+    let release = (|| {
+        index_release(context.scenario_root(), token)?;
+        loop {
+            let remaining = context.remaining("MV index first scan release")?;
+            let events = index_events(&context.handle().fe_log_contents()?, token)?;
+            if let [hold, released] = &events[..] {
+                ensure!(
+                    hold["event"] == "hold" && released["event"] == "released",
+                    "unexpected first scan events: {events:?}"
+                );
+                context.action(format!("released first scan barrier {released}"));
+                return Ok(());
+            }
+            ensure!(
+                matches!(&events[..], [hold] if hold["event"] == "hold"),
+                "lost first scan barrier before release: {events:?}"
+            );
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    })();
+    with_cleanup(result, release)
 }
