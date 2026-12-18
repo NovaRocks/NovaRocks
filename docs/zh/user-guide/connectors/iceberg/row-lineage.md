@@ -19,7 +19,9 @@ under the License.
 
 # Row Lineage（V3 行级身份）
 
-> Iceberg v3 引入 `_row_id` / `_last_updated_sequence_number` 两个元数据列，给每一行一个跨 snapshot 稳定的身份。NovaRocks 全链路实现了读 / INSERT / DELETE / UPDATE / MERGE 的 row-lineage 维持。PR #85 进一步把 `OPTIMIZE TABLE` 路由到 row-lineage writer，**重写后逐行保留 `_row_id`**（物理写入到 reserved field id 上），并叠加了一组 cross-snapshot 唯一性回归测试。
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
+> Iceberg v3 引入 `_row_id` / `_last_updated_sequence_number` 两个元数据列，给每一行一个跨 snapshot 稳定的身份。NovaRocks 全链路实现了读 / INSERT / DELETE / UPDATE / MERGE 的 row-lineage 维持。使用 `ALTER TABLE … EXECUTE optimize` 重写时，逐行保留 `_row_id`。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -41,7 +43,7 @@ row lineage 只由格式版本决定：所有 v3 表都提供这两列，不读�
 无属性或属性为 `false` 的 v3 表同样支持；带属性为 `true` 的 v2 表仍不具备 v3 能力。
 建表例子：
 
-``` sql
+```sql
 CREATE TABLE orders (id BIGINT, v INT) WITH (format_version = 3);
 ```
 
@@ -114,16 +116,6 @@ V3 spec 允许 OPTIMIZE / compact 时**保留**原 `_row_id`（也允许重新�
 - `iceberg_v3_optimize_compact_data_files.sql`：OPTIMIZE 前后 `_row_id` 不变（按行配对断言）
 - `iceberg_v3_row_lineage_uniqueness.sql`：OPTIMIZE / DELETE / UPDATE / MERGE 任意组合后，`_row_id` 在表内 + 历史 snapshot 中保持唯一
 
-提交字段、历史首次分配和产物生命周期的长期契约见 [提交操作模型 ADR](../../adr/ADR-0171-commit-operation-model.md)。
+提交字段、历史首次分配和产物生命周期的长期契约见 [提交操作模型 ADR](../../../../adr/ADR-0171-commit-operation-model.md)。
 
-## ❌ Branch / tag 切换 `_row_id` 一致性回归
-
-main 与 dev branch 上同一行的 `_row_id` 应该在分叉前一致；分叉后各自演进。NovaRocks 的实现按这个不变量写，但**没有专门的回归测试覆盖**。
-
-**TODO**：补 branch / tag 切换场景下的 SQL 测试。
-
-## ❌ Cross-engine `_row_id` invariant 测试
-
-如果让 Spark / Trino 也往同一张表写，多引擎对 `first_row_id` 全局水位线的认知一致性需要验证。
-
-**TODO**：等 cross-engine fixture（§17）上线后补。
+跨分支、跨引擎写入时，仍需单独核对行 ID 和水位线，不能从一次主分支读取推断其它引擎的行为。

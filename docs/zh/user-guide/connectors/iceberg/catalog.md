@@ -19,6 +19,8 @@ under the License.
 
 # Catalog 接入
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 [数据源](../README.md) · [存储](../../storage/README.md)
 
 根据名称查找表定义和提交快照由 Catalog 负责。每个进程从自己的角色目录读取 `catalog/<名称>.properties`。同名扩展放在 `novarocks/catalog-extensions/<名称>.properties`。公开定义应匹配，访问凭据由各角色从本地取得。
@@ -31,7 +33,7 @@ under the License.
 
 ## ADD FILES 准入
 
-`iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [ADD FILES](../../../../guides/iceberg-v3/dml.md#登记已有-parquet-文件)。
+`iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [ADD FILES](dml.md#登记已有-parquet-文件)。
 
 ## REST 认证
 

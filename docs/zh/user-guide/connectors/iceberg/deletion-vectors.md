@@ -19,6 +19,8 @@ under the License.
 
 # Deletion Vector / Position-delete / Equality-delete / Puffin
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > Iceberg v3 引入 deletion vector（DV）作为行级 delete 的标准物理形态，存在 Puffin 文件中；V2 的 position-delete + equality-delete 仍然兼容。NovaRocks 全链路覆盖三种 delete 模型，但其他 Puffin blob 类型（NDV / partition stats / bloom filter）尚未实现。
 
 | 能力 | 状态 | 备注 |
@@ -59,7 +61,7 @@ DELETE FROM orders WHERE id IN (1, 2, 3);
 -- 部分覆盖对应 data file 时：最终 DV 合并这些位置与旧删除位置
 ```
 
-若并集完整覆盖数据文件，则逻辑移除该数据文件及它独占的旧位置删除项（含旧 DV），不新增 DV；这是同一 MOR 物化路径，也适用于 DELETE。共享 Parquet 删除文件、其他 Puffin blob 与 equality-delete 的引用仍保留。见 [ADR-0228](../../adr/ADR-0228-iceberg-position-delete-materialization.md)。
+若并集完整覆盖数据文件，则逻辑移除该数据文件及它独占的旧位置删除项（含旧 DV），不新增 DV；这是同一 MOR 物化路径，也适用于 DELETE。共享 Parquet 删除文件、其他 Puffin blob 与 equality-delete 的引用仍保留。见 [ADR-0228](../../../../adr/ADR-0228-iceberg-position-delete-materialization.md)。
 
 部分覆盖时，同一个 data file 的旧 DV 与新增删除位置合并为一个存活 DV。物理 Puffin 可以承载多个 blob，
 不能按文件路径把它们当成同一个逻辑条目。

@@ -19,7 +19,8 @@ under the License.
 
 # Schema 演进 DDL
 
-> Iceberg 通过 field-id 维护 schema 历史，支持 ADD / DROP / RENAME / type widening / reorder / required↔optional 等"安全"变更。Phase 2（PR #86 / #88 / #89）落地后，**§5 schema 演进 10 项全部支持**，包含嵌套 STRUCT / ARRAY / MAP 元素、commit 冲突重试、`SET / UNSET TBLPROPERTIES` 全套。
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -30,10 +31,8 @@ under the License.
 | ARRAY / MAP 元素类型 widening（`<list>.element` / `<map>.key` / `<map>.value`） | ✅ | PR #86 |
 | Column reorder（`EXECUTE move_column`，顶层 + 嵌套） | ✅ | PR #86 |
 | `SET / DROP NOT NULL`（含 identifier-field 保护 + `novarocks.nullability.attested.*` 留痕） | ✅ | PR #86 |
-| DDL 失败原子回滚（commit 冲突 3 次指数退避 10/100/500ms 重试，每次重试前 invalidate cache + 重 load） | ✅ | PR #88 |
-| `ALTER TABLE ... SET / UNSET TBLPROPERTIES`（denylist：`novarocks.*` 全前缀 + `format-version` + Iceberg 内部 schema/spec/last-* 键） | ✅ | PR #89 |
 
-参见 [Iceberg 列变更实现](../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)和[通过 REST 修改表结构的 SQL 用例](../../../tests/sql/correctness/iceberg-ddl/sql/iceberg_rest_schema_evolution.sql)。
+参见 [Iceberg 列变更实现](../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)和[通过 REST 修改表结构的 SQL 用例](../../../../../tests/sql/correctness/iceberg-ddl/sql/iceberg_rest_schema_evolution.sql)。
 
 ---
 
@@ -41,8 +40,8 @@ under the License.
 
 ```sql
 -- 顶层加列
-ALTER TABLE t ADD COLUMN c STRING;
-ALTER TABLE t ADD COLUMN c STRING DEFAULT 'pending';     -- v3 default value，详见 default-values.md
+ALTER TABLE t ADD COLUMN c VARCHAR;
+ALTER TABLE t ADD COLUMN c VARCHAR DEFAULT 'pending';     -- v3 default value，详见 default-values.md
 
 -- 嵌套加列（在 STRUCT 内插字段，按 field-id 维护）
 ALTER TABLE t ADD COLUMN address.zip INT;
@@ -135,19 +134,19 @@ ALTER TABLE t EXECUTE set_column_not_null(column => 'address.street');
 - `EXECUTE set_column_not_null`（optional → required）：不扫老数据；commit 时附带 property `novarocks.nullability.attested.<dot.path> = <iso8601_ts>` 留痕（行为对齐 Spark "user attested"）
 - `DROP NOT NULL`（required → optional）：spec 安全方向，直接 commit
 - identifier field（主键）禁止 `DROP NOT NULL`（spec 要求 identifier 必须 required）
-- `novarocks.nullability.attested.*` 这一族 property 由 schema 演进路径维护，PR #89 SET TBLPROPERTIES 路径会 reject 用户直接修改
+- `novarocks.nullability.attested.*` 这一族 property 由 schema 演进路径维护，用户不能直接修改这些属性
 
 ## DDL 发布与失败结果
 
 schema、分区、属性与 ref 等直接 DDL 路径冻结原表 UUID 和必要 requirements，经 prepared catalog owner 与唯一 journal 单次派发。确定冲突返回冲突，调用方可以重新发起新语句；Provider 不在这些路径内隐式重试。准备和锁等待遵循语句 deadline/stop；请求可能已发出后使用独立有限证据期限，Unknown 不重新派发，也不授权删除产物。
 
-只有快照过期、manifest 重写等明确支持的维护入口，才在确定冲突后按操作意图、固定评价时间和重试总预算重准备。Applied 与物化/缓存收尾分开报告；Unknown 不能推出 metadata 未改变。详见 [ADR-0179](../../adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md)。
+只有快照过期、manifest 重写等明确支持的维护入口，才在确定冲突后按操作意图、固定评价时间和重试总预算重准备。Applied 与物化/缓存收尾分开报告；Unknown 不能推出 metadata 未改变。详见 [ADR-0179](../../../../adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md)。
 
-## ✅ SET / UNSET TBLPROPERTIES
+## ✅ 修改表属性
 
-PR #89 引入：
+下面的示例分别修改和删除额外属性。
 
-``` sql
+```sql
 ALTER TABLE t SET PROPERTIES extra_properties = MAP(ARRAY['write.parquet.compression-codec'], ARRAY['zstd']);
 ALTER TABLE t SET PROPERTIES gc_enabled = true, extra_properties = MAP(ARRAY['comment'], ARRAY['hello']);
 
@@ -160,7 +159,7 @@ ALTER TABLE t EXECUTE unset_extra_properties(keys => ARRAY['a', 'b'], if_exists 
 | 类别 | 键 / 前缀 | 原因 |
 | --- | --- | --- |
 | NovaRocks 私有命名空间 | `novarocks.*`（含未知键） | 留扩展空间，避免用户先占用未来 NovaRocks 内部键 |
-| Iceberg 标识 | `format-version` | 升级走未来 `UPGRADE TABLE` 语法（暂未实现） |
+| Iceberg 标识 | `format-version` | 不支持直接升级格式版本 |
 | Iceberg 标识 | `identifier-field-ids` / `current-schema-id` / `default-spec-id` / `default-sort-order-id` / `last-column-id` / `last-partition-id` / `last-sequence-number` | 引擎内部维护 |
 
 **严格性**：

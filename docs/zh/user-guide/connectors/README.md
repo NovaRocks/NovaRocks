@@ -27,7 +27,7 @@ Connector 决定如何理解外部表，Catalog 是这份连接定义的实例�
 |---|---|---|
 | 新建表，写入和查询历史 | [第一张 Iceberg 表](../getting-started/first-iceberg-table.md) | REST Catalog 和可写仓库 |
 | 查询已有 Iceberg 表 | [REST 和 Hive Metastore](iceberg/catalog.md) | HMS 只读，另需数据文件访问权限 |
-| 查询各版本可执行的操作 | [Iceberg 专题](../../../guides/iceberg-v3/README.md) | 按格式版本和具体操作核对 |
+| 查询各版本可执行的操作 | [Iceberg 专题](iceberg/README.md) | 按格式版本和具体操作核对 |
 | 查看 Paimon 状态 | [当前限制](paimon.md) | 保留配置与投影，目录和读取目前返回不支持 |
 
 在 FE 以及所有可能执行该查询的 BE 上分别安装定义。滚动更换时先按[角色本地 Catalog 部署](../../../guides/deployment/catalogs.md)核对定义、凭据与生效时机。

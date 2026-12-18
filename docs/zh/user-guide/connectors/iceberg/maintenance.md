@@ -19,6 +19,8 @@ under the License.
 
 # 维护 / 治理
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写 manifest 和清空主分支。
 以下维护操作均在原语句内执行。增量压缩、按排序顺序重写和通用定时调度仍待支持。
 
@@ -35,7 +37,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `REWRITE DATA FILES BY SORT ORDER` | ❌ | |
 | 自动 maintenance 调度器 | ❌ | |
 
-语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../deployment/distributed.md#本地终止期限)限制。
+语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../../../../guides/deployment/distributed.md#本地终止期限)限制。
 未退出的工作仍由原执行来源或回收器持有。快照过期的物理回收与元数据提交各自取证。
 
 ## 执行边界
@@ -45,12 +47,12 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 - Iceberg Provider 持有 catalog、快照、文件、提交与回收事实。取消停止启动尚未派发的工作；
   已交接的工作仍可能在语句结算后生效。提交区分 KnownUncommitted、KnownCommitted 与 CommitUnknown。
 - 维护由本次语句授权。首次观察与其 StateStore Accelerator 已退役。并发提交仍依据 Catalog OCC，
-  同表活动闸门约束本 FE 的维护。见 [ADR-0232](../../adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
-  与 [ADR-0243](../../adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
+  同表活动闸门约束本 FE 的维护。见 [ADR-0232](../../../../adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
+  与 [ADR-0243](../../../../adr/ADR-0243-statement-authorized-iceberg-metadata-maintenance.md)。
 
 ## ✅ OPTIMIZE
 
-``` sql
+```sql
 ALTER TABLE orders EXECUTE optimize;
 ALTER TABLE orders EXECUTE optimize(file_size_threshold => '1GB');
 ```
@@ -78,7 +80,7 @@ Trino `updateType` 为 `ALTER TABLE EXECUTE`，不填 `updateCount`；客户端�
 获得新的位置删除或 DV，或必需移除的文件已不存活，提交会报冲突。
 冻结的输出分区规范须在提交时仍为默认规范，规范变化时需重新运行 OPTIMIZE。
 成功生成的 `replace` 快照从父链继承最近的统计登记，Puffin 副本保留 blob 原始来源。
-旧快照过期与物理回收各自取证。见 [ADR-0251](../../adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
+旧快照过期与物理回收各自取证。见 [ADR-0251](../../../../adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
 
 实现入口为 `novarocks/server/coordinator/src/query_execution/maintenance/rewrite_job/direct.rs`，
 共享业务算法在 `novarocks/maintenance/tables/src/product.rs`，Iceberg 选择与提交在
@@ -122,7 +124,7 @@ Trino HTTP 的 `updateType` 为 `ALTER TABLE EXECUTE`，省略 `updateCount`。
 
 ## ✅ 过期快照（`expire_snapshots`）
 
-``` sql
+```sql
 ALTER TABLE orders EXECUTE expire_snapshots;
 ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', retain_last => 5);
 ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', clean_expired_metadata => true);
@@ -140,7 +142,7 @@ ALTER TABLE orders EXECUTE expire_snapshots(retention_threshold => '14d', clean_
 
 ## ✅ 回收孤儿文件（`remove_orphan_files`）
 
-``` sql
+```sql
 ALTER TABLE orders EXECUTE remove_orphan_files;
 ALTER TABLE orders EXECUTE remove_orphan_files(retention_threshold => '14d');
 ```
@@ -178,15 +180,15 @@ S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端�
 已交接的删除仍可能等待网络准入或签名，之后仍可完成。若首批已确认，次批在交接后尚无回执，保留首批确认的文件数、
 字节数与删除事实，同时标明次批结果未知。迟到回执不改写原终态。
 
-重新提交前先看[原查询的分离日志](../deployment/metrics-migration.md#按查询定位)，核对实际删除结果。
-重新执行时从新的表元数据和列举重新判断。详见 [ADR-0340](../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
+重新提交前先看[原查询的分离日志](../../../../guides/deployment/metrics-migration.md#按查询定位)，核对实际删除结果。
+重新执行时从新的表元数据和列举重新判断。详见 [ADR-0340](../../../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 ## 旧 `CALL`、提交与其它清理
 
 Spark 风格旧 `CALL` 保留其各自的参数与结果形状，其中适用的旧入口继续接收 `older_than`。
 本页的 EXECUTE 参数和显式扫描授权只适用于对应的 ALTER TABLE 过程。其它入口按各自的原删除授权工作。
 无表锚 CTAS 根扫描已退役，CTAS 改由原写会话和建表 operation 按准确对象清单清理。见
-[ADR-0262](../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
+[ADR-0262](../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 
 ### 与提交、必要 finalize 和精确清理的关系
 
@@ -243,7 +245,7 @@ Client 返回结果仍使用原 Client window。物理 CPU、Blocking 队列与 
 
 ## ✅ 重写 manifest（`optimize_manifests`）
 
-``` sql
+```sql
 ALTER TABLE orders EXECUTE optimize_manifests;
 ```
 
@@ -262,7 +264,7 @@ partition spec 第一字段的有序值聚簇，缺少该字段或值为 NULL �
 | `kept_manifests_count` | 本次保留的 manifest 数 |
 | `processed_manifest_entries_count` | 本次重写处理的条目数 |
 
-此过程无需参数。三个元数据维护过程均不开放 `WHERE` 与 `table.branch_<name>` 后缀。
+此过程无需参数。三个元数据维护过程均不开放 `WHERE` 与 分支写入后缀。
 
 实现入口为 Iceberg Provider 的 `catalog_control/metadata_maintenance.rs`、
 `catalog_control/orphan_files.rs` 及 `commit/snapshot_lifecycle_helpers/`。

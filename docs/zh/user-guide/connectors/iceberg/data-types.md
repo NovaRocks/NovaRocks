@@ -19,6 +19,8 @@ under the License.
 
 # 数据类型
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > Iceberg spec 把类型分为原始 / 嵌套 / V3 新增三组。本页给出每个类型 NovaRocks 是否可用，以及 SQL 语法对应。
 >
 > 字面量解析、cast、比较、运算等行为对齐 Iceberg type promotion 规则；具体 widening 见 [Schema 演进](schema-evolution.md)。

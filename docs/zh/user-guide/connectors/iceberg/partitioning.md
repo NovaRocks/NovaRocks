@@ -19,6 +19,8 @@ under the License.
 
 # 分区与分区演进
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > Iceberg 用 partition transform 而不是物理目录绑定分区，支持隐藏分区 + 演进。NovaRocks 覆盖了主要 transform 与 evolution DDL，但 V3 新增的 `void` transform 与 partition stats puffin 仍未实现。
 
 | 能力 | 状态 | 备注 |
@@ -51,7 +53,7 @@ WITH (partitioning = ARRAY[
 ]);
 ```
 
-读 / 写 / DELETE / UPDATE 都会自动按 partition transform 路由。
+分区变换参与写入和扫描规划。需要 UPDATE 时，建表属性中还要指定 `format_version = 3`。
 
 ## ✅ Partition evolution DDL
 

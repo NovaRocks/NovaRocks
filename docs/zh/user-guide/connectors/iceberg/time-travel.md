@@ -19,6 +19,8 @@ under the License.
 
 # 时间旅行
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > 时间旅行让你以"过去某个 snapshot 的状态"读表。NovaRocks 在 phase 1 中实现了 SELECT 端的全套：snapshot id / timestamp / branch & tag 名都可以作为 anchor。
 
 | 能力 | 状态 | 备注 |
@@ -29,13 +31,6 @@ under the License.
 | 跨 ref 自连接 / 多 ref join | ✅ | 同一张表两次扫不同 ref 也可以 |
 | 表达式形式时间戳（`CURRENT_TIMESTAMP - INTERVAL '1' HOUR`） | ❌ | phase 1 只接受字面量 |
 | 快照保留期读侧拒绝（拿过期 snapshot 报错） | ❌ | |
-
-实现入口：
-- `novarocks/sql/planner/src/analyzer/iceberg_ref.rs`（IcebergRefBinding 解析与校验）
-- `novarocks/sql/parser/src/parser/relation.rs`（typed grammar 保留 `FOR VERSION AS OF '<string>'`）
-- `src/connector/iceberg/read.rs`（`build_read_snapshot_at` 按 snapshot_id 加载历史 schema）
-
----
 
 ## ✅ 按 snapshot id 时间旅行
 

@@ -19,6 +19,8 @@ under the License.
 
 # Default Value（V3）
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > Iceberg v3 spec 让每一列声明两套默认值：`initial-default` 给老 data file 读取时回填，`write-default` 给新写入回填。NovaRocks 已实现 DDL 解析、读端 backfill、INSERT 显式列表写端 fill。
 
 | 能力 | 状态 | 备注 |
@@ -33,21 +35,20 @@ under the License.
 | `DEFAULT <expression>`（非字面量） | ❌ | 仅字面量 |
 | `DEFAULT CURRENT_TIMESTAMP` / 函数调用 | ❌ | |
 
-实现入口：`src/sql/parser/ast/mod.rs`（`TableColumnDef.default`）+ DefaultLiteral AST + `default_literal_to_iceberg` 类型校验 + IcebergSink 的 fill 逻辑。
 
 ---
 
 ## ✅ CREATE TABLE 列默认值
 
-``` sql
+```sql
 CREATE TABLE orders (
   id        BIGINT,
   user_id   BIGINT,
   amount    DECIMAL(18, 2) DEFAULT 0.00,
-  status    STRING         DEFAULT 'pending',
+  status    VARCHAR         DEFAULT 'pending',
   created   TIMESTAMP      DEFAULT '2026-01-01 00:00:00',
   is_active BOOLEAN        DEFAULT true,
-  raw_blob  BINARY         DEFAULT X'cafebabe'
+  raw_blob  VARBINARY         DEFAULT X'cafebabe'
 ) WITH (format_version = 3);
 ```
 
@@ -55,7 +56,7 @@ CREATE TABLE orders (
 
 - bool（`TRUE` / `FALSE`）
 - 整数（含 `TINYINT` / `SMALLINT` / `INT` / `BIGINT`，按列类型校验范围）
-- 浮点（`FLOAT` / `DOUBLE`）
+- 浮点（`REAL` / `DOUBLE`）
 - decimal（按列 `(P, S)` 校验 scale）
 - 字符串（`STRING`，含 date / datetime parsing：`'2026-01-01'` 给 DATE，`'2026-01-01 00:00:00'` 给 TIMESTAMP）
 - hex binary（`X'cafebabe'` 给 `BINARY`/`FIXED`）
@@ -66,18 +67,18 @@ CREATE TABLE orders (
 ## ✅ ALTER TABLE ADD COLUMN 列默认值
 
 ```sql
-ALTER TABLE orders ADD COLUMN region STRING DEFAULT 'CN';
+ALTER TABLE orders ADD COLUMN region VARCHAR DEFAULT 'CN';
 ALTER TABLE orders ADD COLUMN refund_amount DECIMAL(18, 2) DEFAULT 0.00;
-ALTER TABLE orders ADD COLUMN note STRING DEFAULT NULL;     -- 等价于不写 DEFAULT
+ALTER TABLE orders ADD COLUMN note VARCHAR DEFAULT NULL;     -- 等价于不写 DEFAULT
 ```
 
 写入 `initial-default`（用于老文件读取回填）+ `write-default`（用于新写入回填）。
 
 ## ✅ V2 表硬拒非 NULL DEFAULT
 
-``` sql
+```sql
 -- v2 表：DEFAULT NULL 允许，非 NULL DEFAULT 报错
-CREATE TABLE t_v2 (id BIGINT, c STRING DEFAULT 'x') WITH (format_version = 2);
+CREATE TABLE t_v2 (id BIGINT, c VARCHAR DEFAULT 'x') WITH (format_version = 2);
 -- ERROR: non-NULL DEFAULT requires format-version >= 3
 ```
 
@@ -111,7 +112,7 @@ INSERT INTO orders VALUES (1, 1001);   -- 不会自动 fill 默认值
 ```sql
 -- 暂未实现
 ALTER TABLE orders ADD COLUMN created TIMESTAMP DEFAULT CURRENT_TIMESTAMP();
-ALTER TABLE orders ADD COLUMN id_str STRING DEFAULT CAST(id AS STRING);
+ALTER TABLE orders ADD COLUMN id_str VARCHAR DEFAULT CAST(id AS VARCHAR);
 ```
 
 Spec 在 v3 中定义了 `DEFAULT <expr>` 形式（含函数调用、引用其他列），NovaRocks 仅支持字面量。

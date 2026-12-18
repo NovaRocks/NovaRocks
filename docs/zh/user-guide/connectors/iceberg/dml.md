@@ -19,15 +19,17 @@ under the License.
 
 # DML（INSERT / DELETE / UPDATE / MERGE / CTAS / TRUNCATE / ADD FILES）
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > NovaRocks 支持 INSERT、DELETE、UPDATE、MERGE、TRUNCATE 与 ADD FILES。CTAS 使用标准 REST staged create。Catalog 写入准入和 v3 row-lineage 要求见各节。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
 | INSERT INTO（VALUES / SELECT） | ✅ | 零行结果跳过提交 |
 | DELETE FROM（元数据删除、V2 位置删除、V3 DV） | ✅ | |
-| UPDATE（MOR + UPDATE FROM source） | ✅ | PR #76 |
-| MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | PR #78 |
-| OPTIMIZE TABLE（whole-table 重写） | ✅ | 见 [maintenance](maintenance.md) |
+| UPDATE（MOR） | ✅ | V3，关联更新用 MERGE |
+| MERGE INTO（matched UPDATE / matched DELETE / not matched INSERT） | ✅ | V3 |
+| `ALTER TABLE … EXECUTE optimize` | ✅ | 见 [maintenance](maintenance.md) |
 | CTAS（`CREATE TABLE AS SELECT`） | ✅ | 标准 REST staged create，格式版本 1–3，缺省 2 |
 | TRUNCATE TABLE | ✅ | 清空目标 ref，保留 schema 和历史 |
 | ADD FILES（登记已有 Parquet） | ✅ | 按 catalog 启用，规划目标为 v1/v2 非分区表，见下文 |
@@ -78,7 +80,7 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 
 登记先共享实际读取绑定，能正常忽略未映射的额外列。文件的原始字段只有部分 ID、目标绑定使用当前未支持的载体（如 INT96），都会拒绝。必填列有 NULL 或无法从 footer 确认其 NULL 个数为零时返回 `CONSTRAINT_VIOLATION`。重复的存活路径返回 `ICEBERG_COMMIT_ERROR`。成功后可从 `"orders$files"` 检查登记路径、记录数和列指标，并从 `"orders$snapshots"` 核对追加快照。
 
-准备期间保持输入路径和字节稳定。登记失败时，只清理操作生成且获得删除权的元数据。登记后，文件按表的快照生命周期管理，源在表目录之外也可能在最后一份引用快照过期后被清理。源在表目录内时，应与能扫描同一前缀的外部孤儿文件清理错开。遇到结果未知，按[发布核对流程](lake-publication.md#不确定提交)只读核对原快照标记。结论仍未知时保留对象并禁止自动重试。设计与并发边界见 [ADR-0246](../../adr/ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md).
+准备期间保持输入路径和字节稳定。登记失败时，只清理操作生成且获得删除权的元数据。登记后，文件按表的快照生命周期管理，源在表目录之外也可能在最后一份引用快照过期后被清理。源在表目录内时，应与能扫描同一前缀的外部孤儿文件清理错开。遇到结果未知，按[发布核对流程](lake-publication.md#不确定提交)只读核对原快照标记。结论仍未知时保留对象并禁止自动重试。设计与并发边界见 [ADR-0246](../../../../adr/ADR-0246-iceberg-add-files-uses-read-binding-and-atomic-registration.md).
 
 ## ✅ INSERT INTO
 
@@ -117,7 +119,7 @@ DELETE FROM expired_staging;
 
 `EXPLAIN DELETE` 显示 `TableDelete`、`Values (0 rows)` 或匹配读及行级删除格式。带约束的 `TableDelete` 显示原快照和约束列。显式分支带 WHERE 沿既有行级路径。整分支 DELETE 沿既有整分支清空契约，当前不支持该形态的 EXPLAIN。
 
-实现参见 [ADR-0260](../../adr/ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md)。
+实现参见 [ADR-0260](../../../../adr/ADR-0260-iceberg-metadata-delete-proves-original-fields-on-each-round.md)。
 
 ## ✅ UPDATE 与关联更新（MOR）
 
@@ -154,6 +156,8 @@ UUID、Variant 等原有 Provider 不可写类型限制保留。上述为写入�
 
 ## ✅ MERGE INTO
 
+目标表使用 V3。以已有表或受支持的 SELECT 子查询作为来源。不能直接在 UPDATE 后添加 FROM。直接使用内联 VALUES 关系作为 MERGE 来源可能被拒绝，先将变更写入来源表。
+
 ```sql
 MERGE INTO orders t
 USING (SELECT id, user_id, amount, ts FROM orders_changes) s
@@ -171,7 +175,7 @@ USING (SELECT id, user_id, amount, ts FROM orders_changes) s
 
 要求基表 v3；`write.row-lineage` 不参与准入。
 
-UPDATE、UPDATE FROM 与 MERGE 统一在 MOR 路径按目标行物理位置与命中子句判重，未命中子句的匹配行也参与；重复返回 Trino 119，UPDATE FROM 保留原 UPDATE 语句身份。
+UPDATE 与 MERGE 统一在 MOR 路径按目标行物理位置与命中子句判重，未命中子句的匹配行也参与；重复返回 Trino 119。
 
 ### ❌ MERGE INTO 写指定 branch
 

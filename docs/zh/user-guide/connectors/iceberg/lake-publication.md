@@ -19,6 +19,8 @@ under the License.
 
 # Lake publication：冲突、重试、清理与不确定提交
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 ## 冲突与重新准备
 
 写操作先冻结目标表、目标 ref、读到的起始快照和源输出。每次提交 attempt 重新加载目标 metadata、
@@ -51,7 +53,7 @@ Connector 请求从现有查询选项获得有限期限，缺省为 300 秒。�
 CTAS 按 [REST 建表位置规则](dml.md) 直接在最终位置暂存。初始化、数据及已启用的写时统计使用
 目标不存在的条件派发一次。零行 CTAS 发布一个空 append 快照。若同名表在分析后抢先创建，发布
 返回 `TABLE_ALREADY_EXISTS`，包括使用 `IF NOT EXISTS` 的语句。见
-[ADR-0262](../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
+[ADR-0262](../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
 
 ANALYZE 只在准备时检查测得统计的快照存在，发布统计时不做目标 ref CAS。检查后快照被并发过期，
 统计仍可成功，留下的条目不参与不存在快照的读取。
@@ -105,7 +107,7 @@ reconciliation 命令。
 对上述带公开 marker 的操作，先从 SQL 错误、statement log 或平台 audit 记录中取得
 `LakePublicationId`，然后在同一 external catalog 中运行只读查询（替换表名和 ID）：
 
-``` sql
+```sql
 -- 1. 找到声明该 publication 的 snapshot marker。
 SELECT snapshot_id, parent_id, committed_at, summary
 FROM catalog_name.db_name."table_name$snapshots"

@@ -199,7 +199,7 @@ FE 在启动写出前登记有限的未接收产物责任。BE seal 前建立稳
 session。进程崩溃可能丢失清单，不承诺确定回收。分离工作不获得新的删除权。
 原操作只清理其有权删除的准确对象。无表锚 CTAS 扫描已退役。
 显式 `ALTER TABLE … EXECUTE remove_orphan_files` 根据原表、固定保留期、完整有效集合与目录保护
-筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../iceberg-v3/maintenance.md)。
+筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../../zh/user-guide/connectors/iceberg/maintenance.md)。
 
 资源只有实际 owner：CPU pool 拥有 worker 和队列，Transport 拥有 process/target 的
 queued bytes/items，Workload 持有原语句许可并观察仍活结果字节。完整 D 与原 factory

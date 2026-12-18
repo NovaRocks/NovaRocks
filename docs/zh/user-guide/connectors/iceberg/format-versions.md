@@ -17,35 +17,19 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# Format Version
+# Iceberg 表格式版本
 
-> Iceberg 表分 V1 / V2 / V3 三个版本，每个版本带不同的能力集。本页澄清 NovaRocks 对每个版本的覆盖度。
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-| 能力 | V1 | V2 | V3 |
-| --- | --- | --- | --- |
-| 读 | ❌ | ✅ | ✅ |
-| 写 | ❌ | ✅ | ✅ |
-| 升级到下一个版本 | ❌ | ❌ | — |
+[按版本选择操作](README.md#选择表版本) · [表属性](schema-evolution.md)
 
----
+V1 表可以创建、追加和读取。不能用行级删除文件表达部分匹配的删除。V2 可读取位置及等值删除文件，支持写位置删除。需要 UPDATE、MERGE 或指定分支写入时使用 V3，先核对目标列是否可写。
 
-## ✅ V2（recommended baseline）
-
-Spec 关键能力：
-
-- Position-delete 文件（行级 delete）
-- Equality-delete 文件
-- Sequence number 管理（snapshot / data file / delete file 三层）
-
-NovaRocks 实现：读、写、INSERT / OVERWRITE / DELETE / UPDATE 全套都覆盖。
-
-``` sql
-CREATE TABLE t (id BIGINT, v INT) WITH (format_version = 2);
+```sql
+CREATE TABLE orders_v2 (id BIGINT, amount INTEGER) WITH (format_version = 2);
 ```
 
-## ✅ V3
-
-Spec 新增能力：
+## V3 的附加条件
 
 | V3 能力 | NovaRocks 状态 | 章节 |
 | --- | --- | --- |
@@ -60,34 +44,14 @@ Spec 新增能力：
 | Unknown 类型 | ❌ | [data-types](data-types.md) |
 | Partition transform `void` | ❌ | [partitioning](partitioning.md) |
 | Partition stats puffin（`partition-stats-blob`） | ❌ | [Puffin Blob 类型](deletion-vectors.md#-puffin-blob-类型) |
-| `content-checksum` on manifest entries | ❌ | [storage-and-fileio](../../zh/user-guide/storage/README.md) |
+| `content-checksum` on manifest entries | ❌ | [storage-and-fileio](../../storage/README.md) |
 
-``` sql
+```sql
 CREATE TABLE t (id BIGINT, v INT) WITH (format_version = 3);
 ```
 
 > NovaRocks 中写指定 branch、UPDATE / MERGE 要求 v3；row lineage 随格式版本提供，无需额外开关。
 
-## ❌ V1（read-only legacy）
+## 版本升级
 
-Spec：V1 不支持 row-level delete，仅 append + overwrite。
-
-**TODO**：未实现。NovaRocks 不读也不写 V1 表，遇到 V1 metadata 会在 catalog load 阶段报错。
-
-如果你只是要把已有的 V1 表读到 NovaRocks 里：先用 Spark / Trino / iceberg-cli 升级到 V2，再让 NovaRocks 接入。
-
-## ❌ 表升级 V1 → V2 / V2 → V3
-
-PR #89 落地的 [SET / UNSET TBLPROPERTIES](schema-evolution.md#-set--unset-tblproperties) 显式把 `format-version` 列入 denylist：
-
-``` sql
-ALTER TABLE t SET PROPERTIES format_version = 3;
--- ERROR: format-version is reserved; use UPGRADE TABLE syntax (not yet implemented in NovaRocks)
-```
-
-未来会引入专门的 `UPGRADE TABLE ... TO V3` / `... TO V2` 语法。原因是升级不仅是改 metadata.json 的 `format-version` 字段，还要：
-
-- V1 → V2：补 sequence number
-- V2 → V3：可能要把 position-delete 重写成 deletion vector、补 row-lineage 元数据列、改 manifest 版本
-
-替代方案（在 NovaRocks 实现升级前）：用 Spark / Trino / iceberg-cli 完成升级后再让 NovaRocks 接入。
+当前没有表格式升级命令，不能用普通表属性变更绕过版本约束。已有表若需升级，先核对其他读写引擎、现有快照、删除文件和行血缘要求，在支持目标版本的工具上评估迁移，再检查读写结果。

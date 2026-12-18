@@ -19,6 +19,8 @@ under the License.
 
 # Metadata Tables
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 > Metadata table 用 `<tbl>$<metatype>` 查询同一份冻结 Iceberg metadata 中的 snapshot、ref、manifest、文件和分区统计。`$partitions` 是 SQL 对 `$files` 的聚合视图；其余已支持的关系由 provider 枚举工作单元，经运行期 split 交给 BE 读取。
 
 | 能力 | 状态 | 备注 |
@@ -43,9 +45,9 @@ under the License.
 - BE metadata 页读取：`novarocks/connector/iceberg/src/typed_read/system_page_source.rs`，使用 Rust 与 vendored iceberg-rust 0.11。
 - 统一 partition ROW：`novarocks/connector/iceberg/src/partition_row.rs`，分析期 schema、冻结事实与 BE 输出共用按 partition field ID 构造的布局。
 
-读取模型见 [ADR-0192](../../adr/ADR-0192-provider-work-units-share-one-runtime-split-path.md)。这些关系不经 FE 预读整表并序列化结果行；BE 验证冻结 metadata 文件位置、表 UUID 与所选 snapshot，身份不一致时报错，不重新解析最新表状态。
+读取模型见 [ADR-0192](../../../../adr/ADR-0192-provider-work-units-share-one-runtime-split-path.md)。这些关系不经 FE 预读整表并序列化结果行；BE 验证冻结 metadata 文件位置、表 UUID 与所选 snapshot，身份不一致时报错，不重新解析最新表状态。
 
-依赖基线与补丁政策见 [ADR-0174](../../adr/ADR-0174-vendored-iceberg-baseline-and-patch-policy.md)。0.11 的 metadata 解析拒绝 v1/v2 中的 v3 专有类型；Decimal 显示与 JSON 使用 `decimal(p, s)`，Binary/Fixed 默认值的奇数长度 hex 明确报错。V2 snapshot 缺 `sequence-number` 时取 0；v3 构建时解析加密属性，不意味着 NovaRocks 已支持加密读取。
+依赖基线与补丁政策见 [ADR-0174](../../../../adr/ADR-0174-vendored-iceberg-baseline-and-patch-policy.md)。0.11 的 metadata 解析拒绝 v1/v2 中的 v3 专有类型；Decimal 显示与 JSON 使用 `decimal(p, s)`，Binary/Fixed 默认值的奇数长度 hex 明确报错。V2 snapshot 缺 `sequence-number` 时取 0；v3 构建时解析加密属性，不意味着 NovaRocks 已支持加密读取。
 
 ---
 
@@ -53,7 +55,7 @@ under the License.
 
 列出表的所有 snapshot 与基本元信息。
 
-``` sql
+```sql
 SELECT * FROM "orders$snapshots";
 ```
 
@@ -70,7 +72,7 @@ SELECT * FROM "orders$snapshots";
 
 列出"什么时候哪个 snapshot 变成 current"的时间线。
 
-``` sql
+```sql
 SELECT * FROM "orders$history";
 ```
 
@@ -87,7 +89,7 @@ SELECT * FROM "orders$history";
 
 列出表的所有 branch / tag。
 
-``` sql
+```sql
 SELECT * FROM "orders$refs";
 ```
 
@@ -104,7 +106,7 @@ SELECT * FROM "orders$refs";
 
 `$files` 列出所选 snapshot 的有效文件，`content=0` 是数据文件，`content=1` 是 position-delete 文件，`content=2` 是 equality-delete 文件。需要删除文件统计时，按 `$files.content` 筛选并聚合。`$entries` 保留 manifest entry 的状态，可能包含已删除 entry；它与 `$files` 的有效文件集合不同。`$manifests` 列出该 snapshot 引用的 manifest。
 
-``` sql
+```sql
 SELECT content, COUNT(*) FROM "orders$files" GROUP BY content;
 ```
 
@@ -121,7 +123,7 @@ SELECT content, COUNT(*) FROM "orders$files" GROUP BY content;
 
 对同一次冻结解析所得的 `$files` 过滤 `content=0`，汇总数据文件；不统计 delete 文件，也不按已应用删除扣减文件声明的行数。
 
-``` sql
+```sql
 SELECT * FROM "orders$partitions";
 ```
 

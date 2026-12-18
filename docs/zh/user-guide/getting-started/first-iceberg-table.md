@@ -103,7 +103,7 @@ sql "SELECT region, sum(amount) FROM $T GROUP BY region ORDER BY region"
 | 第一次写入的快照 | 100 | 200 |
 | 当前表 | 400 | 200 |
 
-如果表里已有多个快照，先[核对历史及父子关系](../../../guides/iceberg-v3/metadata-tables.md)，不要把多行结果直接放入 `FOR VERSION AS OF`。
+如果表里已有多个快照，先[核对历史及父子关系](../connectors/iceberg/metadata-tables.md)，不要把多行结果直接放入 `FOR VERSION AS OF`。
 
 ## 排查读取失败
 
@@ -119,4 +119,4 @@ sql "DROP TABLE $T"
 sql "DROP SCHEMA lake.$NS"
 ```
 
-按原方式停掉本次进程。保留共享服务、已有库表和底层仓库。下一步可学习 [UPDATE 和 MERGE](../../../guides/iceberg-v3/dml.md)、[分支与标签](../../../guides/iceberg-v3/branches-and-tags.md)及[时间旅行](../../../guides/iceberg-v3/time-travel.md)。
+按原方式停掉本次进程。保留共享服务、已有库表和底层仓库。下一步可学习 [UPDATE 和 MERGE](../connectors/iceberg/dml.md)、[分支与标签](../connectors/iceberg/branches-and-tags.md)及[时间旅行](../connectors/iceberg/time-travel.md)。

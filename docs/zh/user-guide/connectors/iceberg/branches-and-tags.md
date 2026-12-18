@@ -19,6 +19,8 @@ under the License.
 
 # Branch / Tag DDL 与分支写入
 
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
 Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写入，也可以用标签保留一个快照。
 
 | 能力 | 状态 | 备注 |
@@ -30,13 +32,6 @@ Iceberg branch 和 tag 是命名的 snapshot ref。可以在分支内隔离写�
 | `INSERT INTO t @dev`、`UPDATE t @dev`、`DELETE FROM t @dev`、`MERGE INTO t @dev` | 支持 | 分支写入要求 Iceberg v3 |
 | 自定义 ref 保留策略、`CREATE BRANCH … FROM …`、`FAST FORWARD` | 暂不支持 | |
 | Cherry-pick 或回滚快照 | 暂不支持 | |
-
-实现入口：
-
-- 分支语句：`novarocks/sql/parser/src/parser/branch_statement.rs` 和 `novarocks/query/statements/src/sql/trino_table_command.rs`。
-- 标签过程：`novarocks/query/statements/src/sql/table_procedure.rs` 和 `novarocks/server/coordinator/src/mv/domain/ref_flow.rs`。
-- 引用提交：`novarocks/connector/iceberg/src/commit/ref_action.rs`。
-- 行变更准备：`novarocks/server/coordinator/src/dml/mutation/mod.rs` 和 `novarocks/connector/iceberg/src/commit/row_mutation_preparation.rs`。
 
 ## 创建 branch 或 tag
 
