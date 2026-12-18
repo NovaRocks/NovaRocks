@@ -439,8 +439,7 @@ pub fn candidate_fixture_unit(
     Ok(unit)
 }
 
-// Explicit small-fixture source invoice and independent property projection
-// ceilings. These are test inputs, not a production default or MEM grant.
+/// Explicit source size and projection limits for small package test inputs.
 pub fn package_admission() -> crate::FragmentPackageAdmission {
     crate::FragmentPackageAdmission {
         plan_limits: crate::PlanLimits::FROZEN,
@@ -451,4 +450,41 @@ pub fn package_admission() -> crate::FragmentPackageAdmission {
             max_projection_work: 16 * 1024 * 1024,
         },
     }
+}
+
+pub fn package_admissions(
+    plan: &crate::PhysicalPlan,
+) -> std::collections::BTreeMap<crate::FragmentId, crate::FragmentPackageAdmission> {
+    plan.fragments()
+        .keys()
+        .map(|id| (*id, package_admission()))
+        .collect()
+}
+
+pub fn fixture_pruning_tables(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FrozenFragmentPruning> {
+    plan.fragments()
+        .keys()
+        .map(|id| {
+            (
+                *id,
+                FrozenFragmentPruning::try_new(*id, Vec::new(), &Control).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Extract the plan's own parameter bindings with explicit empty pruning tables.
+pub fn extract(
+    plan: &PhysicalPlan,
+    scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
+    validate_plan(plan).unwrap();
+    extract_fragment_packages(
+        plan,
+        scans,
+        &BTreeMap::new(),
+        &fixture_pruning_tables(plan),
+        &package_admissions(plan),
+        &Control,
+    )
 }

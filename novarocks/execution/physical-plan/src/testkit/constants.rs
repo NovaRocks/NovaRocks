@@ -204,26 +204,3 @@ pub fn plan_builder(fragments: &[crate::Fragment], constants: ConstantPools) -> 
     }
     builder
 }
-
-// Explicit small-fixture source invoice and independent property projection
-// ceilings. These are test inputs, not a production default or MEM grant.
-pub fn package_admission() -> crate::FragmentPackageAdmission {
-    crate::FragmentPackageAdmission {
-        plan_limits: crate::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: crate::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
-pub fn package_admissions(
-    plan: &crate::PhysicalPlan,
-) -> std::collections::BTreeMap<crate::FragmentId, crate::FragmentPackageAdmission> {
-    plan.fragments()
-        .keys()
-        .map(|id| (*id, package_admission()))
-        .collect()
-}

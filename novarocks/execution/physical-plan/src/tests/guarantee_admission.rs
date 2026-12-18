@@ -47,19 +47,7 @@ impl PureCompileControl for Control {
     }
 }
 
-// These ceilings admit only the small, fully authored fixtures below. They
-// are an explicit source invoice, not a deployable default or a MEM grant.
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
+use crate::testkit::package::package_admission as admission;
 
 #[derive(Clone, Copy)]
 enum Predicate {

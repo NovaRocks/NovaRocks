@@ -17,6 +17,7 @@
 
 //! Build the same scan witness and package for checked and internal pruning paths.
 
+use crate::testkit::package::package_admission;
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
@@ -451,18 +452,4 @@ pub fn pruning_table(
     witnesses: Vec<PruningDomainWitness>,
 ) -> FrozenFragmentPruning {
     FrozenFragmentPruning::try_new(package.fragment().id(), witnesses, &Control::default()).unwrap()
-}
-
-// Explicit small-fixture source invoice and independent property projection
-// ceilings. These are test inputs, not a production default or MEM grant.
-pub fn package_admission() -> crate::FragmentPackageAdmission {
-    crate::FragmentPackageAdmission {
-        plan_limits: crate::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: crate::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
 }

@@ -38,6 +38,8 @@ use novarocks_scalar_types::{
 use std::sync::Arc;
 
 mod borrowed_constructor;
+mod extraction;
+
 #[test]
 fn package_preserves_actual_case_branch_guards_and_root_occurrences() {
     use novarocks_scalar_types::GuardKind;

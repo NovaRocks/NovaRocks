@@ -27,30 +27,11 @@ use novarocks_physical_plan::{
     },
     *,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, SemanticParameters,
-};
+use novarocks_scalar_types::{CompilePhase, EvaluationDemand, SemanticParameters};
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-pub(super) fn admission() -> FragmentPackageAdmission {
-    // Explicit small-fixture invoice and independent projection ceilings.
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
+pub(super) use novarocks_physical_plan::testkit::package::Control;
+use novarocks_physical_plan::testkit::package::package_admission;
 
 pub(super) fn validation() -> ConstantValidation {
     ConstantValidation::bounded(ConstantPolicy {
@@ -296,7 +277,7 @@ pub(super) fn result_package(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        admission(),
+        package_admission(),
         &Control,
     )?;
     Ok(package)

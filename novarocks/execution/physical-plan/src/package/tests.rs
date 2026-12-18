@@ -155,15 +155,7 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
     )])
     .unwrap();
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap();
-    let admission = FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    };
+    let admission = crate::testkit::package::package_admission();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             constants: ConstantPools::empty(),

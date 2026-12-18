@@ -17,8 +17,9 @@
 
 mod occurrences;
 
-use super::fixtures::{CONSUMER, Control, PRODUCER, RECEIVER, admission, gather, int64};
+use super::fixtures::{CONSUMER, Control, PRODUCER, RECEIVER, gather, int64};
 use novarocks_expression_types::RootScope;
+use novarocks_physical_plan::testkit::package::{extract, package_admission};
 use novarocks_physical_plan::{
     testkit::{constant_fixture::ConstantFixture, unit_fixture::DefinitionFixture},
     *,
@@ -70,27 +71,11 @@ fn result_sink_without_result_port_never_reaches_lowering() {
     .finish_observed(&Control)
     .unwrap();
 
-    let mut pruning = BTreeMap::new();
-    let mut admissions = BTreeMap::new();
-    for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-        );
-        admissions.insert(id, admission());
-    }
-    let mut input = extract_fragment_packages(
-        &plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &Control,
-    )
-    .unwrap()
-    .remove(&CONSUMER)
-    .unwrap()
-    .into_input();
+    let mut input = extract(&plan, &BTreeMap::new())
+        .unwrap()
+        .remove(&CONSUMER)
+        .unwrap()
+        .into_input();
     assert!(input.result.take().is_some());
-    assert!(FragmentPackage::try_new(input, admission(), &Control).is_err());
+    assert!(FragmentPackage::try_new(input, package_admission(), &Control).is_err());
 }

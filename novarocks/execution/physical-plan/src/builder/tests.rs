@@ -18,6 +18,7 @@
 //! Inspect and corrupt unpublished builder nodes and values before structural and definition checks.
 
 use super::*;
+use crate::testkit::package::package_admission;
 use crate::testkit::structure::*;
 use crate::*;
 use novarocks_scalar_types::CompileControlError;
@@ -377,18 +378,4 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
             .any(|(_, units)| *units == 256)
     );
     compare_prefixes(wide, true, false);
-}
-
-// Explicit small-fixture source invoice and independent property projection
-// ceilings. These are test inputs, not a production default or MEM grant.
-fn package_admission() -> crate::FragmentPackageAdmission {
-    crate::FragmentPackageAdmission {
-        plan_limits: crate::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: crate::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
 }

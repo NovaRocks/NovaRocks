@@ -18,9 +18,9 @@
 use arrow_array::{Array, ArrayRef, Int64Array};
 use arrow_schema::{DataType, Field};
 use novarocks_physical_plan::testkit::constants::{
-    Control, constant_fragment, package_admission, package_admissions, package_input, plain,
-    plan_builder, policy, reference,
+    Control, constant_fragment, package_input, plain, plan_builder, policy, reference,
 };
+use novarocks_physical_plan::testkit::package::{package_admission, package_admissions};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{CompileControlError, CompilePhase};
 use std::collections::BTreeMap;

@@ -16,9 +16,8 @@
 // under the License.
 
 use novarocks_physical_plan::testkit::frozen_calls::{scalar_fixture, special_fixture};
-use novarocks_physical_plan::testkit::replica::{
-    ReplicaControl, package_admission, prefixes, scalar_package_input,
-};
+use novarocks_physical_plan::testkit::package::package_admission;
+use novarocks_physical_plan::testkit::replica::{ReplicaControl, prefixes, scalar_package_input};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::CompilePhase;
 

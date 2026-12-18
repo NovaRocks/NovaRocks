@@ -18,6 +18,7 @@
 //! Observe the original consumer index and direct validation of multiple targets on one scan.
 
 use super::*;
+use crate::testkit::package::package_admission;
 use crate::testkit::pruning::*;
 use crate::*;
 mod owned;

@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::plan::FragmentParts;
+use crate::testkit::package::package_admission;
 use crate::testkit::replica::*;
 
 fn use_id(at: usize) -> ExpressionUseId {

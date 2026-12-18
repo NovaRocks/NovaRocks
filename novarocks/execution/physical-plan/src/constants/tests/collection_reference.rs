@@ -18,6 +18,7 @@
 // under the License.
 
 use super::*;
+use crate::testkit::package::package_admissions;
 #[cfg(test)]
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::{Fragment, PlanLimits, UnpivotConstant, ValueId};

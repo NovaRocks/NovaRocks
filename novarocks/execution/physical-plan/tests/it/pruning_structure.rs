@@ -18,9 +18,10 @@
 use arrow_schema::DataType;
 use novarocks_connector_types::{ConnectorValue, Domain, ScanColumnId};
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
+use novarocks_physical_plan::testkit::package::package_admission;
 use novarocks_physical_plan::testkit::pruning::{
-    Control, append_filter, append_scan, fixture, package, package_admission, predicate,
-    properties, pruning_table, source_claim, ty,
+    Control, append_filter, append_scan, fixture, package, predicate, properties, pruning_table,
+    source_claim, ty,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
