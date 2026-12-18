@@ -92,8 +92,7 @@ pub trait ScalarBindingCatalog {
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
         lambda_arity: usize,
         control: &dyn PureCompileControl,
@@ -152,8 +151,7 @@ impl ScalarBindingCatalog for EngineFunctionCatalog {
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
         lambda_arity: usize,
         control: &dyn PureCompileControl,
@@ -161,7 +159,6 @@ impl ScalarBindingCatalog for EngineFunctionCatalog {
         EngineFunctionCatalog::begin_higher_order_binding(
             self,
             name,
-            ordinary_ordinal,
             ordinary,
             lambda_ordinal,
             lambda_arity,
@@ -1186,42 +1183,36 @@ pub fn finish_call(
 pub fn begin_collection_lambda(
     context: &TypingContext<'_>,
     name: &str,
-    collection: &ChildTyping,
+    collections: &[ChildTyping],
     arity: usize,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(HigherOrderBindingCandidate, Conversion), TypingError> {
-    work.step()?;
+) -> Result<(HigherOrderBindingCandidate, Vec<Conversion>), TypingError> {
+    let arguments = collections.iter().map(ChildTyping::argument).collect::<Vec<_>>();
     work.flush()?;
     let candidate = context.catalog.begin_higher_order_binding(
-        name,
-        0,
-        &collection.argument(),
-        1,
-        arity,
-        work.control(),
+        name, &arguments, arguments.len(), arity, work.control(),
     )?;
-    let conversion =
-        conversion::coerce_argument(context, collection, candidate.collection_target(), work)?;
-    Ok((candidate, conversion))
+    let conversions = collections.iter().zip(candidate.collection_targets()).map(|(child, target)| {
+        conversion::coerce_argument(context, child, target, work)
+    }).collect::<Result<Vec<_>, _>>()?;
+    Ok((candidate, conversions))
 }
 
-/// Finalize the same overload using the converted argument and original body type.
+/// Finalize the same overload using its converted inputs and original body type.
 pub fn finish_collection_lambda(
     context: &TypingContext<'_>,
     candidate: &HigherOrderBindingCandidate,
-    collection: &ChildTyping,
+    collections: &[ChildTyping],
     body_type: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ResolvedFunctionBinding, TypingError> {
     work.step()?;
     work.flush()?;
-    let arguments = [
-        collection.argument(),
-        FunctionArgument::Lambda {
-            parameter_types: candidate.parameter_types().clone(),
-            result_type: body_type.clone(),
-        },
-    ];
+    let mut arguments = collections.iter().map(ChildTyping::argument).collect::<Vec<_>>();
+    arguments.push(FunctionArgument::Lambda {
+        parameter_types: candidate.parameter_types().clone(),
+        result_type: body_type.clone(),
+    });
     let exact = context.catalog.finish_higher_order_binding(
         candidate,
         request(&arguments, None),

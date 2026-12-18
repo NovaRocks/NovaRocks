@@ -557,8 +557,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn begin_higher_order_binding(
         &self,
         _name: &str,
-        _ordinary_ordinal: usize,
-        _ordinary: &novarocks_functions::FunctionArgument,
+        _ordinary: &[novarocks_functions::FunctionArgument],
         _lambda_ordinal: usize,
         _lambda_arity: usize,
         control: &dyn novarocks_scalar_types::PureCompileControl,

@@ -205,7 +205,7 @@ impl<K: Ord + Clone> Frame<K> {
     }
 }
 
-fn project_argument(
+pub(super) fn project_argument(
     value: OwnedValue,
     previous_ordinals: &[usize],
     active_ordinals: &[usize],

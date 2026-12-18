@@ -45,15 +45,13 @@ impl ScalarBindingCatalog for StatementScalarCatalog<'_> {
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
         lambda_arity: usize,
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         self.0.begin_higher_order_binding(
             name,
-            ordinary_ordinal,
             ordinary,
             lambda_ordinal,
             lambda_arity,
@@ -136,19 +134,18 @@ impl AnalyzerContext<'_> {
     pub(super) fn begin_collection_lambda(
         &self,
         name: &str,
-        collection: TypedExpr,
+        args: Vec<TypedExpr>,
         arity: usize,
         span: Span,
-    ) -> Result<(HigherOrderBindingCandidate, TypedExpr), AnalyzeError> {
-        let args = vec![collection];
+    ) -> Result<(HigherOrderBindingCandidate, Vec<TypedExpr>), AnalyzeError> {
         let ordinals = self.described_arguments(&args);
-        let (candidate, mut converted) = self.with_typing(span, |context, work| {
+        let (candidate, converted) = self.with_typing(span, |context, work| {
             let children = typed_children(context, &args, true, work)?;
             let (candidate, conversion) =
-                typing::begin_collection_lambda(context, name, &children[0], arity, work)?;
+                typing::begin_collection_lambda(context, name, &children, arity, work)?;
             let converted = apply_conversions(
                 args,
-                vec![conversion],
+                conversion,
                 &self.binding_finalizer(),
                 &[],
                 span,
@@ -157,26 +154,22 @@ impl AnalyzerContext<'_> {
             Ok((candidate, converted))
         })?;
         self.observe_argument_types(ordinals, converted.iter().map(|arg| Some(&arg.value_type)))?;
-        Ok((
-            candidate,
-            converted.pop().expect("one converted collection"),
-        ))
+        Ok((candidate, converted))
     }
 
     pub(super) fn finish_collection_lambda(
         &self,
         candidate: &HigherOrderBindingCandidate,
-        collection: TypedExpr,
+        mut args: Vec<TypedExpr>,
         lambda: TypedExpr,
         span: Span,
     ) -> Result<BoundScalarCall, AnalyzeError> {
         self.with_typing(span, |context, work| {
-            let mut args = vec![collection];
             let children = typed_children(context, &args, true, work)?;
             let binding = typing::finish_collection_lambda(
                 context,
                 candidate,
-                &children[0],
+                &children,
                 &lambda.value_type,
                 work,
             )?;

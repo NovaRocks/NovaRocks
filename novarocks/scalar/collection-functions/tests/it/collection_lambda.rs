@@ -133,7 +133,7 @@ fn prepared(
     };
     let candidate = catalog
         .metadata()
-        .begin_higher_order_binding(name, 0, &ordinary, 1, arity, &Control)
+        .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, arity, &Control)
         .unwrap();
     let arguments = [
         ordinary,
@@ -1066,7 +1066,7 @@ fn higher_order_binding_retains_generic_body_and_collection_members_at_finish() 
     ))));
     let ordinary = value_argument(input.clone());
     let candidate = catalog
-        .begin_higher_order_binding("transform", 0, &ordinary, 1, 1, control)
+        .begin_higher_order_binding("transform", std::slice::from_ref(&ordinary), 1, 1, control)
         .unwrap();
     assert!(!candidate.parameter_types()[0].nullable());
     let body_type = json();
@@ -1125,7 +1125,7 @@ fn higher_order_binding_retains_map_children_and_unknown_transformed_key() {
     );
     let ordinary = value_argument(input.clone());
     let candidate = catalog
-        .begin_higher_order_binding("transform_keys", 0, &ordinary, 1, 2, control)
+        .begin_higher_order_binding("transform_keys", std::slice::from_ref(&ordinary), 1, 2, control)
         .unwrap();
     assert_eq!(candidate.parameter_types()[0], input.child_at(0).unwrap());
     assert_eq!(candidate.parameter_types()[1], input.child_at(1).unwrap());

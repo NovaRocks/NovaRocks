@@ -161,12 +161,12 @@ fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
             constant: None,
         };
         let candidate = catalog
-            .begin_higher_order_binding(name, 0, &argument, 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, arity, control)
             .unwrap();
         assert_eq!(candidate.parameter_types().len(), arity);
         let arguments = [
             FunctionArgument::Value {
-                value_type: candidate.collection_target().clone(),
+                value_type: candidate.collection_targets()[0].clone(),
                 constant: None,
             },
             FunctionArgument::Lambda {
@@ -739,9 +739,9 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
         ("array_sort", 2, DataType::Int32),
     ] {
         let candidate = catalog
-            .begin_higher_order_binding(name, 0, &ordinary, 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, arity, control)
             .unwrap();
-        assert_eq!(candidate.collection_target(), &source);
+        assert_eq!(candidate.collection_targets(), std::slice::from_ref(&source));
         assert_eq!(candidate.parameter_types().len(), arity);
         for child in candidate.parameter_types() {
             assert_eq!(Some(child.clone()), source.child_at(0));
@@ -782,7 +782,7 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
             )
             .unwrap();
         assert!(matches!(
-            catalog.begin_higher_order_binding(name, 0, &ordinary, 0, arity, control),
+            catalog.begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 0, arity, control),
             Err(FunctionBindingError::NoMatchingOverload)
         ));
     }

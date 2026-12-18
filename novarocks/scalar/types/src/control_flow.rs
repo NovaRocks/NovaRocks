@@ -988,7 +988,11 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
             }
         }
         ControlShape::HigherOrder { body_ordinal, .. } => {
-            (ordinal == body_ordinal as usize).then_some(GuardKind::LambdaInvocation)
+            if ordinal == body_ordinal as usize {
+                Some(GuardKind::LambdaInvocation)
+            } else if ordinal > 0 && ordinal < body_ordinal as usize {
+                Some(GuardKind::OrderedNullAfterArgument { ordinal: (ordinal-1) as u32 })
+            } else { None }
         }
         ControlShape::Case { simple, arms, .. } => {
             if simple && ordinal == 0 {

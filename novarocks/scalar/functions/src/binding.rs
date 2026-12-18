@@ -717,7 +717,7 @@ pub struct FunctionBindingSelection {
 pub struct HigherOrderBindingCandidate {
     declaration: Arc<FunctionBindingDeclaration>,
     overload: FunctionOverloadId,
-    collection_target: FunctionValueType,
+    collection_targets: Box<[FunctionValueType]>,
     parameter_types: FunctionParameterTypes,
 }
 
@@ -730,8 +730,8 @@ impl HigherOrderBindingCandidate {
         &self.overload
     }
 
-    pub fn collection_target(&self) -> &FunctionValueType {
-        &self.collection_target
+    pub fn collection_targets(&self) -> &[FunctionValueType] {
+        &self.collection_targets
     }
 
     pub fn parameter_types(&self) -> &FunctionParameterTypes {
@@ -739,12 +739,12 @@ impl HigherOrderBindingCandidate {
     }
 }
 
-/// A candidate's single, exact value target and contextual lambda parameters.
+/// A candidate's ordered value targets and contextual lambda parameters.
 /// Only the installed binding author may supply these facts to its catalogue.
 #[doc(hidden)]
 pub struct HigherOrderBindingShape {
     pub overload: FunctionOverloadId,
-    pub collection_target: FunctionValueType,
+    pub collection_targets: Box<[FunctionValueType]>,
     pub parameter_types: FunctionParameterTypes,
 }
 
@@ -754,8 +754,7 @@ pub struct HigherOrderBindingShape {
 pub trait FunctionBindingResolver: Send + Sync {
     fn begin_higher_order_binding(
         &self,
-        _ordinary_ordinal: usize,
-        _ordinary: &FunctionArgument,
+        _ordinary: &[FunctionArgument],
         _lambda_ordinal: usize,
         _lambda_arity: usize,
         control: &dyn PureCompileControl,
@@ -1303,8 +1302,7 @@ impl EngineFunctionCatalog {
     pub fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
         lambda_arity: usize,
         control: &dyn PureCompileControl,
@@ -1328,8 +1326,8 @@ impl EngineFunctionCatalog {
             validate_request(
                 FunctionKind::Scalar,
                 FunctionBindingRequest {
-                    arguments: std::slice::from_ref(ordinary),
-                    logical_argument_count: 1,
+                    arguments: ordinary,
+                    logical_argument_count: ordinary.len(),
                     expected_result_type: None,
                 },
                 &mut work,
@@ -1339,7 +1337,6 @@ impl EngineFunctionCatalog {
             }
             work.flush()?;
             let shape = binding.resolver.pure_author().begin_higher_order_binding(
-                ordinary_ordinal,
                 ordinary,
                 lambda_ordinal,
                 lambda_arity,
@@ -1350,7 +1347,7 @@ impl EngineFunctionCatalog {
                 effect.argument_control,
                 novarocks_scalar_types::ArgumentControl::HigherOrder { body_ordinal, .. }
                     if u32::try_from(lambda_ordinal) == Ok(body_ordinal)
-            ) || shape.parameter_types.len() != lambda_arity
+            ) || shape.parameter_types.len() != lambda_arity || shape.collection_targets.len() != ordinary.len()
             {
                 return Err(invalid_binding(
                     "higher-order candidate differs from its declaration",
@@ -1359,7 +1356,7 @@ impl EngineFunctionCatalog {
             Ok(HigherOrderBindingCandidate {
                 declaration: Arc::clone(&binding.declaration),
                 overload: shape.overload,
-                collection_target: shape.collection_target,
+                collection_targets: shape.collection_targets,
                 parameter_types: shape.parameter_types,
             })
         })();
@@ -1384,22 +1381,22 @@ impl EngineFunctionCatalog {
                     "higher-order candidate has a different declaring owner",
                 ));
             }
-            let [
-                FunctionArgument::Value { value_type, .. },
-                FunctionArgument::Lambda {
-                    parameter_types, ..
-                },
-            ] = request.arguments
-            else {
+            let [ordinary @ .., FunctionArgument::Lambda { parameter_types, .. }] = request.arguments else {
                 return Err(FunctionBindingError::NoMatchingOverload);
             };
             let mut observe = || work.step().map_err(FunctionBindingError::from);
-            if !candidate
-                .collection_target
-                .exactly_equals_checked_observed(value_type, &mut observe)?
+            if ordinary.len() != candidate.collection_targets.len()
                 || candidate.parameter_types.len() != parameter_types.len()
             {
                 return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            for (expected, argument) in candidate.collection_targets.iter().zip(ordinary) {
+                let FunctionArgument::Value { value_type, .. } = argument else {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                };
+                if !expected.exactly_equals_checked_observed(value_type, &mut observe)? {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                }
             }
             for (expected, actual) in candidate.parameter_types.iter().zip(parameter_types.iter()) {
                 if !expected.exactly_equals_checked_observed(actual, &mut observe)? {

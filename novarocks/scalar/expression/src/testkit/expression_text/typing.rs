@@ -547,7 +547,7 @@ impl<'a> TextTyping<'a> {
                     span,
                 ));
             }
-            let [collection, ast::Expr::Lambda(lambda)] = arguments.as_slice() else {
+            let [collection @ .., ast::Expr::Lambda(lambda)] = arguments.as_slice() else {
                 return Err(typing_error(
                     novarocks_functions::FunctionBindingError::NoMatchingOverload.into(),
                     span,
@@ -573,22 +573,23 @@ impl<'a> TextTyping<'a> {
     fn lower_collection_lambda(
         &mut self,
         name: &str,
-        collection: &ast::Expr,
+        collection: &[&ast::Expr],
         lambda: &ast::LambdaExpr,
         span: Span,
         work: &mut CompileCheckpoints<'_>,
         depth: usize,
     ) -> Result<TextNode, TextError> {
-        let collection = self.lower(collection, work, depth)?;
+        let collections = collection.iter().map(|expr| self.lower(expr, work, depth)).collect::<Result<Vec<_>, _>>()?;
+        let types = |args: &[TextNode]| args.iter().map(|n| n.typing.clone()).collect::<Vec<_>>();
         let (candidate, conversion) = crate::typing::begin_collection_lambda(
             &self.context,
             name,
-            &collection.typing,
+            &types(&collections),
             lambda.arguments.len(),
             work,
         )
         .map_err(|cause| typing_error(cause, span))?;
-        let collection = apply_conversion(collection, conversion);
+        let mut converted = collections.into_iter().zip(conversion).map(|(n,c)| apply_conversion(n,c)).collect::<Vec<_>>();
         let parameter_types = candidate.parameter_types();
         if lambda.arguments.len() != parameter_types.len() {
             return Err(typing_error(
@@ -629,7 +630,7 @@ impl<'a> TextTyping<'a> {
         let binding = crate::typing::finish_collection_lambda(
             &self.context,
             &candidate,
-            &collection.typing,
+            &types(&converted),
             &body.typing.value_type,
             work,
         )
@@ -650,7 +651,8 @@ impl<'a> TextTyping<'a> {
                 body: Box::new(body),
             },
         );
-        Ok(TextNode::call(binding, None, vec![collection, lambda]))
+        converted.push(lambda);
+        Ok(TextNode::call(binding, None, converted))
     }
 
     fn lower_literal(

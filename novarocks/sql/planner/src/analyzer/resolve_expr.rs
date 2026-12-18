@@ -2229,13 +2229,13 @@ impl<'a> super::AnalyzerContext<'a> {
                     ));
                 }
             }
-            let [collection, ast::Expr::Lambda(lambda)] = effective_arg_exprs else {
+            let [collection @ .., ast::Expr::Lambda(lambda)] = effective_arg_exprs else {
                 return Err(AnalyzeError::unknown_function(
                     format!("No matching signature for function {name}"),
                     func.span,
                 ));
             };
-            let collection = self.analyze_expr(collection, scope)?;
+            let collection = collection.iter().map(|arg| self.analyze_expr(arg, scope)).collect::<Result<Vec<_>, _>>()?;
             return self.analyze_collection_lambda(func, name, collection, lambda, scope);
         }
 
@@ -2674,7 +2674,7 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         func: FunctionMetadata<'_>,
         name: String,
-        collection: TypedExpr,
+        collection: Vec<TypedExpr>,
         lambda: &ast::LambdaExpr,
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
