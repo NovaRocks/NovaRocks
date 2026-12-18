@@ -19,35 +19,32 @@
 //! These counts describe the positions the original Source will reserve. The
 //! common ledger and workload owner still authorize every actual occupation.
 
-use super::{adapter::OUTPUT_UNITS, pumps::AttemptPumpSource};
-use crate::rpc::transport_capacity::RpcTransportCapacity;
+use super::pumps::AttemptPumpSource;
 use novarocks_attempt::{
-    config::DispatchBudget,
     effect::PumpKind,
-    input::{AttemptSourceId, ObservationBatch},
+    input::AttemptSourceId,
     start::{AttemptSources, AttemptStart, PayloadRef},
 };
 use novarocks_control_runtime::{actor::ActorConfig, causal_input::CAUSAL_INPUT_POSITIONS};
 use novarocks_control_runtime_core::{identity::ScopeId, mailbox::InputClass};
-use novarocks_rpc_codec::TransportBudget;
 use std::num::{NonZeroU64, NonZeroUsize};
 
 /// Each original outbound port family owns an independent causal/Join role.
-/// The five other purposes are process observation, publication, payload
-/// release, read confirmation and subscription control.
-const CALL_SOURCES: usize = super::port::facts::FactRole::ALL.len() + 5;
+/// Process observation, payload release, read confirmation and subscription
+/// control each have one position. Publication alternates two positions when
+/// the preceding call's receipt is the input committing the next call.
+pub(super) const CALL_SOURCES: usize = super::port::facts::FactRole::ALL.len() + 6;
 const OVERFLOW: &str = "attempt host geometry overflows";
 
 #[derive(Debug)]
 pub(crate) struct AttemptHostGeometry {
     pub(crate) sources: AttemptSources,
     /// Independent Ordinary and Control transport purposes, in that order.
-    pub(crate) admission_results: [usize; 2],
     pub(crate) send_results: [usize; 2],
     pub(crate) transport_joins: usize,
     participants: NonZeroUsize,
-    dispatch: DispatchBudget,
-    transport: TransportBudget,
+    tasks: usize,
+    diagnostic_participations: usize,
     pumps: Pumps,
 }
 
@@ -98,32 +95,51 @@ impl AttemptHostGeometry {
     pub(crate) fn derive(
         scope: ScopeId,
         participants: NonZeroUsize,
-        dispatch: DispatchBudget,
-        layout: &RpcTransportCapacity,
+        tasks: usize,
+        control_permits: usize,
         pumps: &[(PayloadRef, PumpKind)],
         read_final_task_info: bool,
+        diagnostic_participations: usize,
     ) -> Result<Self, &'static str> {
         let pumps = Pumps::from_plan(pumps, read_final_task_info)?;
-        let transport = layout.transport_budget();
-        let [ordinary, control] =
-            transport_roles(participants.get(), dispatch, layout).ok_or(OVERFLOW)?;
-        // Admission and send can be live concurrently even for the same
-        // logical dispatch lane. Each purpose keeps its own exact credit.
-        let admission_results = [ordinary, control];
+        // Ordinary work can split down to a single Task per request, plus
+        // standalone headers. Keep the configured per-participant control
+        // storage independent from these requests. A control-only Update
+        // and a Cancel can overlap, and closure still has its own position.
+        let ordinary = sum([tasks, participants.get()]).ok_or(OVERFLOW)?;
+        let control_floor = participants
+            .get()
+            .checked_mul(control_permits)
+            .ok_or(OVERFLOW)?;
+        let control = sum([tasks, tasks, participants.get()])
+            .ok_or(OVERFLOW)?
+            .max(control_floor);
         let send_results = [ordinary, control];
-
         let transport_joins = sum([
             ordinary,
             control,
-            ordinary,
-            control,
             CALL_SOURCES,
+            // SubscriptionExited may be the input authorizing the next
+            // Open. Both original result positions still require custody.
+            participants.get(),
             participants.get(),
             pumps.join_roles(),
+            // One short read per eligible participation can overlap the
+            // original Task read and every other participant's short read.
+            diagnostic_participations,
         ])
         .ok_or(OVERFLOW)?;
-        let report_positions =
-            send_report_positions(send_results, dispatch, transport).ok_or(OVERFLOW)?;
+        // Every actual physical send owns a start position alongside the
+        // original operation receipts. A header and a close are independent.
+        let report_positions = sum([
+            tasks,
+            tasks,
+            participants.get(),
+            participants.get(),
+            ordinary,
+            control,
+        ])
+        .ok_or(OVERFLOW)?;
         let (split_lifecycle, split_ordinary) = pumps.callback_positions();
 
         // Every Join role has a Lifecycle causal reply (predecessor and
@@ -136,7 +152,7 @@ impl AttemptHostGeometry {
                 .checked_mul(CAUSAL_INPUT_POSITIONS)
                 .ok_or(OVERFLOW)?,
             report_positions,
-            4,
+            5, // also reserve counter-observation closure
             participants.get(),
             split_lifecycle,
         ])
@@ -144,8 +160,8 @@ impl AttemptHostGeometry {
         // Control is one Abort per participant plus root, Stop and BeginConvergence.
         let control = participants.get().checked_add(3).ok_or(OVERFLOW)?;
         // Ordinary is one read-progress role per participant plus membership,
-        // capacity, and the independent split delivery and profile when enabled.
-        let ordinary = sum([participants.get(), 2, split_ordinary]).ok_or(OVERFLOW)?;
+        // and the independent split delivery and profile when enabled.
+        let ordinary = sum([participants.get(), 1, split_ordinary]).ok_or(OVERFLOW)?;
         // CR owns one Timer occurrence. Its builtin IsolateScope failure
         // input and batch are funded independently by supervised registration.
         let mut mailbox = [0; InputClass::ALL.len()];
@@ -156,12 +172,11 @@ impl AttemptHostGeometry {
 
         Ok(Self {
             sources: attempt_sources(scope, mailbox)?,
-            admission_results,
             send_results,
             transport_joins,
             participants,
-            dispatch,
-            transport,
+            tasks,
+            diagnostic_participations,
             pumps,
         })
     }
@@ -169,97 +184,51 @@ impl AttemptHostGeometry {
     pub(crate) fn actor_config(&self, start: &AttemptStart) -> Result<ActorConfig, &'static str> {
         let plan = &start.plan;
         if start.sources != self.sources
-            || plan.establish_material.len() != self.participants.get()
-            || plan.coordination.dispatch != self.dispatch
-            || plan.transport.max_batch_items != self.transport.max_batch_items()
-            || plan.transport.max_query_backend_queued_operations
-                != self.transport.max_query_backend_queued_operations()
-            || plan.transport.max_backend_queued_operations
-                != self.transport.max_backend_queued_operations()
-            || Pumps::from_plan(&plan.pumps, start.activation.policy.reads_final_task_info())?
-                != self.pumps
+            || plan.headers.len() != self.participants.get()
+            || plan.graph.tasks.len() != self.tasks
+            || self.diagnostic_participations
+                != plan
+                    .headers
+                    .values()
+                    .filter(|header| {
+                        header.has_runtime_filter
+                            && (start.activation.policy.retain_diagnostics
+                                || start.observe_lifecycle_diagnostics)
+                    })
+                    .count()
+            || Pumps::from_plan(
+                &plan.pumps,
+                start.activation.policy.reads_final_task_info()
+                    || start.observe_lifecycle_diagnostics,
+            )? != self.pumps
         {
             return Err("attempt host geometry differs from its frozen start");
         }
-        self.config_with_core_floor(start.minimum_core_step_units().ok_or(OVERFLOW)?)
+        self.runtime_config()
     }
 
-    fn config_with_core_floor(&self, core: usize) -> Result<ActorConfig, &'static str> {
-        // Core supplies the maximum indivisible dispatch continuation and
-        // primary charge. The complete ordinary observation batch has one
-        // primary charge and at most MAX_ITEMS frame charges. Keep one unit
-        // for derived progress and the adapter's separate effect handoff.
-        let core = core.max(ObservationBatch::MAX_ITEMS + 1);
-        let max_step_work = sum([core, 1, OUTPUT_UNITS]).ok_or(OVERFLOW)?;
-        let turn_budget = max_step_work
-            .checked_add(1)
-            .and_then(|step| step.checked_mul(InputClass::ALL.len()))
-            .ok_or(OVERFLOW)?;
+    fn runtime_config(&self) -> Result<ActorConfig, &'static str> {
+        let max_batches = sum(self.sources.mailbox).ok_or(OVERFLOW)?;
+        // The shared actor turn pays one input selection and one complete
+        // batch reservation per live mailbox position. The host reuses the
+        // same allowance for source retirement and subsequent dispatch.
+        // A stalled result position must leave room for the very effect
+        // needed to retire it, including with many read-progress authors.
+        let max_step_work: usize = 1;
+        let turn_budget = max_batches.checked_mul(1 + max_step_work).ok_or(OVERFLOW)?;
         ActorConfig {
             mailbox: self.sources.mailbox,
             // Each committed normal batch still owns its input position.
             // The complete inventory fits even when one purpose's handoff
             // is waiting and another position needs to run to unblock it.
-            max_batches: sum(self.sources.mailbox).ok_or(OVERFLOW)?,
-            max_effects_per_step: OUTPUT_UNITS,
-            // Attempt descriptors have no explicit dependencies. The host
-            // owns ordering between effects on the same dispatch lane.
-            max_dependencies_per_effect: 0,
+            max_batches,
+            max_effects_per_step: 1, // The runtime reserves the actual batch at each decision.
+            max_dependencies_per_effect: 1, // First Send depends on its own dispatch record.
             turn_budget,
             max_step_work,
         }
         .validate()
     }
-}
-
-fn transport_roles(
-    participants: usize,
-    dispatch: DispatchBudget,
-    layout: &RpcTransportCapacity,
-) -> Option<[usize; 2]> {
-    let facts = layout.capacity_sources();
-    // Only ordinary sends retain a queue window. Control reports have
-    // their own positions in the attempt's original mailbox.
-    let ordinary_queue = facts
-        .target_items
-        .checked_mul(participants)?
-        .min(facts.process_items);
-    let shared = dispatch
-        .update_permits()
-        .checked_add(dispatch.lifecycle_permits())?;
-    let ordinary_credit = shared.checked_add(dispatch.create_permits())?;
-    let control_credit = shared.checked_add(dispatch.control_permits())?;
-    Some([
-        ordinary_credit
-            .checked_mul(participants)?
-            .min(ordinary_queue),
-        control_credit.checked_mul(participants)?,
-    ])
-}
-
-fn send_report_positions(
-    sends: [usize; 2],
-    dispatch: DispatchBudget,
-    transport: TransportBudget,
-) -> Option<usize> {
-    let members = |permits: usize| permits.min(transport.max_batch_items());
-    // Each batch has one started report and one receipt per member.
-    // An ordinary Lifecycle batch may also carry the first RPC poll of its
-    // one Establish: a batch addresses exactly one backend participation.
-    let ordinary = [
-        members(dispatch.create_permits()).checked_add(1)?,
-        members(dispatch.update_permits()).checked_add(1)?,
-        members(dispatch.lifecycle_permits()).checked_add(2)?,
-    ]
-    .into_iter()
-    .max()?;
-    let control = transport.max_batch_items().checked_add(1)?;
-    // A received ACK can advance Core before the send and report positions
-    // actually exit. Bound these reports by the independently owned send
-    // roles, including old generations, rather than by today's Core credit.
-    sends[0]
-        .checked_mul(ordinary)?
-        .checked_add(sends[1].checked_mul(control)?)
 }
 
 fn sum(values: impl IntoIterator<Item = usize>) -> Option<usize> {
@@ -282,91 +251,15 @@ fn attempt_sources(scope: ScopeId, mailbox: [usize; 4]) -> Result<AttemptSources
         actor: source(1),
         owner: source(1),
         publication: source(2),
-        qa: source(3),
         process: source(4),
         backend_source: source(5),
         transport: source(6),
         subscription: source(7),
         observation: source(8),
-        capacity: source(9),
         membership: source(10),
         mailbox,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn three_participants_pay_causal_predecessors_and_each_send_report() {
-        let layout = RpcTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
-        let pumps = [
-            (
-                PayloadRef(NonZeroU64::new(1).unwrap()),
-                PumpKind::SplitAssignment,
-            ),
-            (
-                PayloadRef(NonZeroU64::new(2).unwrap()),
-                PumpKind::DynamicFilters,
-            ),
-        ];
-        let geometry = AttemptHostGeometry::derive(
-            ScopeId::new(1).unwrap(),
-            NonZeroUsize::new(3).unwrap(),
-            DispatchBudget::DEFAULT,
-            &layout,
-            &pumps,
-            true,
-        )
-        .unwrap();
-
-        assert_eq!(geometry.admission_results, [96, 60]);
-        assert_eq!(geometry.send_results, [96, 60]);
-        assert_eq!(geometry.transport_joins, 330);
-        // 660 causal positions, 3612 send reports, 7 standing, 3 split callbacks.
-        assert_eq!(geometry.sources.mailbox, [4282, 6, 7, 1]);
-        let config = geometry.config_with_core_floor(1).unwrap();
-        assert_eq!(config.max_batches, 4296);
-        assert_eq!(config.max_step_work, 261);
-        assert_eq!(config.turn_budget, 1048);
-        assert_eq!(config.max_effects_per_step, OUTPUT_UNITS);
-        assert_eq!(config.max_dependencies_per_effect, 0);
-    }
-
-    #[test]
-    fn tight_process_item_window_and_exact_scope_bound_original_host_roles() {
-        // Item limits bound only the ordinary role counts. Bytes still fit the
-        // actual method requests and the queue author's Q-hat windows.
-        let transport = TransportBudget::new(
-            2,
-            10,
-            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
-            3,
-            TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
-            6,
-            TransportBudget::DEFAULT.max_backend_queued_bytes(),
-            std::time::Duration::from_secs(1),
-        )
-        .unwrap();
-        let layout = RpcTransportCapacity::from_transport(transport).unwrap();
-        let geometry = |scope| {
-            AttemptHostGeometry::derive(
-                ScopeId::new(scope).unwrap(),
-                NonZeroUsize::new(2).unwrap(),
-                DispatchBudget::DEFAULT,
-                &layout,
-                &[],
-                false,
-            )
-        };
-        let first = geometry(1).unwrap();
-        let second = geometry(2).unwrap();
-        assert_eq!(first.admission_results, [6, 40]);
-        assert_eq!(first.send_results, [6, 40]);
-        assert_eq!(first.transport_joins, 101);
-        assert_eq!(first.sources.mailbox, [352, 5, 4, 1]);
-        assert!(first.sources.membership.0 < second.sources.actor.0);
-        assert!(geometry(u64::MAX).is_err());
-    }
-}
+mod tests;

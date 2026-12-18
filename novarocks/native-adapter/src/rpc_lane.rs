@@ -135,6 +135,7 @@ pub(crate) fn uses_peer_stream_limit(method: RpcMethod) -> bool {
         method,
         RpcMethod::ApplyTaskControlOperations
             | RpcMethod::GetFinalTaskInfo
+            | RpcMethod::GetFinalParticipationInfo
             | RpcMethod::FetchTaskDynamicFilters
     )
 }
@@ -276,6 +277,7 @@ impl RpcLaneStreamGate {
             observer,
             cache_use: None,
             _outgoing_exit: outgoing_exit,
+            subscription_exit: None,
             ready: Some(Arc::clone(&self.ready)),
         }
     }
@@ -289,8 +291,9 @@ pub struct RpcLaneStreamPermit {
     direction: StreamDirection,
     observer: SharedObserver,
     cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
-    // Last: a body/future and its original permit exit before this observation.
+    // A body/future and its original permit exit before this observation.
     _outgoing_exit: Option<CoordinatorOutgoingCallExit>,
+    subscription_exit: Option<Box<dyn Send + Sync>>,
 }
 
 impl RpcLaneStreamPermit {
@@ -307,6 +310,7 @@ impl RpcLaneStreamPermit {
             observer,
             cache_use: None,
             _outgoing_exit: None,
+            subscription_exit: None,
         }
     }
 }
@@ -474,6 +478,9 @@ pub struct RpcLaneChannel {
     outgoing_admission: Option<RpcTransportAdmission>,
     outgoing_changed: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
     pub(crate) cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
+    // Only the reserved call owns this guard. On submission the stream permit
+    // keeps it until every DATA alias and the response have exited.
+    subscription_exit: Option<Box<dyn Send + Sync>>,
     // Keep last; see ChannelReleaseNotification.
     _release_notification: ChannelReleaseNotification,
 }
@@ -497,6 +504,7 @@ impl Clone for RpcLaneChannel {
             outgoing_admission: self.outgoing_admission.clone(),
             outgoing_changed: None,
             cache_use: self.cache_use.clone(),
+            subscription_exit: None,
             _release_notification: ChannelReleaseNotification(Arc::clone(&self.gate.ready)),
         }
     }
@@ -506,8 +514,33 @@ impl RpcLaneChannel {
     /// Bind `channel` to its lane with the frozen per-connection stream
     /// count. Outgoing transitions publish through `admission`'s observer.
     pub fn new(channel: Channel, lane: RpcLane, admission: Option<&RpcTransportAdmission>) -> Self {
+        Self::bind_streams(channel, lane, admission, client_streams_per_connection())
+    }
+
+    /// Exercises the production gate on the authenticated subscription lane.
+    /// Keep a second stream for a sibling on the same connection.
+    #[cfg(novarocks_dev_controls)]
+    pub fn for_subscription_probe(channel: Channel, admission: &RpcTransportAdmission) -> Self {
+        Self::bind_streams(
+            channel,
+            RpcLane::Observation,
+            Some(admission),
+            Self::probe_streams(),
+        )
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn probe_streams() -> usize {
+        2.min(client_streams_per_connection())
+    }
+
+    fn bind_streams(
+        channel: Channel,
+        lane: RpcLane,
+        admission: Option<&RpcTransportAdmission>,
+        streams: usize,
+    ) -> Self {
         let observer = admission.and_then(RpcTransportAdmission::observer);
-        let streams = client_streams_per_connection();
         let control = if lane == RpcLane::Exchange {
             exchange_control_streams_per_connection()
         } else {
@@ -564,6 +597,7 @@ impl RpcLaneChannel {
             outgoing_admission: None,
             outgoing_changed: None,
             cache_use: None,
+            subscription_exit: None,
             _release_notification: release_notification,
         }
     }
@@ -674,6 +708,7 @@ impl RpcLaneChannel {
         };
         let mut permit = self.gate.permit_with_exit(reserved, outgoing_exit);
         permit.cache_use = self.cache_use.clone();
+        permit.subscription_exit = self.subscription_exit.take();
         // Request DATA, the response future and response DATA share one
         // physical stream. Submission alone cannot retire the stream.
         let permit = Arc::new(permit);
@@ -848,9 +883,4 @@ mod reserved_call;
 pub use reserved_call::{ReservedRpcCall, SelectedRpcCall};
 
 #[cfg(test)]
-#[path = "rpc_lane_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "rpc_lane_outgoing_exit_tests.rs"]
-mod outgoing_exit_tests;

@@ -22,7 +22,6 @@ use crate::support::*;
 fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
     for seed in 0..12 {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
-        f.budget = 3;
         f.begin();
         f.finished_root();
         let mut port = ResultPort::attach(&mut f, seed);
@@ -97,7 +96,6 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
 fn seeded_consumer_close_and_scope_cancel_cannot_write_an_unsealed_end() {
     for seed in 0..8 {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
-        f.budget = 2;
         f.begin();
         f.finished_root();
         let mut port = ResultPort::attach(&mut f, seed);

@@ -152,11 +152,11 @@ impl ParticipationHostInstance for BoundaryInstance {
         self.boundary.materialize(control);
         Ok(())
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
+    fn release(&self) -> FinalParticipationEvidence {
         self.calls.observe_host();
         self.calls.releases.fetch_add(1, Ordering::SeqCst);
         *self.boundary.release_thread.lock().unwrap() = Some(std::thread::current().id());
-        ReleasedParticipationEvidence::none()
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,
@@ -202,43 +202,10 @@ fn start(positions: usize, boundary: &Arc<Boundary>) -> StartedScenario<ColdNoti
 fn deadline() -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(100))
 }
-fn acquire(
-    scene: &BoundaryScene,
-    participation: ParticipationRef,
-    capability: AdmissionEpochCapability,
-    number: u8,
-    ticket: AdmissionTicketId,
-) {
-    let operation = operation_number(number);
-    let mut handle = scene
-        .node
-        .submit_control(
-            scene.node.next_source(),
-            operation,
-            deadline(),
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    operation,
-                    participation,
-                    LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    capability,
-                ),
-                ticket,
-            },
-        )
-        .unwrap();
-    let delivery = wait_delivery(&mut handle).expect("the original ticket RPC completes");
-    assert_eq!(delivery.request(), handle.request());
-    assert!(
-        matches!(delivery.body(), ControlReplyBody::Admission(Ok(receipt)) if receipt.participation() == participation && receipt.ticket_id() == ticket)
-    );
-    drop(delivery);
-    drop(handle);
-}
 fn establish(
     scene: &BoundaryScene,
     operation: TaskOperationId,
-    raw: EstablishParticipation,
+    raw: ParticipationCreationHeader,
 ) -> ControlRequestHandle {
     scene
         .node
@@ -255,43 +222,78 @@ fn settle_establish(handle: &mut ControlRequestHandle, expected: OperationOutcom
     let delivery = wait_delivery(handle).expect("the original Establish reply completes");
     assert_eq!(delivery.request(), handle.request());
     assert!(
-        matches!(delivery.body(), ControlReplyBody::Participation(ack) if ack.outcome == expected)
+        matches!(delivery.body(), DirectoryDecision::Reply(ControlReplyBody::Participation(ack)) if ack.outcome == expected)
     );
     drop(delivery);
 }
-fn quiesce(
+fn probe_during_materialization(
     scene: &BoundaryScene,
     participation: ParticipationRef,
     number: u8,
     expired: bool,
     expected_requests: u64,
 ) {
+    let operation = operation_number(number);
+    if !expired {
+        use crate::control_runtime::participation_host::requests::observation::ParticipationObservationStreamError;
+        let mut stream = scene
+            .node
+            .begin_status_subscription(
+                participation,
+                scene.node.next_source(),
+                operation,
+                deadline(),
+                0,
+                0,
+            )
+            .unwrap();
+        let rejection = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    std::future::poll_fn(|cx| stream.poll_next(cx)),
+                )
+                .await
+                .expect("the original observer reached a refusal")
+            });
+        assert!(matches!(
+            rejection,
+            Err(ParticipationObservationStreamError::IntakeRejected(
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::InvalidStateOrRequest
+                ))
+            ))
+        ));
+        assert_eq!(
+            scene.node.registered_requests_for_test() as u64,
+            expected_requests
+        );
+        drop(stream);
+        return;
+    }
     let mut handle = scene
         .node
         .submit_participation(
             participation,
             scene.node.next_source(),
-            operation_number(number),
+            operation,
             deadline(),
-            ParticipationCommand::Quiesce,
+            ParticipationCommand::Release,
         )
         .unwrap();
     let delivery = wait_delivery(&mut handle).expect("control progresses while actual M is held");
     assert_eq!(delivery.request(), handle.request());
-    if expired {
-        assert!(matches!(
-            delivery.body(),
-            ParticipationReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::LeaseExpired))
-        ));
-    } else {
-        assert!(matches!(
-            delivery.body(),
-            ParticipationReplyBody::Quiesce {
-                outcome: OperationOutcome::Accepted,
-                ..
-            }
-        ));
-    }
+    assert!(matches!(
+        delivery.body(),
+        ParticipationReplyBody::Release {
+            release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
+            termination_cause: Some(novarocks_execution_types::AbortCause::Abandoned),
+            ..
+        }
+    ));
     // External delivery still owns this exact R. In the queued case this
     // is the derived peak A Establish + B Establish + B control = three.
     assert_eq!(
@@ -343,15 +345,8 @@ pub(super) fn accepted_creator_retains_only_participation_custody() {
         getters,
         source_drops,
         participation,
-        capability,
     } = start(2, &boundary);
-    acquire(
-        &scene,
-        participation,
-        capability,
-        12,
-        AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-    );
+
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 0));
@@ -391,11 +386,11 @@ pub(super) fn accepted_creator_retains_only_participation_custody() {
     assert_eq!(source_drops.load(Ordering::SeqCst), 4);
 }
 pub(super) fn blocked_materialization_keeps_control_live() {
-    for lease_expired in [true, false] {
-        blocked_materialization_observes_original_stop(lease_expired);
+    for client_timed_out in [true, false] {
+        blocked_materialization_observes_original_stop(client_timed_out);
     }
 }
-fn blocked_materialization_observes_original_stop(lease_expired: bool) {
+fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
     let boundary = Arc::new(Boundary::default());
     let _release = ReleaseOnExit(boundary.clone());
     let StartedScenario {
@@ -404,30 +399,23 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
         getters,
         source_drops,
         participation,
-        capability,
     } = start(2, &boundary);
-    acquire(
-        &scene,
-        participation,
-        capability,
-        12,
-        AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-    );
+
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 0));
     let mut original = establish(&scene, operation(), raw);
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
-    let before_quiesce = boundary.sample_control();
-    quiesce(&scene, participation, 13, false, 2);
+    let before_probe = boundary.sample_control();
+    probe_during_materialization(&scene, participation, 13, false, 2);
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 1));
-    let after_quiesce = boundary.sample_control();
-    let expected = if lease_expired {
+    let after_probe = boundary.sample_control();
+    let expected = if client_timed_out {
         expire(&scene);
-        quiesce(&scene, participation, 14, true, 2);
-        OperationOutcome::LeaseExpired
+        probe_during_materialization(&scene, participation, 14, true, 2);
+        OperationOutcome::ParticipationTerminalReceipt
     } else {
         let mut abort = scene
             .node
@@ -465,7 +453,7 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
     let (disposal, hold) = std::sync::mpsc::channel();
     *boundary.hold_disposal.lock().unwrap() = Some(hold);
     assert!(wait_until(|| activity.waiting_deadlines() == 1));
-    if lease_expired {
+    if client_timed_out {
         // This instance is still inside its original establishment callback.
         scene.advance_past_local_timeout();
         assert!(wait_until(|| activity
@@ -506,7 +494,7 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
     let receipt = boundary.converged.lock().unwrap()[0];
     assert_eq!(receipt.participation, participation);
     assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
-    if !lease_expired {
+    if !client_timed_out {
         assert_eq!(activity.detached_count(WorkKind::Participation), 0);
         scene.advance_past_local_timeout();
     }
@@ -536,8 +524,8 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
     assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
     finish(scene, &boundary);
-    assert_eq!(before_quiesce, Some(false));
-    assert_eq!(after_quiesce, Some(false));
+    assert_eq!(before_probe, Some(false));
+    assert_eq!(after_probe, Some(false));
     assert_eq!(after_stop, Some(true));
     assert_eq!(repeated_stop, Some(true));
     assert!(original_still_pending);
@@ -549,8 +537,11 @@ fn blocked_materialization_observes_original_stop(lease_expired: bool) {
 fn second_raw(
     participation: ParticipationRef,
     operation: TaskOperationId,
-    ticket: AdmissionTicketId,
-) -> (EstablishParticipation, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+) -> (
+    ParticipationCreationHeader,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
     let getters = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let content = || {
@@ -563,10 +554,9 @@ fn second_raw(
             panic_getter: false,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = EstablishParticipation::new(
+    let raw = ParticipationCreationHeader::new(
         operation,
         participation,
-        ticket,
         content(),
         content(),
         content(),
@@ -578,7 +568,6 @@ fn second_raw(
                 panic_drop: false,
             }),
         ),
-        LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
         novarocks_execution_types::OperationIdentity::Background,
     );
     (raw, getters, drops)
@@ -592,15 +581,8 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
         getters,
         source_drops,
         participation,
-        capability,
     } = start(3, &boundary);
-    acquire(
-        &scene,
-        participation,
-        capability,
-        12,
-        AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-    );
+
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 0));
@@ -612,13 +594,12 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
         participation.worker_process_id(),
     );
     *boundary.forbidden.lock().unwrap() = Some(target);
-    let ticket = AdmissionTicketId::try_from_bytes([10; 16]).unwrap();
-    acquire(&scene, target, capability, 15, ticket);
+
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 1));
     let operation = operation_number(16);
-    let (raw, target_getters, target_drops) = second_raw(target, operation, ticket);
+    let (raw, target_getters, target_drops) = second_raw(target, operation);
     let mut queued = establish(&scene, operation, raw);
     let handles = scene.participations.handles().unwrap();
     assert!(wait_until(|| handles
@@ -628,8 +609,8 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
             && s.running == 1
             && s.worker_limit == 1)));
     expire(&scene);
-    quiesce(&scene, target, 17, true, 3);
-    settle_establish(&mut queued, OperationOutcome::LeaseExpired);
+    probe_during_materialization(&scene, target, 17, true, 3);
+    settle_establish(&mut queued, OperationOutcome::ParticipationTerminalReceipt);
     drop(queued);
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
@@ -641,7 +622,10 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     assert_eq!(target_getters.load(Ordering::SeqCst), 3);
     assert_eq!(source_drops.load(Ordering::SeqCst), 0);
     boundary.release();
-    settle_establish(&mut blocking, OperationOutcome::LeaseExpired);
+    settle_establish(
+        &mut blocking,
+        OperationOutcome::ParticipationTerminalReceipt,
+    );
     drop(blocking);
     drop(handles);
     assert_eq!(getters.load(Ordering::SeqCst), 3);
@@ -856,13 +840,13 @@ impl ParticipationHostInstance for SenderInstance {
         assert!(captures.worker.lock().unwrap().replace(worker).is_none());
         Ok(())
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
+    fn release(&self) -> FinalParticipationEvidence {
         let captures = self.captures.as_ref().unwrap();
         captures.calls.observe_host();
         captures.calls.releases.fetch_add(1, Ordering::SeqCst);
         assert!(!captures.released.swap(true, Ordering::AcqRel));
         captures.worker.lock().unwrap().take().unwrap().abort();
-        ReleasedParticipationEvidence::none()
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,
@@ -910,7 +894,6 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             getters,
             source_drops,
             participation,
-            capability,
         } = start_scenario(
             workers,
             2,
@@ -924,13 +907,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             },
         );
         let clock_origin = scene.clock.now();
-        acquire(
-            &scene,
-            participation,
-            capability,
-            12,
-            AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-        );
+
         assert!(wait_until(|| scene.node.registered_requests_for_test()
             as u64
             == 0));
@@ -947,49 +924,32 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             .node
             .original_participation_scope_for_test(participation)
             .expect("original Participation scope is still attached");
-        quiesce(&scene, participation, 13, false, 1);
-        assert!(wait_until(|| scene.node.registered_requests_for_test()
-            as u64
-            == 0));
         let expires = Instant::now() + Duration::from_secs(5);
-        loop {
-            if Instant::now() >= expires {
-                scene.fail("RF scenario actual Release timeout", ());
-            }
-            let mut release = scene
-                .node
-                .submit_participation(
-                    participation,
-                    scene.node.next_source(),
-                    operation_number(14),
-                    deadline(),
-                    ParticipationCommand::Release,
-                )
-                .unwrap();
-            let delivery = wait_delivery(&mut release).expect("the original Release RPC completes");
-            assert_eq!(delivery.request(), release.request());
-            let released = match delivery.body() {
-                ParticipationReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::Released,
-                    ..
-                } => true,
-                ParticipationReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::NotReady,
-                    ..
-                } => false,
-                other => panic!("unexpected original RF Release result: {other:?}"),
-            };
-            drop(delivery);
-            drop(release);
-            assert!(wait_until_deadline(
-                expires,
-                || scene.node.registered_requests_for_test() as u64 == 0
-            ));
-            if released {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        let mut release = scene
+            .node
+            .submit_participation(
+                participation,
+                scene.node.next_source(),
+                operation_number(14),
+                deadline(),
+                ParticipationCommand::Release,
+            )
+            .unwrap();
+        let delivery = wait_delivery(&mut release).expect("the original Release RPC completes");
+        assert_eq!(delivery.request(), release.request());
+        match delivery.body() {
+            ParticipationReplyBody::Release {
+                release: novarocks_execution_types::ReleaseOutcome::Released,
+                ..
+            } => (),
+            other => panic!("unexpected original RF Release result: {other:?}"),
+        };
+        drop(delivery);
+        drop(release);
+        assert!(wait_until_deadline(
+            expires,
+            || scene.node.registered_requests_for_test() as u64 == 0
+        ));
         let mut blocked = None;
         if !wait_until(|| {
             if scene.calls.instance_drops.load(Ordering::SeqCst) != 1

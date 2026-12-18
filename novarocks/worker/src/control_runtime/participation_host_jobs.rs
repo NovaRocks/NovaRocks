@@ -30,9 +30,8 @@ use super::{
     reported_work_admission::adopt_reported_work,
 };
 use crate::{
-    HostRejection, ParticipationHostFactory, ParticipationHostInstance,
-    ParticipationMaterializationControl, ReleasedParticipationEvidence,
-    task_completion_set::AdmittedCompletionTransfer,
+    FinalParticipationEvidence, HostRejection, ParticipationHostFactory, ParticipationHostInstance,
+    ParticipationMaterializationControl, task_completion_set::AdmittedCompletionTransfer,
 };
 use novarocks_control_runtime::{
     actor_turn::{
@@ -59,10 +58,9 @@ use novarocks_execution_types::{
 };
 use novarocks_worker_decisions::{
     control::{ControlEffect, ControlInput},
-    creation::{AdmissionRefusal, RequestReplyTag},
+    creation::AdmissionRefusal,
     participation::{
-        ParticipationEffect, ParticipationEstablishment, ParticipationInput,
-        ParticipationMaterialized,
+        HeaderClaim, ParticipationEffect, ParticipationInput, ParticipationMaterialized,
     },
 };
 use std::{
@@ -263,7 +261,6 @@ struct State {
     rich: Rich,
     // Same original release fact, already frozen by the runtime owner. It
     // survives H without retaining any foreign host or destructor.
-    evidence: Option<ReleasedParticipationEvidence>,
     m_issued: bool,
     r_issued: bool,
     h_issued: bool,
@@ -288,7 +285,7 @@ pub(crate) struct FailedHostReturnProgress {
     pub waiting: bool,
 }
 struct Creator {
-    request: RequestReplyTag,
+    request: RequestBinding,
     author: InputAuthor,
     notice: ControlRequestNotice,
     permit: Option<ReservedInputObligation<WorkerActor>>,
@@ -305,7 +302,7 @@ struct Custody {
     control: ActorId,
     participation: ParticipationRef,
     generation: Generation,
-    establishment: ParticipationEstablishment,
+    establishment: HeaderClaim,
     admission: ReservationId,
     admission_work: ScopedWorkRef,
     pending: Notify,
@@ -324,7 +321,7 @@ pub(super) struct ParticipationHostJobBinding {
     pub control: ActorId,
     pub participation: ParticipationRef,
     pub generation: Generation,
-    pub establishment: ParticipationEstablishment,
+    pub establishment: HeaderClaim,
     pub admission: ReservationId,
     pub admission_work: ScopedWorkRef,
     pub notice: ParticipationReadyNotice,
@@ -446,7 +443,7 @@ impl ParticipationHostJobs {
                 r: Call::new(release, Some(release_input)),
                 h: Call::new(holder, None),
                 rich: Rich::default(),
-                evidence: None,
+
                 m_issued: false,
                 r_issued: false,
                 h_issued: false,
@@ -534,7 +531,7 @@ impl ParticipationHostJobs {
     pub(super) fn bind_creator(
         &self,
         ticket: &EffectTicket<WorkerAction>,
-        request: RequestReplyTag,
+        request: RequestBinding,
         original_author: InputAuthor,
         author: &WorkObligation,
         notice: ControlRequestNotice,
@@ -609,14 +606,14 @@ impl ParticipationHostJobs {
                 &ticket.effect,
                 WorkerAction::Control {
                     effect: ControlEffect::Materialize {
-                        participation, establishment, generation, reservation,
+                        participation, header:establishment, generation, reservation,
                     },
                     admitted: Some(original),
                 } if *participation == self.0.participation
                     && *establishment == self.0.establishment
-                    && *generation == self.0.generation
-                    && *reservation == self.0.admission
-                    && original == reservation
+                    && generation.get()==self.0.generation.get()
+                    && reservation.get()==self.0.admission.get()
+                    && original.get()==reservation.get()
             )
     }
     pub(crate) fn source_consumed(&self) -> Result<bool, ParticipationHostJobError> {
@@ -642,7 +639,7 @@ impl ParticipationHostJobs {
     ) -> Result<(), ParticipationHostJobError> {
         self.0.runtime.validate_effect_ticket(ticket)?;
         let mut s = self.0.state.lock().expect("creator Core decision handoff");
-        let WorkerAction::Participation(ParticipationEffect::EstablishmentDecided {
+        let WorkerAction::Participation(ParticipationEffect::HeaderDecided {
             participation,
             decision,
             ..
@@ -676,7 +673,7 @@ impl ParticipationHostJobs {
         let message = WorkerMessage::Control(ControlMessage::Command {
             work: c.author.work(),
             request: None,
-            command: ControlInput::EstablishmentDecided {
+            command: ControlInput::HeaderDecided {
                 participation: *participation,
                 decision: decision.clone(),
             },
@@ -877,6 +874,12 @@ impl ParticipationHostJobs {
     pub(crate) fn borrow_domain_instance(
         &self,
     ) -> Result<ParticipationDomainInstance, ParticipationHostJobError> {
+        self.borrow_for_seal()?
+            .ok_or(ParticipationHostJobError::WrongPhase)
+    }
+    pub(crate) fn borrow_for_seal(
+        &self,
+    ) -> Result<Option<ParticipationDomainInstance>, ParticipationHostJobError> {
         let mut state = self
             .0
             .state
@@ -886,40 +889,19 @@ impl ParticipationHostJobs {
             return Err(ParticipationHostJobError::WrongPhase);
         }
         let Some(instance) = state.rich.instance.as_ref() else {
-            return Err(ParticipationHostJobError::WrongPhase);
+            return Ok(None);
         };
         let instance = Arc::clone(instance);
         state.domain_borrowers = state
             .domain_borrowers
             .checked_add(1)
             .unwrap_or_else(|| std::process::abort());
-        Ok(ParticipationDomainInstance {
+        Ok(Some(ParticipationDomainInstance {
             owner: self.clone(),
             instance: Some(ManuallyDrop::new(instance)),
             comparison: None,
             returned: false,
-        })
-    }
-    /// Borrow only evidence actually returned by this same instance's Release.
-    /// Absence is not an empty release observation or another release call.
-    /// Only the neutral observation of this original immutable Release return.
-    /// No opaque evidence handle, content getter or callback leaves this lock.
-    pub(crate) fn released_observation(&self) -> Option<crate::RuntimeFilterReleaseObservation> {
-        self.0
-            .state
-            .lock()
-            .expect("original Participation release evidence")
-            .evidence
-            .as_ref()
-            .map(|original| original.runtime_filter_observation())
-    }
-    pub(crate) fn released_evidence(&self) -> Option<ReleasedParticipationEvidence> {
-        self.0
-            .state
-            .lock()
-            .expect("original Participation release evidence")
-            .evidence
-            .clone()
+        }))
     }
     /// A returned Release has already authored its original acknowledgement.
     /// Later holder faults still retain the job but cannot revoke that result.
@@ -1491,20 +1473,8 @@ impl ParticipationHostJob {
         instance: &Option<ManuallyDrop<Arc<dyn ParticipationHostInstance>>>,
         execution: &Option<ManuallyDrop<Arc<dyn crate::TaskExecutionHost>>>,
     ) -> ParticipationHostReturned {
-        let evidence = instance
-            .as_ref()
-            .map_or_else(ReleasedParticipationEvidence::none, |instance| {
-                instance.release()
-            });
-        {
-            let mut state = self
-                .owner
-                .0
-                .state
-                .lock()
-                .expect("Participation original release evidence");
-            assert!(state.evidence.is_none(), "one original frozen release fact");
-            state.evidence = Some(evidence);
+        if let Some(instance) = instance {
+            drop(instance.release());
         }
         // The same physical invocation observes the original capability bank
         // only after all Task retirement operations and this real Release.
@@ -1795,7 +1765,7 @@ impl ParticipationDomainInstance {
         &mut self,
         candidate: &CredentialUpdate,
     ) -> Result<
-        novarocks_worker_decisions::participation::EstablishCredentialComparison,
+        novarocks_worker_decisions::participation::HeaderCredentialComparison,
         ParticipationHostJobError,
     > {
         let resource = self.capture_credential_on_host()?;
@@ -1803,7 +1773,7 @@ impl ParticipationDomainInstance {
             .comparison
             .as_ref()
             .expect("original comparison capture");
-        let comparison = novarocks_worker_decisions::participation::EstablishCredentialComparison {
+        let comparison = novarocks_worker_decisions::participation::HeaderCredentialComparison {
             current: novarocks_worker_decisions::domain::CredentialState {
                 credential_domain_id: canonical.credential_domain_id(),
                 epoch: canonical.epoch(),
@@ -1872,6 +1842,12 @@ impl ParticipationDomainInstance {
         state.credential_resource = Some(replacement_resource);
         Ok(old)
     }
+    pub(crate) fn seal_on_host(&self) -> FinalParticipationEvidence {
+        self.instance
+            .as_ref()
+            .expect("original RF loan")
+            .seal_runtime_filter_evidence()
+    }
     pub(crate) fn finish_on_host(&mut self) {
         if self.returned {
             return;
@@ -1911,3 +1887,5 @@ impl Drop for ParticipationDomainInstance {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::RequestBinding;

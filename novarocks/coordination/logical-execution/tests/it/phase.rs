@@ -295,7 +295,6 @@ fn foreign_actor_or_generation_failure_cannot_install_a_local_canonical_cause() 
                     original_failure("foreign author cannot set local cause"),
                 )),
             })),
-            &mut Budget(32),
             &mut NoEffects,
         );
         assert_eq!(result, Err(CoreFault::ForeignActivation));
@@ -472,4 +471,117 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     assert!(!f.core.facts().attempt().cleanup_complete);
     assert_eq!(f.core.facts().failure(), Some(&expected));
+}
+
+#[test]
+fn activation_cannot_start_protocol_before_running_work_registration() {
+    let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+    f.send(LogicalInput::Started);
+    let activate = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+        )
+    });
+    f.ack(
+        activate.action,
+        ActionResult::Backend(BackendFact::AttemptActivated {
+            activation: activation(1),
+            root: Some(root(1)),
+        }),
+    );
+    assert!(!f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+    )));
+    let register = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+        )
+    });
+    f.ack(
+        register.action,
+        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            activation: activation(1),
+        }),
+    );
+    assert_eq!(
+        f.effects
+            .iter()
+            .filter(|e| matches!(
+                e.body,
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cancelled_registration_seals_the_original_reader_without_inventing_an_obligation() {
+    for activation_first in [false, true] {
+        let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+        f.send(LogicalInput::Started);
+        let activate = f.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+            )
+        });
+        let register = f.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+            )
+        });
+        let activated = ActionResult::Backend(BackendFact::AttemptActivated {
+            activation: activation(1),
+            root: Some(root(1)),
+        });
+        if activation_first {
+            f.ack(activate.action, activated.clone());
+        }
+        f.ack(
+            register.action,
+            ActionResult::Governance(GovernanceFact::RegistrationCancelled {
+                activation: activation(1),
+                reason: LogicalCancellationReason::DeadlineExceeded,
+            }),
+        );
+        f.send(LogicalInput::Cancelled(
+            LogicalCancellationReason::ClientDisconnected,
+        ));
+        if !activation_first {
+            assert!(!f.effects.iter().any(|e| matches!(
+                e.body,
+                LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+            )));
+            f.ack(activate.action, activated);
+        }
+        assert!(!f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )));
+        f.acknowledge_original_read_close(activation(1));
+        assert_eq!(
+            f.core.facts().failure(),
+            Some(&novarocks_logical_execution::failure::query_failure(
+                QueryFailureReason::DeadlineExceeded,
+                "logical execution deadline expired before success EOF",
+            ))
+        );
+        assert!(f.core.facts().supervision_failure().is_none());
+        assert!(!f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Governance(
+                GovernanceEffect::ResolveObligation { .. }
+                    | GovernanceEffect::EndRemoteTracking { .. }
+            ) | LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+        )));
+        assert!(f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )));
+    }
 }

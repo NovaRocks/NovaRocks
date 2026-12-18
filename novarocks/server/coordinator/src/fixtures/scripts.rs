@@ -36,7 +36,6 @@ use novarocks_query::{
     coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
 };
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
-use std::num::NonZeroUsize;
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -111,10 +110,8 @@ impl LogicalScript {
                 internal_plan: None,
             },
             budgets: LogicalBudgets {
+                operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 remote_cleanup_timeout: Duration::from_secs(1),
-                admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
-                establish_per_participation: NonZeroUsize::new(2).unwrap(),
-                abort_per_participation: NonZeroUsize::new(2).unwrap(),
                 observation: ObservationBudgets {
                     diagnostics: Duration::from_millis(20),
                     convergence: Duration::from_secs(1),

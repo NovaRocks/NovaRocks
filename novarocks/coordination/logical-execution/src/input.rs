@@ -164,6 +164,11 @@ pub enum RelayFact {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceFact {
+    /// WorkScope rejected registration at its original cancellation cut.
+    RegistrationCancelled {
+        activation: AttemptActivationIdentity,
+        reason: LogicalCancellationReason,
+    },
     ObligationRegistered {
         activation: AttemptActivationIdentity,
     },
@@ -196,7 +201,7 @@ pub enum RegistryClose {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegistryParticipationConvergence {
     NeverEstablished,
-    WorkerStoppedAndParticipationFenced,
+    ClosureAcknowledged,
     WorkerProcessReplaced,
     RemoteTrackingEnded,
 }

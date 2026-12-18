@@ -136,9 +136,9 @@ pub(crate) struct RuntimeFilterTerminalConsumerTotals {
     pub(crate) output_rows: u64,
 }
 
-/// Project the original validated release while its paid reply is
+/// Project the original validated short read while its paid reply is
 /// borrowed. The developer observation holds only the diagnostic value.
-pub(crate) fn project_release_contribution(
+pub(crate) fn project_participation_contribution(
     process_id: WorkerProcessId,
     telemetry: &novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
 ) -> RuntimeFilterParticipantTerminalTelemetry {
@@ -168,7 +168,7 @@ pub(crate) fn project_release_contribution(
     }
 }
 
-pub(crate) fn rollup_projected_release_contributions(
+pub(crate) fn rollup_projected_participation_contributions(
     participants: Vec<RuntimeFilterParticipantTerminalTelemetry>,
 ) -> RuntimeFilterTerminalRollup {
     let mut totals = RuntimeFilterTerminalTotals::default();
@@ -195,23 +195,24 @@ pub(crate) fn rollup_projected_release_contributions(
     }
 }
 
-/// Folds the contributions the task protocol's release acknowledgements
-/// carried, one per backend that released.
+/// Folds the original short-read contributions, one per backend.
 ///
 /// The caller owns completeness: this reports exactly the participants it was
 /// given, in the order it was given them, and never substitutes an empty
-/// contribution for a backend whose release did not answer.
+/// contribution for a backend whose short read did not answer.
 #[cfg(test)]
-pub(crate) fn rollup_from_release_contributions(
+pub(crate) fn rollup_from_participation_contributions(
     contributions: &[(
         WorkerProcessId,
         novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
     )],
 ) -> RuntimeFilterTerminalRollup {
-    rollup_projected_release_contributions(
+    rollup_projected_participation_contributions(
         contributions
             .iter()
-            .map(|(process_id, telemetry)| project_release_contribution(*process_id, telemetry))
+            .map(|(process_id, telemetry)| {
+                project_participation_contribution(*process_id, telemetry)
+            })
             .collect(),
     )
 }
@@ -308,9 +309,9 @@ mod tests {
     use novarocks_proto::{common, novarocks};
     use novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry;
 
-    /// Pairs one fixture contribution with the backend that released it, which
+    /// Pairs one fixture contribution with the backend that produced it, which
     /// is exactly what the live rollup consumes.
-    fn release_contribution(
+    fn participation_contribution(
         participant_seed: u64,
         telemetry: QueryTerminalProfileContributionTelemetry,
     ) -> (
@@ -333,9 +334,9 @@ mod tests {
     ) -> RuntimeFilterTerminalRollup {
         let contributions = participants
             .into_iter()
-            .map(|(seed, telemetry)| release_contribution(seed, telemetry))
+            .map(|(seed, telemetry)| participation_contribution(seed, telemetry))
             .collect::<Vec<_>>();
-        super::rollup_from_release_contributions(&contributions)
+        super::rollup_from_participation_contributions(&contributions)
     }
 
     fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {

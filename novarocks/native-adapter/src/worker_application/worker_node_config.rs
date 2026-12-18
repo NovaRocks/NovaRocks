@@ -19,12 +19,9 @@
 //! Node. This leaf constructs no clock, host, executor or completion owner.
 
 use crate::rpc_server::RpcIngressConfig;
-use novarocks_rpc_codec::TransportBudget;
 use novarocks_worker::{
-    LeaseBounds, METRIC_PUBLISH_MIN_INTERVAL, NODE_CONTROL_STEP_BUDGET,
-    NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig, NodeControlConfig, NodeGeometry,
-    NodeGeometryError, NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers,
-    RequestHorizon, TaskPreparationLimits,
+    METRIC_PUBLISH_MIN_INTERVAL, NodeControlConfig, NodeGeometry, NodeGeometryError,
+    NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers, TaskPreparationLimits,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, PolicyError},
 };
 use std::{fmt, num::NonZeroUsize};
@@ -46,12 +43,11 @@ impl fmt::Display for WorkerNodeConfigError {
 }
 
 /// Pure configuration only. Application composition moves these fields into
-/// NodeBootstrapConfig alongside its original identity/epoch/clock/host ports.
+/// NodeBootstrapConfig alongside its original identity/clock/host ports.
 /// No placeholder bootstrap or second production owner is manufactured here.
 pub(super) struct ResolvedWorkerNodeConfig {
     pub control: NodeControlConfig,
     pub participation: NodeParticipationCoreConfig,
-    pub tickets: NodeAdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -62,10 +58,11 @@ impl ResolvedWorkerNodeConfig {
     /// happen to be equal; queue sizes are derived by the original Node owner.
     pub(super) fn try_new(
         rpc_ingress: RpcIngressConfig,
+        client_timeout: std::time::Duration,
+        info_max_age: std::time::Duration,
         preparation: TaskPreparationLimits,
         workers: NodeWorkers,
     ) -> Result<Self, WorkerNodeConfigError> {
-        let transport = TransportBudget::DEFAULT;
         if workers.preparation.get() != preparation.workers() {
             return Err(WorkerNodeConfigError::Invalid(
                 "Node preparation workers differ from the configured preparation owner",
@@ -83,29 +80,23 @@ impl ResolvedWorkerNodeConfig {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: rpc_ingress.ordinary_running,
             ordinary_waiting: rpc_ingress.ordinary_waiting,
-            max_batch_items: transport.max_batch_items(),
             root_read_holders: root_holders.get(),
         })
         .map_err(WorkerNodeConfigError::Policy)?;
-        let tickets = NodeAdmissionTicketConfig::DEFAULT;
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
             policy,
             rpc_root_data_holders: root_holders,
         })
         .map_err(WorkerNodeConfigError::Geometry)?;
-        let control = NodeControlConfig {
-            step_budget: NODE_CONTROL_STEP_BUDGET,
-        };
+        let control = NodeControlConfig { info_max_age };
         let participation = NodeParticipationCoreConfig {
-            request_horizon: RequestHorizon::DEFAULT,
-            step_budget: NODE_PARTICIPATION_STEP_BUDGET,
-            lease_bounds: LeaseBounds::DEFAULT,
+            client_timeout,
+            info_max_age,
             metric_publish_interval: METRIC_PUBLISH_MIN_INTERVAL,
         };
         Ok(Self {
             control,
             participation,
-            tickets,
             geometry,
             workers,
         })

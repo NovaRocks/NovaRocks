@@ -17,11 +17,13 @@
 
 use super::*;
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_coordination_types::{AttemptConvergenceClosure, AttemptParticipationConvergence};
+use novarocks_coordination_types::{
+    AttemptConvergenceClosure, AttemptParticipationConvergence, CounterObservation,
+};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion, TaskExecutionCounters,
-    TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
+    ParticipationRef, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
+    TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion,
 };
 
 fn task(attempt: u64, stage: u32, task: u32, backend: WorkerProcessId) -> TaskIdentity {
@@ -45,8 +47,18 @@ fn terminal(task: TaskIdentity, counters: TaskExecutionCounters) -> TaskStatus {
     .with_execution_counters(counters)
 }
 
-fn convergence(task: TaskIdentity, counters: TaskExecutionCounters) -> TaskConvergenceReceipt {
-    TaskConvergenceReceipt::actual_stopped(task, TaskConvergenceVersion::FIRST, counters)
+fn publish_stop(
+    writer: &StatementExecutionWriter,
+    stop: TaskFinalCounters,
+) -> Result<(), StatementExecutionError> {
+    writer.observe_counter(
+        stop.identity().query_execution_id(),
+        &CounterObservation::Stopped(stop),
+    )
+}
+
+fn stopped(task: TaskIdentity, counters: TaskExecutionCounters) -> TaskFinalCounters {
+    TaskFinalCounters::actual_stopped(task, TaskStopVersion::FIRST, counters)
 }
 
 fn counters(input_mib: u64, rows: u64) -> TaskExecutionCounters {
@@ -136,9 +148,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     writer
         .observe_status(terminal(upstream, upstream_counters))
         .unwrap();
-    writer
-        .observe_convergence(convergence(upstream, upstream_counters))
-        .unwrap();
+    publish_stop(&writer, stopped(upstream, upstream_counters)).unwrap();
     writer
         .observe_missing_task_info(upstream, StatementDetailMissingReason::Unavailable)
         .unwrap();
@@ -188,8 +198,8 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
         (upstream.stage_id(), 0)
     );
     assert_eq!(full_stages[0].upstream.as_ref(), &[upstream.stage_id()]);
-    let stop = convergence(root, final_counters);
-    writer.observe_convergence(stop).unwrap();
+    let stop = stopped(root, final_counters);
+    publish_stop(&writer, stop).unwrap();
     writer
         .close_local_observation(root.query_execution_id())
         .unwrap();
@@ -408,7 +418,6 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
         identity: status.identity(),
         acceptance: None,
         status: Some(Arc::new(status)),
-        convergence: None,
     };
     let a1 = running(a, 1, Some(8), 8, 0.0);
     let b1 = running(b, 1, Some(0), 0, 0.0);
@@ -506,9 +515,7 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
         )
         .unwrap();
     for identity in [a, b] {
-        writer
-            .observe_convergence(convergence(identity, TaskExecutionCounters::no_work()))
-            .unwrap();
+        publish_stop(&writer, stopped(identity, TaskExecutionCounters::no_work())).unwrap();
         writer
             .observe_missing_task_info(identity, StatementDetailMissingReason::Unavailable)
             .unwrap();
@@ -705,9 +712,9 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
     writer
         .observe_status(terminal(first, counters(10, 100)))
         .unwrap();
-    let old_final = convergence(first, counters(10, 100));
-    writer.observe_convergence(old_final).unwrap();
-    writer.observe_convergence(old_final).unwrap();
+    let old_final = stopped(first, counters(10, 100));
+    publish_stop(&writer, old_final).unwrap();
+    publish_stop(&writer, old_final).unwrap();
 
     writer
         .register_attempt(replacement, one_stage(&[replacement], false), true, None)
@@ -715,8 +722,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
     writer
         .observe_status(terminal(replacement, counters(11, 220)))
         .unwrap();
-    // Original Worker stop/fencing can reach FE before its retained Task
-    // receipt. The original observation still has a publisher.
+    // A closure acknowledgment is independent of the Task stop version.
     writer
         .close_attempt(
             replacement.query_execution_id(),
@@ -726,7 +732,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
                     novarocks_cluster_types::testkit::coordinator_process_id(),
                     backend,
                 ),
-                AttemptParticipationConvergence::WorkerStoppedAndParticipationFenced,
+                AttemptParticipationConvergence::ClosureAcknowledged,
             )])),
         )
         .unwrap();
@@ -750,9 +756,7 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
         "terminal TaskStatus does not seal counters"
     );
 
-    writer
-        .observe_convergence(convergence(replacement, counters(12, 220)))
-        .unwrap();
+    publish_stop(&writer, stopped(replacement, counters(12, 220))).unwrap();
     let page = page.await.unwrap();
     assert_eq!(page.nodes, Some(1));
     assert_eq!(page.counters.total_drivers, Some(2));
@@ -814,10 +818,26 @@ async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() 
     assert!(registration.finished_execution_snapshot().await.is_none());
     registration.release_execution_delivery();
 
+    let graph = writing.query_execution_id();
+    writer
+        .observe_counter(
+            graph,
+            &CounterObservation::Expected(vec![writing, unresolved].into()),
+        )
+        .unwrap();
     writer.reject_create(unresolved).unwrap();
-    let late = convergence(writing, counters(6, 15));
-    writer.observe_convergence(late).unwrap();
-    assert_eq!(registration.observed_task_convergence(writing), Some(late));
+    {
+        let closed = writer.counter_observation_closed(graph);
+        tokio::pin!(closed);
+        assert!(futures::poll!(closed.as_mut()).is_pending());
+    }
+    let late = stopped(writing, counters(6, 15));
+    publish_stop(&writer, late).unwrap();
+    assert_eq!(
+        registration.observed_task_final_counters(writing),
+        Some(late)
+    );
+    assert!(futures::poll!(Box::pin(writer.counter_observation_closed(graph))).is_ready());
     let unchanged = registration.execution_snapshot();
     assert_eq!(unchanged.nodes, page.nodes);
     assert_eq!(unchanged.counters, page.counters);
@@ -828,7 +848,7 @@ async fn error_snapshot_preserves_exact_nodes_without_waiting_for_writer_exit() 
         None
     );
     drop(writer);
-    assert_eq!(registration.observed_task_convergence(writing), None);
+    assert_eq!(registration.observed_task_final_counters(writing), None);
 }
 
 #[tokio::test]
@@ -869,18 +889,18 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
         .unwrap();
     assert_eq!(registration.execution_snapshot().nodes, None);
     writer.reject_create(rejected).unwrap();
-    writer
-        .observe_convergence(convergence(prepared, TaskExecutionCounters::no_work()))
-        .unwrap();
-    writer
-        .observe_convergence(convergence(
+    publish_stop(&writer, stopped(prepared, TaskExecutionCounters::no_work())).unwrap();
+    publish_stop(
+        &writer,
+        stopped(
             without_io_measurement,
             TaskExecutionCounters {
                 physical_input_bytes: None,
                 ..TaskExecutionCounters::no_work()
             },
-        ))
-        .unwrap();
+        ),
+    )
+    .unwrap();
     writer
         .close_attempt(
             prepared.query_execution_id(),
@@ -903,7 +923,7 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
     assert_eq!(page.scheduled, None);
     assert!(
         page.output_stage.is_none(),
-        "receipt alone carried no stage status"
+        "stop counters alone carry no stage status"
     );
 }
 
@@ -974,9 +994,7 @@ async fn installed_attempt_without_retention_keeps_success_and_omits_unavailable
     writer
         .observe_status(terminal(earlier, counters(10, 100)))
         .unwrap();
-    writer
-        .observe_convergence(convergence(earlier, counters(10, 100)))
-        .unwrap();
+    publish_stop(&writer, stopped(earlier, counters(10, 100))).unwrap();
     assert!(registration.execution_snapshot().output_stage.is_some());
 
     // The final output graph installed despite declining the observed backing.
@@ -1049,15 +1067,18 @@ async fn administrator_can_win_before_client_success_and_read_the_original_error
     assert_eq!(page.nodes, Some(1));
     assert_eq!(page.counters.physical_written_bytes, None);
 
-    let last = convergence(
+    let last = stopped(
         writing,
         TaskExecutionCounters {
             physical_written_bytes: Some(32_768),
             ..counters(8, 64)
         },
     );
-    writer.observe_convergence(last).unwrap();
-    assert_eq!(registration.observed_task_convergence(writing), Some(last));
+    publish_stop(&writer, last).unwrap();
+    assert_eq!(
+        registration.observed_task_final_counters(writing),
+        Some(last)
+    );
     assert_eq!(
         registration
             .execution_snapshot()
@@ -1097,4 +1118,251 @@ fn refusal_before_original_startup_release_proves_no_worker_work() {
     assert_eq!(page.scheduled, Some(false));
     assert_eq!(page.counters, TaskExecutionCounters::no_work());
     assert!(page.output_stage.is_none());
+}
+
+// The private fixture registers original and auxiliary graphs without a live
+// transport. The writer still validates every identity and stop version.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn expected_contributors_include_auxiliary_work_and_only_proven_exclusions() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let root = task(1, 1, 1, backend);
+    let auxiliary = task(2, 1, 1, backend);
+    let uncertain = task(2, 1, 2, backend);
+    let unsent = task(2, 1, 3, backend);
+    writer
+        .register_attempt(root, one_stage(&[root], true), true, None)
+        .unwrap();
+    writer
+        .register_attempt(
+            auxiliary,
+            one_stage(&[auxiliary, uncertain, unsent], true),
+            false,
+            None,
+        )
+        .unwrap();
+    let graph = auxiliary.query_execution_id();
+    let root_stop = stopped(root, counters(11, 10));
+    assert_eq!(
+        writer.observe_counter(graph, &CounterObservation::Stopped(root_stop)),
+        Err(StatementExecutionError::UnknownTask(root))
+    );
+    publish_stop(&writer, root_stop).unwrap();
+    let root_closed = writer.counter_observation_closed(root.query_execution_id());
+    tokio::pin!(root_closed);
+    assert!(futures::poll!(root_closed.as_mut()).is_pending());
+    let conflict = TaskFinalCounters::actual_stopped(
+        root,
+        TaskStopVersion::FIRST.next().unwrap(),
+        counters(12, 10),
+    );
+    assert_eq!(
+        publish_stop(&writer, conflict),
+        Err(StatementExecutionError::ConflictingFinalCounters(root))
+    );
+    writer
+        .observe_counter(
+            root.query_execution_id(),
+            &CounterObservation::Expected(Arc::from([root])),
+        )
+        .unwrap();
+    assert!(futures::poll!(root_closed.as_mut()).is_ready());
+    let expected = CounterObservation::Expected(Arc::from([auxiliary, uncertain]));
+    writer.observe_counter(graph, &expected).unwrap();
+    assert_eq!(
+        writer.observe_counter(graph, &CounterObservation::Expected(Arc::from([auxiliary]))),
+        Err(StatementExecutionError::ConflictingClosure(graph))
+    );
+    writer
+        .observe_status(terminal(auxiliary, counters(10, 100)))
+        .unwrap();
+    assert_eq!(
+        registration
+            .execution_snapshot()
+            .counters
+            .physical_input_bytes,
+        None
+    );
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(1),
+    );
+    let finished = registration.finished_execution_snapshot();
+    let closed = writer.counter_observation_closed(graph);
+    tokio::pin!(finished, closed);
+    publish_stop(&writer, stopped(auxiliary, counters(11, 110))).unwrap();
+    assert!(futures::poll!(finished.as_mut()).is_pending());
+    assert!(futures::poll!(closed.as_mut()).is_pending());
+    writer
+        .observe_counter(graph, &CounterObservation::NotTaken(uncertain))
+        .unwrap();
+    writer.observe_counter(graph, &expected).unwrap();
+    let snapshot = finished.await.unwrap();
+    assert_eq!(snapshot.counters.physical_input_bytes, Some(22 << 20));
+    assert_eq!(snapshot.counters.processed_rows, Some(120));
+    assert!(futures::poll!(closed.as_mut()).is_ready());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn remote_cleanup_exhaustion_does_not_end_the_counter_window() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    let root = task(1, 1, 1, backend);
+    let lost = task(1, 1, 2, backend);
+    let graph = root.query_execution_id();
+    writer
+        .register_attempt(root, one_stage(&[root, lost], true), true, None)
+        .unwrap();
+    writer
+        .observe_counter(graph, &CounterObservation::Unavailable(lost))
+        .unwrap();
+    writer
+        .observe_counter(
+            graph,
+            &CounterObservation::Expected(Arc::from([root, lost])),
+        )
+        .unwrap();
+    writer
+        .close_attempt(
+            graph,
+            Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
+                exact_participations: Arc::from([ParticipationRef::new(
+                    graph,
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                    backend,
+                )]),
+            }),
+        )
+        .unwrap();
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(2),
+    );
+    let page = registration.finished_execution_snapshot();
+    tokio::pin!(page);
+    assert!(futures::poll!(page.as_mut()).is_pending());
+    let now = tokio::time::Instant::now();
+    publish_stop(&writer, stopped(root, counters(22, 10))).unwrap();
+    let snapshot = page.await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), now);
+    assert_eq!(snapshot.counters.physical_input_bytes, None);
+    assert_eq!(snapshot.counters.processed_rows, None);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn first_poll_after_settlement_cannot_extend_the_original_window() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let root = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    writer
+        .register_attempt(root, one_stage(&[root], true), true, None)
+        .unwrap();
+    writer
+        .observe_status(terminal(root, counters(21, 10)))
+        .unwrap();
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(2),
+    );
+    tokio::time::advance(fixture.service.termination_timeout()).await;
+    let late = stopped(root, counters(22, 10));
+    publish_stop(&writer, late).unwrap();
+    assert_eq!(registration.observed_task_final_counters(root), Some(late));
+    let page = registration.finished_execution_snapshot().await.unwrap();
+    assert_eq!(page.counters.physical_input_bytes, None);
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn replacement_ends_only_the_matching_process_observation() {
+    let fixture = Fixture::new(None);
+    let registration = fixture.post(None);
+    let session = fixture.session(&registration);
+    let statement = fixture.begin(session.token()).unwrap();
+    let writer = fixture
+        .service
+        .statement_execution_writer(statement.token())
+        .unwrap();
+    let replaced = task(
+        1,
+        1,
+        1,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let live = task(
+        1,
+        1,
+        2,
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let graph = live.query_execution_id();
+    writer
+        .register_attempt(live, one_stage(&[replaced, live], true), true, None)
+        .unwrap();
+    writer
+        .observe_counter(
+            graph,
+            &CounterObservation::Expected(Arc::from([live, replaced])),
+        )
+        .unwrap();
+    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let evidence = |execution| {
+        Arc::new(AttemptConvergenceClosure::Evidence(vec![
+            (
+                ParticipationRef::new(execution, coordinator, replaced.worker_process_id()),
+                AttemptParticipationConvergence::WorkerProcessReplaced,
+            ),
+            (
+                ParticipationRef::new(execution, coordinator, live.worker_process_id()),
+                AttemptParticipationConvergence::ClosureAcknowledged,
+            ),
+        ]))
+    };
+    let other = task(2, 1, 1, replaced.worker_process_id()).query_execution_id();
+    assert_eq!(
+        writer.close_attempt(graph, evidence(other)),
+        Err(StatementExecutionError::ConflictingClosure(graph))
+    );
+    writer.close_attempt(graph, evidence(graph)).unwrap();
+    fixture.service.settle_client_query(
+        &registration,
+        ClientQueryConclusion::Finished,
+        fixture.at(1),
+    );
+    let page = registration.finished_execution_snapshot();
+    tokio::pin!(page);
+    assert!(futures::poll!(page.as_mut()).is_pending());
+    let now = tokio::time::Instant::now();
+    publish_stop(&writer, stopped(live, counters(22, 110))).unwrap();
+    let snapshot = page.await.unwrap();
+    assert_eq!(tokio::time::Instant::now(), now);
+    assert_eq!(snapshot.counters.physical_input_bytes, None);
+    assert_eq!(snapshot.nodes, None);
 }

@@ -37,11 +37,11 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_execution_types::{
-    AdmissionTicketId, CodecOwnedContent, CredentialUpdate, EstablishParticipation,
-    EstablishParticipationParts, LeaseValidFor, ParticipationRef, TaskOperationId,
+    CodecOwnedContent, CredentialUpdate, ParticipationCreationHeader,
+    ParticipationCreationHeaderParts, ParticipationRef, TaskOperationId,
 };
-use novarocks_worker_decisions::participation::ParticipationEstablishment;
-use novarocks_worker_decisions::{control::EstablishSemanticFacts, creation::PayloadId};
+use novarocks_worker_decisions::participation::HeaderClaim;
+use novarocks_worker_decisions::{control::HeaderFacts, creation::PayloadId};
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -58,18 +58,15 @@ type PanicPayload = ManuallyDrop<Box<dyn Any + Send>>;
 pub(crate) struct EstablishProjection {
     pub operation: TaskOperationId,
     pub participation: ParticipationRef,
-    pub ticket: AdmissionTicketId,
     pub payload: PayloadId,
-    pub semantics: EstablishSemanticFacts,
+    pub semantics: HeaderFacts,
 }
 
 struct Sources {
     identity: novarocks_connector_types::OperationIdentity,
     operation: TaskOperationId,
     participation: ParticipationRef,
-    ticket: AdmissionTicketId,
     payload: PayloadId,
-    lease: LeaseValidFor,
     query_deadline: Option<std::time::Instant>,
     requires_task_catalogs: bool,
     // A panic in any one destructor must not unwind through the other three.
@@ -79,27 +76,23 @@ struct Sources {
     credential: ManuallyDrop<CredentialUpdate>,
 }
 impl Sources {
-    fn new(request: EstablishParticipation, payload: PayloadId) -> Self {
-        let EstablishParticipationParts {
+    fn new(request: ParticipationCreationHeader, payload: PayloadId) -> Self {
+        let ParticipationCreationHeaderParts {
             identity,
             envelope,
             participation,
-            admission_ticket_id,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
-            initial_lease_valid_for,
             query_deadline,
         } = request.into_owned_parts();
         Self {
             identity,
             operation: envelope.operation_id(),
             participation,
-            ticket: admission_ticket_id,
             payload,
-            lease: initial_lease_valid_for,
             query_deadline,
             requires_task_catalogs,
             catalog: ManuallyDrop::new(catalog_binding),
@@ -112,9 +105,8 @@ impl Sources {
         EstablishProjection {
             operation: self.operation,
             participation: self.participation,
-            ticket: self.ticket,
             payload: self.payload,
-            semantics: EstablishSemanticFacts {
+            semantics: HeaderFacts {
                 identity: novarocks_execution_types::operation_identity_fingerprint(&self.identity),
                 requires_task_catalogs: self.requires_task_catalogs,
                 catalog: self.catalog.fingerprint(),
@@ -122,7 +114,6 @@ impl Sources {
                 query_options: self.options.fingerprint(),
                 credential_domain_id: self.credential.credential_domain_id(),
                 credential_epoch: self.credential.epoch(),
-                initial_lease_valid_for: self.lease,
             },
         }
     }
@@ -251,8 +242,8 @@ pub(crate) struct ValidatedMaterializationSource {
     runtime: ActorRuntime<WorkerActor>,
     root: ActorId,
     generation: Generation,
-    establishment: ParticipationEstablishment,
-    request: novarocks_worker_decisions::creation::RequestReplyTag,
+    establishment: HeaderClaim,
+    request: crate::control_runtime::request_endpoint::RequestBinding,
     loan: EstablishMaterializationLoan,
 }
 impl ValidatedMaterializationSource {
@@ -260,8 +251,8 @@ impl ValidatedMaterializationSource {
         runtime: ActorRuntime<WorkerActor>,
         root: ActorId,
         generation: Generation,
-        establishment: ParticipationEstablishment,
-        request: novarocks_worker_decisions::creation::RequestReplyTag,
+        establishment: HeaderClaim,
+        request: crate::control_runtime::request_endpoint::RequestBinding,
         loan: EstablishMaterializationLoan,
     ) -> Self {
         Self {
@@ -276,7 +267,7 @@ impl ValidatedMaterializationSource {
     pub(crate) fn shared_facts(&self) -> crate::SharedFactsRequest<'_> {
         self.loan.shared_facts()
     }
-    pub(super) fn request(&self) -> novarocks_worker_decisions::creation::RequestReplyTag {
+    pub(super) fn request(&self) -> crate::control_runtime::request_endpoint::RequestBinding {
         self.request
     }
     pub(super) fn matches(
@@ -285,7 +276,7 @@ impl ValidatedMaterializationSource {
         root: ActorId,
         participation: ParticipationRef,
         generation: Generation,
-        establishment: ParticipationEstablishment,
+        establishment: HeaderClaim,
     ) -> bool {
         self.runtime.same_runtime(runtime)
             && self.root == root
@@ -411,7 +402,7 @@ impl EstablishIngressOwner {
     }
     pub(super) fn capture(
         &self,
-        request: EstablishParticipation,
+        request: ParticipationCreationHeader,
         payload: PayloadId,
     ) -> (
         EstablishIngressJob,

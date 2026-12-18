@@ -28,106 +28,25 @@ pub(super) mod attempt_receipt;
 use std::sync::Arc;
 
 use crate::task_execution::operation::{OperationDispatchResult, WorkerReceiptOutcome};
-use novarocks_attempt::config::{DispatchBudget, DispatchLane};
+pub use novarocks_attempt::input::AckPayload;
 use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_execution::task_execution::FetchTaskDynamicFilters;
-use novarocks_execution::task_execution::{
-    AbortParticipation, AcquireParticipationAdmissionTicket, CancelTask, CreateTaskReceipt,
-    EstablishParticipation, OperationKind, OperationOutcome, OperationShape,
-    ParticipationAdmissionTicketReceipt, ParticipationDomainUpdate, ParticipationReceipt,
-    QuiesceParticipation, QuiesceParticipationReceipt, ReleaseOutcome, ReleaseParticipation,
-    RenewParticipationLease, TaskDomainUpdate, TaskOperationId, UpdateParticipation, UpdateTask,
-    UpdateTaskReceipt, status::SafeDetail,
+use novarocks_execution_types::{
+    AbortParticipation, AdvanceParticipationDomain, CancelTask, OperationKind, OperationOutcome,
+    ParticipationCreationHeader, ReleaseParticipation, SafeDetail, TaskDomainUpdate,
+    TaskOperationId, UpdateTask,
 };
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
-
-/// What one queued operation costs in queue bytes on top of its payload.
-///
-/// The exact wire size belongs to the codec, which this layer deliberately
-/// cannot reach. This is the coordinator's own accounting of a request's fixed
-/// fields, and it is what keeps a queue of small operations bounded in bytes
-/// rather than only in items.
-pub const OPERATION_FIXED_BYTES: usize = 256;
-
-/// Proven queued-carrier bounds from the original intent author. Each
-/// request has at most the codec's existing operation/domain/edge counts;
-/// payload bytes occur inside its protobuf bytes, while backend arrays and
-/// per-operation queue metadata may be larger than their wire representation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RequestWindows {
-    pub ordinary_queued_max_bytes: usize,
-    pub ordinary_request_max_bytes: usize,
-    pub control_request_max_bytes: usize,
-    pub process_retained_bytes: usize,
-    pub target_retained_bytes: usize,
-}
-
-impl RequestWindows {
-    pub fn for_transport(transport: novarocks_rpc_codec::TransportBudget) -> Result<Self, String> {
-        use novarocks_rpc_codec::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
-        let limits = transport.message_limits();
-        let overflow = || "Request window arithmetic overflow".to_owned();
-        let close = size_of::<novarocks_execution::task_execution::TaskIdentity>()
-            .checked_add(size_of::<u32>())
-            .ok_or_else(overflow)?;
-        let open = MAX_OPEN_EDGES
-            .checked_mul(size_of::<u32>())
-            .ok_or_else(overflow)?;
-        let quote = |message: usize, domain: usize| -> Result<usize, String> {
-            let per_operation = MAX_DOMAIN_UPDATES
-                .checked_mul(domain)
-                .and_then(|v| v.checked_add(OPERATION_FIXED_BYTES))
-                .ok_or_else(overflow)?;
-            message
-                .checked_add(
-                    transport
-                        .max_batch_items()
-                        .checked_mul(per_operation)
-                        .ok_or_else(overflow)?,
-                )
-                .ok_or_else(overflow)
-        };
-        let ordinary_queued_max_bytes = quote(limits.ordinary_request_max_bytes, open.max(close))?;
-        let ordinary = ordinary_queued_max_bytes;
-        if transport.max_backend_queued_bytes() < ordinary
-            || transport.max_query_backend_queued_bytes() < ordinary
-        {
-            return Err(
-                "Request windows must fit the queued form of one maximum ordinary request"
-                    .to_owned(),
-            );
-        }
-        Ok(Self {
-            ordinary_queued_max_bytes,
-            ordinary_request_max_bytes: limits.ordinary_request_max_bytes,
-            control_request_max_bytes: limits.control_request_max_bytes,
-            process_retained_bytes: transport.max_backend_queued_bytes(),
-            target_retained_bytes: transport.max_query_backend_queued_bytes(),
-        })
-    }
-
-    /// A permanently impossible operation fails; an occupied window waits.
-    pub fn empty_queue_capacity(self) -> usize {
-        self.process_retained_bytes.min(self.target_retained_bytes)
-    }
-}
-
 /// One immutable request an owner has decided to make.
 #[derive(Clone, Debug)]
 pub enum OperationIntent {
-    AcquireParticipationAdmissionTicket(AcquireParticipationAdmissionTicket),
-    /// The exact allocation authorized by the logical-execution actor and
-    /// transferred to RPC transport.
-    EstablishParticipation(Arc<EstablishParticipation>),
+    CreationHeader(Arc<ParticipationCreationHeader>),
     /// One task's create, holding its frozen parts. Every send of the create
     /// holds the same parts.
     CreateTask(super::creation::CreateTaskIntent),
     UpdateTask(Arc<UpdateTask>),
-    UpdateParticipation(Arc<UpdateParticipation>),
-    RenewParticipationLease(RenewParticipationLease),
+    AdvanceParticipationDomain(Arc<AdvanceParticipationDomain>),
     CancelTask(CancelTask),
-    QuiesceParticipation(QuiesceParticipation),
     AbortParticipation(AbortParticipation),
     ReleaseParticipation(ReleaseParticipation),
     #[cfg(test)]
@@ -135,16 +54,48 @@ pub enum OperationIntent {
 }
 
 impl OperationIntent {
+    pub(crate) fn reduce_wait(&mut self, remaining: novarocks_execution_types::MaxWait) {
+        match self {
+            Self::CreationHeader(request) => {
+                if remaining < request.envelope().max_wait() {
+                    *request = Arc::new(request.as_ref().clone().with_max_wait(remaining))
+                }
+            }
+            Self::CreateTask(request) => {
+                if remaining < request.envelope().max_wait() {
+                    *request = request.with_wait(remaining)
+                }
+            }
+            Self::UpdateTask(request) => {
+                if remaining < request.envelope().max_wait() {
+                    *request = Arc::new(request.as_ref().clone().with_max_wait(remaining))
+                }
+            }
+            Self::AdvanceParticipationDomain(request) => {
+                if remaining < request.envelope().max_wait() {
+                    *request = Arc::new(request.as_ref().clone().with_max_wait(remaining))
+                }
+            }
+            Self::CancelTask(request) => {
+                *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
+            }
+            Self::AbortParticipation(request) => {
+                *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
+            }
+            Self::ReleaseParticipation(request) => {
+                *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
+            }
+            #[cfg(test)]
+            Self::FetchTaskDynamicFilters(_) => {}
+        }
+    }
     pub fn kind(&self) -> OperationKind {
         match self {
-            Self::AcquireParticipationAdmissionTicket(request) => request.envelope().kind(),
-            Self::EstablishParticipation(request) => request.envelope().kind(),
+            Self::CreationHeader(request) => request.envelope().kind(),
             Self::CreateTask(request) => request.envelope().kind(),
             Self::UpdateTask(request) => request.envelope().kind(),
-            Self::UpdateParticipation(request) => request.envelope().kind(),
-            Self::RenewParticipationLease(request) => request.envelope().kind(),
+            Self::AdvanceParticipationDomain(request) => request.envelope().kind(),
             Self::CancelTask(request) => request.envelope().kind(),
-            Self::QuiesceParticipation(request) => request.envelope().kind(),
             Self::AbortParticipation(request) => request.envelope().kind(),
             Self::ReleaseParticipation(request) => request.envelope().kind(),
             #[cfg(test)]
@@ -154,54 +105,17 @@ impl OperationIntent {
 
     pub fn operation_id(&self) -> TaskOperationId {
         match self {
-            Self::AcquireParticipationAdmissionTicket(request) => request.envelope().operation_id(),
-            Self::EstablishParticipation(request) => request.envelope().operation_id(),
+            Self::CreationHeader(request) => request.envelope().operation_id(),
             Self::CreateTask(request) => request.envelope().operation_id(),
             Self::UpdateTask(request) => request.envelope().operation_id(),
-            Self::UpdateParticipation(request) => request.envelope().operation_id(),
-            Self::RenewParticipationLease(request) => request.envelope().operation_id(),
+            Self::AdvanceParticipationDomain(request) => request.envelope().operation_id(),
             Self::CancelTask(request) => request.envelope().operation_id(),
-            Self::QuiesceParticipation(request) => request.envelope().operation_id(),
             Self::AbortParticipation(request) => request.envelope().operation_id(),
             Self::ReleaseParticipation(request) => request.envelope().operation_id(),
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(request) => request.envelope().operation_id(),
         }
     }
-
-    pub fn lane(&self) -> DispatchLane {
-        if self.requires_control_progress() {
-            DispatchLane::Control
-        } else {
-            DispatchBudget::lane_of(self.shape())
-        }
-    }
-
-    pub fn shape(&self) -> OperationShape {
-        match self {
-            Self::AcquireParticipationAdmissionTicket(_) => {
-                OperationShape::AcquireParticipationAdmissionTicket
-            }
-            Self::EstablishParticipation(_) => OperationShape::EstablishParticipation,
-            Self::CreateTask(_) => OperationShape::CreateTask,
-            Self::UpdateTask(_) => OperationShape::UpdateTask,
-            Self::UpdateParticipation(request) => request.shape(),
-            Self::RenewParticipationLease(_) => OperationShape::RenewParticipationLease,
-            Self::CancelTask(_) => OperationShape::CancelTask,
-            Self::QuiesceParticipation(_) => OperationShape::QuiesceParticipation,
-            Self::AbortParticipation(_) => OperationShape::AbortParticipation,
-            Self::ReleaseParticipation(_) => OperationShape::ReleaseParticipation,
-            #[cfg(test)]
-            Self::FetchTaskDynamicFilters(_) => OperationShape::FetchTaskDynamicFilters,
-        }
-    }
-
-    /// Whether this operation must retain progress when ordinary RPC I/O
-    /// is saturated.
-    ///
-    /// Lifecycle operations and `CancelTask` consume the process transport's
-    /// control reserve even though they retain independent dispatcher lanes.
-    /// Exact destination closes keep the Task's one-at-a-time Update lane.
     pub(crate) fn method(&self) -> novarocks_rpc_codec::rpc::RpcMethod {
         let only_close = match self {
             Self::UpdateTask(request) => {
@@ -210,30 +124,7 @@ impl OperationIntent {
             }
             _ => false,
         };
-        novarocks_rpc_codec::rpc::operation_method(self.shape(), only_close)
-    }
-    /// Original immutable grouping fact before dispatcher dequeue. This
-    /// neither encodes a DTO nor reserves any local or Joint capacity.
-    pub(crate) fn backend_run_key(
-        &self,
-    ) -> (novarocks_rpc_codec::rpc::RpcMethod, std::time::Duration) {
-        let wait = match self {
-            Self::AcquireParticipationAdmissionTicket(request) => {
-                request.envelope().max_wait().get()
-            }
-            Self::EstablishParticipation(request) => request.envelope().max_wait().get(),
-            Self::CreateTask(request) => request.envelope().max_wait().get(),
-            Self::UpdateTask(request) => request.envelope().max_wait().get(),
-            Self::UpdateParticipation(request) => request.envelope().max_wait().get(),
-            Self::RenewParticipationLease(request) => request.envelope().max_wait().get(),
-            Self::CancelTask(request) => request.envelope().max_wait().get(),
-            Self::QuiesceParticipation(request) => request.envelope().max_wait().get(),
-            Self::AbortParticipation(request) => request.envelope().max_wait().get(),
-            Self::ReleaseParticipation(request) => request.envelope().max_wait().get(),
-            #[cfg(test)]
-            Self::FetchTaskDynamicFilters(_) => std::time::Duration::ZERO,
-        };
-        (self.method(), wait)
+        novarocks_rpc_codec::rpc::operation_method(self.kind(), only_close)
     }
     pub(crate) fn requires_control_progress(&self) -> bool {
         use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcTrafficClass};
@@ -244,223 +135,23 @@ impl OperationIntent {
     /// The backend process this request is addressed to.
     pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {
-            Self::AcquireParticipationAdmissionTicket(request) => {
-                request.participation().worker_process_id()
-            }
-            Self::EstablishParticipation(request) => request.participation().worker_process_id(),
+            Self::CreationHeader(request) => request.participation().worker_process_id(),
             Self::CreateTask(request) => request.identity().worker_process_id(),
             Self::UpdateTask(request) => request.identity().worker_process_id(),
-            Self::UpdateParticipation(request) => request.participation().worker_process_id(),
-            Self::RenewParticipationLease(request) => request.participation().worker_process_id(),
+            Self::AdvanceParticipationDomain(request) => {
+                request.participation().worker_process_id()
+            }
             Self::CancelTask(request) => request.identity().worker_process_id(),
-            Self::QuiesceParticipation(request) => request.participation().worker_process_id(),
             Self::AbortParticipation(request) => request.participation().worker_process_id(),
             Self::ReleaseParticipation(request) => request.participation().worker_process_id(),
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(request) => request.identity().worker_process_id(),
         }
     }
-
-    /// Exact protobuf length of this operation as a one-item method request.
-    /// The codec's allocation-free author is also used for the final batch.
-    pub(crate) fn encoded_protobuf_bytes(
-        &self,
-    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
-        use novarocks_rpc_codec::operation::wire_size as size;
-        let control = self.requires_control_progress();
-        let item = match self {
-            OperationIntent::AcquireParticipationAdmissionTicket(value) => size::acquire(*value),
-            OperationIntent::EstablishParticipation(value) => size::establish(value),
-            OperationIntent::CreateTask(value) => size::create(
-                value.envelope(),
-                value.parts().fragment().content().len(),
-                value.parts().metadata().len(),
-            ),
-            OperationIntent::UpdateTask(value) => size::update(value, control),
-            OperationIntent::UpdateParticipation(value) => match value.as_ref() {
-                UpdateParticipation::Establish(value) => size::establish(value),
-                UpdateParticipation::AdvanceDomain(value) => size::advance(value),
-                UpdateParticipation::RenewLease(value) => size::renew(value, control),
-            },
-            OperationIntent::RenewParticipationLease(value) => size::renew(value, control),
-            OperationIntent::CancelTask(value) => size::cancel(*value, control),
-            OperationIntent::QuiesceParticipation(value) => size::quiesce(*value, control),
-            OperationIntent::AbortParticipation(value) => size::abort(*value, control),
-            OperationIntent::ReleaseParticipation(value) => size::release(*value, control),
-            #[cfg(test)]
-            OperationIntent::FetchTaskDynamicFilters(_) => {
-                return Err(size::WireSizeError::NotCodecProduced);
-            }
-        }?;
-        size::batch_item(item)
-    }
-
-    /// What this request occupies in a bounded coordinator queue.
-    pub fn queued_bytes(&self) -> usize {
-        let payload = match self {
-            Self::AcquireParticipationAdmissionTicket(_) => 0,
-            Self::EstablishParticipation(request) => {
-                let identity_bytes = novarocks_rpc_codec::operation::wire_size::operation_identity(
-                    request.identity(),
-                )
-                .unwrap_or(usize::MAX);
-                request
-                    .catalog_binding()
-                    .encoded_len()
-                    .saturating_add(request.initial_runtime_filter().encoded_len())
-                    .saturating_add(request.query_options().encoded_len())
-                    .saturating_add(request.initial_credential().material().encoded_len())
-                    .saturating_add(identity_bytes)
-            }
-            // Exact: the create's own encoded length, computed from its two
-            // frozen carriers, already includes its fixed allowance.
-            Self::CreateTask(request) => return request.queued_bytes(),
-            Self::UpdateTask(request) => request
-                .domains()
-                .iter()
-                .map(task_domain_bytes)
-                .sum::<usize>(),
-            Self::UpdateParticipation(request) => match request.as_ref() {
-                UpdateParticipation::Establish(_) => {
-                    unreachable!("Establish must use its exact actor-owned intent variant")
-                }
-                UpdateParticipation::AdvanceDomain(request) => {
-                    participation_domain_bytes(request.domain())
-                }
-                UpdateParticipation::RenewLease(_) => 0,
-            },
-            Self::RenewParticipationLease(_)
-            | Self::CancelTask(_)
-            | Self::QuiesceParticipation(_)
-            | Self::AbortParticipation(_)
-            | Self::ReleaseParticipation(_) => 0,
-            #[cfg(test)]
-            Self::FetchTaskDynamicFilters(_) => 0,
-        };
-        payload.saturating_add(OPERATION_FIXED_BYTES)
-    }
-
-    /// The process reservation this exact operation needs before any owner
-    /// retains it as queued or in flight.
-    #[cfg(test)]
-    pub fn queue_request(&self) -> TaskOperationQueueRequest {
-        TaskOperationQueueRequest {
-            backend: self.worker_process_id(),
-            lane: self.lane(),
-            control_progress: self.requires_control_progress(),
-            queued_bytes: self.queued_bytes(),
-            encoded_bytes: self.encoded_protobuf_bytes(),
-        }
-    }
-}
-
-fn task_domain_bytes(domain: &TaskDomainUpdate) -> usize {
-    match domain {
-        TaskDomainUpdate::SplitAssignment(intent) => intent.payload().encoded_len(),
-        TaskDomainUpdate::TaskDynamicFilter { payload, .. } => payload.encoded_len(),
-        TaskDomainUpdate::OpenExchangeEdges { edges, .. } => edges.len() * size_of::<u32>(),
-        TaskDomainUpdate::CloseExchangeDestination { .. } => {
-            size_of::<novarocks_execution::task_execution::TaskIdentity>() + size_of::<u32>()
-        }
-    }
 }
 
 fn task_domain_requires_control(domain: &TaskDomainUpdate) -> bool {
     matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. })
-}
-
-fn participation_domain_bytes(domain: &ParticipationDomainUpdate) -> usize {
-    match domain {
-        ParticipationDomainUpdate::CatalogBinding { payload, .. }
-        | ParticipationDomainUpdate::SharedDynamicFilter { payload, .. } => payload.encoded_len(),
-        ParticipationDomainUpdate::Credential(update) => update.material().encoded_len(),
-    }
-}
-
-/// One process-wide queue reservation request.
-///
-/// This carries only the frozen target identity and bounded size/class facts,
-/// not an attempt-owned request. Producers reserve before mutating a
-/// `RemoteTask` or participation owner, so one slow target cannot bypass process
-/// admission by entering a different attempt's queue.
-#[cfg(test)]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct TaskOperationQueueRequest {
-    backend: WorkerProcessId,
-    lane: DispatchLane,
-    control_progress: bool,
-    queued_bytes: usize,
-    encoded_bytes: novarocks_rpc_codec::operation::wire_size::SizeResult,
-}
-
-#[cfg(test)]
-impl TaskOperationQueueRequest {
-    #[cfg(test)]
-    /// The reservation for one task create, priced before the create is
-    /// frozen. `queued_bytes` is the create's exact queued size.
-    pub(crate) const fn create_task(
-        backend: WorkerProcessId,
-        queued_bytes: usize,
-        encoded_bytes: novarocks_rpc_codec::operation::wire_size::SizeResult,
-    ) -> Self {
-        Self {
-            backend,
-            lane: DispatchLane::Create,
-            control_progress: false,
-            queued_bytes,
-            encoded_bytes,
-        }
-    }
-
-    #[cfg(test)]
-    pub const fn lane(self) -> DispatchLane {
-        self.lane
-    }
-
-    pub const fn worker_process_id(self) -> WorkerProcessId {
-        self.backend
-    }
-
-    pub const fn requires_control_progress(self) -> bool {
-        self.control_progress
-    }
-
-    pub(crate) const fn encoded_bytes(
-        self,
-    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
-        self.encoded_bytes
-    }
-
-    pub const fn queued_bytes(self) -> usize {
-        self.queued_bytes
-    }
-}
-
-/// The receipt an acknowledgement carries.
-///
-/// Not `Eq`: a release carries the backend's sealed runtime-filter
-/// contribution, and the generated wire model of those counters is only
-/// `PartialEq`.
-#[derive(Clone, Debug, PartialEq)]
-pub enum AckPayload {
-    /// The outcome carries no receipt, either because the operation kind has
-    /// none or because it failed closed.
-    None,
-    AdmissionTicket(ParticipationAdmissionTicketReceipt),
-    Create(Box<CreateTaskReceipt>),
-    Update(UpdateTaskReceipt),
-    Participation(ParticipationReceipt),
-    Quiesce(QuiesceParticipationReceipt),
-    Release {
-        receipt: ParticipationReceipt,
-        outcome: ReleaseOutcome,
-        /// The releasing backend's sealed runtime-filter observation.
-        ///
-        /// `None` means this backend installed no participant for the query.
-        /// An unavailable variant means it held one and could not publish its
-        /// contribution; neither is an empty contribution.
-        runtime_filter: Option<QueryTerminalProfileContributionTelemetry>,
-    },
 }
 
 /// One settled operation. A domain failure never fabricates a positive ACK.
@@ -471,10 +162,6 @@ pub struct OperationAcknowledgement {
     result: std::sync::Arc<OperationAcknowledgementResult>,
 }
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Canonical replies use the original boxed cell array and intake messages box the whole acknowledgement; keeping the complete result inline preserves by-value construction and clone paths without an additional result allocation."
-)]
 enum OperationAcknowledgementResult {
     Worker(novarocks_execution_types::operation::OperationResult<AckPayload>),
     NonWorker {
@@ -744,154 +431,4 @@ impl OperationAcknowledgement {
             Some(OperationOutcome::Accepted | OperationOutcome::Idempotent)
         )
     }
-}
-
-#[cfg(test)]
-/// One batch of intents the dispatcher released for one backend and lane.
-#[derive(Debug)]
-pub struct DispatchBatch {
-    backend: WorkerProcessId,
-    lane: DispatchLane,
-    operations: Vec<OperationIntent>,
-    queue_permits: Vec<Box<dyn TaskOperationQueuePermit>>,
-}
-
-#[cfg(test)]
-impl DispatchBatch {
-    #[cfg(test)]
-    pub(crate) fn test_fixture(
-        backend: WorkerProcessId,
-        lane: DispatchLane,
-        operations: Vec<OperationIntent>,
-    ) -> Self {
-        let queue_permits = operations
-            .iter()
-            .map(|_| Box::new(TestQueuePermit) as Box<dyn TaskOperationQueuePermit>)
-            .collect();
-        Self::with_queue_permits(backend, lane, operations, queue_permits)
-    }
-
-    pub(crate) fn with_queue_permits(
-        backend: WorkerProcessId,
-        lane: DispatchLane,
-        operations: Vec<OperationIntent>,
-        queue_permits: Vec<Box<dyn TaskOperationQueuePermit>>,
-    ) -> Self {
-        assert_eq!(
-            operations.len(),
-            queue_permits.len(),
-            "every queued operation must retain one process reservation"
-        );
-        // Strip spare capacity before these exact entries become the queued
-        // carrier. Box<[T]> -> Vec<T> retains the same elements with cap=len;
-        // no intent, permit or original payload is cloned or replaced.
-        let operations = operations.into_boxed_slice().into_vec();
-        let queue_permits = queue_permits.into_boxed_slice().into_vec();
-        Self {
-            backend,
-            lane,
-            operations,
-            queue_permits,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_fixture_permits(
-        &mut self,
-        permits: Vec<Box<dyn TaskOperationQueuePermit>>,
-    ) {
-        assert_eq!(self.operations.len(), permits.len());
-        // Preserve the SAME actual governed permit objects while removing
-        // spare pointer slots which have no corresponding per-entry grant.
-        self.queue_permits = permits.into_boxed_slice().into_vec();
-    }
-
-    pub const fn backend(&self) -> WorkerProcessId {
-        self.backend
-    }
-
-    pub const fn lane(&self) -> DispatchLane {
-        self.lane
-    }
-
-    pub fn operations(&self) -> &[OperationIntent] {
-        &self.operations
-    }
-
-    /// Transfers every queue reservation into accepted RPC I/O ownership.
-    pub(crate) fn commit_queue_permits(mut self) -> Vec<Box<dyn TaskOperationQueuePermit>> {
-        for permit in &mut self.queue_permits {
-            permit.mark_in_flight();
-        }
-        std::mem::take(&mut self.queue_permits)
-    }
-}
-
-#[cfg(test)]
-/// The result of one non-blocking transport admission attempt.
-#[derive(Debug)]
-pub enum TaskOperationSubmit {
-    AdmissionFailed {
-        batch: DispatchBatch,
-        error: novarocks_workload_control::WorkError,
-    },
-    /// The transport owns the batch and will settle every operation.
-    Accepted,
-    /// The asynchronous actor gate permanently refused this exact batch
-    /// before RPC transport ownership. The caller still owns the carrier
-    /// and must roll every operation back as definitely unsent.
-    Rejected {
-        batch: DispatchBatch,
-        reason: String,
-    },
-}
-
-/// One process-level reservation attached to an operation while it is queued.
-///
-/// The reservation moves with the exact operation through dequeue, transport
-/// backpressure and replay. Once the transport accepts the batch it becomes an
-/// in-flight reservation and remains held until that send settles or drops.
-#[cfg(test)]
-pub trait TaskOperationQueuePermit: std::fmt::Debug + Send {
-    fn mark_in_flight(&mut self);
-}
-
-#[cfg(test)]
-/// Result of reserving process capacity before an operation enters an attempt
-/// queue.
-///
-/// The two refusals are different facts and their callers treat them
-/// differently. A full target says nothing about any other target, so an
-/// admission pass skips only that target's later candidates. A full process
-/// window refuses every target alike, so the pass stops.
-#[derive(Debug)]
-pub enum TaskOperationQueueAdmission {
-    Admitted(Box<dyn TaskOperationQueuePermit>),
-    /// This target's own window is full; other targets may still admit.
-    TargetFull,
-    /// A process-wide window is full; no target can admit until capacity is
-    /// released.
-    ProcessFull,
-    /// The original paid source failed before any physical queue publication.
-    Rejected(novarocks_workload_control::WorkError),
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-struct TestQueuePermit;
-
-#[cfg(test)]
-impl TaskOperationQueuePermit for TestQueuePermit {
-    fn mark_in_flight(&mut self) {}
-}
-
-#[cfg(test)]
-/// The seam a later transport owner implements.
-///
-/// A submission must not block on a wire round trip: acknowledgements come
-/// back separately, which is what lets the coordinator keep one serial runner.
-pub trait TaskOperationSink: std::fmt::Debug + Send + Sync {
-    fn try_reserve_queue(&self, request: TaskOperationQueueRequest) -> TaskOperationQueueAdmission;
-
-    fn try_submit(&self, batch: DispatchBatch) -> TaskOperationSubmit;
 }

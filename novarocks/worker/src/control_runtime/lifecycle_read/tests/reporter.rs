@@ -105,7 +105,7 @@ fn original_host_reporters_only_propose_and_keep_the_same_sealed_neutral_read_af
     });
     f.command(ParticipationInput::Summary {
         task: reporter.identity(),
-        generation: generation(),
+        generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
         cut: None,
         summary,
     });

@@ -175,7 +175,7 @@ impl ControlHostCell {
                         ..
                     },
                 admitted: Some(original),
-            } if original == reservation => (*participation, *reservation),
+            } if original.get() == reservation.get() => (*participation, *reservation),
             _ => {
                 return Err(RootMaterializationRefusal::Rejected {
                     error: RootMaterializationError::WrongTarget,
@@ -216,7 +216,7 @@ impl ControlHostCell {
         let prepared = {
             match target.lock() {
                 Some(mut host)
-                    if host.admission() == admission
+                    if host.admission().get() == admission.get()
                         && host.registration().same_registration(target.registration()) =>
                 {
                     let prepared = if host.host_jobs().is_none() {

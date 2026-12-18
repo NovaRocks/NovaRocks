@@ -30,16 +30,14 @@ pub mod exchange_flow;
 mod exchange_input_order;
 pub mod finisher;
 pub mod identity;
-pub mod lease;
 pub mod local_memory;
 pub mod membership;
 pub mod operation;
 pub mod ordered_retained_stream;
-pub mod participation_convergence;
 pub mod result_support;
 pub mod root_lifetime;
 pub mod status;
-pub mod task_convergence;
+pub mod task_stop;
 pub mod transition;
 
 /// Trino's default local wait after a stop or failure, shared by both roles.
@@ -48,9 +46,6 @@ pub const DEFAULT_TASK_TERMINATION_TIMEOUT: std::time::Duration =
 
 /// Stable namespace used by protocol codecs and role applications.
 pub mod task_execution {
-    pub mod participation_convergence {
-        pub use crate::participation_convergence::*;
-    }
     pub mod creation {
         pub use crate::creation::*;
     }
@@ -63,9 +58,6 @@ pub mod task_execution {
     pub mod identity {
         pub use crate::identity::*;
     }
-    pub mod lease {
-        pub use crate::lease::*;
-    }
     pub mod membership {
         pub use crate::membership::*;
     }
@@ -75,8 +67,8 @@ pub mod task_execution {
     pub mod status {
         pub use crate::status::*;
     }
-    pub mod task_convergence {
-        pub use crate::task_convergence::*;
+    pub mod task_stop {
+        pub use crate::task_stop::*;
     }
     pub mod transition {
         pub use crate::transition::*;
@@ -91,13 +83,11 @@ pub use exchange_flow::*;
 pub use exchange_input_order::ExchangeInputOrder;
 pub use finisher::*;
 pub use identity::*;
-pub use lease::*;
 pub use membership::*;
 pub use novarocks_failure_types as failure;
 pub use operation::*;
-pub use participation_convergence::*;
 pub use status::*;
-pub use task_convergence::*;
+pub use task_stop::*;
 pub use transition::*;
 
 pub mod root_result;

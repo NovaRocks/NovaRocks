@@ -109,7 +109,11 @@ fn an_actual_stopped_rpc_start_is_not_an_unknown_getter_failure() {
 pub(super) fn symbolic_panicking_source(
     f: &Fixture,
     drop_gate: Option<Arc<Gate>>,
-) -> (EstablishParticipation, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+) -> (
+    ParticipationCreationHeader,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
     let getters = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let content = |panic_getter, drop_gate| {
@@ -123,10 +127,9 @@ pub(super) fn symbolic_panicking_source(
         }) as Arc<dyn CodecOwnedContent>
     };
     (
-        EstablishParticipation::new(
+        ParticipationCreationHeader::new(
             operation(),
             f.participation,
-            AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
             content(true, drop_gate),
             content(false, None),
             content(false, None),
@@ -138,7 +141,6 @@ pub(super) fn symbolic_panicking_source(
                     panic_drop: false,
                 }),
             ),
-            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
             novarocks_execution_types::OperationIdentity::Background,
         ),
         getters,
@@ -167,7 +169,9 @@ fn dispatch_owner_failure(
     f.root.publish_request_reply(failure_reply).unwrap();
     let delivery = external.try_take().unwrap();
     let owner_failed = delivery.body()
-        == &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed));
+        == &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OwnerFailed,
+        )));
     drop(delivery);
     (disposal, reply_uses_original_input, owner_failed)
 }

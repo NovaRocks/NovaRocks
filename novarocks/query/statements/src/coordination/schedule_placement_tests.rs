@@ -224,8 +224,8 @@ fn catalog_backend(
 ) -> crate::api::LiveWorkerTarget {
     use crate::api::LiveWorkerTarget;
     use novarocks_execution_types::{
-        AdmissionEpochCapability, CatalogManifest, CatalogManifestCommitment,
-        CatalogManifestProgress, CatalogManifestReader, RuntimeEndpoint, WorkerProcessDescriptor,
+        CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
+        RuntimeEndpoint, WorkerProcessDescriptor,
     };
 
     let process = novarocks_cluster_types::testkit::worker_process_id();
@@ -239,16 +239,15 @@ fn catalog_backend(
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
-    let epoch = AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap();
     let Some((mode, handles)) = manifest else {
         assert!(!verified);
-        return LiveWorkerTarget::new(index, descriptor, epoch);
+        return LiveWorkerTarget::new(index, descriptor);
     };
     let manifest = CatalogManifest::try_from_handles(handles.iter().cloned()).unwrap();
     let descriptor = descriptor
         .with_catalog_manifest(CatalogManifestCommitment::new(mode, manifest.root()))
         .unwrap();
-    let target = LiveWorkerTarget::new(index, descriptor, epoch);
+    let target = LiveWorkerTarget::new(index, descriptor);
     if !verified {
         return target;
     }

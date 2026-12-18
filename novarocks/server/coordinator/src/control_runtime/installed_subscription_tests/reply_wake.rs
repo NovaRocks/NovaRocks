@@ -249,8 +249,8 @@ async fn run() {
         OriginalRecipeProcessPolicy {
             // Preserve the existing recipe's exact default supervisor policy.
             supervisor: LogicalExecutionSupervisorConfig::new(
-                std::num::NonZeroUsize::MIN,
-                std::num::NonZeroUsize::MIN,
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(std::num::NonZeroUsize::MIN),
             ),
             namespace: novarocks_execution_types::QueryProcessNamespace::new(712),

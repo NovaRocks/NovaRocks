@@ -18,7 +18,7 @@
 //! One original terminal callback's co-observed neutral facts. This input
 //! neither selects an originating failure nor supplies the callback's exit.
 
-use super::{CoreError, LiveParticipationCore, ParticipationStep};
+use super::{CoreError, ParticipationCore, ParticipationStep};
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OperatorStatistics, TaskConclusion, TaskIdentity,
     TaskOutputFacts, TaskResourceFacts,
@@ -50,7 +50,7 @@ pub struct TerminalObservation {
     pub final_split_progress: novarocks_execution_types::SplitProgressSnapshot,
     pub final_memory: Option<TaskResourceFacts>,
 }
-impl LiveParticipationCore {
+impl ParticipationCore {
     pub(super) fn observe_terminal(
         &mut self,
         task: TaskIdentity,
@@ -93,7 +93,7 @@ impl LiveParticipationCore {
                 && self.closing.is_some()
                 && record.applied_close_generation < self.generation
             {
-                // The same Abort already stopped new Business work. Its
+                // The first close already stopped new work. Its
                 // per-Task causal cut still owns the termination conclusion.
                 Some(self.generation)
             } else {
@@ -142,7 +142,15 @@ impl LiveParticipationCore {
                 .note_output_released()
                 .map_err(|_| CoreError::IllegalFact)?;
             record.output_released = true;
-            Self::apply_runtime_exit_receipts(record, &mut self.final_info, before, step)?;
+            Self::apply_runtime_exit_receipts(
+                &mut self.producers,
+                &mut self.detail_deadlines,
+                self.now.saturating_add(self.config.info_max_age),
+                record,
+                &mut self.final_info,
+                before,
+                step,
+            )?;
         }
         self.retire_if_ready(task, step)
     }

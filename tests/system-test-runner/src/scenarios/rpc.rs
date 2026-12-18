@@ -72,11 +72,10 @@ fn raw_query_options() -> proto::QueryOptions {
     }
 }
 
-pub(super) fn raw_establish(
+pub(super) fn raw_creation_header(
     target_participation: proto::ParticipationRef,
-    admission_ticket_id: proto::AdmissionTicketId,
     catalog_mode: CatalogManagementMode,
-) -> proto::TaskOperation {
+) -> proto::ParticipationCreationHeader {
     use catalog::participation_catalog_assignment::Mode;
     let mode = match catalog_mode {
         CatalogManagementMode::Static => Mode::StaticHandles(Default::default()),
@@ -87,38 +86,21 @@ pub(super) fn raw_establish(
             })
         }
     };
-    proto::TaskOperation {
+    proto::ParticipationCreationHeader {
         envelope: Some(raw_operation_envelope(15_000)),
-        operation: Some(proto::task_operation::Operation::UpdateParticipation(
-            proto::UpdateParticipationRequest {
-                command: Some(proto::update_participation_request::Command::Establish(
-                    proto::EstablishParticipationRequest {
-                        identity: Some(
-                            proto::establish_participation_request::Identity::Background(
-                                proto::ParticipationBackgroundIdentity {},
-                            ),
-                        ),
-                        catalog_assignment: Some(catalog::ParticipationCatalogAssignment {
-                            mode: Some(mode),
-                        }),
-                        participation: Some(target_participation),
-                        initial_runtime_filter: Some(Default::default()),
-                        initial_credential: Some(proto::ParticipationCredentialDomain {
-                            credential_domain_id: 1,
-                            epoch: 1,
-                            descriptors: Vec::new(),
-                        }),
-                        initial_lease: Some(proto::ParticipationLeaseGrant {
-                            sequence: 0,
-                            valid_for_millis: 30_000,
-                        }),
-                        query_options: Some(raw_query_options()),
-                        query_deadline_remaining_ms: None,
-                        admission_ticket_id: Some(admission_ticket_id),
-                    },
-                )),
-            },
+        identity: Some(proto::participation_creation_header::Identity::Background(
+            proto::ParticipationBackgroundIdentity {},
         )),
+        catalog_assignment: Some(catalog::ParticipationCatalogAssignment { mode: Some(mode) }),
+        participation: Some(target_participation),
+        initial_runtime_filter: Some(Default::default()),
+        initial_credential: Some(proto::ParticipationCredentialDomain {
+            credential_domain_id: 1,
+            epoch: 1,
+            descriptors: Vec::new(),
+        }),
+        query_options: Some(raw_query_options()),
+        query_deadline_remaining_ms: None,
     }
 }
 
@@ -155,24 +137,38 @@ pub(super) fn heartbeat_catalog_mode(
     }
 }
 
-pub(super) fn raw_acquire_admission_ticket(
-    target_participation: proto::ParticipationRef,
-    admission_epoch_capability: proto::AdmissionEpochCapability,
-) -> proto::TaskOperation {
-    proto::TaskOperation {
-        envelope: Some(raw_operation_envelope(15_000)),
-        operation: Some(
-            proto::task_operation::Operation::AcquireParticipationAdmissionTicket(
-                proto::AcquireParticipationAdmissionTicketRequest {
-                    participation: Some(target_participation),
-                    valid_for_millis: 10_000,
-                    admission_epoch_capability: Some(admission_epoch_capability),
-                },
-            ),
-        ),
-    }
+pub(super) fn only_header_receipt(
+    response: RawUnaryResponse<proto::ApplyTaskOperationsResponse>,
+    header: &proto::ParticipationCreationHeader,
+    subject: &str,
+) -> Result<proto::TaskOperationReceipt> {
+    ensure!(
+        response.grpc_status == tonic::Code::Ok as u16,
+        "{subject} returned grpc-status={} message={:?}",
+        response.grpc_status,
+        response.grpc_message
+    );
+    let message = response.message.context("missing Apply response")?;
+    ensure!(
+        message.receipts.is_empty(),
+        "{subject} returned unexpected Task receipts"
+    );
+    let receipt = message.header_receipt.context("missing header receipt")?;
+    let id = header
+        .envelope
+        .as_ref()
+        .and_then(|e| e.operation_id.as_ref())
+        .context("missing creation header ID")?;
+    ensure!(
+        receipt.operation_id.as_ref() == Some(id),
+        "{subject} returned a foreign header receipt"
+    );
+    novarocks_rpc_codec::operation::decode_receipt_header(
+        &receipt,
+        novarocks_rpc_codec::FieldPath::root("scenario_header_receipt"),
+    )?;
+    Ok(receipt)
 }
-
 pub(super) fn only_successful_receipt(
     response: RawUnaryResponse<proto::ApplyTaskOperationsResponse>,
     subject: &str,
@@ -183,10 +179,14 @@ pub(super) fn only_successful_receipt(
         response.grpc_status,
         response.grpc_message
     );
-    let mut receipts = response
+    let message = response
         .message
-        .with_context(|| format!("{subject} returned no response message"))?
-        .receipts;
+        .with_context(|| format!("{subject} returned no response message"))?;
+    ensure!(
+        message.header_receipt.is_none(),
+        "{subject} returned an unexpected header receipt"
+    );
+    let mut receipts = message.receipts;
     ensure!(
         receipts.len() == 1,
         "{subject} must return exactly one receipt, got {}",
@@ -206,11 +206,22 @@ pub(super) fn raw_apply_task_operations_until(
     operations: Vec<proto::TaskOperation>,
     deadline: std::time::Instant,
 ) -> Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>> {
+    raw_apply_until(connector, authorization, None, operations, deadline)
+}
+
+pub(super) fn raw_apply_until(
+    connector: &RpcEndpointConnector,
+    authorization: &str,
+    creation_header: Option<proto::ParticipationCreationHeader>,
+    operations: Vec<proto::TaskOperation>,
+    deadline: std::time::Instant,
+) -> Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>> {
     raw_unary_response_until(
         connector,
         "/novarocks.NovaRocksGrpc/ApplyTaskOperations",
         authorization,
         proto::ApplyTaskOperationsRequest {
+            creation_header,
             response_max_bytes: RAW_ORDINARY_RESPONSE_MAX_BYTES,
             operations,
         },
@@ -344,6 +355,50 @@ impl RawUnaryConnection {
             );
         }
         Ok(connection)
+    }
+
+    /// Hold the original response until the caller drops the body. Opening
+    /// headers alone do not prove the server installed the subscription.
+    pub(super) fn hold_subscription(
+        &self,
+        authorization: &str,
+        participation: proto::ParticipationRef,
+        generation: u64,
+    ) -> Result<h2::RecvStream> {
+        use bytes::BytesMut;
+        let sender = self.sender.as_ref().context("connection closed")?.clone();
+        let deadline = self
+            .original_deadline
+            .context("subscription requires a deadline")?;
+        self.runtime.block_on(async {
+            tokio::time::timeout_at(deadline.into(),async {
+                let request=Request::builder().method("POST").uri("/novarocks.NovaRocksGrpc/SubscribeTaskStatus")
+                    .header(header::CONTENT_TYPE,"application/grpc").header("te","trailers")
+                    .header(header::AUTHORIZATION,authorization).body(())?;
+                let mut sender=sender.ready().await?;
+                let (reply,mut stream)=sender.send_request(request,false)?;
+                let bytes=proto::SubscribeTaskStatusRequest{participation:Some(participation),generation,resume_revision:0}.encode_to_vec();
+                let mut frame=vec![0];
+                frame.extend_from_slice(&u32::try_from(bytes.len())?.to_be_bytes());
+                frame.extend_from_slice(&bytes);
+                stream.send_data(frame.into(),true)?;
+                let mut body=reply.await?.into_body();
+                let mut pending=BytesMut::new();
+                while let Some(bytes)=body.data().await{
+                    let bytes=bytes?;
+                    body.flow_control().release_capacity(bytes.len())?;
+                    pending.extend_from_slice(&bytes);
+                    if pending.len()<5{continue}
+                    ensure!(pending[0]==0,"unexpected compression");
+                    let len=u32::from_be_bytes(pending[1..5].try_into()?) as usize;
+                    if pending.len()<len+5{continue}
+                    let frame=proto::TaskStatusStreamEvent::decode(&pending[5..5+len])?;
+                    ensure!(matches!(frame.event,Some(proto::task_status_stream_event::Event::CatchUpComplete(cut)) if cut.generation==generation),"empty participation did not reach catch-up");
+                    return Ok(body);
+                }
+                anyhow::bail!("subscription closed before catch-up: {:?}",body.trailers().await?)
+            }).await.context("subscription deadline expired")?
+        })
     }
 
     pub(super) fn client(&self) -> RawUnaryClient {

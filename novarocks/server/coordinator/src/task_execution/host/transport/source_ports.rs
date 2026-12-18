@@ -18,10 +18,7 @@
 //! Seams implemented only by P10a's original per-attempt Source. They are not
 //! alternate protocol owners, result stores, Work factories or quota wallets.
 
-use super::queue_input::OriginalQueuedInput;
-use crate::task_execution::{creation::CreateTaskIntent, error::TaskExecutionError};
 use novarocks_control_runtime::exit_custody::ExitObligation;
-use novarocks_workload_control::WorkError;
 use std::{any::Any, sync::Arc};
 
 #[cfg_attr(
@@ -32,12 +29,6 @@ use std::{any::Any, sync::Arc};
     )
 )]
 pub(crate) enum BodyOutcome {
-    ControlPrepared,
-    /// The same real WC grant moves to its original Join owner.
-    InputAdmitted {
-        creation: Option<CreateTaskIntent>,
-        input: OriginalQueuedInput,
-    },
     /// Individual original ACK cells contain every exact operation result.
     ReceiptsRecorded,
     /// GatedWork destroyed pre-handoff, captures and unused original authority.
@@ -46,10 +37,6 @@ pub(crate) enum BodyOutcome {
         reason = "Unused work retains the original start-fence or withdrawal reason."
     )]
     Unused(novarocks_control_runtime::exit_work::GatedNotStarted),
-    /// Original first-party cause; the Source pins this same cause through its
-    /// final logical/error consumer, independently of Core input consumption.
-    LocalFailure(WorkError),
-    CreationFailed(TaskExecutionError),
     Call(super::call_source::AttemptCallReply),
     /// The metadata call's real start fence refused it after its original
     /// future/captures exited. An LP reply may already fill its result position.

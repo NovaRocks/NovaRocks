@@ -994,6 +994,14 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
     ) -> Result<wire::FetchTaskDynamicFiltersResponse, Status> {
         unreachable!()
     }
+    async fn get_final_participation_info(
+        &self,
+        _: wire::GetFinalParticipationInfoRequest,
+        _: crate::task_protocol::TaskIngressTiming,
+        _: usize,
+    ) -> Result<wire::GetFinalParticipationInfoResponse, Status> {
+        unreachable!()
+    }
     async fn get_final_task_info(
         &self,
         _: wire::GetFinalTaskInfoRequest,
@@ -1016,11 +1024,6 @@ impl crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelopeIngress for UnusedIng
         _: crate::runtime_filter_rpc::WorkerRuntimeFilterEnvelope,
     ) -> novarocks_worker::runtime_filter::domain::BackendIngressResult {
         unreachable!()
-    }
-}
-impl novarocks_worker::WorkerAdmissionEpochAuthority for UnusedIngress {
-    fn admission_epoch_capability(&self) -> novarocks_execution_types::AdmissionEpochCapability {
-        novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap()
     }
 }
 
@@ -1074,7 +1077,6 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             descriptor,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
-            Arc::new(UnusedIngress),
         ),
     )
     .with_exchange_demand_runtime(tokio::runtime::Handle::current());
@@ -1832,7 +1834,6 @@ pub(crate) fn start_real_unit_receiver_service(
         crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             backend,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
-            Arc::new(UnusedIngress),
         ),
     );
     let config = crate::rpc_server::RpcIngressConfig {
@@ -2188,7 +2189,6 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
         crate::worker_heartbeat::WorkerHeartbeatResponder::new(
             descriptor,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
-            Arc::new(UnusedIngress),
         ),
     )
     .with_exchange_demand_runtime(tokio::runtime::Handle::current());

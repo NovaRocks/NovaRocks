@@ -73,8 +73,8 @@ pub fn apply_response_limit_size(limit: NonZeroU64) -> usize {
 }
 
 fn reply_item(result_tag: u32, result_bytes: usize) -> SizeResult {
-    // A receipt always has the original UUID v7 and one result. Its enclosing
-    // response has only the repeated receipts field, so this is additive.
+    // A receipt always has the original UUID v7 and one result. Both
+    // the header and ordered receipts have one-byte outer tags.
     batch_item(add(
         message(1, message(1, 16)?)?,
         message(result_tag, result_bytes)?,
@@ -218,8 +218,6 @@ fn create_ack_bound() -> SizeResult {
 }
 
 fn participation_ack_bound(domain_receipts: usize) -> SizeResult {
-    let max_validity_ms = LeaseValidFor::MAX_REPRESENTABLE.as_millis() as u64;
-    let lease = max_u64(1) + uint(2, max_validity_ms) + uint(3, max_validity_ms);
     // A credential receipt has the largest scalar domain payload.
     let domain = message(3, max_u64(1) + max_u64(2))? + max_small_enum(4);
     let domains = domain_receipts
@@ -228,7 +226,6 @@ fn participation_ack_bound(domain_receipts: usize) -> SizeResult {
     sum([
         message(1, maximum_participation()?)?,
         max_small_enum(2),
-        message(3, lease)?,
         domains,
         max_small_enum(5),
     ])
@@ -253,23 +250,9 @@ fn operation_reply_bound(ack_tag: u32, ack_bytes: usize) -> SizeResult {
 }
 
 /// Bounds one Apply item including its enclosing response tag and length.
-/// Release needs the owner's pre-application profile evidence and returns None.
 /// Only Update uses request-specific counts since Create may replay an old body.
-pub fn scalar_operation_reply_bound(
-    operation: &DecodedOperation,
-) -> Result<Option<usize>, WireSizeError> {
+pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult {
     let (tag, body) = match operation {
-        DecodedOperation::AcquireParticipationAdmissionTicket(_) => {
-            let valid_ms = LeaseValidFor::MAX_REPRESENTABLE.as_millis() as u64;
-            (
-                10,
-                sum([
-                    message(1, message(1, 16)?)?,
-                    message(2, maximum_participation()?)?,
-                    uint(3, valid_ms),
-                ])?,
-            )
-        }
         DecodedOperation::CreateTask(_) => (5, create_ack_bound()?),
         DecodedOperation::UpdateTask(update) => {
             let bytes = update
@@ -280,46 +263,29 @@ pub fn scalar_operation_reply_bound(
                 })?;
             (6, bytes)
         }
-        DecodedOperation::UpdateParticipation(command) => {
-            let domains = match command {
-                DecodedUpdateParticipation::Establish(_) => 3,
-                DecodedUpdateParticipation::AdvanceDomain { .. } => 1,
-                DecodedUpdateParticipation::RenewLease { .. } => 0,
-            };
-            (7, participation_ack_bound(domains)?)
-        }
+        DecodedOperation::UpdateParticipation(_) => (7, participation_ack_bound(1)?),
         DecodedOperation::AbortParticipation(_) => (7, participation_ack_bound(0)?),
         DecodedOperation::CancelTask(_) => (9, task_status_reply_bound()?),
-        DecodedOperation::QuiesceParticipation(_) => (
-            11,
+        DecodedOperation::ReleaseParticipation(_) => (
+            8,
             sum([
                 message(1, maximum_participation()?)?,
+                max_small_enum(2),
+                max_small_enum(3),
                 max_small_enum(4),
-                max_u64(5),
-                max_u64(6),
             ])?,
         ),
-        DecodedOperation::ReleaseParticipation(_) => return Ok(None),
     };
-    operation_reply_bound(tag, body).map(Some)
+    operation_reply_bound(tag, body)
 }
 
-/// Quotes a revision Quiesce frame, including the largest live revision.
-/// Before the first source commit it also reserves the largest possible fence.
-pub fn revision_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> Option<usize> {
-    if !closing_quiesce_state(value.state()) {
-        return None;
-    }
-    let body = sum([
-        message(1, participation(value.participation()).ok()?).ok()?,
-        max_small_enum(4),
-        uint(5, value.fence_revision().map_or(u64::MAX, NonZeroU64::get)),
-        uint(6, value.accepted_count()),
-    ])
-    .ok()?;
-    add(message(5, body).ok()?, max_u64(11)).ok()
+/// The header receipt and an item receipt both have a one-byte tag.
+pub fn creation_header_reply_bound() -> SizeResult {
+    operation_reply_bound(7, participation_ack_bound(3)?)
 }
-
+pub fn create_reply_bound() -> SizeResult {
+    operation_reply_bound(5, create_ack_bound()?)
+}
 /// Prices the four retained runtime filter sections from the original install.
 pub fn terminal_runtime_filter_reply_bound(
     channels: usize,
@@ -366,21 +332,6 @@ pub fn terminal_runtime_filter_reply_bound(
         bytes(2, unavailable_code_bytes)?,
     )?;
     Ok(message(1, profile)?.max(message(2, unavailable)?))
-}
-
-pub fn release_ack_body_bound(identity: ParticipationRef, telemetry: Option<usize>) -> SizeResult {
-    sum([
-        message(1, participation(identity)?)?,
-        max_small_enum(2),
-        max_small_enum(3),
-        max_small_enum(4),
-        telemetry.map_or(Ok(0), |bytes| message(5, bytes))?,
-    ])
-}
-
-/// Wraps the Release acknowledgement bound proved by the Participation owner.
-pub fn release_operation_reply_bound(ack_bytes: usize) -> SizeResult {
-    operation_reply_bound(8, ack_bytes)
 }
 
 pub fn credential(value: &CredentialUpdate) -> SizeResult {
@@ -485,10 +436,10 @@ impl SplitPrefix {
         })
     }
 
-    pub(crate) fn price(self, terminal: bool) -> SizeResult {
+    pub(crate) fn price(self, terminal: bool, wait: MaxWait) -> SizeResult {
         let len = self.assignment_len(terminal)?;
         let body = update_fields(self.identity, [split_domain(len)])?;
-        pending_update_item(body, false)
+        pending_update_item(body, false, wait)
     }
 
     pub(crate) fn assignment_len(self, terminal: bool) -> SizeResult {
@@ -549,16 +500,10 @@ pub fn create(value: OperationEnvelope, fragment_len: usize, metadata_len: usize
     )
 }
 /// Exact one-item Create request size before assigning its operation identity.
-/// Creation uses the same default wait and fixed UUID-v7 representation.
-pub fn pending_create(fragment_len: usize, metadata_len: usize) -> SizeResult {
+/// Quote the exact wait and fixed UUID-v7 representation before assigning the ID.
+pub fn pending_create(wait: MaxWait, fragment_len: usize, metadata_len: usize) -> SizeResult {
     let body = add(bytes(4, fragment_len)?, bytes(5, metadata_len)?)?;
-    batch_item(add(
-        message(
-            1,
-            envelope_wait(MaxWait::default_for(OperationKind::CreateTask))?,
-        )?,
-        message(2, body)?,
-    )?)
+    batch_item(add(message(1, envelope_wait(wait)?)?, message(2, body)?)?)
 }
 fn update_body(identity: TaskIdentity, domains: &[TaskDomainUpdate], control: bool) -> SizeResult {
     let mut body = message(1, task(identity)?)?;
@@ -580,20 +525,20 @@ pub fn update(value: &UpdateTask, control: bool) -> SizeResult {
     )
 }
 /// Exact one-item request size before the pending domain enters its queue.
-/// UpdateTask::try_new uses this same default wait and UUID representation;
-/// no request identity or allocation is created for a preview.
-pub fn pending_update(identity: TaskIdentity, domain: &TaskDomainUpdate) -> SizeResult {
+/// Quote an update with its actual wait before assigning the ID.
+pub fn pending_update(
+    wait: MaxWait,
+    identity: TaskIdentity,
+    domain: &TaskDomainUpdate,
+) -> SizeResult {
     let control = matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. });
     let body = update_body(identity, std::slice::from_ref(domain), control)?;
-    pending_update_item(body, control)
+    pending_update_item(body, control, wait)
 }
 
-fn pending_update_item(body: usize, control: bool) -> SizeResult {
+fn pending_update_item(body: usize, control: bool, wait: MaxWait) -> SizeResult {
     let operation = add(
-        message(
-            1,
-            envelope_wait(MaxWait::default_for(OperationKind::UpdateTask))?,
-        )?,
+        message(1, envelope_wait(wait)?)?,
         message(if control { 7 } else { 3 }, body)?,
     )?;
     batch_item(operation)
@@ -625,37 +570,6 @@ pub fn release(value: ReleaseParticipation, control: bool) -> SizeResult {
         message(1, participation(value.participation())?)?,
     )
 }
-pub fn quiesce(value: QuiesceParticipation, control: bool) -> SizeResult {
-    operation(
-        value.envelope(),
-        if control { 6 } else { 9 },
-        message(1, participation(value.participation())?)?,
-    )
-}
-pub fn acquire(value: AcquireParticipationAdmissionTicket) -> SizeResult {
-    operation(
-        value.envelope(),
-        8,
-        sum([
-            message(1, participation(value.participation())?)?,
-            uint(2, value.valid_for().get().as_millis() as u64),
-            message(4, message(1, 16)?)?,
-        ])?,
-    )
-}
-pub fn renew(value: &RenewParticipationLease, control: bool) -> SizeResult {
-    let lease =
-        uint(1, value.sequence().get()) + uint(2, value.valid_for().get().as_millis() as u64);
-    let body = add(
-        message(1, participation(value.participation())?)?,
-        message(2, lease)?,
-    )?;
-    if control {
-        operation(value.envelope(), 2, body)
-    } else {
-        operation(value.envelope(), 4, message(3, body)?)
-    }
-}
 pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
     operation(
         value.envelope(),
@@ -669,7 +583,7 @@ pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
         )?,
     )
 }
-/// The complete oneof field in Establish, including its tag and length.
+/// The complete oneof field in the creation header, including its tag and length.
 pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
     match identity {
         OperationIdentity::Background => message(12, 0),
@@ -683,36 +597,53 @@ pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
     }
 }
 
-pub fn establish(value: &EstablishParticipation) -> SizeResult {
-    let catalog =
-        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
-            .ok_or(WireSizeError::NotCodecProduced)?;
-    let filter = stored_message::<novarocks::RuntimeFilterContribution>(
-        value.initial_runtime_filter().as_ref(),
+pub fn creation_header(value: &ParticipationCreationHeader) -> SizeResult {
+    pending_creation_header(
+        value.envelope().max_wait(),
+        PendingCreationHeader {
+            participation: value.participation(),
+            identity: value.identity(),
+            catalog_binding: value.catalog_binding().as_ref(),
+            initial_runtime_filter: value.initial_runtime_filter().as_ref(),
+            query_options: value.query_options().as_ref(),
+            initial_credential: value.initial_credential(),
+            has_query_deadline: value.query_deadline().is_some(),
+        },
     )
-    .ok_or(WireSizeError::NotCodecProduced)?;
-    let options = stored_message::<novarocks::QueryOptions>(value.query_options().as_ref())
+}
+
+/// Borrow the actual installation material before the Core allocates an
+/// operation identity. UUID-v7 length is part of the envelope contract.
+pub struct PendingCreationHeader<'a> {
+    pub participation: novarocks_execution_types::ParticipationRef,
+    pub identity: &'a OperationIdentity,
+    pub catalog_binding: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_runtime_filter: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub query_options: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_credential: &'a CredentialUpdate,
+    pub has_query_deadline: bool,
+}
+pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) -> SizeResult {
+    let catalog = stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding)
         .ok_or(WireSizeError::NotCodecProduced)?;
-    let lease = uint(1, value.initial_lease_sequence().get())
-        + uint(2, value.initial_lease_valid_for().get().as_millis() as u64);
+    let filter =
+        stored_message::<novarocks::RuntimeFilterContribution>(value.initial_runtime_filter)
+            .ok_or(WireSizeError::NotCodecProduced)?;
+    let options = stored_message::<novarocks::QueryOptions>(value.query_options)
+        .ok_or(WireSizeError::NotCodecProduced)?;
     let body = sum([
-        operation_identity(value.identity())?,
-        message(1, participation(value.participation())?)?,
+        operation_identity(value.identity)?,
+        message(1, participation(value.participation)?)?,
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
-        message(4, credential(value.initial_credential())?)?,
-        message(5, lease)?,
+        message(4, credential(value.initial_credential)?)?,
+        message(13, envelope_wait(wait)?)?,
         message(6, options.encoded_len())?,
-        message(8, message(1, 16)?)?,
         // Presence is fixed before quoting. fixed64 keeps the same space
         // when a later send projects a smaller remaining budget.
-        if value.query_deadline().is_some() {
-            9
-        } else {
-            0
-        },
+        if value.has_query_deadline { 9 } else { 0 },
     ])?;
-    operation(value.envelope(), 4, message(1, body)?)
+    message(3, body)
 }
 
 #[cfg(test)]

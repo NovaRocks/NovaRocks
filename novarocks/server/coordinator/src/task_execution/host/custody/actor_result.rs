@@ -189,15 +189,7 @@ impl ReturnedActorTransportResult {
                 effect: self.effect.protocol.id,
                 outcome: WithdrawalOutcome::DefinitelyUnsent,
             },
-            EffectBody::AdmitQueuedInput {
-                operation,
-                generation,
-                ..
-            } => ExecutorFact::QueuedInputWithdrawn {
-                operation: operation.operation_id(),
-                generation: *generation,
-            },
-            _ => unreachable!("only original send and admission jobs bind transport results"),
+            _ => unreachable!("only original send jobs bind transport results"),
         };
         // There is no preceding receipt for a never-started operation.
         let event = CoordinatorInput::Attempt(Box::new(AttemptInput::Executor(fact)));

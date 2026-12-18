@@ -654,10 +654,7 @@ fn excessive_batches_fail_coordinator_startup() {
         format!("{original}\nnovarocks.runtime.task-operation-max-batch-items=33\n"),
     )
     .unwrap();
-    assert_rejected(
-        &base,
-        "task_operation_max_batch_items must be between 1 and 32",
-    );
+    assert_rejected(&base, "novarocks.runtime.task-operation-max-batch-items");
 }
 
 #[test]

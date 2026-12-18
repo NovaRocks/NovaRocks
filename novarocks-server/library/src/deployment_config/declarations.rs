@@ -538,6 +538,12 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Forced time zone for SQL sessions";
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
+    Server, "query.remote-task.max-error-duration", Fe, Supported(Duration), Trino("1m"),
+        "Maximum time without remote operation progress and separate cleanup budget";
+    Server, "task.client.timeout", Be, Supported(Duration), Trino("2m"),
+        "Time without a live subscription or valid access before local abandonment";
+    Server, "task.info.max-age", Be, Supported(Duration), Trino("5m"),
+        "Time to retain terminal Task and participation information";
     Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
         "Time to wait for local work to terminate before detaching it";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
@@ -676,12 +682,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.execution-services.sink-io-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-request-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -718,10 +718,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.participation-lease-max-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.runtime.participation-lease-min-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.prefetch-input-bytes-per-stream", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -768,33 +764,13 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.scan-range-source-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.task-worker-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.task-dispatch-control-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-dispatch-create-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-dispatch-lifecycle-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-dispatch-update-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-operation-batch-target-encoded-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
     Sidecar, "novarocks.runtime.task-operation-create-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
-    Sidecar, "novarocks.runtime.task-operation-max-batch-items", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-operation-queue-residence-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-query-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.task-query-worker-max-queued-operations", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-status-subscription-error-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";

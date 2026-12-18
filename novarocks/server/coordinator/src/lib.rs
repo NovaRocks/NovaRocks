@@ -67,7 +67,6 @@ pub(crate) mod statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;
-pub use task_execution::intent::RequestWindows;
 pub(crate) mod topology;
 mod topology_metrics;
 pub use topology::ClusterWorkerOpenConfig;

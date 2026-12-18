@@ -386,20 +386,13 @@ fn a_data_endpoint_conflict_cannot_replace_the_existing_owner() {
 }
 
 #[test]
-fn draining_is_latched_and_admission_epoch_does_not_revise_placement() {
+fn draining_is_latched_and_repeated_heartbeat_does_not_revise_placement() {
     let service = ClusterWorkerService::new_transient_for_test(1);
     let p = descriptor(9010, 9011);
     service.observe_backend_for_test(&p);
     let snapshot = service.snapshot().unwrap();
     let now = Instant::now();
-    let mut renewed = test_heartbeat(&p);
-    if let HeartbeatOutcome::Ok {
-        admission_epoch_capability,
-        ..
-    } = &mut renewed
-    {
-        *admission_epoch_capability = AdmissionEpochCapability::try_from_bytes([8; 16]).unwrap();
-    }
+    let renewed = test_heartbeat(&p);
     complete(&service, &p, renewed, now);
     assert_eq!(service.snapshot().unwrap().revision(), snapshot.revision());
     assert!(service.validate_snapshot(&snapshot).is_ok());

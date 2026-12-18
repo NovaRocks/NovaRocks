@@ -27,14 +27,12 @@ use novarocks_control_runtime::actor::ActorConfig;
 pub struct IngressPositionLimits {
     pub ordinary_running: usize,
     pub ordinary_waiting: usize,
-    pub max_batch_items: usize,
     pub root_read_holders: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolicyError {
     ZeroRunningPositions,
-    ZeroBatchItems,
     ZeroRootReadHolders,
     Overflow,
     InvalidStorageGeometry,
@@ -44,7 +42,6 @@ impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::ZeroRunningPositions => "ordinary running positions must be positive",
-            Self::ZeroBatchItems => "control runtime batch items must be positive",
             Self::ZeroRootReadHolders => "control runtime root read holders must be positive",
             Self::Overflow => "control runtime storage geometry overflowed",
             Self::InvalidStorageGeometry => {
@@ -62,9 +59,6 @@ impl IngressPositionLimits {
     fn validate(self) -> Result<(), PolicyError> {
         if self.ordinary_running == 0 {
             return Err(PolicyError::ZeroRunningPositions);
-        }
-        if self.max_batch_items == 0 {
-            return Err(PolicyError::ZeroBatchItems);
         }
         if self.root_read_holders == 0 {
             return Err(PolicyError::ZeroRootReadHolders);
@@ -214,7 +208,7 @@ impl StorageNeed {
         Self {
             inputs: novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
             batches: novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
-            effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS
+            effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
                 * novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
             cuts: 1,
             replies: usize::from(reply),
@@ -254,17 +248,14 @@ pub enum TaskLifecycleInputKind {
     WallTime,
     TerminalPublisher,
     TerminalAction,
-    QuiesceClose,
     ParticipationClose,
 }
 impl TaskLifecycleInputKind {
     pub(crate) const COUNT: usize = Self::ParticipationClose as usize + 1;
-    pub(crate) const PARTICIPATION_CLOSE: [Self; 2] =
-        [Self::QuiesceClose, Self::ParticipationClose];
-    pub(crate) const LOADING: [Self; 4] = [
+    pub(crate) const PARTICIPATION_CLOSE: [Self; 1] = [Self::ParticipationClose];
+    pub(crate) const LOADING: [Self; 3] = [
         Self::InputLoaded,
         Self::LoaderExited,
-        Self::QuiesceClose,
         Self::ParticipationClose,
     ];
     pub(crate) fn is_participation_close(self) -> bool {
@@ -323,7 +314,7 @@ impl ControlRuntimePolicy {
         let mut loading = StorageNeed::causal_cut_storage(false)
             .checked_mul(TaskLifecycleInputKind::LOADING.len())?
             .checked_add(crate::control_runtime::open_summary::OPEN_SUMMARY_STORAGE)?;
-        // Loading's two real producer/input holders and both finite close authors have original
+        // Loading's two real producer/input holders and one close author have original
         // Work/report geometry. Keep the candidate positions of their actual
         // cuts, and fund the Task's open/consuming candidates before exposing
         // even its first port. Accepted acquires only the remaining inventory.
@@ -333,7 +324,7 @@ impl ControlRuntimePolicy {
             .and_then(|cuts| cuts.checked_add(4))
             .ok_or(PolicyError::Overflow)?;
         loading.work = crate::control_runtime::loading::LOADING_WORK_POSITIONS
-            .checked_add(TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()) // Both close authors predate Accepted.
+            .checked_add(TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()) // The close author predates Accepted.
             .and_then(|work| work.checked_add(loading_sources))
             .ok_or(PolicyError::Overflow)?;
         loading.completions = crate::control_runtime::loading::LOADING_REPORT_POSITIONS
@@ -395,12 +386,11 @@ impl ControlRuntimePolicy {
         ActorConfig {
             mailbox: [1; 4],
             max_batches: 4,
-            max_effects_per_step:
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            max_effects_per_step: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
             max_dependencies_per_effect:
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
             turn_budget: crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-            max_step_work: crate::control_runtime::actors::ParticipationActor::MAX_STEP_WORK,
+            max_step_work: crate::control_runtime::actors::ParticipationActor::BATCH_COST,
         }
         .validate()
         .map_err(|_| PolicyError::InvalidActorBudget)
@@ -413,7 +403,6 @@ pub(crate) fn tests_loading_storage()
     ControlRuntimePolicy::try_new(IngressPositionLimits {
         ordinary_running: 1,
         ordinary_waiting: 0,
-        max_batch_items: 1,
         root_read_holders: 1,
     })
     .unwrap()
@@ -429,7 +418,6 @@ mod tests {
         IngressPositionLimits {
             ordinary_running: 3,
             ordinary_waiting: 2,
-            max_batch_items: 7,
             root_read_holders: 2,
         }
     }
@@ -477,7 +465,6 @@ mod tests {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            max_batch_items: 1,
             root_read_holders: 1,
         })
         .unwrap();
@@ -581,8 +568,8 @@ mod tests {
     #[test]
     fn loading_pays_one_open_notification_without_a_second_work_or_cut() {
         let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        // Loading owns both loader observations and both distinct Context-close
-        // authors before Accepted. Only these real cuts add input positions.
+        // Loading owns both loader observations and the single close author
+        // before Accepted. Only these real cuts add input positions.
         let cuts = TaskLifecycleInputKind::LOADING.len();
         let sources = 2 * cuts + 4; // Each cut's Source2 plus open/consuming candidates.
         let host_calls = crate::control_runtime::task_host_call::HOST_CALL_KINDS.len();
@@ -591,8 +578,7 @@ mod tests {
         assert_eq!(policy.loading.batches, policy.loading.inputs);
         assert_eq!(
             policy.loading.effects,
-            policy.loading.inputs
-                * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS
+            policy.loading.inputs * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
         );
         assert_eq!(policy.loading.cuts, cuts);
         assert_eq!(
@@ -626,17 +612,17 @@ mod tests {
     }
 
     #[test]
-    fn actor_cpu_includes_selector_and_wake_while_storage_pays_only_output_slots() {
+    fn actor_cpu_and_storage_reserve_one_complete_command_batch() {
         use crate::control_runtime::actors::ParticipationActor;
         let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
         let config = policy.participation_actor().unwrap();
         assert_eq!(
             config.max_step_work,
-            novarocks_worker_decisions::participation::ParticipationCore::MAX_STEP_WORK + 1
+            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
         );
         assert_eq!(
             config.max_effects_per_step,
-            novarocks_worker_decisions::participation::ParticipationCore::MAX_STEP_ACTIONS + 1
+            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
         );
         assert_eq!(config.turn_budget, 4 * (config.max_step_work + 1));
         let mut insufficient = config;
@@ -647,25 +633,18 @@ mod tests {
         );
         assert_eq!(
             policy.loading.effects,
-            policy.loading.inputs * ParticipationActor::MAX_STEP_ACTIONS
+            policy.loading.inputs * ParticipationActor::BATCH_SLOTS
         );
         assert_eq!(
             policy.accepted.effects,
-            policy.accepted.inputs * ParticipationActor::MAX_STEP_ACTIONS
+            policy.accepted.inputs * ParticipationActor::BATCH_SLOTS
         );
-        assert!(config.max_effects_per_step < config.max_step_work);
+        assert_eq!(config.max_step_work, ParticipationActor::BATCH_COST);
     }
 
     #[test]
     fn invalid_or_overflowing_geometry_is_rejected_before_admission() {
         let mut limits = ingress();
-        limits.max_batch_items = 0;
-        assert_eq!(
-            ControlRuntimePolicy::try_new(limits),
-            Err(PolicyError::ZeroBatchItems)
-        );
-        limits.max_batch_items = usize::MAX;
-        assert!(ControlRuntimePolicy::try_new(limits).is_ok());
         limits.root_read_holders = 0;
         assert_eq!(
             ControlRuntimePolicy::try_new(limits),

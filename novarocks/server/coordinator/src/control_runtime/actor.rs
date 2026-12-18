@@ -21,7 +21,7 @@
 use super::transport_withdrawal::AttemptEffectEnvelope;
 use crate::task_execution::host::adapter::{AttemptActor, AttemptNotice, descriptor};
 use crate::task_execution::host::startup::StartupInput;
-use novarocks_attempt::{config::DispatchLane, input::AttemptInput, start::PayloadRef};
+use novarocks_attempt::{input::AttemptInput, start::PayloadRef};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor::{Actor, ActorStep},
@@ -62,7 +62,6 @@ pub(crate) enum CoordinatorInput {
     Timer,
     AttemptStartup(StartupInput),
     AttemptInfrastructureFailed,
-    CapacityReleased,
     Membership(super::membership::MembershipUpdate),
     Attempt(Box<AttemptInput>),
     Logical(Box<novarocks_logical_execution::input::LogicalInput>),
@@ -97,13 +96,13 @@ pub(crate) enum CoordinatorEffect {
 pub(crate) enum CoordinatorLaneKey {
     Send {
         target: WorkerProcessId,
-        lane: DispatchLane,
         control_progress: bool,
     },
     Subscription {
         participation: ParticipationRef,
         generation: NonZeroU64,
     },
+    AttemptPort,
     Pump(PayloadRef),
     Publication,
     Logical(CoordinatorLogicalLaneKey),

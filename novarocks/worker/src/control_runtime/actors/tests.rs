@@ -36,13 +36,10 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{
-    LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
-};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskOperationId};
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
-    lease::LeaseBounds,
     participation::{ParticipationConfig, PhysicalFact, RequestResult},
 };
 pub(in crate::control_runtime) fn generation() -> Generation {
@@ -51,7 +48,7 @@ pub(in crate::control_runtime) fn generation() -> Generation {
 pub(in crate::control_runtime) fn actor() -> ActorId {
     ActorId::new(1).unwrap()
 }
-fn participation() -> ParticipationRef {
+pub(in crate::control_runtime) fn participation() -> ParticipationRef {
     ParticipationRef::new(
         QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -76,16 +73,14 @@ pub(in crate::control_runtime) fn operation(n: u8) -> TaskOperationId {
 /// Explicit initial facts for standalone Task/Participation runtime fixtures. The
 /// real Participation bootstrap tests instead consume their actual Materialize ticket.
 pub(in crate::control_runtime) fn initial_establishment()
--> novarocks_worker_decisions::participation::ParticipationEstablishment {
-    use novarocks_execution_types::{
-        AdmissionTicketId, ContentFingerprint, CredentialDomainId, CredentialEpoch,
-    };
-    novarocks_worker_decisions::participation::ParticipationEstablishment {
+-> novarocks_worker_decisions::participation::HeaderClaim {
+    use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
+    novarocks_worker_decisions::participation::HeaderClaim {
         operation: operation(1),
-        ticket: AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
+
         payload: PayloadId(1),
         elected_at: MonotonicInstant::ORIGIN,
-        semantics: novarocks_worker_decisions::control::EstablishSemanticFacts {
+        semantics: novarocks_worker_decisions::control::HeaderFacts {
             requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
@@ -95,7 +90,6 @@ pub(in crate::control_runtime) fn initial_establishment()
             query_options: ContentFingerprint::from_bytes([3; 16]),
             credential_domain_id: CredentialDomainId::new(1),
             credential_epoch: CredentialEpoch::new(1).unwrap(),
-            initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
         },
     }
 }
@@ -218,7 +212,10 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     )
     .unwrap_or_else(|(error, _)| panic!("original Accepted guard adoption: {error}"));
     assert!(matches!(
-        f.runtime.take_step_reservation(&ticket, reservation),
+        f.runtime.take_step_reservation(
+            &ticket,
+            crate::control_runtime::request_endpoint::runtime_reservation(reservation)
+        ),
         Err(ActorTurnError::UnknownReservation)
     ));
     let queue = PreparationQueue::new(1, 1, 1);
@@ -255,7 +252,10 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         report.consume(PREPARATION_OBSERVER_CONSUMER).unwrap();
     }
     let mut retained = custody.take_after_exit().unwrap().unwrap();
-    assert_eq!(retained.id(), reservation);
+    assert_eq!(
+        retained.id(),
+        crate::control_runtime::request_endpoint::runtime_reservation(reservation)
+    );
 
     let resources = retained.resources().unwrap();
     retained.release_quota(&resources.quota).unwrap();
@@ -478,7 +478,7 @@ impl Fixture {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 0,
-            max_batch_items: 1,
+
             root_read_holders: 1,
         })
         .unwrap();
@@ -490,7 +490,7 @@ impl Fixture {
             ControlRuntimePolicy::try_new(IngressPositionLimits {
                 ordinary_running: 1,
                 ordinary_waiting: 0,
-                max_batch_items: 1,
+
                 root_read_holders: 1,
             })
             .unwrap()
@@ -514,7 +514,7 @@ impl Fixture {
                         StorageNeed {
                             inputs: 49,
                             batches: 49,
-                            effects: 49 * ParticipationActor::MAX_STEP_ACTIONS,
+                            effects: 49 * ParticipationActor::BATCH_SLOTS,
                             replies: 49,
                             work: 1,
                             ..StorageNeed::default()
@@ -538,13 +538,12 @@ impl Fixture {
         let identity = participation();
         let core = ParticipationCore::new(
             identity,
-            generation(),
+            std::num::NonZeroU64::MIN,
             initial_establishment(),
             ParticipationConfig {
-                step_budget: ParticipationCore::MAX_STEP_WORK,
-                lease_bounds: LeaseBounds::DEFAULT,
+                client_timeout: std::time::Duration::from_secs(30),
+                info_max_age: std::time::Duration::from_secs(60),
                 metric_publish_interval: Duration::from_millis(100),
-                request_horizon: crate::RequestHorizon::DEFAULT,
             },
         )
         .unwrap();
@@ -580,13 +579,13 @@ impl Fixture {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         turn_budget:
                             crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
                         max_step_work:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_WORK,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_COST,
                     },
                 },
                 &obligation_pairs[0].0,
@@ -731,15 +730,7 @@ impl Fixture {
     fn drain_for(&mut self, target: ActorId, input: InputId) -> Vec<WorkerAction> {
         let mut outputs = Vec::new();
         loop {
-            let inventory = self
-                .runtime
-                .effect_inventory(
-                    target,
-                    input,
-                    None,
-                    crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-                )
-                .unwrap();
+            let inventory = self.runtime.committed_effects(target, input).unwrap();
             let states: BTreeMap<_, _> = inventory.iter().map(|(d, s)| (d.id, *s)).collect();
             for (descriptor, state) in inventory {
                 if state == EffectState::Pending {
@@ -757,7 +748,7 @@ impl Fixture {
                 .ready_effects(
                     target,
                     input,
-                    crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                    self.runtime.committed_effects(target, input).unwrap().len(),
                 )
                 .unwrap();
             if ready.is_empty() {
@@ -769,7 +760,9 @@ impl Fixture {
                     WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
                         reservation,
                         ..
-                    }) => Some(*reservation),
+                    }) => Some(
+                        crate::control_runtime::request_endpoint::runtime_reservation(*reservation),
+                    ),
                     WorkerAction::Control { admitted, .. } => *admitted,
                     _ => None,
                 };
@@ -811,7 +804,7 @@ impl Fixture {
                 {
                     let (mut work, mut capacity) = self
                         .jobs
-                        .remove(id)
+                        .remove(&crate::control_runtime::request_endpoint::runtime_reservation(*id))
                         .expect("actual control reservation custody");
                     work.body_exited().unwrap();
                     work.captures_exited().unwrap();
@@ -1434,10 +1427,11 @@ fn failed_core_retains_unstarted_original_reservations_for_the_fixed_cleanup_own
         .runtime
         .step_reservations(actor(), earlier, None, 1)
         .unwrap()[0];
-    let mut dispatch = crate::control_runtime::effect_dispatch::EffectDispatch::new(
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-    );
+    let mut dispatch =
+        crate::control_runtime::effect_dispatch::EffectDispatch::runtime_owned_participation(
+            f.runtime.clone(),
+            actor(),
+        );
     dispatch.index_committed(&f.runtime, 16).unwrap();
     assert!(!dispatch.is_empty());
     assert!(dispatch.clear_failed_index(&f.runtime).is_err());
@@ -1561,7 +1555,7 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
         })
         .unwrap();
     assert_eq!(close.get(), 2);
-    let outputs = f.run(ParticipationInput::NextInternal, None);
+    let outputs = aborted;
     assert!(outputs.iter().any(|action| matches!(action,
         WorkerAction::Participation(ParticipationEffect::ApplyTaskClose { task, generation,
 ..
@@ -1590,14 +1584,10 @@ fn logical_participation_close_does_not_invalidate_the_runtime_responsibility_ge
 #[test]
 fn process_control_and_participation_share_one_scheduler_with_independent_original_custody() {
     use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionTicketId, ContentFingerprint,
-        CredentialDomainId, CredentialEpoch, ParticipationState,
+        ContentFingerprint, CredentialDomainId, CredentialEpoch, ParticipationState,
     };
-    use novarocks_worker_decisions::{
-        admission::AdmissionTicketConfig,
-        control::{
-            ControlConfig, ControlCore, ControlEffect, ControlInput, EstablishSemanticFacts,
-        },
+    use novarocks_worker_decisions::control::{
+        ControlConfig, ControlCore, ControlEffect, ControlInput, HeaderFacts,
     };
     let mut f = Fixture::new();
     let identity = task(f.identity, 1);
@@ -1629,7 +1619,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
                     StorageNeed {
                         inputs: 49,
                         batches: 49,
-                        effects: 49 * ParticipationActor::MAX_STEP_ACTIONS,
+                        effects: 49 * ParticipationActor::BATCH_SLOTS,
                         replies: 49,
                         work: 1,
                         ..StorageNeed::default()
@@ -1653,14 +1643,12 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     let core = ControlCore::new(
         f.identity.worker_process_id(),
         ControlConfig {
-            step_budget: ControlCore::MAX_STEP_WORK,
+            info_max_age: std::time::Duration::from_secs(60),
         },
-        AdmissionTicketConfig::DEFAULT,
-        [1; 8],
         MonotonicInstant::ORIGIN,
     )
     .unwrap();
-    let capability = core.admission().capability();
+
     let control = ControlActor::new(
         core,
         control_scope.clone(),
@@ -1682,12 +1670,11 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
             ActorConfig {
                 mailbox: [8, 8, 8, 1],
                 max_batches: 25,
-                max_effects_per_step:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                max_effects_per_step: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 max_dependencies_per_effect:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                    crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 turn_budget: crate::control_runtime::actors::ControlActor::TURN_BUDGET,
-                max_step_work: crate::control_runtime::actors::ControlActor::MAX_STEP_WORK,
+                max_step_work: crate::control_runtime::actors::ControlActor::BATCH_COST,
             },
             &roles[0].0,
         )
@@ -1700,9 +1687,8 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         c.coordinator_process_id(),
         c.worker_process_id(),
     );
-    let ticket_id = AdmissionTicketId::try_from_bytes([4; 16]).unwrap();
     let send = |f: &mut Fixture, command, request: Option<TaskOperationId>| {
-        let materialized = matches!(&command, ControlInput::EstablishmentDecided { .. });
+        let materialized = matches!(&command, ControlInput::HeaderDecided { .. });
         let input = f
             .runtime
             .reserve_admitted_input_for(
@@ -1725,7 +1711,11 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         if materialized {
             let ready = f
                 .runtime
-                .ready_effects(target, input, ControlCore::MAX_STEP_WORK)
+                .ready_effects(
+                    target,
+                    input,
+                    f.runtime.committed_effects(target, input).unwrap().len(),
+                )
                 .unwrap();
             assert_eq!(
                 ready.len(),
@@ -1747,42 +1737,7 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         }
         f.drain_for(target, input)
     };
-    let request = AcquireParticipationAdmissionTicket::new(
-        operation(3),
-        next,
-        LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-        capability,
-    );
-    let work_before_grant = control_scope.snapshot().unwrap().work;
-    let jobs_before_grant = f.jobs.len();
-    let outputs = send(
-        &mut f,
-        ControlInput::Acquire {
-            request,
-            ticket: ticket_id,
-        },
-        Some(operation(3)),
-    );
-    let receipt = outputs
-        .iter()
-        .find_map(|action| match action {
-            WorkerAction::Control {
-                effect:
-                    ControlEffect::AdmissionReply {
-                        result: Ok(receipt),
-                        ..
-                    },
-                admitted: None,
-            } => Some(*receipt),
-            _ => None,
-        })
-        .expect("the original ticket grant carries only its neutral receipt");
-    assert_eq!(receipt.ticket_id(), ticket_id);
-    assert_eq!(receipt.participation(), next);
-    assert_eq!(control_scope.snapshot().unwrap().work, work_before_grant);
-    assert_eq!(f.jobs.len(), jobs_before_grant);
-
-    let semantics = EstablishSemanticFacts {
+    let semantics = HeaderFacts {
         requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
@@ -1792,25 +1747,23 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
         query_options: ContentFingerprint::from_bytes([3; 16]),
         credential_domain_id: CredentialDomainId::new(1),
         credential_epoch: CredentialEpoch::new(1).unwrap(),
-        initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
     };
     send(
         &mut f,
-        ControlInput::Establish {
+        ControlInput::CreationHeader {
             request: operation(4),
             participation: next,
-            ticket: ticket_id,
             payload: PayloadId(2),
             semantics,
-            generation: generation(),
+            generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
         },
         Some(operation(4)),
     );
     send(
         &mut f,
-        ControlInput::EstablishmentDecided {
+        ControlInput::HeaderDecided {
             participation: next,
-            decision: novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
+            decision: novarocks_worker_decisions::participation::HeaderDecision {
                 state: novarocks_execution_types::ParticipationState::Active,
                 outcome: Ok(OperationOutcome::Accepted),
                 acknowledgement: Some(
@@ -1820,20 +1773,12 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
                             novarocks_execution_types::ParticipationReceipt::new(
                                 next,
                                 novarocks_execution_types::ParticipationState::Active,
-                            )
-                            .with_lease(
-                                novarocks_worker_decisions::lease::InstalledLease::install_initial(
-                                    semantics.initial_lease_valid_for,
-                                    novarocks_worker_decisions::lease::LeaseBounds::DEFAULT,
-                                    MonotonicInstant::ORIGIN,
-                                )
-                                .receipt(),
                             ),
                         ),
                         termination_cause: None,
                     },
                 ),
-                decided_at: MonotonicInstant::ORIGIN,
+                decided_at: MonotonicInstant::from_origin(Duration::from_nanos(1)),
             },
         },
         None,
@@ -1855,20 +1800,14 @@ fn process_control_and_participation_share_one_scheduler_with_independent_origin
     );
     let healthy_reply = send(
         &mut f,
-        ControlInput::Acquire {
-            request: AcquireParticipationAdmissionTicket::new(
-                operation(5),
-                healthy_participation,
-                LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                capability,
-            ),
-            ticket: AdmissionTicketId::try_from_bytes([5; 16]).unwrap(),
+        ControlInput::Abort {
+            participation: healthy_participation,
+            cause: novarocks_execution_types::AbortCause::QueryFailed,
         },
         Some(operation(5)),
     );
     assert!(healthy_reply.iter().any(|action| matches!(action,
-        WorkerAction::Control { effect: ControlEffect::AdmissionReply { result: Ok(receipt), .. }, .. }
-            if receipt.participation() == healthy_participation)), "the healthy process actor actually advances after Participation failure");
+WorkerAction::ControlReply(reply) if matches!(&reply.body,novarocks_worker_decisions::control::ControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted && ack.receipt.participation()==healthy_participation))),"the healthy process actor actually advances after Participation failure");
     f.finish_jobs();
     for (mut work, mut capacity) in roles {
         work.body_exited().unwrap();
@@ -1932,20 +1871,14 @@ fn host_publications_follow_core_order_without_waiting_for_old_body_capture_reti
         2,
     );
     f.runtime.poll_one(Tick(1)).unwrap();
-    let mut dispatch = EffectDispatch::new(
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS * 2,
-    );
-    assert!(
-        dispatch
-            .index_committed(&f.runtime, 1)
-            .unwrap()
-            .inputs
-            .is_empty()
+    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
+    assert_eq!(
+        dispatch.index_committed(&f.runtime, 1).unwrap().inputs,
+        vec![installed]
     );
     assert_eq!(
-        dispatch.index_committed(&f.runtime, 32).unwrap().inputs,
-        vec![installed, running]
+        dispatch.index_committed(&f.runtime, 1).unwrap().inputs,
+        vec![running]
     );
     let first = dispatch.take_ready(&f.runtime, 8).unwrap().unwrap();
     assert_eq!(first.input, installed);
@@ -2038,17 +1971,16 @@ fn actual_conclusion_and_status_publication_precede_stop_dispatch_and_reply_visi
     let settled = f.send(
         ParticipationInput::Settle {
             task: identity,
-            work: f.obligation_pairs[2].0.reference(),
+            work: crate::control_runtime::request_endpoint::local_key(
+                f.obligation_pairs[2].0.reference().work.get(),
+            ),
         },
         None,
         InputClass::Lifecycle,
         2,
     );
     f.runtime.poll_one(Tick(2)).unwrap();
-    let mut dispatch = EffectDispatch::new(
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-    );
+    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
     dispatch.index_committed(&f.runtime, 32).unwrap();
     let conclusion = dispatch.take_ready(&f.runtime, 16).unwrap().unwrap();
     assert!(matches!(
@@ -2114,16 +2046,7 @@ fn actual_conclusion_and_status_publication_precede_stop_dispatch_and_reply_visi
         }
         let action = ticket.descriptor.id;
         f.runtime.effect_completed(ticket).unwrap();
-        for (dependent, state) in f
-            .runtime
-            .effect_inventory(
-                actor(),
-                input,
-                None,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-            )
-            .unwrap()
-        {
+        for (dependent, state) in f.runtime.committed_effects(actor(), input).unwrap() {
             if state == EffectState::Pending && dependent.dependencies.contains(&action) {
                 f.runtime
                     .acknowledge_dependency(actor(), input, dependent.id, action)
@@ -2737,7 +2660,7 @@ fn exercise_fragment_roles_with_preparation(
         let barrier = ordered.take_ready(&f.runtime, 15).unwrap().unwrap();
         assert!(matches!(barrier.effect,
             WorkerAction::Participation(ParticipationEffect::SettlementBarrier { task: t, work: w })
-                if t == task && w == work));
+                if t == task && w.get() == work.work.get()));
         if settlement != SettlementScenario::FailBeforeBarrier {
             completion
                 .commit_settlement_barrier(&f.runtime, &barrier, &port)
@@ -3216,7 +3139,7 @@ impl CausalHarness {
                 StorageNeed {
                     inputs: 4,
                     batches: 4,
-                    effects: 4 * ParticipationActor::MAX_STEP_ACTIONS,
+                    effects: 4 * ParticipationActor::BATCH_SLOTS,
                     cuts: 1,
                     work: 1,
                     ..StorageNeed::default()
@@ -3471,17 +3394,12 @@ fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fif
     let admission = h.admission();
     let settlement_work = h.work();
     let settlement_admission = h.admission();
-    let mut closing = h.fixture.run(
+    let closing = h.fixture.run(
         ParticipationInput::Request(ParticipationCommand::Abort {
             cause: AbortCause::PeerTaskFailed,
         }),
         Some(operation(2)),
     );
-    assert!(closing.iter().any(|effect| matches!(
-        effect,
-        WorkerAction::Participation(ParticipationEffect::WakeInternal)
-    )));
-    closing.extend(h.fixture.run(ParticipationInput::NextInternal, None));
     let next = closing
         .iter()
         .find_map(|effect| match effect {
@@ -3493,11 +3411,14 @@ fn actual_task_close_handoff_advances_the_next_prefix_generation_in_the_same_fif
             _ => None,
         })
         .expect("the pure close owner emits this Task's finite causal role");
-    assert_ne!(next, generation());
+    assert_ne!(
+        next,
+        crate::control_runtime::request_endpoint::local_key(generation().get())
+    );
     let (close_cut, close) = h
         .inbox
         .admit_close(
-            next,
+            crate::control_runtime::request_endpoint::runtime_generation(next),
             novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
                 AbortCause::PeerTaskFailed,
             ),

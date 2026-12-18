@@ -385,7 +385,7 @@ impl AbortReceiptSlot {
     fn passive_fact(&self) -> Option<AbortReceiptFact> {
         let original = self.original.get()?;
         Some(AbortReceiptFact {
-            generation: self.key.generation.admission_effect(),
+            generation: self.key.generation,
             operation_id: original.operation_id(),
             kind: original.kind(),
             outcome: original.worker_outcome()?,
@@ -417,7 +417,7 @@ impl AbortReceiptTable {
             return Err(AbortReceiptError::ForeignActivation);
         }
         let mut slots = self.slots.lock().unwrap();
-        let key = (slot.key.operation, slot.key.generation.admission_effect());
+        let key = (slot.key.operation, slot.key.generation);
         if let Some(original) = slots.get(&key) {
             if original
                 .upgrade()
@@ -445,7 +445,7 @@ impl AbortReceiptTable {
     }
     pub(crate) fn retire(&self, key: SendKey) -> bool {
         let mut slots = self.slots.lock().unwrap();
-        let key = (key.operation, key.generation.admission_effect());
+        let key = (key.operation, key.generation);
         if slots.get(&key).is_some_and(|slot| slot.strong_count() != 0) {
             return false;
         }

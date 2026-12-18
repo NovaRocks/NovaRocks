@@ -191,7 +191,7 @@ fn query_driver_and_last_page_survive_listener_runtime_shutdowns() {
         ForwardedPolicy::Reject,
     );
     let (fixture, factory, control) =
-        fe.block_on(async { crate::registry_tests::Fixture::service_inputs() });
+        fe.block_on(async { crate::fixtures::Fixture::service_inputs() });
     let mut service = TrinoService::start(
         fe.handle().clone(),
         &TrinoServiceSettings::default(),

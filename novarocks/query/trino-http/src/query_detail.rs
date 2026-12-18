@@ -837,7 +837,7 @@ impl Serialize for TaskNova<'_> {
                 },
             )?;
         }
-        if let Some(exit) = &task.convergence {
+        if let Some(exit) = &task.final_counters {
             nova.serialize_entry(
                 "exitCounters",
                 &VersionedCounters {
@@ -882,7 +882,7 @@ impl Serialize for TaskNova<'_> {
                         .status
                         .as_ref()
                         .is_some_and(|status| !status.is_terminal())
-                        && task.convergence.is_none()
+                        && task.final_counters.is_none()
                     {
                         "running"
                     } else {

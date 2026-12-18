@@ -321,10 +321,11 @@ impl PreparationCustody {
         if binding.stop.identity() != task {
             return Err((PreparationAdoptionError::WrongTask, input));
         }
-        let mut guard = match runtime.take_step_reservation(ticket, reservation) {
-            Ok(guard) => guard,
-            Err(error) => return Err((PreparationAdoptionError::ActorTurn(error), input)),
-        };
+        let mut guard =
+            match runtime.take_step_reservation(ticket, runtime_reservation(reservation)) {
+                Ok(guard) => guard,
+                Err(error) => return Err((PreparationAdoptionError::ActorTurn(error), input)),
+            };
         let scope = guard.scope().clone();
         let generation = ticket.generation;
         let mut report = || {
@@ -1107,3 +1108,5 @@ impl<J: QueuedPreparation> Drop for Queue<J> {
 
 #[cfg(test)]
 mod tests;
+
+use crate::control_runtime::request_endpoint::runtime_reservation;

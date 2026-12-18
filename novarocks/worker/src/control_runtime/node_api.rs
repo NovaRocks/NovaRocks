@@ -31,9 +31,8 @@ use crate::{
     root_result_channel::{RootChannelError, RootDeliveryOwner, RootMetadataReservation},
 };
 use novarocks_execution_types::{
-    AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId, CreateTask,
-    EstablishParticipation, ParticipationRef, QuiesceParticipation, ReleaseParticipation,
-    RenewParticipationLease, TaskCreationInput, TaskOperationId,
+    AbortParticipation, CreateTask, ParticipationCreationHeader, ParticipationRef,
+    ReleaseParticipation, TaskCreationInput, TaskOperationId,
     root_result::{RootResultRead, RootResultReply},
 };
 use novarocks_worker_decisions::{control::ControlInput, participation::ParticipationCommand};
@@ -41,11 +40,11 @@ use std::{fmt, mem::ManuallyDrop, sync::Arc};
 
 pub use novarocks_worker_decisions::{
     control::ControlReplyBody as WorkerControlReplyBody,
-    lease::MonotonicInstant as WorkerMonotonicInstant,
     participation::{
         ParticipationReplyBody as WorkerParticipationReplyBody,
         RequestResult as WorkerRequestResult,
     },
+    retention::MonotonicInstant as WorkerMonotonicInstant,
 };
 
 /// The original admitted transport responsibility, not a new request permit.
@@ -172,11 +171,6 @@ pub struct WorkerTaskControl {
     clock: Arc<dyn crate::WorkerMonotonicClock>,
     backend: novarocks_cluster_types::WorkerProcessId,
 }
-impl crate::WorkerAdmissionEpochAuthority for WorkerTaskControl {
-    fn admission_epoch_capability(&self) -> novarocks_execution_types::AdmissionEpochCapability {
-        self.node.admission_epoch_capability()
-    }
-}
 enum WorkerRefusalCustody {
     Opaque(ManuallyDrop<NodeHostRefusal>),
     /// The existing paid Root cleanup owns the rich original and ingress.
@@ -284,17 +278,24 @@ impl WorkerControlDelivery {
         self.original.request().operation
     }
     pub fn body(&self) -> &WorkerControlReplyBody {
-        self.original.body()
+        match self.original.body() {
+            super::control_request::DirectoryDecision::Reply(body) => body,
+            super::control_request::DirectoryDecision::ForwardAbort => {
+                unreachable!("Abort routing is handled by the original Worker call")
+            }
+        }
     }
 }
 #[must_use = "Hold the original delivery through its actual response lifetime"]
 pub struct WorkerParticipationDelivery {
-    // Original borrowed evidence exits before the R external-delivery leg.
-    evidence: Option<crate::ReleasedParticipationEvidence>,
     original: RequestDelivery<WorkerParticipationReplyBody>,
 }
 /// A Create uses the Participation R only after its actual address exists. Before
 /// that, the same call receives the Root's original retry/closing decision.
+pub enum WorkerAbortDelivery {
+    Directory(WorkerControlDelivery),
+    Hosted(WorkerParticipationDelivery),
+}
 pub enum WorkerCreateDelivery {
     Participation(WorkerParticipationDelivery),
     BeforeParticipation(WorkerControlDelivery),
@@ -327,9 +328,6 @@ impl WorkerParticipationDelivery {
     }
     pub fn body(&self) -> &WorkerParticipationReplyBody {
         self.original.body()
-    }
-    pub fn released_evidence(&self) -> Option<&crate::ReleasedParticipationEvidence> {
-        self.evidence.as_ref()
     }
 }
 
@@ -379,6 +377,11 @@ impl WorkerTaskControl {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn worker_process_id(&self) -> novarocks_cluster_types::WorkerProcessId {
+        self.backend
+    }
+
     pub fn now(&self) -> WorkerMonotonicInstant {
         self.clock.now()
     }
@@ -402,40 +405,44 @@ impl WorkerTaskControl {
         deadline: WorkerMonotonicInstant,
         ingress: WorkerIngressResponsibility,
     ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        let handle = self
-            .node
-            .submit_participation_domain(original, deadline, ingress)?;
-        let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerParticipationDelivery {
-            evidence: None,
+        self.advance_participation_domain_inner(
             original,
-        })
+            deadline,
+            ingress,
+            #[cfg(novarocks_dev_controls)]
+            false,
+        )
+        .await
     }
-    pub async fn observe_admission_ticket(
+    #[cfg(novarocks_dev_controls)]
+    #[doc(hidden)]
+    pub async fn advance_participation_domain_selected(
         &self,
-        operation: TaskOperationId,
-        ticket: AdmissionTicketId,
-        participation: ParticipationRef,
+        original: novarocks_execution_types::AdvanceParticipationDomain,
         deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerControlDelivery, WorkerRequestError> {
-        let handle = self
-            .node
-            .observe_ticket(operation, deadline, ticket, participation, false)?;
-        let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerControlDelivery { original })
+        ingress: WorkerIngressResponsibility,
+        panic_on_advance: bool,
+    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
+        self.advance_participation_domain_inner(original, deadline, ingress, panic_on_advance)
+            .await
     }
-    pub async fn preflight_expired_establish_ticket(
+
+    async fn advance_participation_domain_inner(
         &self,
-        operation: TaskOperationId,
-        ticket: AdmissionTicketId,
-        participation: ParticipationRef,
+        original: novarocks_execution_types::AdvanceParticipationDomain,
         deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerControlDelivery, WorkerRequestError> {
-        let handle = self
-            .node
-            .observe_ticket(operation, deadline, ticket, participation, true)?;
+        ingress: WorkerIngressResponsibility,
+        #[cfg(novarocks_dev_controls)] panic_on_advance: bool,
+    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
+        let handle = self.node.submit_participation_domain(
+            original,
+            deadline,
+            ingress,
+            #[cfg(novarocks_dev_controls)]
+            panic_on_advance,
+        )?;
         let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerControlDelivery { original })
+        Ok(WorkerParticipationDelivery { original })
     }
 
     pub fn participation_for_task(
@@ -466,10 +473,7 @@ impl WorkerTaskControl {
             super::node::NodeCancelHandle::Participation(handle) => {
                 let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
                 Ok(WorkerCancelOutcome::Participation(
-                    WorkerParticipationDelivery {
-                        evidence: None,
-                        original,
-                    },
+                    WorkerParticipationDelivery { original },
                 ))
             }
             super::node::NodeCancelHandle::Refused(reason) => {
@@ -478,27 +482,9 @@ impl WorkerTaskControl {
         }
     }
 
-    pub async fn acquire(
-        &self,
-        request: AcquireParticipationAdmissionTicket,
-        ticket: AdmissionTicketId,
-        deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerControlDelivery, WorkerRequestError> {
-        if !self.node.serving().snapshot().started() {
-            return Err(WorkerRequestError::StartupIncomplete);
-        }
-        let handle = self.node.submit_control(
-            self.node.next_source(),
-            request.envelope().operation_id(),
-            deadline,
-            ControlInput::Acquire { request, ticket },
-        )?;
-        let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerControlDelivery { original })
-    }
     pub async fn establish(
         &self,
-        request: EstablishParticipation,
+        request: ParticipationCreationHeader,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerControlDelivery, WorkerRequestError> {
         if !self.node.serving().snapshot().started() {
@@ -539,10 +525,7 @@ impl WorkerTaskControl {
             NodeCreateHandle::Participation(handle) => {
                 let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
                 Ok(WorkerCreateDelivery::Participation(
-                    WorkerParticipationDelivery {
-                        evidence: None,
-                        original,
-                    },
+                    WorkerParticipationDelivery { original },
                 ))
             }
             NodeCreateHandle::BeforeParticipation(handle) => {
@@ -562,59 +545,90 @@ impl WorkerTaskControl {
         operation: TaskOperationId,
         deadline: WorkerMonotonicInstant,
         command: ParticipationCommand,
+        #[cfg(novarocks_dev_controls)] panic_on_release: bool,
     ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        let handle = self.node.submit_participation(
+        let handle = self.node.submit_participation_control(
             participation,
             self.node.next_source(),
             operation,
             deadline,
             command,
+            #[cfg(novarocks_dev_controls)]
+            panic_on_release,
         )?;
         let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerParticipationDelivery {
-            evidence: None,
-            original,
-        })
+        Ok(WorkerParticipationDelivery { original })
     }
-    pub async fn quiesce(
-        &self,
-        request: QuiesceParticipation,
-        deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        self.participation_request(
-            request.participation(),
-            request.envelope().operation_id(),
-            deadline,
-            ParticipationCommand::Quiesce,
-        )
-        .await
-    }
+
     pub async fn abort(
         &self,
         request: AbortParticipation,
         deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        self.participation_request(
-            request.participation(),
-            request.envelope().operation_id(),
+    ) -> Result<WorkerAbortDelivery, WorkerRequestError> {
+        use super::control_request::DirectoryDecision;
+        let participation = request.participation();
+        let operation = request.envelope().operation_id();
+        let route = self.node.submit_control(
+            self.node.next_source(),
+            operation,
             deadline,
-            ParticipationCommand::Abort {
+            ControlInput::Abort {
+                participation,
                 cause: request.cause(),
             },
-        )
-        .await
+        )?;
+        let original = route.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
+        match original.body() {
+            DirectoryDecision::Reply(_) => {
+                Ok(WorkerAbortDelivery::Directory(WorkerControlDelivery {
+                    original,
+                }))
+            }
+            DirectoryDecision::ForwardAbort => {
+                let delivery = self
+                    .participation_request(
+                        participation,
+                        operation,
+                        deadline,
+                        ParticipationCommand::Abort {
+                            cause: request.cause(),
+                        },
+                        #[cfg(novarocks_dev_controls)]
+                        false,
+                    )
+                    .await?;
+                Ok(WorkerAbortDelivery::Hosted(delivery))
+            }
+        }
     }
-    /// Read the same owner's closed installation boundary before pricing a Release.
-    pub fn release_filter_declaration_frozen(&self, participation: ParticipationRef) -> bool {
-        self.node.release_filter_declaration_frozen(participation)
-    }
-
-    /// Read only evidence already sealed by this exact Participation.
-    pub fn sealed_release_evidence(
+    /// Diagnostic reads have no authority to refresh active or retained state.
+    pub async fn get_final_participation_info(
         &self,
         participation: ParticipationRef,
-    ) -> Option<crate::ReleasedParticipationEvidence> {
-        self.node.released_evidence(participation).ok()
+        deadline: std::time::Instant,
+    ) -> Result<crate::FinalParticipationEvidence, novarocks_execution_types::OperationOutcome>
+    {
+        use novarocks_execution_types::OperationOutcome;
+        if participation.worker_process_id() != self.backend {
+            return Err(OperationOutcome::IdentityMismatch);
+        }
+        let (read, expiry) = self
+            .node
+            .final_participation_read(participation)
+            .ok_or(OperationOutcome::Gone)?;
+        let expired = || {
+            expiry
+                .get()
+                .is_some_and(|origin| origin.has_expired(self.now()))
+        };
+        if expired() {
+            return Err(OperationOutcome::Gone);
+        }
+        let result = super::lifecycle_read::await_final_participation(read, deadline).await;
+        if expired() {
+            return Err(OperationOutcome::Gone);
+        }
+        result
     }
 
     pub async fn release(
@@ -622,37 +636,43 @@ impl WorkerTaskControl {
         request: ReleaseParticipation,
         deadline: WorkerMonotonicInstant,
     ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        let mut delivery = self
-            .participation_request(
-                request.participation(),
-                request.envelope().operation_id(),
-                deadline,
-                ParticipationCommand::Release,
-            )
-            .await?;
-        if matches!(delivery.body(), WorkerParticipationReplyBody::Release { release, .. }
-            if *release != novarocks_execution_types::ReleaseOutcome::NotReady)
-        {
-            delivery.evidence = Some(self.node.released_evidence(request.participation())?);
-        }
-        Ok(delivery)
+        self.release_inner(
+            request,
+            deadline,
+            #[cfg(novarocks_dev_controls)]
+            false,
+        )
+        .await
     }
-    pub async fn renew(
+    #[cfg(novarocks_dev_controls)]
+    #[doc(hidden)]
+    pub async fn release_selected(
         &self,
-        request: RenewParticipationLease,
+        request: ReleaseParticipation,
         deadline: WorkerMonotonicInstant,
+        panic_on_release: bool,
+    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
+        self.release_inner(request, deadline, panic_on_release)
+            .await
+    }
+
+    async fn release_inner(
+        &self,
+        request: ReleaseParticipation,
+        deadline: WorkerMonotonicInstant,
+        #[cfg(novarocks_dev_controls)] panic_on_release: bool,
     ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
         self.participation_request(
             request.participation(),
             request.envelope().operation_id(),
             deadline,
-            ParticipationCommand::Renew {
-                sequence: request.sequence(),
-                valid_for: request.valid_for(),
-            },
+            ParticipationCommand::Release,
+            #[cfg(novarocks_dev_controls)]
+            panic_on_release,
         )
         .await
     }
+
     /// Inject at the original holder's failure notice. No new Work,
     /// conclusion, custody transfer or exit receipt is created here.
     #[cfg(novarocks_dev_controls)]
@@ -661,30 +681,6 @@ impl WorkerTaskControl {
         participation: ParticipationRef,
     ) -> Result<(), &'static str> {
         self.node.report_selected_work_failure(participation)
-    }
-    /// A declared runtime experimental action selects the same real Renew R.
-    /// There is no extra fault request, input, Work or protocol command.
-    #[cfg(novarocks_dev_controls)]
-    pub async fn renew_with_participation_owner_panic(
-        &self,
-        request: RenewParticipationLease,
-        deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerParticipationDelivery, WorkerRequestError> {
-        let handle = self.node.submit_participation_owner_panic(
-            request.participation(),
-            self.node.next_source(),
-            request.envelope().operation_id(),
-            deadline,
-            ParticipationCommand::Renew {
-                sequence: request.sequence(),
-                valid_for: request.valid_for(),
-            },
-        )?;
-        let original = handle.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
-        Ok(WorkerParticipationDelivery {
-            evidence: None,
-            original,
-        })
     }
     /// This admission intentionally precedes metadata/ACK/payload pregrant.
     /// Only the returned admitted owner can perform the subsequent async read.
@@ -996,6 +992,11 @@ impl WorkerObservationFrameDelivery {
     }
 }
 impl WorkerObservationStream {
+    /// The last frame can still be held after this transport has ended.
+    pub fn end(&mut self) {
+        self.original.end();
+    }
+
     pub fn poll_next(
         &mut self,
         cx: &mut std::task::Context<'_>,
@@ -1239,15 +1240,6 @@ impl WorkerTaskControl {
         super::node_metrics::WorkerRuntimeObservationError,
     > {
         self.node.try_runtime_inventory_page(budget)
-    }
-}
-
-impl WorkerTaskControl {
-    /// Nonblocking original admission projection and actual ticket charges.
-    /// Logical closure does not prove the physical ticket fee has returned.
-    /// Missing, busy, poisoned or overflowing samples return None as a whole.
-    pub fn try_admission_snapshot(&self) -> Option<super::node_metrics::WorkerAdmissionSnapshot> {
-        self.node.try_admission_snapshot()
     }
 }
 

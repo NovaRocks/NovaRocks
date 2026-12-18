@@ -17,8 +17,8 @@
 
 //! The actual CloseExternalAdmission effect owns its once-only physical host
 //! invocation. No request, exit role, Work or reply author is manufactured here.
-//! Its concrete once-only capture cell is one of the Participation admission's
-//! PARTICIPATION_ADMISSION_CLOSE_CAPTURES (Quiesce/first Abort). The actual original
+//! Its concrete once-only capture cell is paid for by
+//! PARTICIPATION_ADMISSION_CLOSE_CAPTURES. The actual original
 //! input/batch blocks Scope and parent-fee retirement until completion; the
 //! self pin only retains Unknown and supplies no payment or exit authority.
 
@@ -204,19 +204,12 @@ impl ParticipationHostRecord {
         generation: Generation,
         reason: Option<AbortCause>,
     ) {
-        let fanouts = &mut self.resources.pending_host_jobs.close_fanouts;
+        let fanout = &mut self.resources.pending_host_jobs.close_fanout;
         assert!(
-            !fanouts
-                .iter()
-                .any(|f| f.generation == generation && f.reason == reason),
-            "one original close action per intent"
+            fanout.is_none(),
+            "only the first close fences external admission"
         );
-        // The protocol admits one normal Quiesce and one first Abort.
-        assert!(
-            fanouts.len() < 2,
-            "original Participation close action inventory"
-        );
-        fanouts.push(ParticipationCloseFanout {
+        *fanout = Some(ParticipationCloseFanout {
             generation,
             reason,
             targets: None,
@@ -230,8 +223,7 @@ impl ParticipationHostRecord {
         &mut self,
         ports: &TaskIoPorts,
     ) -> Result<(), TaskIoError> {
-        for index in 0..self.resources.pending_host_jobs.close_fanouts.len() {
-            let fanout = &mut self.resources.pending_host_jobs.close_fanouts[index];
+        if let Some(fanout) = &mut self.resources.pending_host_jobs.close_fanout {
             let gate = fanout.gate.clone();
             let reason = fanout.reason;
             let ticket = if fanout.targets == Some(fanout.staged) {
@@ -248,7 +240,12 @@ impl ParticipationHostRecord {
                     Some(gate),
                 )
             {
-                self.resources.pending_host_jobs.close_fanouts[index].ticket = refusal.ticket;
+                self.resources
+                    .pending_host_jobs
+                    .close_fanout
+                    .as_mut()
+                    .expect("original close action")
+                    .ticket = refusal.ticket;
                 return Err(refusal.error);
             }
         }
@@ -259,11 +256,11 @@ impl ParticipationHostRecord {
         &self,
         budget: usize,
     ) -> bool {
-        let mut runnable = false;
-        for fanout in &self.resources.pending_host_jobs.close_fanouts {
-            runnable |= fanout.gate.notify_ready(budget);
-        }
-        runnable
+        self.resources
+            .pending_host_jobs
+            .close_fanout
+            .as_ref()
+            .is_some_and(|fanout| fanout.gate.notify_ready(budget))
     }
 
     pub(in crate::control_runtime::participation_host) fn handoff_failed_participation_admission_close(

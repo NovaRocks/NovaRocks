@@ -214,7 +214,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
     original.registry = Some(crate::coordination::LogicalExecutionRuntimeRegistry::new());
     let handle = original.registry.as_ref().unwrap().handle();
     let (registration, activation, runtime_exit) =
-        crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime(
+        crate::coordination::runtime_registry::install_backend_component_runtime(
             &handle,
             execution,
             schedule.participations().to_vec(),

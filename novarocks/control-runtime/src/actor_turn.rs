@@ -4169,6 +4169,38 @@ impl<A: Actor> ActorRuntime<A> {
         }
         Ok(Some(sample))
     }
+    /// All members of one committed input. A prefix cannot stand in for
+    /// the actual decision when building a host index or settling failure.
+    pub fn committed_effects(
+        &self,
+        actor: ActorId,
+        input: InputId,
+    ) -> Result<Vec<(EffectDescriptor, EffectState)>, ActorTurnError> {
+        let node = self.node(actor)?;
+        let inbox = node.inbox.lock().expect("actor inbox lock");
+        let batch = &inbox
+            .batches
+            .get(&input)
+            .ok_or(ActorTurnError::UnknownInput)?
+            .state;
+        Ok(batch.records(None, batch.len()))
+    }
+    pub(crate) fn release_effect_dependents(
+        &self,
+        actor: ActorId,
+        input: InputId,
+        action: ActionId,
+    ) -> Result<(), ActorTurnError> {
+        let node = self.node(actor)?;
+        let mut inbox = node.inbox.lock().expect("actor inbox lock");
+        inbox
+            .batches
+            .get_mut(&input)
+            .ok_or(ActorTurnError::UnknownInput)?
+            .state
+            .release_dependents(action)?;
+        Ok(())
+    }
     /// Actual bounded dependency metadata, also available to failed-owner
     /// cleanup. Payload custody stays exclusively in the original batch.
     pub fn effect_inventory(
@@ -5637,15 +5669,7 @@ impl<A: Actor> ActorRuntime<A> {
         {
             return Err(EffectError::InvalidTransition.into());
         }
-        for (descriptor, state) in batch.state.records(None, node.config.max_effects_per_step) {
-            if state == EffectState::Pending
-                && descriptor.dependencies.contains(&receipt.descriptor.id)
-            {
-                batch
-                    .state
-                    .dependency_published(descriptor.id, receipt.descriptor.id)?;
-            }
-        }
+        batch.state.release_dependents(receipt.descriptor.id)?;
         Ok(())
     }
     /// The caller acknowledges the exact declared predecessor condition, after its real publication or completion fact.
@@ -5833,18 +5857,34 @@ impl<A: Actor> ActorRuntime<A> {
         input: InputId,
         limit: usize,
     ) -> Result<Vec<ScopedWorkRef>, ActorTurnError> {
+        self.header_authors(actor, input, Some(limit))
+    }
+
+    /// Custody decisions require every original author of this input, even
+    /// when the entire fanout was committed in one actor step.
+    pub fn input_all_header_authors(
+        &self,
+        actor: ActorId,
+        input: InputId,
+    ) -> Result<Vec<ScopedWorkRef>, ActorTurnError> {
+        self.header_authors(actor, input, None)
+    }
+
+    fn header_authors(
+        &self,
+        actor: ActorId,
+        input: InputId,
+        limit: Option<usize>,
+    ) -> Result<Vec<ScopedWorkRef>, ActorTurnError> {
         let node = self.node(actor)?;
         let inbox = node.inbox.lock().expect("input header custody observation");
         let record = inbox
             .inputs
             .get(&input)
             .ok_or(ActorTurnError::UnknownInput)?;
-        Ok(record
-            .header_pins
-            .iter()
-            .take(limit)
-            .map(|pin| pin.reference())
-            .collect())
+        let pins = &record.header_pins;
+        let count = limit.map_or(pins.len(), |n| n.min(pins.len()));
+        Ok(pins[..count].iter().map(|pin| pin.reference()).collect())
     }
     pub fn retire_input(&self, actor: ActorId, input: InputId) -> Result<(), ActorTurnError> {
         let node = self.node(actor)?;

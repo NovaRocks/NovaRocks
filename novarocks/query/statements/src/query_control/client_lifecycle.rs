@@ -384,11 +384,14 @@ impl ClientQueryRegistration {
     }
 
     /// Read the latest exact observation without revising any exposed page.
-    pub fn observed_task_convergence(
+    pub fn observed_task_final_counters(
         &self,
         task: novarocks_execution_types::TaskIdentity,
-    ) -> Option<novarocks_execution_types::TaskConvergenceReceipt> {
-        self.0.execution.upgrade()?.observed_task_convergence(task)
+    ) -> Option<novarocks_execution_types::TaskFinalCounters> {
+        self.0
+            .execution
+            .upgrade()?
+            .observed_task_final_counters(task)
     }
 
     /// Only an already selected success waits for outstanding observation.
@@ -1166,7 +1169,15 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if let Some(decision) = &decision {
             decision.freeze_silent();
         }
-        execution.settle(matches!(conclusion, ClientQueryConclusion::Finished));
+        let deadline = decision
+            .as_ref()
+            .and_then(|decision| decision.cancellation().deadline())
+            .map(tokio::time::Instant::into_std);
+        execution.settle(
+            matches!(conclusion, ClientQueryConclusion::Finished),
+            deadline,
+            self.termination_timeout,
+        );
         registration
             .0
             .conclusion

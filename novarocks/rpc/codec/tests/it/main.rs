@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod apply_batch;
 mod memory_info;
+mod reply_capacity;
 mod split_capacity;
 mod task_status_stream;
 

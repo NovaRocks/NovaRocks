@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
-    AdmissionEpochCapability, CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest,
-    WorkerProcessDescriptor, WorkerReportedState,
+    CatalogManagementMode, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
+    WorkerReportedState,
 };
 
 /// Coordinator-owned topology and backend-management boundary consumed by core.
@@ -222,7 +222,6 @@ pub enum HeartbeatOutcome {
         descriptor: WorkerProcessDescriptor,
         reported_state: WorkerReportedState,
         num_cores: u32,
-        admission_epoch_capability: AdmissionEpochCapability,
         now_ms: i64,
     },
     Failed {
@@ -234,20 +233,14 @@ pub enum HeartbeatOutcome {
 pub struct LiveWorkerTarget {
     backend_idx: usize,
     descriptor: WorkerProcessDescriptor,
-    admission_epoch_capability: AdmissionEpochCapability,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
 }
 
 impl LiveWorkerTarget {
-    pub fn new(
-        backend_idx: usize,
-        descriptor: WorkerProcessDescriptor,
-        admission_epoch_capability: AdmissionEpochCapability,
-    ) -> Self {
+    pub fn new(backend_idx: usize, descriptor: WorkerProcessDescriptor) -> Self {
         Self {
             backend_idx,
             descriptor,
-            admission_epoch_capability,
             catalog_manifest: None,
         }
     }
@@ -295,10 +288,6 @@ impl LiveWorkerTarget {
         &self.descriptor
     }
 
-    pub const fn admission_epoch_capability(&self) -> AdmissionEpochCapability {
-        self.admission_epoch_capability
-    }
-
     pub const fn process_id(&self) -> Result<WorkerProcessId, WorkerTopologyError> {
         Ok(self.descriptor.process_id())
     }
@@ -322,7 +311,6 @@ impl PartialEq for LiveWorkerTarget {
     fn eq(&self, other: &Self) -> bool {
         self.backend_idx == other.backend_idx
             && self.descriptor == other.descriptor
-            && self.admission_epoch_capability == other.admission_epoch_capability
             && self.catalog_manifest.is_some() == other.catalog_manifest.is_some()
     }
 }
@@ -490,14 +478,10 @@ mod tests {
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
     use novarocks_execution_types::{
-        AdmissionEpochCapability, CatalogManagementMode, CatalogManifest,
-        CatalogManifestCommitment, CatalogManifestProgress, CatalogManifestReader,
-        CatalogManifestRoot, RuntimeEndpoint, VerifiedCatalogManifest, WorkerProcessDescriptor,
+        CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress,
+        CatalogManifestReader, CatalogManifestRoot, RuntimeEndpoint, VerifiedCatalogManifest,
+        WorkerProcessDescriptor,
     };
-
-    fn admission_epoch() -> AdmissionEpochCapability {
-        AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch")
-    }
 
     fn descriptor(endpoint: SocketAddr) -> WorkerProcessDescriptor {
         let process_id = novarocks_cluster_types::testkit::worker_process_id();
@@ -535,8 +519,8 @@ mod tests {
         let snapshot = WorkerTopologySnapshot::try_new(
             7,
             vec![
-                LiveWorkerTarget::new(9, descriptor(endpoint), admission_epoch()),
-                LiveWorkerTarget::new(2, descriptor(endpoint), admission_epoch()),
+                LiveWorkerTarget::new(9, descriptor(endpoint)),
+                LiveWorkerTarget::new(2, descriptor(endpoint)),
             ],
         )
         .expect("distinct targets form a snapshot");
@@ -559,8 +543,8 @@ mod tests {
             WorkerTopologySnapshot::try_new(
                 7,
                 vec![
-                    LiveWorkerTarget::new(2, descriptor(endpoint), admission_epoch()),
-                    LiveWorkerTarget::new(2, descriptor(endpoint), admission_epoch()),
+                    LiveWorkerTarget::new(2, descriptor(endpoint)),
+                    LiveWorkerTarget::new(2, descriptor(endpoint)),
                 ],
             ),
             Err(WorkerTopologyError::DuplicateBackendId { backend_idx: 2 })
@@ -577,7 +561,7 @@ mod tests {
         let verified = verify(process, &manifest);
         let commitment = CatalogManifestCommitment::new(CatalogManagementMode::Static, root);
         assert!(
-            LiveWorkerTarget::new(0, uncommitted.clone(), admission_epoch())
+            LiveWorkerTarget::new(0, uncommitted.clone())
                 .with_catalog_manifest(verified.clone())
                 .is_err()
         );
@@ -587,7 +571,6 @@ mod tests {
                 descriptor(endpoint)
                     .with_catalog_manifest(commitment)
                     .unwrap(),
-                admission_epoch(),
             )
             .with_catalog_manifest(verified.clone())
             .is_err()
@@ -600,16 +583,12 @@ mod tests {
             LiveWorkerTarget::new(
                 0,
                 uncommitted.clone().with_catalog_manifest(bad_root).unwrap(),
-                admission_epoch(),
             )
             .with_catalog_manifest(verified.clone())
             .is_err()
         );
-        let target = LiveWorkerTarget::new(
-            0,
-            uncommitted.with_catalog_manifest(commitment).unwrap(),
-            admission_epoch(),
-        );
+        let target =
+            LiveWorkerTarget::new(0, uncommitted.with_catalog_manifest(commitment).unwrap());
         let projected = target.clone().with_catalog_manifest(verified).unwrap();
         assert_eq!(projected.catalog_manifest().unwrap().root(), root);
         assert!(target.catalog_manifest().is_none());
@@ -637,7 +616,7 @@ mod tests {
                 .with_catalog_manifest(commitment)
                 .unwrap();
             assert_eq!(
-                LiveWorkerTarget::new(0, exact, admission_epoch())
+                LiveWorkerTarget::new(0, exact)
                     .with_catalog_manifest(verified)
                     .is_ok(),
                 accepted,

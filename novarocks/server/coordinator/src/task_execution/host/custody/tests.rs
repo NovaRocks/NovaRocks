@@ -128,12 +128,7 @@ async fn prepared_transport_handoff_wakes_source_and_waits_for_actual_join() {
     assert_eq!(report.publication_state().unwrap(), SlotState::Reserved);
     assert!(!role.try_retire().unwrap());
     ready.send(()).unwrap();
-    assert!(
-        poll_fn(|cx| role.poll_shared_completion(cx))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    poll_fn(|cx| role.poll_shared_completion(cx)).await.unwrap();
     assert_eq!(
         report.consumption(observer()).unwrap(),
         Consumption::Consumed
@@ -165,7 +160,7 @@ async fn transport_local_join_precedes_full_child_tree_retirement() {
         },
     )
     .unwrap_or_else(|e| panic!("{}", e.error));
-    let complete = poll_fn(|cx| parent.poll_shared_completion(cx))
+    poll_fn(|cx| parent.poll_shared_completion(cx))
         .await
         .unwrap();
     let local = parent.role.custody.body_exited() && parent.role.custody.captures_exited();
@@ -184,7 +179,7 @@ async fn transport_local_join_precedes_full_child_tree_retirement() {
         .unwrap();
     assert!(parent.try_retire().unwrap());
     fixture.finish();
-    assert!(complete.is_none() && local && parent_waited && parent_waited_for_reaper);
+    assert!(local && parent_waited && parent_waited_for_reaper);
     assert_eq!(reaped, 1);
     assert_eq!(before, SlotState::Filled);
     assert_eq!(consumed, Consumption::Consumed);
@@ -209,12 +204,12 @@ async fn unused_transport_report_is_revoked_without_fabricated_consumer_ack() {
         },
     )
     .unwrap_or_else(|e| panic!("{}", e.error));
-    let result = poll_fn(|cx| role.poll_shared_completion(cx)).await.unwrap();
+    poll_fn(|cx| role.poll_shared_completion(cx)).await.unwrap();
     let publication = report.publication_state().unwrap();
     let consumption = report.consumption(observer()).unwrap();
     assert!(role.try_retire().unwrap());
     fixture.finish();
-    assert!(result.is_none());
+
     assert_eq!(publication, SlotState::RevokedUnused);
     assert_eq!(consumption, Consumption::Pending);
 }
@@ -330,7 +325,7 @@ impl TestActor for WithdrawalTarget {
                     assert_eq!(envelope.class, InputClass::Lifecycle);
                     return;
                 }
-                CoordinatorInput::CapacityReleased | CoordinatorInput::Membership(_) => {
+                CoordinatorInput::Membership(_) => {
                     assert_eq!(envelope.class, InputClass::Ordinary);
                     return;
                 }
@@ -744,19 +739,18 @@ impl WithdrawalInbox {
 }
 
 #[tokio::test]
-async fn withdrawn_admission_publishes_the_original_generation_after_join() {
-    assert_withdrawn_admission_result(false).await;
-    assert_withdrawn_admission_result(true).await;
+async fn withdrawn_send_publishes_the_original_generation_after_join() {
+    assert_withdrawn_send_result(false).await;
+    assert_withdrawn_send_result(true).await;
 }
 
-async fn assert_withdrawn_admission_result(fail_scope: bool) {
+async fn assert_withdrawn_send_result(fail_scope: bool) {
     use crate::{
         control_runtime::transport_withdrawal::AttemptEffectEnvelope,
         task_execution::host::transport::BodyOutcome,
     };
-    use novarocks_attempt::{
-        effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent, QueuedInputPayload},
-        input::SendGeneration,
+    use novarocks_attempt::effect::{
+        AttemptEffect, DispatchBatch, EffectBody, EffectClass, OperationIntent,
     };
     use novarocks_control_runtime::exit_work::{GatedNotStarted, GatedOutcome, GatedWork};
     use novarocks_coordination_types::AttemptActionId;
@@ -772,7 +766,7 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     let foreign_result = inbox.reserve(&original);
     let foreign_author = foreign_result.event_author().unwrap();
     let id = AttemptActionId::new(NonZeroU64::MIN);
-    let send_generation = SendGeneration::new(id);
+
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let operation = OperationIntent::CancelTask(CancelTask::new(
         operation_id,
@@ -787,11 +781,16 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     let effect = AttemptEffectEnvelope::new(AttemptEffect {
         id,
         class: EffectClass::Settlement,
-        body: EffectBody::AdmitQueuedInput {
-            lane: operation.lane(),
-            operation,
-            generation: send_generation,
-            payload: QueuedInputPayload::AlreadyRetained,
+        body: EffectBody::SendBatch {
+            batch: DispatchBatch {
+                lane: operation.lane(),
+                backend: operation.worker_process_id(),
+                control_progress: true,
+                operations: Box::new([operation]),
+                deadline: novarocks_coordination_types::MonotonicInstant::from_origin(
+                    std::time::Duration::from_secs(10),
+                ),
+            },
         },
     });
     let arbitration = effect.handoff().unwrap().clone();
@@ -823,13 +822,13 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
                     Generation::new(1).unwrap(),
                     ready(()),
                     |(), ()| -> Ready<()> {
-                        panic!("withdrawn admission must not start");
+                        panic!("withdrawn send must not start");
                     },
                 )
                 .await
                 .unwrap();
             let GatedOutcome::NotStarted(reason) = outcome else {
-                panic!("original admission gate must report unused");
+                panic!("original send gate must report unused");
             };
             assert!(
                 port.stage_actor_outcome(BodyOutcome::Unused(reason))
@@ -848,12 +847,9 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     inbox.assert_no_result();
     assert!(!owner.try_retire().unwrap());
     release.send(()).unwrap();
-    assert!(
-        poll_fn(|cx| owner.poll_shared_completion(cx))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    poll_fn(|cx| owner.poll_shared_completion(cx))
+        .await
+        .unwrap();
     assert!(!owner.try_retire().unwrap());
     if fail_scope {
         fixture.scope.fail().unwrap();
@@ -894,8 +890,7 @@ async fn assert_withdrawn_admission_result(fail_scope: bool) {
     };
     assert!(matches!(
         fact,
-        ExecutorFact::QueuedInputWithdrawn { operation, generation }
-            if operation == operation_id && generation == send_generation
+        ExecutorFact::Withdrawn {effect,outcome:novarocks_attempt::input::WithdrawalOutcome::DefinitelyUnsent} if effect==id
     ));
     returned.original.close_after_exit().unwrap();
     foreign_result.close_after_exit().unwrap();
@@ -1096,7 +1091,7 @@ async fn publication_host_returns_original_result_and_typed_failure() {
             registration: inbox.registration.clone(),
             kind: CoordinatorActorKind::Test,
             config: WithdrawalInbox::CONFIG,
-            policy: CoordinatorLanePolicy::attempt(1),
+            policy: CoordinatorLanePolicy::attempt(),
             executor: Arc::new(ActorTransportExecutor(handle.clone())),
             source: Box::new(CallFixtureSource {
                 source: source.clone(),
@@ -1113,7 +1108,6 @@ async fn publication_host_returns_original_result_and_typed_failure() {
                 1,
             )),
             startup: None,
-            capacity: None,
             membership: None,
             local_exit: None,
             ordered_observations: None,
@@ -1340,7 +1334,7 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
             registration: inbox.registration.clone(),
             kind: CoordinatorActorKind::Test,
             config: WithdrawalInbox::CONFIG,
-            policy: CoordinatorLanePolicy::attempt(1),
+            policy: CoordinatorLanePolicy::attempt(),
             executor: Arc::new(ActorTransportExecutor(handle.clone())),
             source: Box::new(CallFixtureSource {
                 source: source.clone(),
@@ -1357,7 +1351,6 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
                 1,
             )),
             startup: None,
-            capacity: None,
             membership: None,
             local_exit: None,
             ordered_observations: None,
@@ -1431,7 +1424,7 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
 }
 
 #[tokio::test]
-async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
+async fn original_header_dispatch_and_settlement_share_one_retained_fact_position() {
     use crate::{
         control_runtime::{
             actor::CoordinatorActorKind,
@@ -1440,32 +1433,22 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             metrics::CoordinatorHostObservations,
             transport_withdrawal::AttemptEffectEnvelope,
         },
-        query_execution::lifecycle_plan::QueryCredentialLeases,
-        task_execution::{
-            host::transport::{
-                ActorTransportExecutor, AttemptCallOwner, AttemptCallSource,
-                AttemptEstablishMaterial, AttemptProcessObserver,
-            },
-            sources::AttemptEstablishFacts,
+        task_execution::host::transport::{
+            ActorTransportExecutor, AttemptCallOwner, AttemptCallSource, AttemptProcessObserver,
         },
     };
-    use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass, OperationIntent};
-    use novarocks_attempt::port_output::{
-        AttemptAuthorization, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody,
-    };
+    use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass};
+    use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody};
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::actor_turn::{Clock, ProcessClock};
     use novarocks_coordination_types::{
-        AttemptActionId, AttemptAuthorizationDecision, AttemptAuthorizationRef,
-        AttemptConvergenceClosure, AttemptIssueSettlement, AttemptParticipationConvergence,
-        AttemptRequestToken, LogicalToAttemptBody, MonotonicInstant,
-    };
-    use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-        LeaseSequence, LeaseValidFor, OperationEnvelope, OperationKind, OperationOutcome,
-        ParticipationAdmissionTicketReceipt, ParticipationRef, RuntimeEndpoint,
+        AttemptActionId, AttemptConvergenceClosure, AttemptIssueSettlement,
+        AttemptParticipationConvergence, AttemptRequestToken, MonotonicInstant,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{
+        OperationKind, OperationOutcome, ParticipationRef, RuntimeEndpoint,
+    };
     use std::{num::NonZeroU64, time::Duration};
 
     use novarocks_query::api::{
@@ -1498,20 +1481,14 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     }
 
     use crate::control_runtime::host::{EffectBindRefusal, EffectExecutor, PreparedEffectBinding};
-    use crate::control_runtime::logical::adapter::{LogicalEffectEnvelope, LogicalHostEffect};
-    use crate::task_execution::host::port::{
-        facts::{AttemptFactBank, FactPositionLoanObligation, FactRole},
-        requests::AttemptRequests,
-    };
-    use novarocks_control_runtime_core::{
-        effect::{EffectDescriptor, EffectKind},
-        identity::ActionId,
+
+    use crate::task_execution::host::port::facts::{
+        AttemptFactBank, FactPositionLoanObligation, FactRole,
     };
     use novarocks_coordination_types::logical_port::{
         AttemptToLogical as CanonicalMessage, AttemptToLogicalBody as CanonicalBody,
-        LogicalToAttempt as CanonicalReply,
     };
-    use std::{num::NonZeroUsize, task::Wake};
+    use std::task::Wake;
 
     struct HostWake {
         runtime: ActorRuntime<CoordinatorActor>,
@@ -1530,7 +1507,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     struct LogicalReceiver {
         attempt: ActorId,
         seen: Arc<Mutex<Vec<CanonicalMessage>>>,
-        next: Arc<Mutex<Option<CoordinatorEffect>>>,
     }
     impl TestActor for LogicalReceiver {
         fn handle(
@@ -1541,34 +1517,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             step: &mut ActorStep<'_, CoordinatorEffect>,
         ) {
             assert!(step.charge(1));
-            if matches!(input, CoordinatorInput::Test(_)) {
-                assert_eq!(envelope.class, InputClass::Lifecycle);
-                let effect = self
-                    .next
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("one original script reply");
-                let CoordinatorEffect::Logical(original) = &effect else {
-                    unreachable!()
-                };
-                let LogicalHostEffect::Protocol(original) = &original.body else {
-                    unreachable!()
-                };
-                step.effect(
-                    EffectDescriptor {
-                        id: ActionId::new(original.action.get()).unwrap(),
-                        work: step
-                            .input_work()
-                            .expect("same original LP financial author"),
-                        kind: EffectKind::Settlement,
-                        dependencies: Vec::new(),
-                    },
-                    effect,
-                )
-                .unwrap();
-                return;
-            }
             assert_eq!(envelope.source, self.attempt);
             let CoordinatorInput::Logical(input) = input else {
                 panic!("original final LP inlet")
@@ -1577,12 +1525,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             else {
                 unreachable!()
             };
-            let expected_class = match &message.body {
-                CanonicalBody::AuthorizationRequest { .. }
-                | CanonicalBody::EstablishSettlement { .. } => InputClass::Ordinary,
-                _ => InputClass::Lifecycle,
-            };
-            assert_eq!(envelope.class, expected_class);
+            assert_eq!(envelope.class, InputClass::Lifecycle);
             self.seen.lock().unwrap().push(*message);
         }
     }
@@ -1642,24 +1585,21 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             }
         }
     }
-    // Three final families have their original paid roles. Admission and
-    // Establish share exactly ONE Authorization call/result credit.
     struct Row {
-        token: Option<AttemptRequestToken>,
         job: Option<PreparedEffectJob>,
     }
     struct PortCalls {
         scope: ScopeHandle,
-        calls: [Arc<Mutex<AttemptCallSource>>; 2],
+        calls: [Arc<Mutex<AttemptCallSource>>; 1],
         process: Arc<Mutex<AttemptCallSource>>,
-        requests: Arc<AttemptRequests>,
+
         bank: Arc<AttemptFactBank>,
-        material: Arc<AttemptEstablishMaterial>,
+
         executor: ActorTransportExecutor,
         published: Arc<AtomicUsize>,
         loan: Option<FactPositionLoanObligation>,
         selected: Option<FactRole>,
-        rows: [Option<Row>; 2],
+        rows: [Option<Row>; 1],
         next: usize,
         closed: bool,
     }
@@ -1675,7 +1615,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             let Some(role) = self.selected else {
                 return self.process.lock().unwrap().prepay(effect).unwrap();
             };
-            if self.rows[role.index()].is_some() || !self.requests.has_capacity() {
+            if self.rows[role.index()].is_some() {
                 return None;
             }
             let loan = self.bank.try_loan(role)?;
@@ -1713,51 +1653,21 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 unreachable!()
             };
             let original = match &effect.protocol.body {
-                EffectBody::EstablishAuthorization { operation, request } => {
-                    let AttemptToLogicalBody::AuthorizationRequest {
-                        request: authorization,
-                        ..
-                    } = request.body
-                    else {
-                        unreachable!()
-                    };
-                    self.material
-                        .for_authorization(operation, authorization)
-                        .unwrap();
-                    request
-                }
                 EffectBody::Port(original) => original,
                 _ => unreachable!(),
             };
             let message = novarocks_attempt::port_projection::project_attempt_message(
                 original,
                 &mut |_| None,
-                &mut |p, op| self.material.authorization_facts(p, op),
                 &mut |_, _, _| None,
             )
             .unwrap();
-            let request = match message.body {
-                CanonicalBody::AuthorizationRequest { token, .. }
-                | CanonicalBody::EstablishSettlement { token, .. } => Some(token),
-                _ => None,
-            };
             let mut job = self.calls[role.index()]
                 .lock()
                 .unwrap()
                 .bind(ticket, result);
             let transport = job.transport.take();
-            let row = if request.is_some() {
-                self.requests.insert(&message, job).unwrap();
-                Row {
-                    token: request,
-                    job: None,
-                }
-            } else {
-                Row {
-                    token: None,
-                    job: Some(job),
-                }
-            };
+            let row = Row { job: Some(job) };
             assert!(self.rows[role.index()].replace(row).is_none());
             self.loan
                 .take()
@@ -1783,19 +1693,14 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             let call = if action.get() == 6 {
                 &self.process
             } else {
-                &self.calls[if action.get() <= 4 {
-                    FactRole::Authorization
-                } else {
-                    FactRole::Lifecycle
-                }
-                .index()]
+                &self.calls[FactRole::Lifecycle.index()]
             };
             let mut call = call.lock().unwrap();
             match event {
                 TransportSourceEvent::Result(original) => {
                     call.accept(original)
                         .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
-                    if action.get() >= 6 {
+                    {
                         self.published.fetch_add(1, Ordering::SeqCst);
                     }
                 }
@@ -1827,23 +1732,15 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 self.next = (self.next + 1) % (self.rows.len() + 1);
                 units += 1;
                 if index < self.rows.len() {
-                    if let Some(row) = &mut self.rows[index] {
-                        if let Some(token) = row.token
-                            && let Some(original) = self.requests.take_replied(token)
-                        {
-                            assert_eq!(original.token, token);
-                            row.token = None;
-                            row.job = Some(original.job);
-                            progressed = true;
-                        }
-                        if let Some(job) = row.job.take() {
-                            match self.executor.handoff(job) {
-                                Ok(()) => {
-                                    self.rows[index] = None;
-                                    progressed = true;
-                                }
-                                Err(job) => row.job = Some(job),
+                    if let Some(row) = &mut self.rows[index]
+                        && let Some(job) = row.job.take()
+                    {
+                        match self.executor.handoff(job) {
+                            Ok(()) => {
+                                self.rows[index] = None;
+                                progressed = true;
                             }
+                            Err(job) => row.job = Some(job),
                         }
                     }
                     progressed |= self.calls[index].lock().unwrap().retire_result().unwrap();
@@ -1878,26 +1775,8 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let lease = LeaseValidFor::new(Duration::from_secs(30)).unwrap();
-    let admission = AcquireParticipationAdmissionTicket::new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        participation,
-        lease,
-        AdmissionEpochCapability::try_from_bytes([9; 16]).unwrap(),
-    );
-    let ticket = AdmissionTicketId::try_from_bytes([31; 16]).unwrap();
-    let facts = AttemptEstablishFacts::freeze(
-        Default::default(),
-        [(participation.worker_process_id(), Default::default())],
-        Default::default(),
-        &QueryCredentialLeases::empty(),
-    )
-    .unwrap();
-    let mut next_payload = NonZeroU64::MIN;
-    let (quotes, material) =
-        AttemptEstablishMaterial::project(&facts, [participation], &mut next_payload).unwrap();
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
-    let quote = quotes[&participation];
+
     let activation = novarocks_coordination_types::AttemptActivationIdentity::from_parts(
         1,
         participation.query_execution_id(),
@@ -1909,92 +1788,27 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         action: AttemptActionId::new(id(number)),
         body,
     };
-    let admission_issue = AttemptAuthorizationRef::new(id(1));
-    let authorization = AttemptAuthorizationRef::new(id(3));
     let token = |number| AttemptRequestToken::new(id(number));
-    let admission_effect = |number, class, request| {
+    let dispatch = |number, settlement| {
         AttemptEffectEnvelope::new(AttemptEffect {
             id: AttemptActionId::new(id(number)),
-            class,
+            class: EffectClass::Settlement,
             body: EffectBody::Port(port(
                 number,
-                AttemptToLogicalBody::AuthorizationRequest {
-                    token: token(number),
-                    request,
+                AttemptToLogicalBody::HeaderDispatch {
+                    participation,
+                    operation_id,
+                    send: AttemptActionId::new(id(5)),
+                    settlement,
                 },
             )),
         })
     };
-    let begin = admission_effect(
-        1,
-        EffectClass::Business,
-        AttemptAuthorization::BeginAdmission(admission),
-    );
-    let grant = admission_effect(
-        2,
-        EffectClass::Settlement,
-        AttemptAuthorization::SettleAdmission {
-            issue: admission_issue,
-            participation,
-            operation_id: admission.envelope().operation_id(),
-            outcome: Some(OperationOutcome::Accepted),
-            receipt: Some(ParticipationAdmissionTicketReceipt::new(
-                ticket,
-                participation,
-                lease,
-            )),
-            prior_transport_unknown: false,
-        },
-    );
-    let first = AttemptEffectEnvelope::new(AttemptEffect {
-        id: AttemptActionId::new(id(3)),
-        class: EffectClass::Business,
-        body: EffectBody::EstablishAuthorization {
-            operation: OperationIntent::EstablishParticipation {
-                envelope: OperationEnvelope::with_default_wait(
-                    operation_id,
-                    OperationKind::UpdateParticipation,
-                ),
-                participation,
-                ticket,
-                initial_lease_sequence: LeaseSequence::INITIAL,
-                initial_lease_valid_for: lease,
-                material: quote.material,
-                queued_bytes: quote.queued_bytes,
-            },
-            request: port(
-                3,
-                AttemptToLogicalBody::AuthorizationRequest {
-                    token: token(3),
-                    request: AttemptAuthorization::Establish {
-                        participation,
-                        operation_id,
-                    },
-                },
-            ),
-        },
-    });
-    let second = AttemptEffectEnvelope::new(AttemptEffect {
-        id: AttemptActionId::new(id(4)),
-        class: EffectClass::Settlement,
-        body: EffectBody::Port(port(
-            4,
-            AttemptToLogicalBody::EstablishSettlement {
-                token: token(4),
-                authorization,
-                participation,
-                operation_id,
-                settlement: AttemptIssueSettlement::DefinitelyUnsent,
-            },
-        )),
-    });
-    assert!(
-        [&begin, &grant, &first, &second]
-            .into_iter()
-            .all(|effect| effect.handoff().is_none())
-    );
+    let first = dispatch(1, AttemptIssueSettlement::TransportOwned);
+    let second = dispatch(2, AttemptIssueSettlement::DefinitelyUnsent);
     let refusal = novarocks_attempt::failure::AttemptFailure::TaskProtocol(Box::new(
-        novarocks_attempt::error::TaskExecutionError::PreReadyEstablishRejected {
+        novarocks_attempt::error::TaskExecutionError::PreReadyHeaderRejected {
+            prior_unknown: false,
             participation,
             operation_id,
             rejection: novarocks_execution_types::operation::OperationResult::Verdict {
@@ -2047,7 +1861,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     let mailbox = [10, 8, 8, 8];
     let inbox = WithdrawalInbox::with_commands(
         &fixture.scope,
-        [begin, grant, first, second, sample, terminal, remote, local].map(|effect| (effect, None)),
+        [first, second, sample, terminal, remote, local].map(|effect| (effect, None)),
         mailbox,
     );
     let runtime = &inbox.runtime;
@@ -2064,7 +1878,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         .unwrap();
     logical_work.start().unwrap();
     let logical_seen = Arc::new(Mutex::new(Vec::new()));
-    let next_reply = Arc::new(Mutex::new(None));
+
     let config = ActorConfig {
         mailbox: [16; 4],
         max_batches: 16,
@@ -2080,7 +1894,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             CoordinatorActor::Test(Box::new(LogicalReceiver {
                 attempt: inbox.registration.actor(),
                 seen: logical_seen.clone(),
-                next: next_reply.clone(),
             })),
             config,
         )
@@ -2103,14 +1916,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         lp_wake,
     )
     .unwrap();
-    let requests = AttemptRequests::new(
-        activation,
-        inbox.registration.clone(),
-        logical.clone(),
-        NonZeroUsize::MIN,
-        ap_wake,
-    );
-    let material = Arc::new(material);
     let calls = FactRole::ALL.map(|role| {
         Arc::new(Mutex::new(AttemptCallSource::new(
             &parent,
@@ -2128,7 +1933,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             .unwrap(),
         )))
     });
-    let source = calls[FactRole::Authorization.index()].clone();
+
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 1701).unwrap();
     let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let processes = Arc::new(FrozenProcess {
@@ -2179,15 +1984,15 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 mailbox,
                 ..WithdrawalInbox::CONFIG
             },
-            policy: CoordinatorLanePolicy::attempt(1),
+            policy: CoordinatorLanePolicy::attempt(),
             executor: Arc::new(ActorTransportExecutor(handle.clone())),
             source: Box::new(PortCalls {
                 scope: fixture.scope.clone(),
                 calls: calls.clone(),
                 process: process.clone(),
-                requests: requests.clone(),
+
                 bank: bank.clone(),
-                material: material.clone(),
+
                 executor: ActorTransportExecutor(handle.clone()),
                 published: published.clone(),
                 loan: None,
@@ -2203,7 +2008,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 1,
             )),
             startup: None,
-            capacity: None,
+
             membership: None,
             local_exit: None,
             ordered_observations: None,
@@ -2216,7 +2021,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             registration: logical.clone(),
             kind: CoordinatorActorKind::Test,
             config,
-            policy: CoordinatorLanePolicy::logical(1),
+            policy: CoordinatorLanePolicy::logical(),
             source: Box::new(LogicalReceivingSource {
                 scope: logical_scope.clone(),
                 closing: false,
@@ -2224,74 +2029,12 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             executor: Arc::new(ActorTransportExecutor(handle)),
             transport: None,
             startup: None,
-            capacity: None,
+
             membership: None,
             local_exit: None,
             ordered_observations: None,
         })
         .unwrap_or_else(|_| panic!("actual LP receiving Host and Source"));
-    let reply_triggers = Mutex::new(Vec::new());
-    let reply = |number, body| {
-        let message = CanonicalReply { activation, body };
-        let original = CoordinatorEffect::Logical(Arc::new(LogicalEffectEnvelope {
-            reservation: logical_payer.id(),
-            body: LogicalHostEffect::Protocol(Box::new(
-                novarocks_logical_execution::effect::LogicalEffect {
-                    action: novarocks_logical_execution::LogicalActionId::new(id(number)),
-                    body: novarocks_logical_execution::effect::LogicalEffectBody::AttemptPort(
-                        Box::new(message.clone()),
-                    ),
-                },
-            )),
-        }));
-        assert!(next_reply.lock().unwrap().replace(original).is_none());
-        let position = runtime
-            .reserve_admitted_input_for(
-                &logical,
-                logical.actor(),
-                InputClass::Lifecycle,
-                &logical_work,
-            )
-            .unwrap()
-            .into_standing_input()
-            .unwrap_or_else(|_| panic!("same original LP reply trigger"));
-        let input = position.fill(CoordinatorInput::Test(1)).unwrap();
-        for _ in 0..16 {
-            runtime.poll_one(Tick(1)).unwrap();
-            if runtime
-                .effect_inventory(logical.actor(), input, None, 1)
-                .is_ok_and(|v| !v.is_empty())
-            {
-                break;
-            }
-        }
-        let ticket = runtime
-            .take_effect(logical.actor(), input, ActionId::new(number).unwrap())
-            .unwrap();
-        let original_input = requests
-            .deliver_reply_now(runtime, &ticket, message)
-            .unwrap();
-        assert!(
-            runtime
-                .input_custody(inbox.registration.actor(), original_input)
-                .unwrap()
-                .is_some()
-        );
-        runtime.effect_completed(ticket).unwrap();
-        assert_eq!(
-            runtime
-                .effect_inventory(logical.actor(), input, None, 1)
-                .unwrap()[0]
-                .1,
-            novarocks_control_runtime_core::effect::EffectState::Completed
-        );
-        // The synchronous original script delivered its SAME current ticket.
-        // Retire that completed input before this passive LP Host indexes it;
-        // keep its original idle role until the final explicit close below.
-        assert!(position.retire_ready_after_exit().unwrap());
-        published.fetch_add(1, Ordering::SeqCst);
-        reply_triggers.lock().unwrap().push(position);
-    };
     let submit_pair = || {
         let commands = [inbox.submit_command(&parent), inbox.submit_command(&parent)];
         assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
@@ -2304,14 +2047,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
                 .retire_input(inbox.registration.actor(), *input)
                 .unwrap();
         }
-    };
-    let commit_reply = || {
-        let (_, AttemptInput::Port(reply)) =
-            inbox.try_commit_attempt_from(logical.actor()).unwrap()
-        else {
-            panic!("same original QA reply");
-        };
-        reply.body
     };
     let drive_host = || {
         bank.progress(3, false, false).unwrap();
@@ -2359,143 +2094,30 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     };
     let commands = submit_pair();
     let first = await_fact(1).await;
-    assert!(
-        matches!(first.body, CanonicalBody::AuthorizationRequest { token: t,
-        request: novarocks_coordination_types::logical_port::AttemptAuthorization::BeginAdmission(original),
-    } if t == token(1) && original.envelope() == admission.envelope()
-        && original.participation() == participation && original.valid_for() == lease
-        && original.admission_epoch_capability() == admission.admission_epoch_capability())
-    );
-    drive_host();
-    assert!(
+    let second = await_fact(2).await;
+    for (message, expected) in [
+        (first, AttemptIssueSettlement::TransportOwned),
+        (second, AttemptIssueSettlement::DefinitelyUnsent),
+    ] {
+        assert!(
+            matches!(message.body,CanonicalBody::HeaderDispatch {participation:p,operation_id:o,send,settlement} if p==participation&&o==operation_id&&send.get()==5&&settlement==expected)
+        );
+    }
+    assert_eq!(
         logical_seen
             .lock()
             .unwrap()
             .iter()
-            .all(|m| m.action.get() != 2),
-        "second original authorization cannot overwrite the original outstanding reply"
-    );
-    assert!(!source.lock().unwrap().retire_result().unwrap());
-    assert_eq!(published.load(Ordering::SeqCst), 0);
-    // Explicit script protocol references confer no WC resource grant.
-    reply(
-        1,
-        LogicalToAttemptBody::AuthorizationReply {
-            token: token(1),
-            decision: Ok(AttemptAuthorizationDecision::AdmissionStarted(
-                admission_issue,
-            )),
-        },
-    );
-    await_reply(1).await;
-    assert!(
-        matches!(commit_reply(), LogicalToAttemptBody::AuthorizationReply {
-        token: reply_token, decision: Ok(AttemptAuthorizationDecision::AdmissionStarted(issue)),
-    } if reply_token == token(1) && issue == admission_issue)
-    );
-    let granted = await_fact(2).await;
-    assert!(
-        matches!(granted.body, CanonicalBody::AuthorizationRequest { token: t,
-        request: novarocks_coordination_types::logical_port::AttemptAuthorization::SettleAdmission {
-            issue, participation: p, operation_id: op, outcome: Some(OperationOutcome::Accepted), receipt: Some(r), prior_transport_unknown: false,
-        },
-    } if t == token(2) && issue == admission_issue && p == participation
-        && op == admission.envelope().operation_id() && r.ticket_id() == ticket)
-    );
-    reply(
-        2,
-        LogicalToAttemptBody::AuthorizationReply {
-            token: token(2),
-            decision: Ok(AttemptAuthorizationDecision::AdmissionGranted),
-        },
+            .map(|message| message.action.get())
+            .collect::<Vec<_>>(),
+        vec![1, 2]
     );
     await_reply(2).await;
-    assert!(
-        matches!(commit_reply(), LogicalToAttemptBody::AuthorizationReply {
-        token: reply_token, decision: Ok(AttemptAuthorizationDecision::AdmissionGranted),
-    } if reply_token == token(2))
-    );
-    retire_commands(&commands);
-    drive_host();
-
-    let commands = submit_pair();
-    let establish = await_fact(3).await;
-    let CanonicalBody::AuthorizationRequest {
-        token: t,
-        request:
-            novarocks_coordination_types::logical_port::AttemptAuthorization::Establish {
-                participation: p,
-                operation_id: op,
-                ticket_id,
-                semantics,
-            },
-    } = establish.body
-    else {
-        panic!("same original complete Establish metadata")
-    };
-    let expected = material
-        .authorization_facts(participation, operation_id)
-        .unwrap();
-    assert_eq!(
-        (t, p, op, ticket_id, semantics),
-        (
-            token(3),
-            participation,
-            operation_id,
-            ticket,
-            expected.semantics
-        )
-    );
-    drive_host();
-    assert!(
-        logical_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|m| m.action.get() != 4)
-    );
-    assert!(!source.lock().unwrap().retire_result().unwrap());
-    reply(
-        3,
-        LogicalToAttemptBody::AuthorizationReply {
-            token: token(3),
-            decision: Ok(AttemptAuthorizationDecision::EstablishAuthorized(
-                authorization,
-            )),
-        },
-    );
-    await_reply(3).await;
-    assert!(
-        matches!(commit_reply(), LogicalToAttemptBody::AuthorizationReply {
-        token: reply_token, decision: Ok(AttemptAuthorizationDecision::EstablishAuthorized(guard)),
-    } if reply_token == token(3) && guard == authorization)
-    );
-    let settled = await_fact(4).await;
-    assert!(
-        matches!(settled.body, CanonicalBody::EstablishSettlement { token: t,
-        authorization: original, participation: p, operation_id: op,
-        settlement: AttemptIssueSettlement::DefinitelyUnsent,
-    } if t == token(4) && original == authorization && p == participation && op == operation_id)
-    );
-    reply(
-        4,
-        LogicalToAttemptBody::EstablishSettlementReply {
-            token: token(4),
-            authorization,
-            result: Ok(()),
-        },
-    );
-    await_reply(4).await;
-    assert!(
-        matches!(commit_reply(), LogicalToAttemptBody::EstablishSettlementReply {
-        token: reply_token, authorization: guard, result: Ok(()),
-    } if reply_token == token(4) && guard == authorization)
-    );
     retire_commands(&commands);
     drive_host();
     let sample_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(5).await;
+    await_reply(3).await;
     assert!(matches!(inbox.try_commit_attempt_from(process_source),
         Some((_, AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
             request, participation: exact, sampled_at,
@@ -2509,7 +2131,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     drive_host();
     let terminal_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(6).await;
+    await_reply(4).await;
     let terminal_fact = await_fact(7).await;
     let CanonicalBody::AttemptTerminal(
         novarocks_coordination_types::logical_port::AttemptTerminal::Failed(failure),
@@ -2522,7 +2144,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         novarocks_query::execution_error::ExecutionFailureSite::Operation {
             participation,
             operation_id,
-            kind: OperationKind::UpdateParticipation
+            kind: OperationKind::CreationHeader
         }
     );
     inbox
@@ -2533,7 +2155,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     inbox.assert_no_result();
     let remote_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(7).await;
+    await_reply(5).await;
     let original_remote = await_fact(8).await;
     assert!(
         matches!(&original_remote.body, CanonicalBody::ConvergenceProgress {
@@ -2547,7 +2169,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     retire_commands(&[remote_command]);
     let local_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(8).await;
+    await_reply(6).await;
     let original_local = await_fact(9).await;
     assert!(
         matches!(&original_local.body, CanonicalBody::ConvergenceProgress {
@@ -2588,7 +2210,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             .expect("same final call owner after actual Join");
         drop(original);
     }
-    assert!(requests.is_empty());
+
     host_exit.request_close().unwrap();
     drive_host();
     {
@@ -2618,7 +2240,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     assert!(
         matches!(&original_local.body, CanonicalBody::ConvergenceProgress { lifecycle_runtime_filters: Some(original), .. } if Arc::ptr_eq(original, &selection))
     );
-    requests.close_admission();
+
     bank.original_producer_exited();
     let mut closed = false;
     for _ in 0..16 {
@@ -2632,11 +2254,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         }
     }
     assert!(closed && bank.is_closed());
-    for mut position in reply_triggers.into_inner().unwrap() {
-        assert!(position.retire_ready_after_exit().unwrap());
-        position.close_after_exit().unwrap();
-    }
-    drop((requests, bank));
+    drop(bank);
     logical_work.body_exited().unwrap();
     logical_work.captures_exited().unwrap();
     logical_payer.finish().unwrap();
@@ -2654,470 +2272,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         .unwrap()
         .unwrap();
     assert!(host.is_empty() && runtime.is_empty() && fixture.ledger.is_empty());
-}
-
-#[tokio::test]
-async fn original_admission_freezes_creation_once_and_replays_the_same_payload() {
-    use crate::{
-        control_runtime::{
-            actor::CoordinatorActorKind,
-            host::{
-                CoordinatorLanePolicy, EffectSource, HostBinding, HostRegistry, PendingHandoff,
-                PreparedEffectJob, SourceProgress,
-            },
-            metrics::CoordinatorHostObservations,
-            transport_withdrawal::AttemptEffectEnvelope,
-        },
-        task_execution::{
-            creation::{PricedTaskCreation, tests::original_creation_seed},
-            host::transport::{
-                ActorTransportExecutor, AdmissionSource, FrozenSendRequests, PreparedSendBatch,
-                SendBindingError, SendKey,
-            },
-        },
-    };
-    use novarocks_attempt::{
-        effect::{
-            AttemptEffect, DispatchBatch, EffectBody, EffectClass, OperationIntent,
-            QueuedInputPayload,
-        },
-        input::SendGeneration,
-        start::PayloadRef,
-    };
-    use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-    use novarocks_execution_types::{OperationEnvelope, OperationKind};
-    use std::{num::NonZeroU64, time::Duration};
-
-    let fixture = Fixture::new();
-    let generation = Generation::new(1).unwrap();
-    let (mut parent, mut payer) = fixture
-        .scope
-        .reserve_next(
-            generation,
-            ReservationResources::work_only(),
-            WorkKind::Cleanup,
-            WorkAdmission::External,
-        )
-        .unwrap()
-        .bind(WorkKind::Cleanup)
-        .unwrap();
-    let id = AttemptActionId::new(NonZeroU64::MIN);
-    let key = SendKey {
-        operation: novarocks_execution_types::testkit::task_operation_id(),
-        generation: SendGeneration::new(id),
-    };
-    let payload = PayloadRef(NonZeroU64::MIN);
-    let seed = original_creation_seed();
-    let task = seed.identity();
-    let (quote, original) = PricedTaskCreation::quote(seed, payload).unwrap();
-    let operation = OperationIntent::CreateTask {
-        envelope: OperationEnvelope::with_default_wait(key.operation, OperationKind::CreateTask),
-        identity: task,
-        creation: payload,
-        queued_bytes: quote.queued_bytes,
-    };
-    let withdrawn = key;
-    let key = SendKey {
-        generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::new(2).unwrap())),
-        ..key
-    };
-    let replay = SendKey {
-        generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::new(3).unwrap())),
-        ..key
-    };
-    let effect = |send: SendKey, payload| {
-        AttemptEffectEnvelope::new(AttemptEffect {
-            id: send.generation.admission_effect(),
-            class: EffectClass::Business,
-            body: EffectBody::AdmitQueuedInput {
-                lane: operation.lane(),
-                operation: operation.clone(),
-                generation: send.generation,
-                payload,
-            },
-        })
-    };
-    struct Source {
-        scope: ScopeHandle,
-        admission: Arc<Mutex<AdmissionSource>>,
-        requests: Arc<Mutex<FrozenSendRequests>>,
-        completed: Arc<Mutex<VecDeque<InputId>>>,
-        retired: Arc<AtomicUsize>,
-        closing: bool,
-    }
-    impl EffectSource for Source {
-        fn prepay_result(
-            &mut self,
-            effect: &CoordinatorEffect,
-        ) -> Option<CausalInputObligation<CoordinatorActor>> {
-            let CoordinatorEffect::Attempt(effect) = effect else {
-                unreachable!()
-            };
-            self.admission
-                .lock()
-                .unwrap()
-                .prepay(
-                    effect,
-                    &self.requests.lock().unwrap(),
-                    novarocks_rpc_codec::TransportBudget::DEFAULT,
-                )
-                .unwrap()
-        }
-        fn bind_job(
-            &mut self,
-            _: &ActorRuntime<CoordinatorActor>,
-            _: &novarocks_control_runtime::actor_turn::ActorHostTurn<CoordinatorActor>,
-            ticket: &novarocks_control_runtime::actor_turn::EffectTicket<CoordinatorEffect>,
-            result: CausalInputObligation<CoordinatorActor>,
-        ) -> PreparedEffectJob {
-            self.admission.lock().unwrap().bind(ticket, result)
-        }
-        fn return_unclaimed_result(&mut self, result: CausalInputObligation<CoordinatorActor>) {
-            self.admission.lock().unwrap().return_unclaimed(result);
-        }
-        fn core_consumed(&mut self, _: &[InputId]) {}
-        fn transport_event(
-            &mut self,
-            effect: AttemptActionId,
-            original: super::TransportSourceEvent,
-        ) {
-            match original {
-                super::TransportSourceEvent::Result(result) => {
-                    assert_eq!(result.effect.protocol.id, effect);
-                    let input = self
-                        .admission
-                        .lock()
-                        .unwrap()
-                        .accept(result, &mut self.requests.lock().unwrap())
-                        .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)))
-                        .expect("original admitted input");
-                    self.completed.lock().unwrap().push_back(input);
-                }
-                super::TransportSourceEvent::Retired => {
-                    assert!(self.admission.lock().unwrap().transport_retired(effect));
-                    self.retired.fetch_add(1, Ordering::SeqCst);
-                }
-                original => std::panic::resume_unwind(Box::new(original)),
-            }
-        }
-        fn owner_failed_pending(&mut self, pending: PendingHandoff) {
-            std::panic::resume_unwind(Box::new(pending));
-        }
-        fn close_external(&mut self) {
-            self.closing = true;
-            self.scope.close_external().unwrap();
-        }
-        fn result_admission_closed(&self) -> bool {
-            self.closing
-        }
-        fn progress_retirement(
-            &mut self,
-            _: &ActorRuntime<CoordinatorActor>,
-            _: &novarocks_control_runtime::actor_turn::ActorHostTurn<CoordinatorActor>,
-            _: Tick,
-            budget: usize,
-        ) -> SourceProgress {
-            let mut admission = self.admission.lock().unwrap();
-            let mut units = 0;
-            let mut progressed = false;
-            if budget != 0 && admission.awaiting_result_retirement() != 0 {
-                progressed = admission.retire_result().unwrap();
-                units += 1;
-            }
-            if self.closing {
-                if units < budget && admission.close_one_idle().unwrap() {
-                    units += 1;
-                    progressed = true;
-                }
-                let reaped = self.scope.reap_ready(budget - units).unwrap();
-                units += reaped;
-                progressed |= reaped != 0;
-            }
-            let retired = self.closing && self.scope.join_ready().unwrap();
-            SourceProgress {
-                units,
-                progressed,
-                more: progressed && self.closing && !retired,
-                retired,
-            }
-        }
-    }
-    let refused = effect(withdrawn, QueuedInputPayload::NewCreation(payload));
-    let inbox = WithdrawalInbox::with_effect(
-        &fixture.scope,
-        [
-            refused.clone(),
-            effect(key, QueuedInputPayload::NewCreation(payload)),
-            effect(replay, QueuedInputPayload::AlreadyRetained),
-        ],
-    );
-    let position = CausalInputObligation::reserve_admitted(
-        &inbox.runtime,
-        &inbox.registration,
-        inbox.source,
-        InputClass::Lifecycle,
-        &parent,
-    )
-    .unwrap();
-    let command = || {
-        inbox
-            .runtime
-            .reserve_admitted_input_for(
-                &inbox.registration,
-                inbox.source,
-                InputClass::Lifecycle,
-                &parent,
-            )
-            .unwrap()
-            .fill(CoordinatorInput::Test(1))
-            .unwrap()
-    };
-    let first_command = command();
-    let mut admission = AdmissionSource::new(
-        &parent,
-        &payer,
-        generation,
-        observer(),
-        [VecDeque::from([position]), VecDeque::new()],
-    )
-    .unwrap_or_else(|_| panic!("original admission payer"));
-    admission
-        .install_creation(payload, original)
-        .unwrap_or_else(|_| panic!("original creation"));
-    let requests = Arc::new(Mutex::new(FrozenSendRequests::default()));
-    let admission = Arc::new(Mutex::new(admission));
-    let completed = Arc::new(Mutex::new(VecDeque::new()));
-    let retired = Arc::new(AtomicUsize::new(0));
-    let handle = Handle::current();
-    let host = HostRegistry::new(
-        inbox.runtime.clone(),
-        fixture.ledger.clone(),
-        Arc::new(CoordinatorHostObservations::new(Arc::new(
-            novarocks_control_runtime::actor_turn::ProcessClock::default(),
-        ))),
-    );
-    host.register(HostBinding {
-        scope: fixture.scope.clone(),
-        registration: inbox.registration.clone(),
-        kind: CoordinatorActorKind::Test,
-        config: WithdrawalInbox::CONFIG,
-        policy: CoordinatorLanePolicy::attempt(1),
-        executor: Arc::new(ActorTransportExecutor(handle.clone())),
-        source: Box::new(Source {
-            scope: fixture.scope.clone(),
-            admission: admission.clone(),
-            requests: requests.clone(),
-            completed: completed.clone(),
-            retired: retired.clone(),
-            closing: false,
-        }),
-        transport: Some(super::TransportRetirements::new(
-            inbox.runtime.clone(),
-            inbox.registration.clone(),
-            handle,
-            1,
-        )),
-        startup: None,
-        capacity: None,
-        membership: None,
-        local_exit: None,
-        ordered_observations: None,
-    })
-    .unwrap_or_else(|_| panic!("same original host route"));
-
-    assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    let mut first_turns = 0;
-    while let Some(turn) = inbox.runtime.claim_host_actor() {
-        host.drive(Tick(1), turn);
-        first_turns += 1;
-        assert!(first_turns <= 4, "a pending Join must let the host sleep");
-    }
-    assert!(first_turns > 0);
-    assert!(completed.lock().unwrap().is_empty());
-    inbox
-        .runtime
-        .retire_input(inbox.registration.actor(), first_command)
-        .unwrap();
-    inbox.assert_no_result();
-    assert!(!admission.lock().unwrap().can_release_creation(payload));
-    assert!(
-        admission
-            .lock()
-            .unwrap()
-            .take_unclaimed_creation()
-            .is_none()
-    );
-    refused.handoff().unwrap().withdraw();
-
-    let drive = || {
-        while let Some(turn) = inbox.runtime.claim_host_actor() {
-            host.drive(Tick(1), turn);
-        }
-        completed.lock().unwrap().pop_front()
-    };
-    let input = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(input) = drive() {
-                break input;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(matches!(
-        inbox.commit(input),
-        ExecutorFact::QueuedInputWithdrawn { operation, generation }
-            if operation == withdrawn.operation && generation == withdrawn.generation
-    ));
-    assert!(admission.lock().unwrap().can_release_creation(payload));
-    assert!(
-        requests
-            .lock()
-            .unwrap()
-            .creation_for_test(key.operation)
-            .is_none()
-    );
-    let create_command = command();
-    assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    let input = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(input) = drive() {
-                break input;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(
-        !admission.lock().unwrap().retire_result().unwrap(),
-        "uncommitted result still owns its paid role"
-    );
-    assert!(admission.lock().unwrap().take_unclaimed_grant().is_none());
-    let frozen = requests
-        .lock()
-        .unwrap()
-        .creation_for_test(key.operation)
-        .expect("the frozen request is installed before Core consumes the grant");
-    let ExecutorFact::QueuedInputGranted {
-        operation: admitted_operation,
-        grant,
-        queued_bytes,
-    } = inbox.commit(input)
-    else {
-        panic!("same queued input grant");
-    };
-    assert_eq!(
-        (admitted_operation, queued_bytes, grant.generation()),
-        (key.operation, quote.queued_bytes, key.generation)
-    );
-    let send = |operation: OperationIntent| {
-        AttemptEffectEnvelope::new(AttemptEffect {
-            id: AttemptActionId::new(NonZeroU64::new(4).unwrap()),
-            class: EffectClass::Business,
-            body: EffectBody::SendBatch {
-                batch: DispatchBatch {
-                    backend: task.worker_process_id(),
-                    lane: operation.lane(),
-                    control_progress: false,
-                    operations: Box::new([operation]),
-                    queued_bytes,
-                    queued_at: MonotonicInstant::ORIGIN,
-                    queued_inputs: Box::new([grant]),
-                },
-                reservation: Some(novarocks_attempt::capacity::ReservationToken(
-                    NonZeroU64::MIN,
-                )),
-            },
-        })
-    };
-    {
-        let requests = requests.lock().unwrap();
-        let prepared = PreparedSendBatch::resolve(send(operation.clone()), &requests).unwrap();
-        let [crate::task_execution::intent::OperationIntent::CreateTask(original)] =
-            prepared.operations()
-        else {
-            panic!("resolved the exact first creation");
-        };
-        assert!(original.same_original(&frozen));
-        let mut foreign = operation.clone();
-        let OperationIntent::CreateTask { creation, .. } = &mut foreign else {
-            unreachable!()
-        };
-        *creation = PayloadRef(NonZeroU64::new(2).unwrap());
-        assert!(matches!(
-            PreparedSendBatch::resolve(send(foreign), &requests),
-            Err(SendBindingError::WrongRequest)
-        ));
-    }
-    inbox
-        .runtime
-        .retire_input(inbox.registration.actor(), create_command)
-        .unwrap();
-    let second_command = command();
-    assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    let input = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(input) = drive() {
-                break input;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let ExecutorFact::QueuedInputGranted { grant: second, .. } = inbox.commit(input) else {
-        panic!("same paid result role admitted a fresh send generation");
-    };
-    assert_eq!(second.generation(), replay.generation);
-    assert_ne!(grant, second);
-    inbox
-        .runtime
-        .retire_input(inbox.registration.actor(), second_command)
-        .unwrap();
-    assert!(drive().is_none());
-    assert_eq!(retired.load(Ordering::SeqCst), 3);
-    {
-        let mut admission = admission.lock().unwrap();
-        assert!(admission.take_grant(grant, replay).is_none());
-        assert!(admission.take_grant(second, key).is_none());
-        let first = admission.take_grant(grant, key).expect("same first grant");
-        assert!(admission.take_unclaimed_creation().is_none());
-        let replay_grant = admission
-            .take_unclaimed_grant()
-            .expect("same unbound replay grant");
-        assert_eq!(replay_grant.key(), replay);
-        assert!(admission.take_unclaimed_grant().is_none());
-        assert_eq!(first.key(), key);
-        let (original_task, original_payload, seed) = admission
-            .take_unclaimed_creation()
-            .expect("original source row");
-        assert_eq!((original_task, original_payload), (task, payload));
-        assert!(admission.take_unclaimed_creation().is_none());
-        assert!(
-            seed.lock().unwrap().is_none(),
-            "the seed was frozen exactly once"
-        );
-        let Some(crate::task_execution::intent::OperationIntent::CreateTask(original)) =
-            requests.lock().unwrap().retire_creation(task, payload)
-        else {
-            panic!("publication installed the frozen request");
-        };
-        assert_eq!(original.envelope().operation_id(), key.operation);
-        assert_eq!(original.queued_bytes(), quote.queued_bytes);
-        assert!(original.same_original(&frozen));
-        drop((original, frozen));
-    }
-    fixture.scope.reap_ready(128).unwrap();
-    parent.body_exited().unwrap();
-    parent.captures_exited().unwrap();
-    payer.finish().unwrap();
-    host.close_registration();
-    while let Some(turn) = inbox.runtime.claim_host_actor() {
-        host.drive(Tick(1), turn);
-    }
-    assert!(host.is_empty() && inbox.runtime.is_empty() && fixture.ledger.is_empty());
 }
 
 /// Passive test observation of the SAME retained Join, including its actual

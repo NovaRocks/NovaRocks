@@ -18,9 +18,7 @@
 //! The closed typed operation surface, its receipts, and the machine-readable
 //! outcome classification.
 //!
-//! Eight typed operations and one logical status subscription are the whole
-//! control and observation surface of a task; the root result keeps its own
-//! data plane. Every operation carries its own identity and deadline, and
+//! The Root result has its own data plane. Each operation carries an identity and deadline, and
 //! every one produces its own receipt, so batching several onto one wire
 //! request never gives them shared atomicity, a shared revision, or a shared
 //! success.
@@ -30,7 +28,6 @@
 
 pub use novarocks_connector_types::OperationIdentity;
 use std::fmt;
-use std::num::NonZeroU64;
 use std::time::Duration;
 
 use std::sync::Arc;
@@ -42,82 +39,40 @@ use crate::task_execution::domain::{
     SplitOffer, SplitWatermark, TaskDomainKind,
 };
 use crate::task_execution::identity::{
-    AdmissionEpochCapability, AdmissionTicketId, IdentityMismatch, ParticipationRef, TaskIdentity,
-    TaskOperationId,
+    IdentityMismatch, ParticipationRef, TaskIdentity, TaskOperationId,
 };
-use crate::task_execution::lease::{LeaseReceipt, LeaseSequence, LeaseValidFor};
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
-use crate::task_execution::task_convergence::FinalTaskInfoKey;
+use crate::task_execution::task_stop::FinalTaskInfoKey;
 use crate::task_execution::transition::ParticipationState;
 
 /// The operations that make up the task control and observation surface.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum OperationKind {
-    AcquireParticipationAdmissionTicket,
+    CreationHeader,
     CreateTask,
     UpdateTask,
     UpdateParticipation,
     CancelTask,
     AbortParticipation,
-    QuiesceParticipation,
     ReleaseParticipation,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
-}
-
-/// Closed semantic shape used by independent dispatch, transport, and BE
-/// method policies. It separates the three UpdateParticipation commands that
-/// intentionally share one receipt kind.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum OperationShape {
-    AcquireParticipationAdmissionTicket,
-    EstablishParticipation,
-    CreateTask,
-    UpdateTask,
-    AdvanceParticipationDomain,
-    RenewParticipationLease,
-    CancelTask,
-    AbortParticipation,
-    QuiesceParticipation,
-    ReleaseParticipation,
-    FetchTaskDynamicFilters,
-    GetFinalTaskInfo,
-}
-
-impl OperationShape {
-    pub const fn kind(self) -> OperationKind {
-        match self {
-            Self::AcquireParticipationAdmissionTicket => {
-                OperationKind::AcquireParticipationAdmissionTicket
-            }
-            Self::EstablishParticipation
-            | Self::AdvanceParticipationDomain
-            | Self::RenewParticipationLease => OperationKind::UpdateParticipation,
-            Self::CreateTask => OperationKind::CreateTask,
-            Self::UpdateTask => OperationKind::UpdateTask,
-            Self::CancelTask => OperationKind::CancelTask,
-            Self::AbortParticipation => OperationKind::AbortParticipation,
-            Self::QuiesceParticipation => OperationKind::QuiesceParticipation,
-            Self::ReleaseParticipation => OperationKind::ReleaseParticipation,
-            Self::FetchTaskDynamicFilters => OperationKind::FetchTaskDynamicFilters,
-            Self::GetFinalTaskInfo => OperationKind::GetFinalTaskInfo,
-        }
-    }
+    GetFinalParticipationInfo,
 }
 
 impl OperationKind {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::AcquireParticipationAdmissionTicket => "AcquireParticipationAdmissionTicket",
+            Self::CreationHeader => "CreationHeader",
             Self::CreateTask => "CreateTask",
             Self::UpdateTask => "UpdateTask",
             Self::UpdateParticipation => "UpdateParticipation",
             Self::CancelTask => "CancelTask",
             Self::AbortParticipation => "AbortParticipation",
-            Self::QuiesceParticipation => "QuiesceParticipation",
             Self::ReleaseParticipation => "ReleaseParticipation",
             Self::FetchTaskDynamicFilters => "FetchTaskDynamicFilters",
             Self::GetFinalTaskInfo => "GetFinalTaskInfo",
+            Self::GetFinalParticipationInfo => "GetFinalParticipationInfo",
         }
     }
 }
@@ -211,41 +166,70 @@ impl ResultPacketSequence {
 pub struct MaxWait(Duration);
 
 impl MaxWait {
-    /// What a coordinator requests for an establish or a create, which may wait
-    /// on the creation gate.
+    /// Creation headers and Tasks share the heavy call budget.
     pub const DEFAULT_CREATE: Duration = Duration::from_secs(15);
 
     /// What a coordinator requests for an update, a read, a cancel, an abort, or
     /// a release.
     pub const DEFAULT_UPDATE: Duration = Duration::from_secs(5);
 
-    /// The largest wait this contract represents before clamping.
+    /// The upper bound of TaskOperationEnvelope.max_wait_millis.
     pub const MAX_REPRESENTABLE: Duration = Duration::from_secs(300);
 
     pub fn new(value: Duration) -> Result<Self, MaxWaitError> {
-        if value.is_zero() {
+        if value.as_millis() == 0 {
             return Err(MaxWaitError::Zero);
         }
         if value > Self::MAX_REPRESENTABLE {
             return Err(MaxWaitError::Overflow);
         }
-        Ok(Self(value))
+        Ok(Self(Duration::from_millis(value.as_millis() as u64)))
     }
 
     /// The default wait for one operation kind.
     pub fn default_for(kind: OperationKind) -> Self {
-        let value = match kind {
-            OperationKind::AcquireParticipationAdmissionTicket | OperationKind::CreateTask => {
-                Self::DEFAULT_CREATE
-            }
-            OperationKind::UpdateParticipation => Self::DEFAULT_CREATE,
-            _ => Self::DEFAULT_UPDATE,
-        };
-        Self(value)
+        OperationWaitCaps::DEFAULT.for_kind(kind)
     }
 
     pub const fn get(self) -> Duration {
         self.0
+    }
+}
+
+/// Role-local call caps. The coordinator limits every send by the remaining
+/// operation budget. The worker applies its own caps on the receiving clock.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct OperationWaitCaps {
+    create: MaxWait,
+    update: MaxWait,
+}
+impl OperationWaitCaps {
+    pub const DEFAULT: Self = Self {
+        create: MaxWait(MaxWait::DEFAULT_CREATE),
+        update: MaxWait(MaxWait::DEFAULT_UPDATE),
+    };
+
+    pub fn new(create: Duration, update: Duration) -> Option<Self> {
+        Some(Self {
+            create: MaxWait::new(create).ok()?,
+            update: MaxWait::new(update).ok()?,
+        })
+    }
+
+    pub const fn for_kind(self, kind: OperationKind) -> MaxWait {
+        match kind {
+            OperationKind::CreationHeader | OperationKind::CreateTask => self.create,
+            _ => self.update,
+        }
+    }
+
+    pub fn clamp(self, kind: OperationKind, requested: MaxWait) -> Duration {
+        self.for_kind(kind).min(requested).get()
+    }
+
+    /// Round down to the wire precision. A sub-millisecond remainder is spent.
+    pub fn remaining(self, kind: OperationKind, remaining: Duration) -> Option<MaxWait> {
+        MaxWait::new(remaining.min(self.for_kind(kind).get())).ok()
     }
 }
 
@@ -308,18 +292,13 @@ pub enum OperationOutcome {
     OperationTimedOut,
     /// A different task, stage, query, or backend process.
     IdentityMismatch,
-    /// Advance or renew reached a genuinely absent participation with no
-    /// retirement fence.
+    /// The operation requires a previously admitted participation.
     ParticipationNotEstablished,
-    /// An establish conflicted with the participation that already exists.
+    /// The creation header conflicts with the original shared facts.
     ParticipationConflict,
     /// A domain token was replayed with different content, skipped a value, or
     /// arrived after a seal.
     DomainConflict,
-    /// The application lease was not renewed before its backend-local expiry.
-    LeaseExpired,
-    /// A release found tasks, output, reads, or operations still draining.
-    ReleaseNotReady,
     /// A late operation reached a retained terminal participation without
     /// conflicting.
     ParticipationTerminalReceipt,
@@ -327,17 +306,13 @@ pub enum OperationOutcome {
     InvalidStateOrRequest,
     /// A terminal task received a new update it never applied.
     TerminalRejected,
-    /// The retained record was reaped, or a retirement fence rejected it.
+    /// The retained record is gone.
     Gone,
     /// A per-participation or per-backend capacity bound was reached. This fails
     /// closed rather than degrading: there is no older path to fall back to.
     ResourceExhausted,
-    /// Create arrived before its exact Participation establishment became Active.
-    /// No task was accepted; wait for the Establish receipt before retrying.
+    /// The original creation is being installed. No new work was accepted.
     NotReady,
-    /// Admission found an older unredeemed ticket for the same participation. The
-    /// new operation created no grant and may retry after bounded backoff.
-    AdmissionTicketStillActive,
     /// This item's reply would exceed the negotiated limit. It was not applied.
     ReplyCapacityExceeded,
 }
@@ -530,7 +505,6 @@ impl UpdateTaskReceipt {
 pub struct ParticipationReceipt {
     participation: ParticipationRef,
     state: ParticipationState,
-    lease: Option<LeaseReceipt>,
     domains: Vec<ParticipationDomainReceipt>,
 }
 
@@ -539,14 +513,8 @@ impl ParticipationReceipt {
         Self {
             participation,
             state,
-            lease: None,
             domains: Vec::new(),
         }
-    }
-
-    pub const fn with_lease(mut self, receipt: LeaseReceipt) -> Self {
-        self.lease = Some(receipt);
-        self
     }
 
     pub fn with_domains(mut self, domains: Vec<ParticipationDomainReceipt>) -> Self {
@@ -562,63 +530,16 @@ impl ParticipationReceipt {
         self.state
     }
 
-    pub const fn lease(&self) -> Option<LeaseReceipt> {
-        self.lease
-    }
-
     pub fn domains(&self) -> &[ParticipationDomainReceipt] {
         &self.domains
-    }
-}
-
-/// The immutable admission grant returned by the issuing worker.
-///
-/// The participation and validity are repeated deliberately. A caller validates the
-/// receipt against its exact request instead of treating possession of an
-/// opaque ticket id as proof that it was issued for the right attempt.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct ParticipationAdmissionTicketReceipt {
-    ticket_id: AdmissionTicketId,
-    participation: ParticipationRef,
-    valid_for: LeaseValidFor,
-}
-
-impl ParticipationAdmissionTicketReceipt {
-    pub const fn new(
-        ticket_id: AdmissionTicketId,
-        participation: ParticipationRef,
-        valid_for: LeaseValidFor,
-    ) -> Self {
-        Self {
-            ticket_id,
-            participation,
-            valid_for,
-        }
-    }
-
-    pub const fn ticket_id(self) -> AdmissionTicketId {
-        self.ticket_id
-    }
-
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
-    }
-
-    pub const fn valid_for(self) -> LeaseValidFor {
-        self.valid_for
     }
 }
 
 /// How a release request was answered.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ReleaseOutcome {
-    /// Shared resources were released and the participation is retained terminal.
+    /// Admission closed and the Worker took responsibility for cleanup.
     Released,
-    /// Local tasks, output, reads, or operations are still draining. The
-    /// participation stays active, this operation was not applied, and it does not
-    /// occupy the first-wins position, so the identical request may be
-    /// retried once state advances.
-    NotReady,
     /// The participation was already terminal. The receipt reports the original
     /// cause.
     AlreadyTerminal,
@@ -822,6 +743,12 @@ pub struct CreateTask {
 }
 
 impl CreateTask {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     pub fn try_new(
         operation_id: TaskOperationId,
         participation: ParticipationRef,
@@ -873,6 +800,12 @@ pub struct UpdateTask {
 }
 
 impl UpdateTask {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     /// Transfer the original domain vector without cloning its rich members.
     pub fn into_parts(self) -> (OperationEnvelope, TaskIdentity, Vec<TaskDomainUpdate>) {
         (self.envelope, self.identity, self.domains)
@@ -912,50 +845,6 @@ impl UpdateTask {
     }
 }
 
-/// Acquire worker-local capacity before creating a participation.
-#[derive(Copy, Clone, Debug)]
-pub struct AcquireParticipationAdmissionTicket {
-    envelope: OperationEnvelope,
-    participation: ParticipationRef,
-    valid_for: LeaseValidFor,
-    admission_epoch_capability: AdmissionEpochCapability,
-}
-
-impl AcquireParticipationAdmissionTicket {
-    pub fn new(
-        operation_id: TaskOperationId,
-        participation: ParticipationRef,
-        valid_for: LeaseValidFor,
-        admission_epoch_capability: AdmissionEpochCapability,
-    ) -> Self {
-        Self {
-            envelope: OperationEnvelope::with_default_wait(
-                operation_id,
-                OperationKind::AcquireParticipationAdmissionTicket,
-            ),
-            participation,
-            valid_for,
-            admission_epoch_capability,
-        }
-    }
-
-    pub const fn envelope(self) -> OperationEnvelope {
-        self.envelope
-    }
-
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
-    }
-
-    pub const fn valid_for(self) -> LeaseValidFor {
-        self.valid_for
-    }
-
-    pub const fn admission_epoch_capability(self) -> AdmissionEpochCapability {
-        self.admission_epoch_capability
-    }
-}
-
 /// Both ends project the canonical operation identity independently. Length
 /// prefixes preserve user and group boundaries, including embedded punctuation.
 pub fn operation_identity_fingerprint(identity: &OperationIdentity) -> ContentFingerprint {
@@ -980,11 +869,9 @@ pub fn operation_identity_fingerprint(identity: &OperationIdentity) -> ContentFi
 }
 
 /// Secret-free, typed equality projection for the semantic content of one
-/// establish request.
-///
-/// Operation, participation, and admission ticket remain separate identities. Credential material is deliberately absent.
+/// creation header. Credential material and routing identities are excluded.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct EstablishSemanticIdentity {
+pub struct CreationHeaderIdentity {
     identity: ContentFingerprint,
     catalog_binding: ContentFingerprint,
     requires_task_catalogs: bool,
@@ -992,10 +879,9 @@ pub struct EstablishSemanticIdentity {
     query_options: ContentFingerprint,
     credential_domain_id: CredentialDomainId,
     credential_epoch: CredentialEpoch,
-    initial_lease_valid_for: LeaseValidFor,
 }
 
-impl EstablishSemanticIdentity {
+impl CreationHeaderIdentity {
     /// Project already-frozen, secret-free content facts. This passive value
     /// grants no admission, credential access, transport or publication right.
     pub const fn from_facts(
@@ -1004,7 +890,6 @@ impl EstablishSemanticIdentity {
         query_options: ContentFingerprint,
         credential_domain_id: CredentialDomainId,
         credential_epoch: CredentialEpoch,
-        initial_lease_valid_for: LeaseValidFor,
         identity: ContentFingerprint,
     ) -> Self {
         Self {
@@ -1015,7 +900,6 @@ impl EstablishSemanticIdentity {
             query_options,
             credential_domain_id,
             credential_epoch,
-            initial_lease_valid_for,
         }
     }
 
@@ -1051,28 +935,19 @@ impl EstablishSemanticIdentity {
     pub const fn credential_epoch(self) -> CredentialEpoch {
         self.credential_epoch
     }
-
-    pub const fn initial_lease_valid_for(self) -> LeaseValidFor {
-        self.initial_lease_valid_for
-    }
 }
 
 /// Create one participation and install its shared facts atomically.
-///
-/// The initial lease is not a parameter of this type beyond its duration: its
-/// sequence is always zero, so an establish cannot carry any other.
 #[derive(Clone, Debug)]
-pub struct EstablishParticipation {
+pub struct ParticipationCreationHeader {
     identity: OperationIdentity,
     envelope: OperationEnvelope,
     participation: ParticipationRef,
-    admission_ticket_id: AdmissionTicketId,
     catalog_binding: Arc<dyn CodecOwnedContent>,
     requires_task_catalogs: bool,
     initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
-    initial_lease_valid_for: LeaseValidFor,
     query_deadline: Option<std::time::Instant>,
 }
 
@@ -1080,74 +955,70 @@ pub struct EstablishParticipation {
 /// Moving these fields performs no opaque getter, clone or destructor. The
 /// carrier itself grants no admission, execution or retirement authority.
 /// Consumers must supervise each external field independently during disposal.
-pub struct EstablishParticipationParts {
+pub struct ParticipationCreationHeaderParts {
     pub identity: OperationIdentity,
     pub envelope: OperationEnvelope,
     pub participation: ParticipationRef,
-    pub admission_ticket_id: AdmissionTicketId,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
     pub requires_task_catalogs: bool,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
-    pub initial_lease_valid_for: LeaseValidFor,
     pub query_deadline: Option<std::time::Instant>,
 }
 
-impl EstablishParticipation {
-    pub fn into_owned_parts(self) -> EstablishParticipationParts {
+impl ParticipationCreationHeader {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
+    pub fn into_owned_parts(self) -> ParticipationCreationHeaderParts {
         let Self {
             identity,
             envelope,
             participation,
-            admission_ticket_id,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
-            initial_lease_valid_for,
             query_deadline,
         } = self;
-        EstablishParticipationParts {
+        ParticipationCreationHeaderParts {
             identity,
             envelope,
             participation,
-            admission_ticket_id,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
-            initial_lease_valid_for,
             query_deadline,
         }
     }
     pub fn new(
         operation_id: TaskOperationId,
         participation: ParticipationRef,
-        admission_ticket_id: AdmissionTicketId,
         catalog_binding: Arc<dyn CodecOwnedContent>,
         initial_runtime_filter: Arc<dyn CodecOwnedContent>,
         query_options: Arc<dyn CodecOwnedContent>,
         initial_credential: CredentialUpdate,
-        initial_lease_valid_for: LeaseValidFor,
         identity: OperationIdentity,
     ) -> Self {
         Self {
             identity,
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
-                OperationKind::UpdateParticipation,
+                OperationKind::CreationHeader,
             ),
             participation,
-            admission_ticket_id,
             catalog_binding,
             requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             initial_credential,
-            initial_lease_valid_for,
             query_deadline: None,
         }
     }
@@ -1174,10 +1045,6 @@ impl EstablishParticipation {
         self.participation
     }
 
-    pub const fn admission_ticket_id(&self) -> AdmissionTicketId {
-        self.admission_ticket_id
-    }
-
     pub fn identity(&self) -> &OperationIdentity {
         &self.identity
     }
@@ -1199,23 +1066,9 @@ impl EstablishParticipation {
         &self.initial_credential
     }
 
-    /// Always zero. The type makes any other initial sequence unconstructible.
-    pub const fn initial_lease_sequence(&self) -> LeaseSequence {
-        LeaseSequence::INITIAL
-    }
-
-    pub const fn initial_lease_valid_for(&self) -> LeaseValidFor {
-        self.initial_lease_valid_for
-    }
-
-    /// The typed, secret-free facts that decide whether two Establish
-    /// requests have the same execution semantics.
-    ///
-    /// Routing and replay coordinates remain separate: operation, participation,
-    /// and admission ticket are deliberately absent.
-    /// Credential material is confidential and therefore cannot participate.
-    pub fn semantic_identity(&self) -> EstablishSemanticIdentity {
-        EstablishSemanticIdentity {
+    /// Shared content identity excludes secrets, timing and routing.
+    pub fn semantic_identity(&self) -> CreationHeaderIdentity {
+        CreationHeaderIdentity {
             identity: operation_identity_fingerprint(&self.identity),
             catalog_binding: self.catalog_binding.fingerprint(),
             requires_task_catalogs: self.requires_task_catalogs,
@@ -1223,7 +1076,6 @@ impl EstablishParticipation {
             query_options: self.query_options.fingerprint(),
             credential_domain_id: self.initial_credential.credential_domain_id(),
             credential_epoch: self.initial_credential.epoch(),
-            initial_lease_valid_for: self.initial_lease_valid_for,
         }
     }
 }
@@ -1240,6 +1092,12 @@ pub struct AdvanceParticipationDomain {
 }
 
 impl AdvanceParticipationDomain {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     /// Transfer the original shared-domain capability to its admitted owner.
     pub fn into_parts(
         self,
@@ -1278,89 +1136,6 @@ impl AdvanceParticipationDomain {
     }
 }
 
-/// Renew the application lease of one participation.
-#[derive(Clone, Debug)]
-pub struct RenewParticipationLease {
-    envelope: OperationEnvelope,
-    participation: ParticipationRef,
-    sequence: LeaseSequence,
-    valid_for: LeaseValidFor,
-}
-
-impl RenewParticipationLease {
-    pub fn new(
-        operation_id: TaskOperationId,
-        participation: ParticipationRef,
-        sequence: LeaseSequence,
-        valid_for: LeaseValidFor,
-    ) -> Self {
-        Self {
-            envelope: OperationEnvelope::with_default_wait(
-                operation_id,
-                OperationKind::UpdateParticipation,
-            ),
-            participation,
-            sequence,
-            valid_for,
-        }
-    }
-
-    pub const fn envelope(&self) -> OperationEnvelope {
-        self.envelope
-    }
-
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
-    }
-
-    pub const fn sequence(&self) -> LeaseSequence {
-        self.sequence
-    }
-
-    pub const fn valid_for(&self) -> LeaseValidFor {
-        self.valid_for
-    }
-}
-
-/// The closed command set of `UpdateParticipation`.
-#[derive(Clone, Debug)]
-pub enum UpdateParticipation {
-    Establish(EstablishParticipation),
-    AdvanceDomain(AdvanceParticipationDomain),
-    RenewLease(RenewParticipationLease),
-}
-
-impl UpdateParticipation {
-    pub const fn shape(&self) -> OperationShape {
-        match self {
-            Self::Establish(_) => OperationShape::EstablishParticipation,
-            Self::AdvanceDomain(_) => OperationShape::AdvanceParticipationDomain,
-            Self::RenewLease(_) => OperationShape::RenewParticipationLease,
-        }
-    }
-
-    pub const fn envelope(&self) -> OperationEnvelope {
-        match self {
-            Self::Establish(request) => request.envelope(),
-            Self::AdvanceDomain(request) => request.envelope(),
-            Self::RenewLease(request) => request.envelope(),
-        }
-    }
-
-    pub const fn participation(&self) -> ParticipationRef {
-        match self {
-            Self::Establish(request) => request.participation(),
-            Self::AdvanceDomain(request) => request.participation(),
-            Self::RenewLease(request) => request.participation(),
-        }
-    }
-
-    /// Whether this command may create the participation. Only an establish may.
-    pub const fn may_create(&self) -> bool {
-        matches!(self, Self::Establish(_))
-    }
-}
-
 /// Stand one task down normally.
 #[derive(Copy, Clone, Debug)]
 pub struct CancelTask {
@@ -1370,6 +1145,12 @@ pub struct CancelTask {
 }
 
 impl CancelTask {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     pub fn new(
         operation_id: TaskOperationId,
         identity: TaskIdentity,
@@ -1404,6 +1185,12 @@ pub struct AbortParticipation {
 }
 
 impl AbortParticipation {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     pub fn new(
         operation_id: TaskOperationId,
         participation: ParticipationRef,
@@ -1432,106 +1219,7 @@ impl AbortParticipation {
     }
 }
 
-/// Fence future task admission without claiming that owned work has stopped.
-#[derive(Copy, Clone, Debug)]
-pub struct QuiesceParticipation {
-    envelope: OperationEnvelope,
-    participation: ParticipationRef,
-}
-
-impl QuiesceParticipation {
-    pub fn new(operation_id: TaskOperationId, participation: ParticipationRef) -> Self {
-        Self {
-            envelope: OperationEnvelope::with_default_wait(
-                operation_id,
-                OperationKind::QuiesceParticipation,
-            ),
-            participation,
-        }
-    }
-
-    pub const fn envelope(self) -> OperationEnvelope {
-        self.envelope
-    }
-
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
-    }
-}
-
-/// An immutable admission cut and its current closing state.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QuiesceParticipationReceipt {
-    participation: ParticipationRef,
-    state: ParticipationState,
-    fence_revision: Option<NonZeroU64>,
-    accepted_count: u64,
-}
-
-impl QuiesceParticipationReceipt {
-    /// Records the original accepted count before the source commits the fence.
-    pub fn new_pending_fence(
-        participation: ParticipationRef,
-        accepted_count: u64,
-        state: ParticipationState,
-    ) -> Self {
-        Self {
-            participation,
-            state,
-            fence_revision: None,
-            accepted_count,
-        }
-    }
-
-    pub fn new_with_fence(
-        participation: ParticipationRef,
-        fence_revision: NonZeroU64,
-        accepted_count: u64,
-        state: ParticipationState,
-    ) -> Self {
-        Self {
-            fence_revision: Some(fence_revision),
-            ..Self::new_pending_fence(participation, accepted_count, state)
-        }
-    }
-
-    pub const fn fence_revision(&self) -> Option<NonZeroU64> {
-        self.fence_revision
-    }
-
-    pub const fn accepted_count(&self) -> u64 {
-        self.accepted_count
-    }
-
-    /// Seals a count-only receipt at its first observation revision.
-    pub fn with_fence_revision(mut self, revision: NonZeroU64) -> Option<Self> {
-        if self
-            .fence_revision
-            .is_some_and(|original| original != revision)
-        {
-            return None;
-        }
-        self.fence_revision = Some(revision);
-        Some(self)
-    }
-
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
-    }
-    pub const fn state(&self) -> ParticipationState {
-        self.state
-    }
-
-    pub fn with_state(mut self, state: ParticipationState) -> Self {
-        self.state = state;
-        self
-    }
-}
-
-/// Declare that no legal create can follow and close the shared participation.
-///
-/// It carries no task manifest and no digest. The backend verifies only what
-/// it can observe locally, and answers `NotReady` while anything still drains.
+/// Close admission and transfer cleanup responsibility to the Worker.
 #[derive(Copy, Clone, Debug)]
 pub struct ReleaseParticipation {
     envelope: OperationEnvelope,
@@ -1539,6 +1227,12 @@ pub struct ReleaseParticipation {
 }
 
 impl ReleaseParticipation {
+    /// Set the remaining call budget without changing the original operation identity.
+    pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
+        self.envelope.max_wait = wait;
+        self
+    }
+
     pub fn new(operation_id: TaskOperationId, participation: ParticipationRef) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
@@ -1560,8 +1254,7 @@ impl ReleaseParticipation {
 
 /// Read one task's dynamic filter domains.
 ///
-/// This is an observation read: it creates nothing, advances no status, and
-/// renews no lease.
+/// Observation never creates work or advances Task status.
 #[derive(Copy, Clone, Debug)]
 pub struct FetchTaskDynamicFilters {
     envelope: OperationEnvelope,
@@ -1668,604 +1361,6 @@ mod tests {
         };
         assert_eq!(domain.kind(), TaskDomainKind::SplitAssignment);
         assert_eq!(domain.progression(), DomainProgression::Apply);
-    }
-}
-
-#[cfg(test)]
-mod request_tests {
-    use super::{
-        AbortParticipation, AcquireParticipationAdmissionTicket, AdvanceParticipationDomain,
-        CancelTask, CreateTask, CredentialUpdate, EstablishParticipation, FetchTaskDynamicFilters,
-        GetFinalTaskInfo, OperationKind, ParticipationAdmissionTicketReceipt,
-        ParticipationDomainUpdate, ReleaseParticipation, RenewParticipationLease, RequestError,
-        SplitAssignmentIntent, TaskDomainUpdate, UpdateParticipation, UpdateTask,
-    };
-    use crate::task_execution::descriptor::{ExchangeTopology, TaskDescriptor};
-    use crate::task_execution::domain::{
-        CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-        CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
-        SplitSequence, TaskDomainKind,
-    };
-    use crate::task_execution::identity::{
-        AdmissionEpochCapability, AdmissionTicketId, IdentityField, IdentityMismatch,
-        ParticipationRef, TaskIdentity,
-    };
-    use crate::task_execution::lease::{LeaseSequence, LeaseValidFor};
-    use crate::task_execution::status::{AbortCause, CancelReason};
-    use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::WorkerProcessId;
-    use std::num::NonZeroUsize;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    #[derive(Debug)]
-    struct FakeContent(u8);
-
-    impl CodecOwnedContent for FakeContent {
-        fn fingerprint(&self) -> ContentFingerprint {
-            ContentFingerprint::from_bytes([self.0; 16])
-        }
-
-        fn encoded_len(&self) -> usize {
-            64
-        }
-    }
-
-    /// A stand-in secret. The sentinel must never appear in any rendering.
-    struct FakeSecret(&'static str);
-
-    const SECRET_SENTINEL: &str = "NOVAROCKS_SECRET_SENTINEL";
-
-    impl ConfidentialContent for FakeSecret {
-        fn encoded_len(&self) -> usize {
-            self.0.len()
-        }
-
-        fn matches(&self, other: &dyn ConfidentialContent) -> bool {
-            self.encoded_len() == other.encoded_len()
-        }
-    }
-
-    fn content() -> Arc<dyn CodecOwnedContent> {
-        content_with(5)
-    }
-
-    fn content_with(fingerprint: u8) -> Arc<dyn CodecOwnedContent> {
-        Arc::new(FakeContent(fingerprint))
-    }
-
-    fn execution() -> QueryExecutionId {
-        QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))
-            .expect("nonzero query")
-    }
-
-    fn task(id: u32, backend: WorkerProcessId) -> TaskIdentity {
-        TaskIdentity::new(
-            execution(),
-            StageId::new(1).expect("nonzero stage"),
-            TaskId::new(id).expect("nonzero task"),
-            backend,
-        )
-    }
-
-    fn descriptor(identity: TaskIdentity) -> TaskDescriptor {
-        TaskDescriptor::try_new(
-            identity,
-            UniqueId::new(1, 2),
-            NonZeroUsize::new(1).expect("nonzero"),
-            Vec::new(),
-            ExchangeTopology::default(),
-        )
-        .expect("legal descriptor")
-    }
-
-    fn credential() -> CredentialUpdate {
-        CredentialUpdate::new(
-            CredentialDomainId::new(1),
-            CredentialEpoch::FIRST,
-            Arc::new(FakeSecret(SECRET_SENTINEL)),
-        )
-    }
-
-    fn valid_for() -> LeaseValidFor {
-        LeaseValidFor::new(Duration::from_secs(30)).expect("representable")
-    }
-
-    #[test]
-    fn a_create_request_takes_its_identity_from_its_required_descriptor() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let identity = task(1, backend);
-        let participation = ParticipationRef::new(execution(), coordinator, backend);
-
-        let request = CreateTask::try_new(
-            crate::testkit::task_operation_id(),
-            participation,
-            descriptor(identity),
-            Vec::new(),
-        )
-        .expect("matching participation");
-        assert_eq!(request.identity(), identity);
-        assert_eq!(request.participation(), participation);
-        assert_eq!(request.envelope().kind(), OperationKind::CreateTask);
-        assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(15));
-        assert!(request.initial_domains().is_empty());
-    }
-
-    #[test]
-    fn a_create_request_rejects_a_participation_for_another_backend() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = task(1, backend);
-        let wrong = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        assert_eq!(
-            CreateTask::try_new(
-                crate::testkit::task_operation_id(),
-                wrong,
-                descriptor(identity),
-                Vec::new()
-            )
-            .expect_err("mismatched backend must fail closed"),
-            RequestError::ParticipationMismatch(IdentityMismatch::new(
-                IdentityField::BackendProcess
-            ))
-        );
-    }
-
-    #[test]
-    fn an_update_must_carry_at_least_one_domain_change() {
-        let identity = task(1, novarocks_cluster_types::testkit::worker_process_id());
-        assert_eq!(
-            UpdateTask::try_new(crate::testkit::task_operation_id(), identity, Vec::new())
-                .expect_err("an empty update is meaningless"),
-            RequestError::EmptyUpdate
-        );
-        assert_eq!(
-            UpdateTask::try_new(
-                crate::testkit::task_operation_id(),
-                identity,
-                vec![TaskDomainUpdate::OpenExchangeEdges {
-                    version: EdgeOpenVersion::FIRST,
-                    edges: Vec::new(),
-                }]
-            )
-            .expect_err("an edge-open must name an edge"),
-            RequestError::EmptyEdgeSet
-        );
-
-        let request = UpdateTask::try_new(
-            crate::testkit::task_operation_id(),
-            identity,
-            vec![TaskDomainUpdate::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: vec![ExchangeEdgeId::new(1).expect("nonzero")],
-            }],
-        )
-        .expect("legal update");
-        assert_eq!(request.identity(), identity);
-        assert_eq!(request.envelope().kind(), OperationKind::UpdateTask);
-        assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(5));
-        assert_eq!(
-            request.domains()[0].kind(),
-            TaskDomainKind::OpenExchangeEdges
-        );
-    }
-
-    #[test]
-    fn a_split_intent_carries_neutral_tokens_and_a_codec_owned_payload() {
-        let node = PlanNodeId::new(4).expect("nonnegative");
-        let first = SplitSequence::new(1).expect("nonzero");
-        let last = SplitSequence::new(3).expect("nonzero");
-        assert!(
-            SplitOffer::batch(last, first, false).is_none(),
-            "a descending batch is not a batch"
-        );
-        let offer = SplitOffer::batch(first, last, true).expect("legal batch");
-        let intent = SplitAssignmentIntent::new(node, offer, content());
-        assert_eq!(intent.node(), node);
-        assert_eq!(intent.offer().range(), Some((first, last)));
-        assert!(intent.no_more_splits());
-
-        // A standalone terminal marker names no range at all, so nothing about
-        // it can be read as a claim to have delivered sequence 1.
-        let seal = SplitAssignmentIntent::new(node, SplitOffer::Seal, content());
-        assert_eq!(seal.offer().range(), None);
-        assert!(seal.no_more_splits());
-        assert_eq!(intent.payload().encoded_len(), 64);
-        assert_eq!(
-            TaskDomainUpdate::SplitAssignment(intent).kind(),
-            TaskDomainKind::SplitAssignment
-        );
-    }
-
-    #[test]
-    fn only_establish_may_create_a_participation() {
-        let participation = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let establish = UpdateParticipation::Establish(EstablishParticipation::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            AdmissionTicketId::try_from_bytes([0x51; 16]).expect("nonzero ticket"),
-            content(),
-            content(),
-            content(),
-            credential(),
-            valid_for(),
-            crate::OperationIdentity::Background,
-        ));
-        let advance = UpdateParticipation::AdvanceDomain(AdvanceParticipationDomain::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            ParticipationDomainUpdate::SharedDynamicFilter {
-                version: DomainVersion::FIRST,
-                payload: content(),
-            },
-        ));
-        let renew = UpdateParticipation::RenewLease(RenewParticipationLease::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            LeaseSequence::new(1),
-            valid_for(),
-        ));
-
-        assert!(establish.may_create());
-        assert!(!advance.may_create());
-        assert!(!renew.may_create());
-        for request in [&establish, &advance, &renew] {
-            assert_eq!(request.participation(), participation);
-            assert_eq!(
-                request.envelope().kind(),
-                OperationKind::UpdateParticipation
-            );
-        }
-    }
-
-    #[test]
-    fn an_establish_can_only_ever_carry_lease_sequence_zero() {
-        let participation = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let establish = EstablishParticipation::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            AdmissionTicketId::try_from_bytes([0x52; 16]).expect("nonzero ticket"),
-            content(),
-            content(),
-            content(),
-            credential(),
-            valid_for(),
-            crate::OperationIdentity::Background,
-        );
-        assert_eq!(establish.initial_lease_sequence(), LeaseSequence::INITIAL);
-        assert!(establish.initial_lease_sequence().is_initial());
-        assert_eq!(establish.initial_lease_valid_for(), valid_for());
-        assert_eq!(
-            establish.initial_credential().epoch(),
-            CredentialEpoch::FIRST
-        );
-    }
-
-    #[test]
-    fn establish_semantic_identity_tracks_each_public_semantic_fact() {
-        let participation = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let operation = crate::testkit::task_operation_id();
-        let ticket = AdmissionTicketId::try_from_bytes([0x61; 16]).expect("nonzero ticket");
-        let establish = |catalog,
-                         runtime_filter,
-                         query_options,
-                         credential_domain_id,
-                         credential_epoch,
-                         secret,
-                         lease_seconds| {
-            EstablishParticipation::new(
-                operation,
-                participation,
-                ticket,
-                content_with(catalog),
-                content_with(runtime_filter),
-                content_with(query_options),
-                CredentialUpdate::new(
-                    credential_domain_id,
-                    credential_epoch,
-                    Arc::new(FakeSecret(secret)),
-                ),
-                LeaseValidFor::new(Duration::from_secs(lease_seconds))
-                    .expect("a legal lease duration"),
-                crate::OperationIdentity::Background,
-            )
-        };
-        let baseline = establish(
-            1,
-            2,
-            3,
-            CredentialDomainId::new(4),
-            CredentialEpoch::FIRST,
-            "a",
-            30,
-        )
-        .semantic_identity();
-
-        assert_ne!(
-            baseline,
-            establish(
-                9,
-                2,
-                3,
-                CredentialDomainId::new(4),
-                CredentialEpoch::FIRST,
-                "a",
-                30,
-            )
-            .semantic_identity()
-        );
-        assert_ne!(
-            baseline,
-            establish(
-                1,
-                9,
-                3,
-                CredentialDomainId::new(4),
-                CredentialEpoch::FIRST,
-                "a",
-                30,
-            )
-            .semantic_identity()
-        );
-        assert_ne!(
-            baseline,
-            establish(
-                1,
-                2,
-                9,
-                CredentialDomainId::new(4),
-                CredentialEpoch::FIRST,
-                "a",
-                30,
-            )
-            .semantic_identity()
-        );
-        assert_ne!(
-            baseline,
-            establish(
-                1,
-                2,
-                3,
-                CredentialDomainId::new(9),
-                CredentialEpoch::FIRST,
-                "a",
-                30,
-            )
-            .semantic_identity()
-        );
-        assert_ne!(
-            baseline,
-            establish(
-                1,
-                2,
-                3,
-                CredentialDomainId::new(4),
-                CredentialEpoch::new(2).expect("nonzero"),
-                "a",
-                30,
-            )
-            .semantic_identity()
-        );
-        assert_ne!(
-            baseline,
-            establish(
-                1,
-                2,
-                3,
-                CredentialDomainId::new(4),
-                CredentialEpoch::FIRST,
-                "a",
-                31,
-            )
-            .semantic_identity()
-        );
-
-        let same_facts_different_secret = establish(
-            1,
-            2,
-            3,
-            CredentialDomainId::new(4),
-            CredentialEpoch::FIRST,
-            SECRET_SENTINEL,
-            30,
-        );
-        assert_eq!(baseline, same_facts_different_secret.semantic_identity());
-
-        let different_routing_identity = EstablishParticipation::new(
-            crate::testkit::task_operation_id(),
-            ParticipationRef::new(
-                QueryExecutionId::new(
-                    QueryId::new(8, 10),
-                    AttemptId::new(2).expect("nonzero attempt"),
-                )
-                .expect("nonzero query"),
-                novarocks_cluster_types::testkit::coordinator_process_id(),
-                novarocks_cluster_types::testkit::worker_process_id(),
-            ),
-            AdmissionTicketId::try_from_bytes([0x62; 16]).expect("nonzero ticket"),
-            content_with(1),
-            content_with(2),
-            content_with(3),
-            CredentialUpdate::new(
-                CredentialDomainId::new(4),
-                CredentialEpoch::FIRST,
-                Arc::new(FakeSecret("different secret")),
-            ),
-            LeaseValidFor::new(Duration::from_secs(30)).expect("a legal lease duration"),
-            crate::OperationIdentity::Background,
-        );
-        assert_eq!(baseline, different_routing_identity.semantic_identity());
-
-        assert_eq!(
-            baseline.catalog_binding(),
-            ContentFingerprint::from_bytes([1; 16])
-        );
-        assert_eq!(
-            baseline.initial_runtime_filter(),
-            ContentFingerprint::from_bytes([2; 16])
-        );
-        assert_eq!(
-            baseline.query_options(),
-            ContentFingerprint::from_bytes([3; 16])
-        );
-        assert_eq!(baseline.credential_domain_id(), CredentialDomainId::new(4));
-        assert_eq!(baseline.credential_epoch(), CredentialEpoch::FIRST);
-        assert_eq!(
-            baseline.initial_lease_valid_for().get(),
-            Duration::from_secs(30)
-        );
-    }
-
-    #[test]
-    fn admission_ticket_request_and_receipt_bind_exact_participation_and_validity() {
-        let participation = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let valid_for = valid_for();
-        let request = AcquireParticipationAdmissionTicket::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            valid_for,
-            AdmissionEpochCapability::try_from_bytes([0x51; 16]).expect("nonzero epoch"),
-        );
-        assert_eq!(
-            request.envelope().kind(),
-            OperationKind::AcquireParticipationAdmissionTicket
-        );
-        assert_eq!(request.participation(), participation);
-        assert_eq!(request.valid_for(), valid_for);
-
-        let ticket_id = AdmissionTicketId::try_from_bytes([0x53; 16]).expect("nonzero ticket");
-        let receipt = ParticipationAdmissionTicketReceipt::new(ticket_id, participation, valid_for);
-        assert_eq!(receipt.ticket_id(), ticket_id);
-        assert_eq!(receipt.participation(), participation);
-        assert_eq!(receipt.valid_for(), valid_for);
-    }
-
-    #[test]
-    fn credential_material_never_appears_in_any_rendering() {
-        let update = credential();
-        let rendered = format!("{update:?}");
-        assert!(
-            !rendered.contains(SECRET_SENTINEL),
-            "credential material leaked into Debug: {rendered}"
-        );
-        assert!(rendered.contains("<redacted>"), "{rendered}");
-        assert!(rendered.contains("epoch"), "{rendered}");
-
-        let domain = ParticipationDomainUpdate::Credential(credential());
-        let rendered = format!("{domain:?}");
-        assert!(!rendered.contains(SECRET_SENTINEL), "{rendered}");
-
-        // Same-epoch equality is answered by the owner of the live material,
-        // never by a digest of it.
-        assert!(update.matches_installed(&FakeSecret(SECRET_SENTINEL)));
-        assert!(!update.matches_installed(&FakeSecret("shorter")));
-    }
-
-    #[test]
-    fn the_remaining_requests_carry_their_own_kind_and_deadline() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = task(1, backend);
-        let participation = ParticipationRef::new(
-            execution(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            backend,
-        );
-
-        let cancel = CancelTask::new(
-            crate::testkit::task_operation_id(),
-            identity,
-            CancelReason::UpstreamNoLongerNeeded,
-        );
-        assert_eq!(cancel.envelope().kind(), OperationKind::CancelTask);
-        assert_eq!(cancel.reason(), CancelReason::UpstreamNoLongerNeeded);
-
-        let abort = AbortParticipation::new(
-            crate::testkit::task_operation_id(),
-            participation,
-            AbortCause::LeaseExpired,
-        );
-        assert_eq!(abort.envelope().kind(), OperationKind::AbortParticipation);
-        assert_eq!(abort.cause(), AbortCause::LeaseExpired);
-
-        let release = ReleaseParticipation::new(crate::testkit::task_operation_id(), participation);
-        assert_eq!(
-            release.envelope().kind(),
-            OperationKind::ReleaseParticipation
-        );
-        assert_eq!(release.participation(), participation);
-
-        let fetch = FetchTaskDynamicFilters::new(
-            crate::testkit::task_operation_id(),
-            identity,
-            Some(DomainVersion::FIRST),
-        );
-        assert_eq!(
-            fetch.envelope().kind(),
-            OperationKind::FetchTaskDynamicFilters
-        );
-        assert_eq!(fetch.acknowledged_version(), Some(DomainVersion::FIRST));
-        assert_eq!(
-            FetchTaskDynamicFilters::new(crate::testkit::task_operation_id(), identity, None)
-                .acknowledged_version(),
-            None
-        );
-
-        let key = crate::FinalTaskInfoKey::new(identity, crate::TaskConvergenceVersion::FIRST);
-        let info = GetFinalTaskInfo::new(crate::testkit::task_operation_id(), key);
-        assert_eq!(info.envelope().kind(), OperationKind::GetFinalTaskInfo);
-        assert_eq!(info.identity(), identity);
-        assert_eq!(info.key(), key);
-
-        for wait in [
-            cancel.envelope().max_wait(),
-            abort.envelope().max_wait(),
-            release.envelope().max_wait(),
-            fetch.envelope().max_wait(),
-            info.envelope().max_wait(),
-        ] {
-            assert_eq!(wait.get(), Duration::from_secs(5));
-        }
-    }
-
-    #[test]
-    fn every_request_carries_a_distinct_operation_id() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = task(1, backend);
-        let first = CancelTask::new(
-            crate::testkit::task_operation_id(),
-            identity,
-            CancelReason::UpstreamNoLongerNeeded,
-        );
-        let second = CancelTask::new(
-            crate::testkit::task_operation_id(),
-            identity,
-            CancelReason::UpstreamNoLongerNeeded,
-        );
-        assert_ne!(
-            first.envelope().operation_id(),
-            second.envelope().operation_id()
-        );
     }
 }
 

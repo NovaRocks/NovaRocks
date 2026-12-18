@@ -25,7 +25,12 @@ fn original_error() -> QueryExecutionError {
     )
 }
 fn decoded() -> Fixture {
-    let mut f = Fixture::new(LogicalOutputMode::InternalResultStream);
+    decode_with_profile(false)
+}
+fn decode_with_profile(enabled: bool) -> Fixture {
+    let mut original = start(LogicalOutputMode::InternalResultStream);
+    original.policy.retain_diagnostics = enabled;
+    let mut f = Fixture::with_start(original);
     f.begin();
     let status = TaskStatus::try_new(
         root(1),
@@ -280,32 +285,8 @@ fn assert_no_ready(f: &Fixture) {
     )));
 }
 
-fn seal_reply_without_driving(f: &mut Fixture) {
+fn await_seal_reply(f: &mut Fixture) {
     f.finished_root();
-    let seal = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
-        )
-    });
-    let LogicalEffectBody::AttemptPort(seal) = seal.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::SealRequest { token } = seal.body else {
-        unreachable!()
-    };
-    f.send_once(
-        LogicalInput::AttemptPort(Box::new(AttemptToLogical {
-            activation: activation(1),
-            action: AttemptActionId::new(std::num::NonZeroU64::new(900).unwrap()),
-            body: AttemptToLogicalBody::SealResult {
-                token,
-                result: Ok(std::sync::Arc::from([])),
-            },
-        })),
-        0,
-    );
     assert_no_ready(f);
 }
 
@@ -317,7 +298,7 @@ fn queued_authoritative_root_failure_prevents_the_ready_cut_and_keeps_exact_task
     use novarocks_execution_types::{TaskFailure, TerminationDetail};
     let mut f = decoded();
     let request = proposal(&mut f);
-    seal_reply_without_driving(&mut f);
+    await_seal_reply(&mut f);
     let original = original_task_failure();
     let selected = SelectedTaskTermination::new(
         match original.input().site() {
@@ -392,10 +373,10 @@ fn original_internal_end_failure_rejects_the_pending_proof_without_losing_task_i
 }
 
 #[test]
-fn registry_close_queued_after_seal_waits_for_original_scope_verdict_without_ready() {
+fn registry_close_before_seal_waits_for_original_scope_verdict_without_ready() {
     let mut f = decoded();
     let request = proposal(&mut f);
-    seal_reply_without_driving(&mut f);
+    await_seal_reply(&mut f);
     f.send(LogicalInput::RegistryClose(RegistryClose::Shutdown));
     assert_no_ready(&f);
     assert_eq!(f.core.facts().conclusion(), None);
@@ -677,4 +658,49 @@ fn original_read_close_refusal_preserves_ready_and_is_not_actual_exit() {
     assert!(f.effects.iter().any(|effect|matches!(&effect.body,LogicalEffectBody::SupervisionFailed(original) if *original==error)));
     assert!(!has_begin_convergence(&f));
     assert!(!f.core.facts().protocol_join_ready());
+}
+
+#[test]
+fn profile_publication_and_lifecycle_filter_observations_are_independent() {
+    for profile_first in [true, false] {
+        let mut f = decode_with_profile(true);
+        proposal(&mut f);
+        f.finished_root();
+        f.seal();
+        record_cut(&mut f);
+        let count = |f: &Fixture| {
+            f.effects
+                .iter()
+                .filter(|effect| {
+                    matches!(
+                        effect.body,
+                        LogicalEffectBody::Consumer(ConsumerEffect::PublishDiagnostics { .. })
+                    )
+                })
+                .count()
+        };
+        let lifecycle = AttemptToLogicalBody::ConvergenceProgress {
+            local_exited: false,
+            closure: None,
+            lifecycle_runtime_filters: Some(std::sync::Arc::new(
+                novarocks_coordination_types::RuntimeFilterDiagnostic {
+                    contributions: Vec::new(),
+                    complete: true,
+                },
+            )),
+        };
+        assert_eq!(count(&f), 0);
+        if profile_first {
+            f.port(AttemptToLogicalBody::DiagnosticsPublished);
+            assert_eq!(count(&f), 1);
+            f.port(lifecycle);
+        } else {
+            f.port(lifecycle);
+            assert_eq!(count(&f), 0);
+            f.port(AttemptToLogicalBody::DiagnosticsPublished);
+        }
+        f.port(AttemptToLogicalBody::DiagnosticsPublished);
+        assert_eq!(count(&f), 1);
+        assert!(f.now < f.core.facts().ready_cut().unwrap().diagnostic_deadline);
+    }
 }

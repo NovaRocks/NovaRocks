@@ -1039,7 +1039,7 @@ pub(crate) mod boundary_tests {
             QueryFailureReason::TransportDeadline,
             QueryFailureReason::TransportRefused,
             QueryFailureReason::ObservationLost,
-            QueryFailureReason::TaskLeaseExpired,
+            QueryFailureReason::TaskAbandoned,
         ] {
             let input = ExecutionFailureInput::new(
                 reason.failure_fact(),

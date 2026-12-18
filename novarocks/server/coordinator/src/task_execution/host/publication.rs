@@ -29,15 +29,14 @@ use crate::{
             RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
         },
         runtime_filter_terminal_rollup::{
-            RuntimeFilterParticipantTerminalTelemetry, project_release_contribution,
-            rollup_projected_release_contributions,
+            RuntimeFilterParticipantTerminalTelemetry, project_participation_contribution,
+            rollup_projected_participation_contributions,
         },
     },
     task_execution::{
         error::TaskExecutionError,
-        intent::{AckPayload, OperationAcknowledgement},
         profile_diagnostics::{
-            ProfileSplitDiagnostic, ReleasedRuntimeFilterContributions, TaskFinalInfoCollector,
+            ParticipationRuntimeFilterContributions, ProfileSplitDiagnostic, TaskFinalInfoCollector,
         },
         protocol_facts::AttemptProtocolFactsPublisher,
     },
@@ -58,7 +57,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{
-    ParticipationRef, ReleaseOutcome, SafeDetail, TaskIdentity, failure::FailureProjection,
+    ParticipationRef, SafeDetail, TaskIdentity, failure::FailureProjection,
 };
 use novarocks_query::{
     api::{ComputationReadyToken, QueryExecutionError},
@@ -114,26 +113,26 @@ pub(crate) trait OriginalDiagnosticRecords: Send + Sync {
 
 type SplitProfileLookup = (PayloadRef, Arc<OnceLock<SplitSourceProfile>>);
 
-struct ReleaseDiagnostic {
+struct ParticipationDiagnostic {
     reference: PayloadRef,
     telemetry: QueryTerminalProfileContributionTelemetry,
 }
 
 /// Move the original reply aliases to the credentialed disposal executor.
-pub(crate) struct RetainedReleaseDiagnostics(Box<[Option<ReleaseDiagnostic>]>);
+pub(crate) struct RetainedParticipationDiagnostics(Box<[Option<ParticipationDiagnostic>]>);
 
-struct ReleaseDiagnosticRows {
-    profile: Option<RetainedReleaseDiagnostics>,
-    lifecycle: Option<Box<[Option<LifecycleReleaseDiagnostic>]>>,
+struct ParticipationDiagnosticRows {
+    profile: Option<RetainedParticipationDiagnostics>,
+    lifecycle: Option<Box<[Option<LifecycleParticipationDiagnostic>]>>,
 }
 
-struct LifecycleReleaseDiagnostic {
+struct LifecycleParticipationDiagnostic {
     reference: PayloadRef,
     telemetry: RuntimeFilterParticipantTerminalTelemetry,
 }
 
-/// Exact immutable manifest binding and one preallocated release cell per
-/// participant. A terminal release is first-wins for that participant, and
+/// Exact immutable manifest binding and one preallocated diagnostic cell per
+/// participant. The original short read is first-wins for that participant, and
 /// only the Core can select its reference for publication.
 pub(crate) struct AttemptDiagnosticSources {
     activation: AttemptActivationIdentity,
@@ -142,7 +141,7 @@ pub(crate) struct AttemptDiagnosticSources {
     fragments: Box<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
     split: Option<SplitProfileLookup>,
     observe_lifecycle: bool,
-    releases: Mutex<ReleaseDiagnosticRows>,
+    contributions: Mutex<ParticipationDiagnosticRows>,
 }
 
 impl AttemptDiagnosticSources {
@@ -156,7 +155,7 @@ impl AttemptDiagnosticSources {
             expected_split,
             split.as_ref().map(|(reference, _)| *reference)
         );
-        let participations: Box<_> = plan.establish_material.keys().copied().collect();
+        let participations: Box<_> = plan.headers.keys().copied().collect();
         assert!(
             participations
                 .windows(2)
@@ -164,7 +163,7 @@ impl AttemptDiagnosticSources {
             "the original attempt has one participation per backend"
         );
         let profile = start.activation.policy.retain_diagnostics.then(|| {
-            RetainedReleaseDiagnostics(
+            RetainedParticipationDiagnostics(
                 std::iter::repeat_with(|| None)
                     .take(participations.len())
                     .collect(),
@@ -187,29 +186,29 @@ impl AttemptDiagnosticSources {
                 .collect(),
             split,
             observe_lifecycle,
-            releases: Mutex::new(ReleaseDiagnosticRows { profile, lifecycle }),
+            contributions: Mutex::new(ParticipationDiagnosticRows { profile, lifecycle }),
         })
     }
 
-    /// Bind one physical send's paid receipt to its original participation.
+    /// Bind the single short read to its original participation.
     /// The ref is minted in the same host namespace before the producer starts.
-    pub(crate) fn release_report(
+    pub(crate) fn participation_report(
         self: &Arc<Self>,
         participation: ParticipationRef,
         reference: PayloadRef,
-    ) -> Option<DiagnosticReleaseReport> {
+    ) -> Option<ParticipationInfoReport> {
         let index = self.participations.binary_search(&participation).ok()?;
-        Some(DiagnosticReleaseReport {
+        Some(ParticipationInfoReport {
             source: Arc::clone(self),
             index,
             reference,
         })
     }
 
-    pub(crate) fn take_release_records(&self) -> Option<RetainedReleaseDiagnostics> {
-        self.releases
+    pub(crate) fn take_participation_records(&self) -> Option<RetainedParticipationDiagnostics> {
+        self.contributions
             .lock()
-            .expect("original release diagnostics")
+            .expect("original participation diagnostics")
             .profile
             .take()
     }
@@ -221,9 +220,9 @@ impl AttemptDiagnosticSources {
         selection: Option<&RuntimeFilterDiagnostic>,
     ) -> Option<RuntimeFilterTerminalRollupSnapshot> {
         let mut rows = self
-            .releases
+            .contributions
             .lock()
-            .expect("original release diagnostics")
+            .expect("original participation diagnostics")
             .lifecycle
             .take()?;
         let incomplete = || {
@@ -256,7 +255,7 @@ impl AttemptDiagnosticSources {
             selected.push(row.telemetry);
         }
         Some(RuntimeFilterTerminalRollupSnapshot::Available(
-            rollup_projected_release_contributions(selected),
+            rollup_projected_participation_contributions(selected),
         ))
     }
 }
@@ -278,8 +277,11 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
                     .participations
                     .binary_search_by_key(&backend, |part| part.worker_process_id())
                     .ok()?;
-                let releases = self.releases.lock().expect("original release diagnostics");
-                let original = releases.profile.as_ref()?.0[index].as_ref()?;
+                let contributions = self
+                    .contributions
+                    .lock()
+                    .expect("original participation diagnostics");
+                let original = contributions.profile.as_ref()?.0[index].as_ref()?;
                 (original.reference == reference).then(|| {
                     OriginalDiagnosticPayload::RuntimeFilter {
                         activation: self.activation,
@@ -303,61 +305,40 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
     }
 
     fn publication_complete(&self) {
-        drop(self.take_release_records());
+        drop(self.take_participation_records());
     }
 }
 
-/// One report's writer. This travels with its original paid Backend input and
-/// borrows the canonical acknowledgement before the passive fact can become
-/// visible. Only a settled Release can contribute to the Core's frontier.
-pub(crate) struct DiagnosticReleaseReport {
+/// A single accepted response is available independently to both observers.
+pub(crate) struct ParticipationInfoReport {
     source: Arc<AttemptDiagnosticSources>,
     index: usize,
     reference: PayloadRef,
 }
 
-impl DiagnosticReleaseReport {
-    pub(crate) fn record(
-        &self,
-        ack: &OperationAcknowledgement,
-        reference: Option<PayloadRef>,
-    ) -> bool {
-        if !ack.is_applied() {
-            return true;
-        }
-        let AckPayload::Release {
-            receipt,
-            outcome: ReleaseOutcome::Released | ReleaseOutcome::AlreadyTerminal,
-            runtime_filter: Some(telemetry),
-        } = ack.payload()
-        else {
-            return true;
-        };
-        if reference != Some(self.reference)
-            || receipt.participation() != self.source.participations[self.index]
-        {
-            return false;
-        }
+impl ParticipationInfoReport {
+    pub(crate) fn record(&self, telemetry: &QueryTerminalProfileContributionTelemetry) -> bool {
+        let participation = self.source.participations[self.index];
         let lifecycle = self
             .source
             .observe_lifecycle
-            .then(|| LifecycleReleaseDiagnostic {
+            .then(|| LifecycleParticipationDiagnostic {
                 reference: self.reference,
-                telemetry: project_release_contribution(
-                    receipt.participation().worker_process_id(),
+                telemetry: project_participation_contribution(
+                    participation.worker_process_id(),
                     telemetry,
                 ),
             });
-        let mut releases = self
+        let mut contributions = self
             .source
-            .releases
+            .contributions
             .lock()
-            .expect("original release diagnostics");
-        if releases
+            .expect("original participation diagnostics");
+        if contributions
             .profile
             .as_ref()
             .is_some_and(|profile| profile.0[self.index].is_some())
-            || releases
+            || contributions
                 .lifecycle
                 .as_ref()
                 .is_some_and(|rows| rows[self.index].is_some())
@@ -366,13 +347,13 @@ impl DiagnosticReleaseReport {
         }
         // Once the one-shot publication or failed source is closed, a late
         // operation can settle without taking a new canonical reply alias.
-        if let Some(profile) = &mut releases.profile {
-            profile.0[self.index] = Some(ReleaseDiagnostic {
+        if let Some(profile) = &mut contributions.profile {
+            profile.0[self.index] = Some(ParticipationDiagnostic {
                 reference: self.reference,
                 telemetry: telemetry.clone(),
             });
         }
-        if let Some(rows) = &mut releases.lifecycle {
+        if let Some(rows) = &mut contributions.lifecycle {
             rows[self.index] = lifecycle;
         }
         true
@@ -385,7 +366,7 @@ impl DiagnosticReleaseReport {
 pub(crate) struct DiagnosticSourceSnapshot {
     ready: novarocks_coordination_types::AttemptComputationCut,
     selection: DiagnosticSources,
-    runtime_filters: ReleasedRuntimeFilterContributions,
+    runtime_filters: ParticipationRuntimeFilterContributions,
     split: ProfileSplitDiagnostic,
     participations: Box<[ParticipationRef]>,
     fragments: Box<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
@@ -479,7 +460,7 @@ impl DiagnosticSourceSnapshot {
         Ok(Self {
             ready: cut.ready,
             selection: cut.sources.clone(),
-            runtime_filters: ReleasedRuntimeFilterContributions::from_selected_diagnostics(
+            runtime_filters: ParticipationRuntimeFilterContributions::from_selected_diagnostics(
                 contributions,
                 cut.sources.runtime_filters.complete,
                 binding.participations.len(),
@@ -495,8 +476,13 @@ impl DiagnosticSourceSnapshot {
         cut: &DiagnosticPublication,
         participations: &[ParticipationRef],
         fragments: &[(TaskIdentity, crate::query_execution::artifact::FragmentId)],
-    ) -> Result<(ReleasedRuntimeFilterContributions, ProfileSplitDiagnostic), TaskExecutionError>
-    {
+    ) -> Result<
+        (
+            ParticipationRuntimeFilterContributions,
+            ProfileSplitDiagnostic,
+        ),
+        TaskExecutionError,
+    > {
         if self.ready != cut.ready
             || self.selection != cut.sources
             || self.participations.as_ref() != participations
@@ -742,6 +728,10 @@ impl AttemptPublicationOwner {
                 .and_then(|sources| record.publish(publication, Some(sources)));
             (result, record.profile.take(), record.ready)
         };
+        #[cfg(test)]
+        if let Err(error) = &result {
+            eprintln!("original profile publication refused: {error:?}");
+        }
         let result = if let Some(original) = self.observation.get().and_then(Weak::upgrade) {
             match result {
                 Ok(applied) => {
@@ -865,6 +855,37 @@ impl PublicationRecord {
         mut sources: Option<DiagnosticSourceSnapshot>,
     ) -> Result<PublicationApplied, PublicationError> {
         match publication {
+            Publication::Counter(observation) => {
+                if let Some(writer) = self.protocol.statement_execution() {
+                    writer
+                        .observe_counter(self.activation.execution(), observation)
+                        .map_err(|error| {
+                            PublicationError::Protocol(Box::new(TaskExecutionError::Schedule(
+                                error.to_string(),
+                            )))
+                        })?;
+                    #[cfg(novarocks_dev_controls)]
+                    if let novarocks_coordination_types::CounterObservation::Stopped(counters) =
+                        observation
+                        && self.protocol.has_selected_failure()
+                    {
+                        let identity = counters.identity();
+                        let execution = identity.query_execution_id();
+                        eprintln!(
+                            "{} execution_id={}:{}:{} stage={} task={} backend={} version={}",
+                            novarocks_observation_markers::TASK_FINAL_COUNTERS_OBSERVED,
+                            execution.query_id().high(),
+                            execution.query_id().low(),
+                            execution.attempt_id().get(),
+                            identity.stage_id().get(),
+                            identity.task_id().get(),
+                            identity.worker_process_id(),
+                            counters.version().get(),
+                        );
+                    }
+                }
+                Ok(PublicationApplied::Counter)
+            }
             Publication::ProtocolBatch(batch) => {
                 let published = self
                     .protocol

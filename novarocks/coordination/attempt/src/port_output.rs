@@ -19,14 +19,11 @@
 //! Physical send generations select original host receipts and never cross the port.
 
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptAuthorizationRef, AttemptConvergenceClosure,
-    AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection, AttemptStopReason,
-    ResultParticipationWithdrawal, RuntimeFilterDiagnostic,
+    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptIssueSettlement,
+    AttemptRequestToken, AttemptRootProjection, AttemptStopReason, ResultParticipationWithdrawal,
+    RuntimeFilterDiagnostic,
 };
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, OperationOutcome, ParticipationAdmissionTicketReceipt,
-    ParticipationRef, TaskOperationId,
-};
+use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskOperationId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptTerminal<F> {
@@ -37,30 +34,6 @@ pub enum AttemptTerminal<F> {
         /// Original typed cancellation/logical failure; never reconstructed
         /// from the coarse control reason or its display text.
         failure: F,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptAuthorization {
-    BeginAdmission(AcquireParticipationAdmissionTicket),
-    SettleAdmission {
-        /// Resolve this same original QA receipt; identity grants no access.
-        issue: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        outcome: Option<OperationOutcome>,
-        receipt: Option<ParticipationAdmissionTicketReceipt>,
-        prior_transport_unknown: bool,
-    },
-    /// The original request allocation is held by the host under this exact identity.
-    Establish {
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    },
-    ReauthorizeEstablish {
-        participation: ParticipationRef,
-        /// Expected original request, checked against the returned submission.
-        operation_id: TaskOperationId,
     },
 }
 
@@ -81,14 +54,9 @@ pub struct AttemptToLogical<F> {
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody<F> {
-    AuthorizationRequest {
-        token: AttemptRequestToken,
-        request: AttemptAuthorization,
-    },
-    EstablishSettlement {
-        token: AttemptRequestToken,
-        /// AP selects current/oldest-late/all-late order, not the host lookup.
-        authorization: AttemptAuthorizationRef,
+    DiagnosticsPublished,
+    HeaderDispatch {
+        send: AttemptActionId,
         participation: ParticipationRef,
         operation_id: TaskOperationId,
         settlement: AttemptIssueSettlement,

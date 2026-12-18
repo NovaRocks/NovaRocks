@@ -47,9 +47,13 @@ use std::time::{Duration, Instant};
 mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
+mod participation;
 pub(super) mod statement_work;
+mod subscription_liveness;
+mod success_before_release;
 use concurrency_controls::{JoinedThread, created_for};
 use concurrency_trino::TierClient;
+use participation::{Stream, spec};
 use tokio::runtime::{Builder as TokioRuntimeBuilder, Runtime as TokioRuntime};
 use tokio::sync::Barrier;
 use tokio::task::JoinHandle;
@@ -83,7 +87,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),
         Box::new(RemoteCleanupRetires::default()),
-        Box::new(LateParticipationLeaseExpiry::default()),
+        Box::new(LateParticipationAbandonment::default()),
+        Box::new(subscription_liveness::SubscriptionLiveness::default()),
+        Box::new(success_before_release::SuccessBeforeReleaseAck::default()),
     ]
 }
 
@@ -159,7 +165,7 @@ impl Scenario for TerminalReleasesSlot {
                 "Observe the sole permit, terminal replay, successor rows and original FE work exit",
             ));
         statement_work::declare(&mut declaration);
-        declaration
+        participation::declare(declaration)
     }
 
     fn name(&self) -> &'static str {
@@ -187,7 +193,7 @@ impl Scenario for TerminalReleasesSlot {
                     (
                         index,
                         novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
+                        Some(1),
                     )
                 })
                 .collect(),
@@ -197,8 +203,8 @@ impl Scenario for TerminalReleasesSlot {
             faults: vec![],
             observations: vec![],
         };
-        Ok(Some(self.intent.freeze_statement_work(
-            vec![statement, local],
+        Ok(Some(self.intent.freeze_subscription_with_holds(
+            vec![statement, local, spec(HELD_QUERY)],
             &[(1, novarocks_dev_controls::HOLD_FE_COMMAND)],
             cluster_size,
             deadline,
@@ -210,8 +216,9 @@ impl Scenario for TerminalReleasesSlot {
         let baseline_resources = query_resources(context)?;
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
+        let started = Instant::now();
         let (first, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let target = await_partition_point(context, &creates, &selected)?.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -232,6 +239,10 @@ impl Scenario for TerminalReleasesSlot {
         context.action("observed q2 in the sole warehouse admission queue");
 
         assert_trino_timeout(first.finish(context)?, "q1")?;
+        ensure!(
+            started.elapsed() < statement_work::TERMINATION,
+            "failure waited for a counter window while the original BE remained isolated"
+        );
         let state =
             await_coordinator_state(context, "observe q1 terminal releases its slot", |state| {
                 state.workload.governance.admitted_queries == 1
@@ -262,11 +273,46 @@ impl Scenario for TerminalReleasesSlot {
             "q2 completed before q1's delayed Worker cleanup; restoring RPC transport then converged real resources",
         );
         drain_timed_hold(context, &observation)?;
+        self.remote_cancel(context, &baseline_resources)?;
         self.local_command(context)
     }
 }
 
 impl TerminalReleasesSlot {
+    fn remote_cancel(
+        &self,
+        context: &mut ScenarioContext,
+        baseline: &QueryExecutionResourceSnapshot,
+    ) -> Result<()> {
+        let selected = self.intent.take(2)?;
+        let before = task_create_counts(context)?;
+        statement_work::with_selected(
+            context,
+            "remote-cancel",
+            &selected,
+            |context, actor, query, _| {
+                let target = await_fresh_task_create(context, &before, &selected, Some(1))?;
+                let proxy = native_proxy(context, target)?;
+                await_proxy_connection(context, &proxy, target)?;
+                pause(&proxy);
+                let _restore = Restore(proxy.clone());
+                await_resource_activity(context, baseline)?;
+                let started = Instant::now();
+                let terminal = statement_work::cancel(context, actor, query, None)?;
+                let stats = terminal.json()?;
+                ensure!(
+                    started.elapsed() < statement_work::TERMINATION
+                        && stats["stats"].get("physicalWrittenBytes").is_none()
+                        && query_resources(context)? != *baseline,
+                    "remote cancellation waited for or fabricated physical counters: {stats}"
+                );
+                resume(&proxy);
+                await_resource_convergence(context, baseline)?;
+                statement_work::replay(actor, query, &terminal)
+            },
+        )
+    }
+
     fn local_command(&self, context: &mut ScenarioContext) -> Result<()> {
         let selected = self.intent.take(1)?;
         let baseline = context.detached_work("command-baseline")?;
@@ -327,7 +373,7 @@ impl Scenario for RemoteCleanupRetires {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        participation::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "original SQL and remote cleanup fault for the retiring permit",
@@ -349,22 +395,8 @@ impl Scenario for RemoteCleanupRetires {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let statement = StatementSpec {
-            sql: HELD_QUERY.into(),
-            faults: vec![],
-            observations: (0..REQUIRED_BACKENDS)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        Ok(Some(self.intent.freeze_subscription_liveness(
+            vec![spec(HELD_QUERY)],
             cluster_size,
             deadline,
         )?))
@@ -377,7 +409,8 @@ impl Scenario for RemoteCleanupRetires {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -412,6 +445,7 @@ impl Scenario for RemoteCleanupRetires {
             retired.workload.governance.obligations_tracking_ended_remote_unknown,
         ));
 
+        stream.retired_abort(context, &selected)?;
         await_backend_revoked_for_future_admission(context, target, process_id)?;
         execute_follow_up_query(context)?;
         context.action("completed a new query after finite FE retirement without replacing the unreachable endpoint");
@@ -423,28 +457,28 @@ impl Scenario for RemoteCleanupRetires {
 }
 
 /// A BE can accept already-issued work after the FE has become terminal. The
-/// FE must not renew that work: the last valid Worker lease remains the final
-/// authority and eventually releases the real local resources.
+/// Worker must retire orphaned work after its last valid access, even when
+/// the original FE cannot deliver the terminal Abort.
 #[derive(Default)]
-struct LateParticipationLeaseExpiry {
+struct LateParticipationAbandonment {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for LateParticipationLeaseExpiry {
+impl Scenario for LateParticipationAbandonment {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        participation::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and lease-expiry fault for the held participation",
+                "original SQL and abandonment observation for the held participation",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "query-concurrency/late-participation-lease-expiry"
+        "query-concurrency/late-participation-abandonment"
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
@@ -458,22 +492,8 @@ impl Scenario for LateParticipationLeaseExpiry {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let statement = StatementSpec {
-            sql: HELD_QUERY.into(),
-            faults: vec![],
-            observations: (0..REQUIRED_BACKENDS)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        Ok(Some(self.intent.freeze_subscription_liveness(
+            vec![spec(HELD_QUERY)],
             cluster_size,
             deadline,
         )?))
@@ -486,7 +506,8 @@ impl Scenario for LateParticipationLeaseExpiry {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -496,7 +517,7 @@ impl Scenario for LateParticipationLeaseExpiry {
         assert_trino_timeout(query.finish(context)?, "late-work query")?;
         await_coordinator_state(
             context,
-            "await FE retirement before lease expiry",
+            "await FE retirement before BE abandonment",
             |state| {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
@@ -506,19 +527,20 @@ impl Scenario for LateParticipationLeaseExpiry {
         )?;
         ensure!(
             query_resources(context)? != baseline_resources,
-            "BE resources converged before the scenario observed the post-terminal lease window"
+            "BE resources converged before the scenario observed the post-terminal unobserved interval"
         );
         context.action(
-            "kept both RPC directions paused after FE terminal so no further lease renewal can be issued",
+            "kept both RPC directions paused after FE terminal so no new valid access could arrive",
         );
 
+        stream.retired_abort(context, &selected)?;
         await_resource_convergence(context, &baseline_resources)?;
         ensure!(
             context.process_ids().backends[target] == process_id,
-            "BE[{target}] exited or was replaced instead of ending orphaned work through its lease"
+            "BE[{target}] exited or was replaced instead of ending orphaned work by local abandonment"
         );
         context.action(
-            "observed BE resource convergence while its FE RPC endpoint remained paused, proving the final valid lease bounded orphaned work",
+            "observed BE resource convergence while its FE RPC endpoint remained paused, after the original BE abandoned the participation",
         );
 
         resume(&proxy);
@@ -1040,18 +1062,6 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
         "query.max-queued-queries",
         queue_limit.to_string(),
     );
-    for (key, value) in [
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
-            concurrency_limit,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
-            concurrency_limit,
-        ),
-    ] {
-        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
-    }
     // One cooperative driver per BE keeps the production 1FE+3BE boundary
     // while isolating queue and credit behavior from host CPU saturation.
     overlay.set(
@@ -1065,11 +1075,35 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
 
 fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> ScenarioLaunchConfig {
     let mut overlay = workload_overlay(concurrency_limit);
+    // Short test windows preserve max(E, C) + R < A < H. The extra second
+    // between the longest request budget and A lets us sample retirement
+    // before BE abandonment, even if no driver remains on the client.
+    for (key, value) in [
+        (
+            "novarocks.runtime.task-operation-create-wait-cap-ms",
+            "1000",
+        ),
+        ("novarocks.runtime.task-operation-update-wait-cap-ms", "500"),
+    ] {
+        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value);
+    }
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        "task.client.timeout",
+        format!("{}ms", cleanup_timeout_ms + 2000),
+    );
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        "task.info.max-age",
+        "20s",
+    );
     overlay.set(
         RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
-        cleanup_timeout_ms.to_string(),
+        RoleFile::Config,
+        "query.remote-task.max-error-duration",
+        format!("{cleanup_timeout_ms}ms"),
     );
     ScenarioLaunchConfig {
         config_overlay: overlay,
@@ -1145,6 +1179,7 @@ fn await_fresh_task_create(
     context: &mut ScenarioContext,
     before: &[usize],
     selected: &SelectedStatement,
+    attempt: Option<u64>,
 ) -> Result<usize> {
     loop {
         for (index, count) in before.iter().copied().enumerate() {
@@ -1152,7 +1187,7 @@ fn await_fresh_task_create(
                 index,
                 novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
-                None,
+                attempt,
             )?
             else {
                 continue;
@@ -1177,6 +1212,36 @@ fn await_fresh_task_create(
                 .remaining("observe q1 exact admitted TaskCreate")?
                 .min(Duration::from_millis(25)),
         );
+    }
+}
+
+fn await_partition_point(
+    context: &mut ScenarioContext,
+    before: &[usize],
+    selected: &SelectedStatement,
+) -> Result<Stream> {
+    let target = await_fresh_task_create(context, before, selected, Some(1))?;
+    let stream = Stream::selected(context, target, selected)?;
+    // A caught-up subscription can precede the opening UpdateTask reply.
+    // Pausing that reply would test the shorter RPC timeout instead.
+    let started = Instant::now();
+    loop {
+        let log = context.handle().fe_log_contents()?;
+        if log
+            .lines()
+            .any(|line| stream.matches(line, novarocks_observation_markers::TASK_EXCHANGE_OPEN_ACK))
+        {
+            context.action(format!(
+                "observed the exchange opening reply before pausing BE[{target}] for {}",
+                stream.execution
+            ));
+            return Ok(stream);
+        }
+        ensure!(
+            started.elapsed() < Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
+            "no exchange opening receipt before the original SQL deadline: {stream:?}"
+        );
+        participation::wait(context, "observe original exchange opening reply")?;
     }
 }
 

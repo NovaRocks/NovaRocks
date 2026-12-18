@@ -164,7 +164,7 @@ mod count_handoff_tests {
         original: OriginalComputationStart,
     ) -> StatementComputation<OriginalCpuAssembly> {
         StatementComputation {
-            admission: StatementStageAdmission::new(scope,),
+            admission: StatementStageAdmission::new(scope),
             initial: None,
             assembly: None,
             computation: None,
@@ -193,8 +193,8 @@ mod count_handoff_tests {
             QueryProcessNamespace::new(0x9c3),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         );

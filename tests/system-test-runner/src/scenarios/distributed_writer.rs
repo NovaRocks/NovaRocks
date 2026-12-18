@@ -880,29 +880,9 @@ fn seed_delay_source_files(
     Ok(())
 }
 
-// Three concurrent DMLs share the physical transport queues.
-
-const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
-    ("novarocks.runtime.task-dispatch-create-permits", 16),
-    ("novarocks.runtime.task-dispatch-update-permits", 12),
-    ("novarocks.runtime.task-dispatch-lifecycle-permits", 4),
-    ("novarocks.runtime.task-dispatch-control-permits", 4),
-    ("novarocks.runtime.task-operation-max-batch-items", 32),
-    (
-        "novarocks.runtime.task-operation-batch-target-encoded-bytes",
-        50331648,
-    ),
-    (
-        "novarocks.runtime.task-query-worker-max-queued-operations",
-        4096,
-    ),
-    (
-        "novarocks.runtime.task-query-worker-max-queued-bytes",
-        268435456,
-    ),
-    ("novarocks.runtime.task-worker-max-queued-operations", 16384),
-    ("novarocks.runtime.task-worker-max-queued-bytes", 536870912),
-];
+// Keep the original control report storage while DMLs run concurrently.
+const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] =
+    &[("novarocks.runtime.task-dispatch-control-permits", 4)];
 // Preserve the Root and process budgets that retain Arrow input and encoded
 // output until their actual exit.
 const CONCURRENT_BE_PROPERTIES: &[(&str, u64)] = &[

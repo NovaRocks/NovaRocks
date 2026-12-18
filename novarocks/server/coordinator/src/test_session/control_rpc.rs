@@ -36,6 +36,7 @@ use std::{
 enum Action {
     RefuseCreate,
     HoldDial,
+    SubscriptionLiveness,
     Observe,
 }
 #[derive(Deserialize)]
@@ -46,6 +47,7 @@ struct Target {
     barrier: Option<PathBuf>,
 }
 struct Grant {
+    probe: Option<novarocks_dev_controls::scope::ActionClaim>,
     permission: GrantHandle,
     target: Target,
     execution: OnceLock<QueryExecutionId>,
@@ -85,10 +87,20 @@ impl ControlRpc {
             {
                 return Err("Invalid control RPC authorization".into());
             }
+            let probe = if target.action == Action::SubscriptionLiveness {
+                let mut claim = permission
+                    .claim_once(scope.process())
+                    .map_err(|e| e.to_string())?;
+                claim.record_hit().map_err(|e| e.to_string())?;
+                Some(claim)
+            } else {
+                None
+            };
             if actions
                 .insert(
                     target.token.clone(),
                     Grant {
+                        probe,
                         permission,
                         target,
                         execution: OnceLock::new(),
@@ -102,6 +114,18 @@ impl ControlRpc {
             }
         }
         Ok(Some(Arc::new(Self(actions, OnceLock::new()))))
+    }
+    pub(crate) fn subscription_scope(
+        &self,
+    ) -> Option<novarocks_dev_controls::scope::ControlCancellation> {
+        self.0.values().find_map(|grant| {
+            if grant.target.action == Action::HoldDial {
+                // The same scenario exercises the pool before its exact short dial.
+                Some(grant.permission.cancellation())
+            } else {
+                grant.probe.as_ref().map(|probe| probe.cancellation())
+            }
+        })
     }
     pub(crate) fn bind(&self, execution: QueryExecutionId, nomination: &StatementWorkNomination) {
         let Some(grant) = self.0.get(&nomination.statement_run_token) else {
@@ -121,6 +145,27 @@ impl ControlRpc {
         self.0.values().find(|grant| {
             grant.execution.get() == Some(&execution) && grant.permission.cancellation().is_active()
         })
+    }
+    pub(crate) fn observe_exchange_open(
+        &self,
+        receipt: &novarocks_execution_types::UpdateTaskReceipt,
+        operation: TaskOperationId,
+    ) {
+        use novarocks_execution_types::{DomainProgression, TaskDomainReceipt};
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        if self
+            .grant(execution)
+            .is_some_and(|grant| grant.target.action == Action::SubscriptionLiveness)
+            && matches!(receipt.domains(), [TaskDomainReceipt::OpenExchangeEdges { progression: DomainProgression::Apply | DomainProgression::Idempotent, opened, .. }] if !opened.is_empty())
+        {
+            eprintln!(
+                "{} execution_id={} backend={} operation_id={operation}",
+                markers::TASK_EXCHANGE_OPEN_ACK,
+                execution_id(execution),
+                task.worker_process_id()
+            );
+        }
     }
     pub(crate) fn close_create_gate(
         &self,
@@ -142,11 +187,13 @@ impl ControlRpc {
             return false;
         }
         eprintln!(
-            "{} token={} execution_id={} backend={} operation={operation}",
+            "{} token={} execution_id={} backend={} operation={operation} stage={} task={}",
             markers::CONTROL_RPC_CREATE_REFUSAL,
             grant.target.token.escape_default(),
             execution_id(execution),
-            identity.worker_process_id()
+            identity.worker_process_id(),
+            identity.stage_id().get(),
+            identity.task_id().get(),
         );
         true
     }
@@ -307,7 +354,10 @@ impl ControlRpc {
             let Some((first, last)) = split.offer().range() else {
                 continue;
             };
-            let Ok(operation_bytes) = intent.encoded_protobuf_bytes() else {
+            use novarocks_rpc_codec::operation::wire_size;
+            let Ok(operation_bytes) =
+                wire_size::update(update, false).and_then(wire_size::batch_item)
+            else {
                 continue;
             };
             eprintln!(

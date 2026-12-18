@@ -547,7 +547,7 @@ impl ParticipationHostRecord {
         let owner = self.task(task)?;
         Some(FinalizedTaskClosingForTest {
             payload,
-            close_epoch,
+            close_epoch: crate::control_runtime::request_endpoint::runtime_generation(close_epoch),
             original_payload: owner.original_payload_id(),
             production_retired: owner.production_retired(),
             finalize_projection_exited: owner.retirement_projection_exited(true).ok()?,
@@ -619,7 +619,7 @@ impl ParticipationHostRecord {
             scope = ?self.resources.scope.as_ref().map(|scope| scope.snapshot()),
             work_blockers = ?self.detachment_blockers(),
             release_pending = self.resources.host_jobs.as_ref().map(|jobs| jobs.release_pending()),
-            release_evidence_ready = self.resources.host_jobs.as_ref().map(|jobs| jobs.released_observation().is_some()),
+            filter_snapshot_ready = self.final_info.borrow().is_some(),
             roots_sealed = self.task_io_roots_sealed(),
             release_root_cursor = ?self.resources.pending_host_jobs.root_release_after,
             release_roots_finished = self.resources.pending_host_jobs.root_release_finished,
@@ -627,7 +627,7 @@ impl ParticipationHostRecord {
             cleanup = (self.task_io.physical_pending.len() + self.task_io.pending_stops.len()), retirements = self.task_io.retirements.len(),
             pending_kinds_activate_projection_retire_dispose_rollback_other = ?pending_kinds,
             pending_kinds_complete = (self.task_io.physical_pending.len() + self.task_io.pending_stops.len()) <= budget,
-            close_fanouts = ?self.resources.pending_host_jobs.close_fanouts.iter()
+            close_fanout = ?self.resources.pending_host_jobs.close_fanout.iter()
                 .filter_map(|f| f.ticket.as_ref().map(|t| (t.input, t.descriptor.id, t.descriptor.work)))
                 .collect::<Vec<_>>(),
             actor_seal = ?self.resources.pending_host_jobs.actor_seal.as_ref()
@@ -742,7 +742,7 @@ impl ParticipationHostRecord {
             // acknowledges the original reply's declared predecessor.
             return self
                 .dispatch
-                .task_preparation_completed(task, effect)
+                .task_effect_completed(task, effect)
                 .map_err(|error| TaskIoRefusal {
                     error: TaskIoError::Dispatch(error),
                     ticket: None,
@@ -1046,7 +1046,7 @@ impl ParticipationHostRecord {
         {
             let (task, generation, intent) = (*task, *generation, *intent);
             let reason = match intent {
-                novarocks_worker_decisions::participation::TaskCloseIntent::Quiesce => None,
+                novarocks_worker_decisions::participation::TaskCloseIntent::Release => None,
                 novarocks_worker_decisions::participation::TaskCloseIntent::Abort(cause) => {
                     Some(cause)
                 }
@@ -1054,9 +1054,11 @@ impl ParticipationHostRecord {
             let Some(fanout) = self
                 .resources
                 .pending_host_jobs
-                .close_fanouts
-                .iter()
-                .find(|fanout| fanout.generation == generation && fanout.reason == reason)
+                .close_fanout
+                .as_ref()
+                .filter(|fanout| {
+                    fanout.generation == runtime_generation(generation) && fanout.reason == reason
+                })
             else {
                 return Err(reject(TaskIoError::WrongOwner, ticket));
             };
@@ -1067,15 +1069,19 @@ impl ParticipationHostRecord {
                     ticket,
                 ));
             };
-            if let Err(error) = owner.publish_participation_close(generation, intent, gate) {
+            if let Err(error) =
+                owner.publish_participation_close(runtime_generation(generation), intent, gate)
+            {
                 return Err(reject(TaskIoError::Host(error), ticket));
             }
             let fanout = self
                 .resources
                 .pending_host_jobs
-                .close_fanouts
-                .iter_mut()
-                .find(|fanout| fanout.generation == generation && fanout.reason == reason)
+                .close_fanout
+                .as_mut()
+                .filter(|fanout| {
+                    fanout.generation == runtime_generation(generation) && fanout.reason == reason
+                })
                 .expect("same original Participation close action");
             fanout.staged += 1;
             assert!(
@@ -1143,7 +1149,8 @@ impl ParticipationHostRecord {
                             projection_committed: false,
                             finalize_execution_only,
                             disposal_authorization,
-                            retained_custody,
+                            retained_custody: retained_custody
+                                .map(|(p, g)| (p, runtime_generation(g))),
                         }
                     )
                     .is_none(),
@@ -1155,7 +1162,7 @@ impl ParticipationHostRecord {
         if let WorkerAction::Participation(
             ParticipationEffect::PublishTask { task, .. }
             | ParticipationEffect::PublishMetrics { task, .. }
-            | ParticipationEffect::PublishTaskConvergence { task, .. }
+            | ParticipationEffect::LocalTaskProgress { task, .. }
             | ParticipationEffect::SummaryConsumed { task, .. }
             | ParticipationEffect::PublishConclusion { task, .. },
         ) = &ticket.effect
@@ -1347,10 +1354,12 @@ impl ParticipationHostRecord {
                     ticket: None,
                 });
         }
-        if let WorkerAction::Participation(ParticipationEffect::SettlementBarrier { task, work }) =
-            &ticket.effect
+        if let WorkerAction::Participation(ParticipationEffect::SettlementBarrier {
+            task, ..
+        }) = &ticket.effect
         {
-            let (task, work) = (*task, *work);
+            let task = *task;
+            let key = (ticket.descriptor.work.scope, ticket.descriptor.work.work);
             let Some(executor) = ports.lifecycle.as_ref() else {
                 return Err(reject(TaskIoError::MissingLifecyclePort, ticket));
             };
@@ -1373,7 +1382,7 @@ impl ParticipationHostRecord {
                 return Err(reject(TaskIoError::Settlement(error), ticket));
             }
             let job = TaskIoHostJob::Settlement {
-                key: (work.scope, work.work),
+                key,
                 completion_set,
                 port: std::mem::ManuallyDrop::new(port),
             };
@@ -1881,6 +1890,21 @@ impl crate::task_port::TaskPendingNotice for TaskIoPending {
 /// One original queued preparation or its ordered activation capture. The
 /// physical executor owns this value until its complete body/tail returns.
 pub(crate) enum TaskIoHostJob {
+    DisposeParticipation(
+        Box<crate::control_runtime::participation_host_jobs::ParticipationHostJob>,
+    ),
+    SealRuntimeFilters {
+        key: (
+            novarocks_control_runtime_core::identity::ScopeId,
+            novarocks_control_runtime_core::identity::WorkId,
+        ),
+        fairness: ParticipationRef,
+        ports: Option<crate::TaskExecutionPorts>,
+        loan: Box<super::super::participation_host_jobs::ParticipationDomainInstance>,
+        ready: tokio::sync::watch::Sender<
+            Option<super::super::lifecycle_read::FinalParticipationResult>,
+        >,
+    },
     FailedTask(crate::control_runtime::task::FailedTaskAction),
     FailureTail(super::failure_tail::FailureTailJob),
     CloseParticipationAdmission(participation_admission::ParticipationAdmissionCloseJob),
@@ -2020,12 +2044,14 @@ impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
             Self::DisposeCreate(job) => job.queue_key(),
             Self::DisposeRejectedPartial(job) => job.queue_key(),
             Self::DisposeRejectedDomain(job) => job.queue_key(),
+            Self::DisposeParticipation(job) => job.queue_key(),
             Self::RequestObservation(job) => job.queue_key(),
             Self::DynamicFilter(job) => job.queue_key(),
             Self::RetireExecution { job, .. } => {
                 crate::control_runtime::preparation::QueuedPreparation::queue_key(job)
             }
-            Self::DisposeLoadedInput { key, .. }
+            Self::SealRuntimeFilters { key, .. }
+            | Self::DisposeLoadedInput { key, .. }
             | Self::DisposeTask { key, .. }
             | Self::DisposeSource { key, .. }
             | Self::SealRetainedRoot { key, .. } => *key,
@@ -2051,7 +2077,9 @@ impl crate::control_runtime::preparation::QueuedPreparation for TaskIoHostJob {
     ) -> crate::control_runtime::preparation::HostFairnessGroup {
         use crate::control_runtime::preparation::HostFairnessGroup;
         match self {
-            Self::DisposeLoadedInput { fairness, .. }
+            Self::DisposeParticipation(job) => job.fairness_group(scope),
+            Self::SealRuntimeFilters { fairness, .. }
+            | Self::DisposeLoadedInput { fairness, .. }
             | Self::DisposeSource { fairness, .. }
             | Self::DisposeProjection { fairness, .. }
             | Self::SealRetainedRoot { fairness, .. } => {
@@ -2080,6 +2108,32 @@ impl TaskIoHostJob {
     }
     pub(crate) fn run_on_host(self) {
         match self {
+            Self::SealRuntimeFilters {
+                mut loan,
+                ready,
+                ports,
+                fairness,
+                ..
+            } => {
+                let evidence =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loan.seal_on_host()))
+                        .map_err(|_| novarocks_execution_types::OperationOutcome::OwnerFailed);
+                let runtime_filter = evidence
+                    .as_ref()
+                    .map(|snapshot| snapshot.runtime_filter_observation())
+                    .unwrap_or(crate::RuntimeFilterSealObservation::Unavailable);
+                if crate::control_runtime::lifecycle_read::publish_final_participation(
+                    &ready, evidence,
+                ) && let Some(ports) = ports
+                {
+                    ports.observe(crate::TaskProtocolEvent::RuntimeFiltersSealed {
+                        participation: fairness,
+                        runtime_filter,
+                    });
+                }
+                // Wake the original owner only after the foreign body has left.
+                loan.finish_on_host();
+            }
             Self::FailedTask(job) => job.run(),
             Self::FailureTail(job) => job.run(),
             Self::CloseParticipationAdmission(job) => job.run(),
@@ -2113,6 +2167,7 @@ impl TaskIoHostJob {
             Self::DisposeCreate(job) => job.run(),
             Self::DisposeRejectedPartial(job) => job.run(),
             Self::DisposeRejectedDomain(job) => job.run(),
+            Self::DisposeParticipation(job) => job.run_on_host(),
             Self::RequestObservation(job) => job.run(),
             Self::DynamicFilter(job) => job.run(),
             Self::DisposeSource {
@@ -2587,7 +2642,7 @@ impl ParticipationHostRecord {
                 projection_committed: false,
                 finalize_execution_only,
                 disposal_authorization: None,
-                retained_custody,
+                retained_custody: retained_custody.map(|(p, g)| (p, runtime_generation(g))),
             },
         );
         Ok(())
@@ -3146,3 +3201,5 @@ impl ParticipationHostRecord {
         );
     }
 }
+
+use crate::control_runtime::request_endpoint::runtime_generation;

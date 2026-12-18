@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exercise the actual authenticated listener, memory manager, task host
-//! and lease owner together. A small HTTP/2 receive window holds one
+//! and participation owner together. A small HTTP/2 receive window holds one
 //! response open without installing a test hook in any production path.
 
 use super::*;
@@ -76,8 +76,12 @@ fn ack(
     envelope: protocol::TaskOperationEnvelope,
     expected: protocol::TaskOperationOutcome,
 ) -> Ack {
-    let [receipt] = response.receipts.as_slice() else {
-        panic!("unexpected operation count {response:?}")
+    let receipt = match (
+        response.receipts.as_slice(),
+        response.header_receipt.as_ref(),
+    ) {
+        ([receipt], None) | ([], Some(receipt)) => receipt,
+        _ => panic!("unexpected receipts {response:?}"),
     };
     assert_eq!(receipt.operation_id, envelope.operation_id);
     let Some(protocol::task_operation_receipt::Result::Verdict(verdict)) = &receipt.result else {
@@ -97,6 +101,7 @@ async fn apply(
         data,
         RpcMethod::ApplyTaskOperations,
         protocol::ApplyTaskOperationsRequest {
+            creation_header: None,
             response_max_bytes: TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64,
             operations: vec![protocol::TaskOperation {
                 envelope: Some(envelope.clone()),
@@ -109,31 +114,13 @@ async fn apply(
     ack(response, envelope, expected)
 }
 
-async fn establish(
-    data: &mut Peer,
+pub(super) fn creation_header(
     participation: &protocol::ParticipationRef,
-    epoch: protocol::AdmissionEpochCapability,
-) {
-    use protocol::TaskOperationOutcome::Accepted;
-    let Ack::ParticipationAdmissionTicket(ticket) = apply(
-        data,
-        Operation::AcquireParticipationAdmissionTicket(
-            protocol::AcquireParticipationAdmissionTicketRequest {
-                participation: Some(participation.clone()),
-                valid_for_millis: 10_000,
-                admission_epoch_capability: Some(epoch),
-            },
-        ),
-        Accepted,
-    )
-    .await
-    else {
-        panic!("missing ticket")
-    };
-    assert_eq!(ticket.participation.as_ref(), Some(participation));
-    let request = protocol::EstablishParticipationRequest {
+) -> protocol::ParticipationCreationHeader {
+    protocol::ParticipationCreationHeader {
+        envelope: Some(envelope()),
         identity: Some(
-            protocol::establish_participation_request::Identity::Background(Default::default()),
+            protocol::participation_creation_header::Identity::Background(Default::default()),
         ),
         catalog_assignment: Some(
             novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(vec![])
@@ -146,36 +133,46 @@ async fn establish(
             epoch: 1,
             descriptors: vec![],
         }),
-        initial_lease: Some(protocol::ParticipationLeaseGrant {
-            sequence: 0,
-            valid_for_millis: 30_000,
-        }),
         query_options: Some(protocol::QueryOptions {
             pipeline_dop: 1,
             ..Default::default()
         }),
         query_deadline_remaining_ms: None,
-        admission_ticket_id: ticket.ticket_id,
-    };
-    let command = protocol::update_participation_request::Command::Establish(request);
-    let establish = Operation::UpdateParticipation(protocol::UpdateParticipationRequest {
-        command: Some(command),
-    });
-    let Ack::Participation(active) = apply(data, establish, Accepted).await else {
+    }
+}
+async fn establish(data: &mut Peer, participation: &protocol::ParticipationRef) {
+    let header = creation_header(participation);
+    let envelope = header.envelope.clone().unwrap();
+    let max = TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;
+    let reply = send(
+        data,
+        RpcMethod::ApplyTaskOperations,
+        protocol::ApplyTaskOperationsRequest {
+            operations: vec![],
+            creation_header: Some(header),
+            response_max_bytes: max as u64,
+        },
+        max,
+    )
+    .await;
+    assert!(reply.receipts.is_empty());
+    let Ack::Participation(active) = ack(reply, envelope, protocol::TaskOperationOutcome::Accepted)
+    else {
         panic!("missing participation")
     };
     assert_eq!(active.participation.as_ref(), Some(participation));
 }
 
-async fn renew(control: &mut Peer, participation: &protocol::ParticipationRef, sequence: u64) {
+async fn abort(
+    control: &mut Peer,
+    participation: &protocol::ParticipationRef,
+    expected: protocol::TaskOperationOutcome,
+) {
     let envelope = envelope();
-    let command = protocol::task_control_operation::Control::RenewLease(
-        protocol::RenewParticipationLeaseRequest {
+    let command = protocol::task_control_operation::Control::AbortParticipation(
+        protocol::AbortParticipationRequest {
             participation: Some(participation.clone()),
-            lease: Some(protocol::ParticipationLeaseGrant {
-                sequence,
-                valid_for_millis: 30_000,
-            }),
+            cause: protocol::ParticipationAbortCause::QueryFailed as i32,
         },
     );
     let response = send(
@@ -191,16 +188,14 @@ async fn renew(control: &mut Peer, participation: &protocol::ParticipationRef, s
         TransportMessageLimits::DEFAULT.control_response_max_bytes,
     )
     .await;
-    let Ack::Participation(receipt) =
-        ack(response, envelope, protocol::TaskOperationOutcome::Accepted)
-    else {
-        panic!("missing renewal")
+    let Ack::Participation(receipt) = ack(response, envelope, expected) else {
+        panic!("missing abort receipt")
     };
     assert_eq!(receipt.participation.as_ref(), Some(participation));
-    let lease = receipt.lease.unwrap();
-    assert_eq!(lease.sequence, sequence);
-    assert_eq!(lease.requested_valid_for_millis, 30_000);
-    assert!(lease.effective_valid_for_millis > 0);
+    assert_eq!(
+        receipt.termination_cause,
+        Some(protocol::ParticipationAbortCause::QueryFailed as i32)
+    );
 }
 
 async fn run_root(data: &mut Peer, participation: &protocol::ParticipationRef, task: TaskIdentity) {
@@ -298,7 +293,7 @@ async fn while_memory_response_is_blocked(
         }
         send.send_reset(h2::Reason::CANCEL);
         drop(receive);
-        // Wait for the peer to process the reset before checking the next renewal.
+        // Wait for the peer to process the reset before checking the next abort receipt.
         ping.ping(h2::Ping::opaque()).await.unwrap();
         drop(sender);
     };
@@ -424,7 +419,7 @@ async fn real_control_enforces_the_smaller_encoded_budget_and_returns_the_entire
     clippy::await_holding_lock,
     reason = "Serialize real Worker hosts and listeners through shutdown."
 )]
-async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
+async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
     let _live_host = LIVE_HOST_TEST.lock().unwrap();
     let port = unused_port();
     let mut config = worker_config(port, port);
@@ -454,17 +449,19 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
             trust.client_interceptor(),
         );
         let mut control = NovaRocksGrpcClient::new(control_channel.clone());
-        let mut lease = Peer::new(control_channel);
+        let mut mutations = Peer::new(control_channel);
         let data_channel =
             InterceptedService::new(connect_live_channel(port).await, trust.client_interceptor());
         let mut data = NovaRocksGrpcClient::new(data_channel.clone());
-        let epoch = control
-            .heartbeat(HeartbeatRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .admission_epoch_capability
-            .unwrap();
+        assert!(
+            control
+                .heartbeat(HeartbeatRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .descriptor
+                .is_some()
+        );
         let small = MemoryInfoRequest::new(process, NonZeroUsize::new(2048).unwrap());
         assert_eq!(
             data.get_memory_info(small.to_proto())
@@ -551,7 +548,14 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
         let participation =
             encode_participation_ref(ParticipationRef::new(execution, coordinator, process));
         let mut data = Peer::new(data_channel);
-        establish(&mut data, &participation, epoch).await;
+        establish(&mut data, &participation).await;
+        // Keep the original Root running while control receipts for another execution flow.
+        let aborted = encode_participation_ref(ParticipationRef::new(
+            QueryExecutionId::new(QueryId::new(31, 38), AttemptId::new(1).unwrap()).unwrap(),
+            coordinator,
+            process,
+        ));
+        use protocol::TaskOperationOutcome::{Accepted, ParticipationTerminalReceipt};
         let task = TaskIdentity::new(
             execution,
             StageId::new(7).unwrap(),
@@ -634,15 +638,15 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
             assert_eq!(error.code(), tonic::Code::ResourceExhausted);
             assert!(error.message().contains("allowed 2048 bytes"));
         }
-        renew(&mut lease, &participation, 1).await;
+        abort(&mut mutations, &aborted, Accepted).await;
         while_memory_response_is_blocked(control_port, &trust, large, async {
             tokio::join!(
-                renew(&mut lease, &participation, 2),
+                abort(&mut mutations, &aborted, ParticipationTerminalReceipt),
                 run_root(&mut data, &participation, task)
             );
         })
         .await;
-        renew(&mut lease, &participation, 3).await;
+        abort(&mut mutations, &aborted, ParticipationTerminalReceipt).await;
         let mut expired = tonic::Request::new(large.to_proto());
         expired
             .metadata_mut()
@@ -655,7 +659,7 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
             ),
             "{error}"
         );
-        renew(&mut lease, &participation, 4).await;
+        abort(&mut mutations, &aborted, ParticipationTerminalReceipt).await;
         drop(contexts);
         let recovered = small
             .decode(

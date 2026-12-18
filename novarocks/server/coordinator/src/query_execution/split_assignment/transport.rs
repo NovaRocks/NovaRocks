@@ -147,6 +147,7 @@ pub(crate) struct TargetProgress {
     pub queues: novarocks_execution_types::SplitProgressSnapshot,
     pub terminal: bool,
     pub operation_limit: usize,
+    pub update_wait: novarocks_execution_types::MaxWait,
 }
 
 /// The pre-send turn owns both its snapshot and the exact quote. These

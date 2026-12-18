@@ -91,10 +91,6 @@ const DEFAULT_COORDINATOR_CPU_WORKER_COUNT: NonZeroUsize = NonZeroUsize::new(2).
 #[cfg(test)]
 const DEFAULT_RESULT_DELIVERY_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 #[cfg(test)]
-const DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY: NonZeroUsize =
-    NonZeroUsize::new(16).unwrap();
-#[cfg(test)]
-#[cfg(test)]
 fn test_rpc_trust() -> Arc<RpcTrust> {
     use novarocks_rpc_trust::{
         DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
@@ -760,8 +756,8 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
     fn for_test() -> Self {
         Self::new(
             LogicalExecutionSupervisorConfig::new(
-                DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
-                DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(DEFAULT_RESULT_DELIVERY_CAPACITY),
             ),
             crate::workload::original_owner_test_workload(),
@@ -2319,8 +2315,8 @@ mod tests {
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
@@ -2359,8 +2355,8 @@ mod tests {
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
@@ -2410,8 +2406,8 @@ mod tests {
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),

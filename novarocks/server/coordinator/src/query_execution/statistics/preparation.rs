@@ -676,9 +676,7 @@ mod tests {
         )
     }
     fn fixed_scan_execution(live: bool) -> QueryExecutionContext {
-        use novarocks_execution_types::{
-            AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
-        };
+        use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
         use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
         let topology = if live {
             WorkerTopologySnapshot::try_new(
@@ -698,7 +696,6 @@ mod tests {
                         ),
                     )
                     .unwrap(),
-                    AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
                 )],
             )
             .unwrap()

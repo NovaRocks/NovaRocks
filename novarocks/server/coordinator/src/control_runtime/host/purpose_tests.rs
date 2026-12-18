@@ -411,7 +411,8 @@ impl Fixture {
             max_batches: 32,
             max_effects_per_step: max_effects,
             max_dependencies_per_effect: 1,
-            turn_budget: (max_effects + 1) * 4,
+            // Preserve the original ten/fifteen-unit cuts with whole-batch indexing.
+            turn_budget: (max_effects + 1) * 5,
             max_step_work: max_effects,
         };
         let actor = ActorId::new(1).unwrap();
@@ -501,18 +502,14 @@ impl Fixture {
             kind: CoordinatorActorKind::Test,
             config,
             policy: if attempts {
-                CoordinatorLanePolicy::attempt(max_effects)
+                CoordinatorLanePolicy::attempt()
             } else {
-                CoordinatorLanePolicy {
-                    lane,
-                    per_step_inventory: max_effects,
-                }
+                CoordinatorLanePolicy { lane }
             },
             source: Box::new(PurposeSource(bank.clone())),
             executor: executor.clone(),
             transport: None,
             startup: None,
-            capacity: None,
             membership: None,
             local_exit: None,
             ordered_observations: None,
@@ -958,25 +955,20 @@ fn an_exact_budget_full_scan_reaches_idle_without_restarting_itself() {
 fn an_original_credit_return_survives_exact_index_budget_before_a_new_scan() {
     // The maximum batch has two effects, so this existing fixture derives a
     // fifteen-unit Host allowance. Do not alter the actual registered budget.
-    let groups = vec![
-        vec![(1, 1, vec![]), (2, 2, vec![])],
-        vec![(3, 3, vec![]), (4, 4, vec![])],
-        vec![(5, 5, vec![]), (6, 6, vec![])],
-        vec![(7, 7, vec![]), (8, 8, vec![])],
-        vec![(9, 9, vec![]), (10, 10, vec![])],
-        vec![(11, 11, vec![])],
-    ];
-    let f = Fixture::new(groups, &(1..=11).collect::<Vec<_>>());
+    let groups = std::iter::once(vec![(1, 1, vec![]), (2, 2, vec![])])
+        .chain((3..=16).map(|v| vec![(v, v, vec![])]))
+        .collect();
+    let f = Fixture::new(groups, &(1..=16).collect::<Vec<_>>());
     f.send(0);
     let (_, first_idle) = f.to_idle();
     let first_visits = f.captured().0.visits;
     let no_partial_scan = !f.active_scan();
     let budget = f.host.state.lock().unwrap().entries[&f.scope.id()].budget;
     // This moves the same original paid loan back into its bank. Its one real
-    // availability change costs one unit; the next five original batches cost
-    // 4*(1+2)+(1+1)=14 index units. The old scan has already ended.
+    // availability change costs one unit. Fourteen complete original batches
+    // cost the remaining fourteen index units, after the old scan ended.
     f.release_credit(1);
-    for batch in 1..6 {
+    for batch in 1..15 {
         f.send(batch);
     }
     let (_, idle) = f.to_idle();
@@ -985,7 +977,7 @@ fn an_original_credit_return_survives_exact_index_budget_before_a_new_scan() {
     assert!(first_idle && no_partial_scan && idle);
     assert!(first_visits.contains(&1) && first_visits.contains(&2));
     assert_eq!(budget, 15);
-    assert_eq!(cleanup, (11, true));
+    assert_eq!(cleanup, (16, true));
     assert_eq!(observed.availability_changes, 1);
     assert_eq!(accepted, vec![1]);
     assert_eq!(observed.borrowed, vec![1]);
@@ -1242,7 +1234,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         abort::{AbortIngressRetirementProgress, AttemptAbortIngress},
         control::{ControlBinding, ControlPositions, SourcePublishedSlot},
         facts::{AttemptFactBank, FactRole},
-        requests::AttemptRequests,
         root_control::RootControlRequests,
     };
     use crate::task_execution::host::startup::AttemptStartupSource;
@@ -1547,13 +1538,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     let root_binding =
         RootControlBinding::for_registered_source(registration.clone(), activation, root).unwrap();
     let roots = RootControlRequests::new(root_binding);
-    let requests = AttemptRequests::new(
-        activation,
-        registration.clone(),
-        logical.clone(),
-        std::num::NonZeroUsize::new(1).unwrap(),
-        Waker::noop().clone(),
-    );
     let facts = AttemptFactBank::reserve(
         &runtime,
         &logical,
@@ -1629,7 +1613,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         registration.clone(),
         activation,
         startup,
-        requests.clone(),
         facts.clone(),
         control_slot,
         abort,
@@ -1846,7 +1829,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             registration: registration.clone(),
             kind: CoordinatorActorKind::Test,
             config,
-            policy: CoordinatorLanePolicy::attempt(1),
+            policy: CoordinatorLanePolicy::attempt(),
             source: Box::new(SupervisorSource {
                 cleanup: cleanup.clone(),
                 setup: Some((
@@ -1864,7 +1847,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             executor: executor.clone(),
             transport: None,
             startup: None,
-            capacity: None,
             membership: None,
             local_exit: None,
             ordered_observations: ordered,
@@ -1878,7 +1860,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             registration: logical.clone(),
             kind: CoordinatorActorKind::Test,
             config,
-            policy: CoordinatorLanePolicy::logical(1),
+            policy: CoordinatorLanePolicy::logical(),
             source: Box::new(LogicalReceivingSource {
                 scope: bridge_scope.clone(),
                 indexed: logical_indexed.clone(),
@@ -1888,7 +1870,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             transport: None,
             ordered_observations: None,
             startup: None,
-            capacity: None,
             membership: None,
             local_exit: None,
         })
@@ -2113,7 +2094,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         "the original LP receiving Source remains alive until bank and Work retirement"
     );
     endpoints.original_producer_exited();
-    requests.close_admission();
     facts.close_admission();
     let mut bank_closed = false;
     for _ in 0..8 {
@@ -2124,7 +2104,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         }
     }
     assert!(bank_closed && facts.is_closed());
-    drop((endpoints, reader, startup_source, roots, requests, facts));
+    drop((endpoints, reader, startup_source, roots, facts));
     bridge_work.body_exited().unwrap();
     bridge_work.captures_exited().unwrap();
     bridge_capacity.finish().unwrap();
@@ -2199,7 +2179,6 @@ pub(in crate::control_runtime) fn stopped_admission_fixture(
 fn control_passes_a_held_ordinary_handoff_and_the_same_original_resumes() {
     use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
     use novarocks_attempt::{
-        capacity::ReservationToken,
         config::DispatchLane,
         effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
     };
@@ -2226,15 +2205,14 @@ fn control_passes_a_held_ordinary_handoff_and_the_same_original_resumes() {
                             lane: if control {
                                 DispatchLane::Control
                             } else {
-                                DispatchLane::Create
+                                DispatchLane::Ordinary
                             },
                             control_progress: control,
                             operations: Box::new([]),
-                            queued_bytes: 0,
-                            queued_at: MonotonicInstant::ORIGIN,
-                            queued_inputs: Box::new([]),
+                            deadline: MonotonicInstant::from_origin(
+                                std::time::Duration::from_secs(2),
+                            ),
                         },
-                        reservation: (!control).then_some(ReservationToken(NonZeroU64::MIN)),
                     },
                 }))
             },
@@ -2275,13 +2253,12 @@ fn committed_withdrawal_reaches_the_send_held_by_executor_refusal() {
 fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
     use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
     use novarocks_attempt::{
-        capacity::ReservationToken,
         config::DispatchLane,
         effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
     };
     use novarocks_control_runtime::exit_work::HandoffState;
     use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-    use std::{num::NonZeroU64, time::Duration};
+    use std::num::NonZeroU64;
 
     let send_id = AttemptActionId::new(NonZeroU64::MIN);
     let send = AttemptEffectEnvelope::new(AttemptEffect {
@@ -2290,14 +2267,11 @@ fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
         body: EffectBody::SendBatch {
             batch: DispatchBatch {
                 backend: novarocks_cluster_types::testkit::worker_process_id(),
-                lane: DispatchLane::Create,
+                lane: DispatchLane::Ordinary,
                 control_progress: false,
                 operations: Box::new([]),
-                queued_bytes: 0,
-                queued_at: MonotonicInstant::from_origin(Duration::ZERO),
-                queued_inputs: Box::new([]),
+                deadline: MonotonicInstant::from_origin(std::time::Duration::from_secs(2)),
             },
-            reservation: Some(ReservationToken(NonZeroU64::MIN)),
         },
     });
     let withdraw = AttemptEffectEnvelope::new(AttemptEffect {

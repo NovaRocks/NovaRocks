@@ -16,15 +16,12 @@
 // under the License.
 
 use super::support::*;
+use crate::fixtures::attempt::{AttemptFixture, operation, participant};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_coordination_types::{
-    AttemptAuthorizationDecision, logical_port::AttemptAuthorization,
-};
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    LeaseValidFor, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationRef,
-};
-use std::{num::NonZeroU64, time::Duration};
+use novarocks_coordination_types::AttemptIssueSettlement as Dispatch;
+use novarocks_execution_types::{OperationOutcome, ParticipationRef};
+use novarocks_logical_execution::{CoreFault, cancel::LogicalCancellationReason};
+use std::time::Duration;
 fn participation(index: u128) -> ParticipationRef {
     ParticipationRef::new(
         activation(1).execution(),
@@ -40,67 +37,99 @@ fn participation(index: u128) -> ParticipationRef {
         .unwrap(),
     )
 }
+fn aborted(r: &AttemptFixture, p: ParticipationRef) -> bool {
+    r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::AttemptPort(m) if matches!(&m.body, LogicalToAttemptBody::Abort{request,..} if request.participation()==p)))
+}
+
 #[test]
-fn closing_authority_rejects_new_issues_but_settles_the_original_admission() {
-    let p = participation(1);
-    let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.participations = vec![p].into_boxed_slice();
-    let mut f = Fixture::with_start(s);
-    f.begin();
-    let request = AcquireParticipationAdmissionTicket::new(
-        OperationIds::new(IdSeed::new(300, 100)).issue(),
-        p,
-        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
-    );
-    let token = AttemptRequestToken::new(NonZeroU64::new(1).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token,
-        request: AttemptAuthorization::BeginAdmission(request),
-    });
-    let reply=f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::AuthorizationReply{..})));
-    let LogicalEffectBody::AttemptPort(reply) = reply.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::AuthorizationReply {
-        decision: Ok(AttemptAuthorizationDecision::AdmissionStarted(issue)),
-        ..
-    } = reply.body
-    else {
-        panic!("original admission reference expected")
-    };
-    f.send(LogicalInput::Cancelled(
-        novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
+fn abort_targets_possible_effects_even_after_a_definite_refusal_or_revocation() {
+    for disposition in [
+        Dispatch::DefinitelyUnsent,
+        Dispatch::PreWorkerRejected,
+        Dispatch::Worker(OperationOutcome::ResourceExhausted),
+    ] {
+        for prior in [
+            None,
+            Some(Dispatch::TransportUnknown),
+            Some(Dispatch::Worker(OperationOutcome::OwnerFailed)),
+        ] {
+            let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+            let p = participant(1, 1);
+            if let Some(prior) = prior {
+                let first = r.issue(activation(1), p, 41);
+                r.settle(first, prior).unwrap();
+            }
+            let replay = r.issue(activation(1), p, 41);
+            r.settle(replay, disposition).unwrap();
+            r.f.send(LogicalInput::Cancelled(
+                LogicalCancellationReason::Requested,
+            ));
+            assert_eq!(aborted(&r, p), prior.is_some());
+            assert!(!aborted(&r, participant(1, 2)));
+        }
+    }
+}
+
+#[test]
+fn one_invalid_settlement_cannot_consume_a_pending_header_or_its_sibling() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+    let pending = r.dispatch_initial(Dispatch::TransportUnknown);
+    let mut wrong = pending[0];
+    wrong.operation = operation(99);
+    let accepted = Dispatch::Worker(OperationOutcome::Accepted);
+    assert_eq!(r.settle(wrong, accepted), Err(CoreFault::UnexpectedInput));
+    wrong = pending[0];
+    wrong.send = pending[1].send;
+    assert_eq!(r.settle(wrong, accepted), Err(CoreFault::UnexpectedInput));
+    r.settle(pending[1], accepted).unwrap();
+    r.settle(pending[0], accepted).unwrap();
+    r.f.port(AttemptToLogicalBody::AttemptTerminal(
+        AttemptTerminal::Completed,
     ));
-    assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Abort{..}))));
-    let receipt = ParticipationAdmissionTicketReceipt::new(
-        AdmissionTicketId::try_from_bytes([5; 16]).unwrap(),
-        p,
-        request.valid_for(),
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
     );
-    let token = AttemptRequestToken::new(NonZeroU64::new(2).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token,
-        request: AttemptAuthorization::SettleAdmission {
-            issue,
-            participation: p,
-            operation_id: request.envelope().operation_id(),
-            outcome: Some(OperationOutcome::Accepted),
-            receipt: Some(receipt),
-            prior_transport_unknown: false,
-        },
+}
+
+#[test]
+fn unconfirmed_required_header_prevents_completion() {
+    for disposition in [
+        None,
+        Some(Dispatch::PreWorkerRejected),
+        Some(Dispatch::TransportUnknown),
+    ] {
+        let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+        if let Some(fact) = disposition {
+            r.dispatch_initial(fact);
+        }
+        r.f.port(AttemptToLogicalBody::AttemptTerminal(
+            AttemptTerminal::Completed,
+        ));
+        assert_eq!(
+            r.f.core.facts().conclusion(),
+            Some(LogicalConclusion::Failed)
+        );
+    }
+}
+
+#[test]
+fn lost_attempt_preserves_unknown_participations_and_unsettled_sends() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+    let first = r.issue(activation(1), participant(1, 1), 41);
+    let failure = crate::fixtures::attempt::backend_failure(1, "lost original attempt");
+    r.f.port(AttemptToLogicalBody::AttemptLost {
+        failure: failure.clone(),
+        unknown_participations: Box::new([participant(1, 2)]),
+        unresolved_actions: Box::new([first.send]),
     });
-    assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::AuthorizationReply{token:t,decision:Ok(AttemptAuthorizationDecision::AdmissionGranted)}if t==token))));
-    let token = AttemptRequestToken::new(NonZeroU64::new(3).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token,
-        request: AttemptAuthorization::BeginAdmission(request),
-    });
-    assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(&p.body,LogicalToAttemptBody::AuthorizationReply{token:t,decision:Err(_)}if *t==token))));
-    assert!(!f.core.facts().attempt().all_participations_closed);
+    assert!(aborted(&r, participant(1, 1)) && aborted(&r, participant(1, 2)));
+    r.settle(first, Dispatch::Worker(OperationOutcome::Accepted))
+        .unwrap();
+    assert_eq!(r.f.core.facts().failure(), Some(failure.error()));
 }
 #[test]
-fn a_large_uncontacted_roster_is_walked_under_budget_and_idle_does_not_self_wake() {
+fn a_large_uncontacted_roster_closes_and_idle_does_not_self_wake() {
     let mut s = start(LogicalOutputMode::CompletionOnly);
     s.first_attempt.participations = (1..=257)
         .map(participation)
@@ -108,12 +137,9 @@ fn a_large_uncontacted_roster_is_walked_under_budget_and_idle_does_not_self_wake
         .into_boxed_slice();
     let mut f = Fixture::with_start(s);
     f.begin();
-    f.budget = 2;
-    let before = f.steps;
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
-    assert!(f.steps - before >= 257);
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Cancelled)
@@ -129,16 +155,7 @@ fn contacted() -> (Fixture, ParticipationRef) {
     s.first_attempt.participations = vec![p].into_boxed_slice();
     let mut f = Fixture::with_start(s);
     f.begin();
-    let request = AcquireParticipationAdmissionTicket::new(
-        OperationIds::new(IdSeed::new(301, 100)).issue(),
-        p,
-        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
-    );
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token: AttemptRequestToken::new(NonZeroU64::new(99).unwrap()),
-        request: AttemptAuthorization::BeginAdmission(request),
-    });
+    part3_support::header(&mut f, p, 1, Dispatch::TransportOwned);
     (f, p)
 }
 #[test]
@@ -182,32 +199,30 @@ fn registry_close_before_the_first_cut_does_not_open_a_new_cleanup_window() {
 #[test]
 fn buffered_positive_closure_is_not_overwritten_by_end_of_tracking() {
     let (mut f, p) = contacted();
-    f.send_once(
-        LogicalInput::Cancelled(
-            novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
-        ),
-        2,
-    );
-    f.send_once(
-        LogicalInput::RegistryParticipation {
-            activation: activation(1),
-            participation: p,
-            convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
-        },
-        0,
-    );
+    f.send(LogicalInput::Cancelled(
+        novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
+    ));
+    f.send(LogicalInput::RegistryParticipation {
+        activation: activation(1),
+        participation: p,
+        convergence: RegistryParticipationConvergence::ClosureAcknowledged,
+    });
     f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
-    f.send_once(
-        LogicalInput::RegistryParticipation {
-            activation: activation(1),
-            participation: p,
-            convergence: RegistryParticipationConvergence::RemoteTrackingEnded,
-        },
-        0,
-    );
+    f.send(LogicalInput::RegistryParticipation {
+        activation: activation(1),
+        participation: p,
+        convergence: RegistryParticipationConvergence::RemoteTrackingEnded,
+    });
     f.send(LogicalInput::Timer);
     assert!(f.core.facts().attempt().all_participations_closed);
-    assert_eq!(f.core.facts().participation(activation(1),p).unwrap().closure,novarocks_logical_execution::facts::ParticipationClosureState::WorkerStoppedAndParticipationFenced);
+    assert_eq!(
+        f.core
+            .facts()
+            .participation(activation(1), p)
+            .unwrap()
+            .closure,
+        novarocks_logical_execution::facts::ParticipationClosureState::ClosureAcknowledged
+    );
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
@@ -218,75 +233,106 @@ fn buffered_positive_closure_is_not_overwritten_by_end_of_tracking() {
     )));
 }
 
-#[path = "authorization/part3.rs"]
-mod part3;
-
 #[path = "authorization/part3_support.rs"]
 pub(crate) mod part3_support;
 
 #[test]
-fn manifest_member_admission_resource_exhausted_is_retryable() {
-    let p = participation(1);
-    let mut original = start(LogicalOutputMode::CompletionOnly);
-    original.first_attempt.participations = vec![p].into_boxed_slice();
-    original.budgets.establish_per_participation = std::num::NonZeroUsize::new(3).unwrap();
-    original.budgets.abort_per_participation = std::num::NonZeroUsize::new(5).unwrap();
-    let mut f = Fixture::with_start(original);
-    f.begin();
-    let request = AcquireParticipationAdmissionTicket::new(
-        OperationIds::new(IdSeed::new(3301, 100)).issue(),
-        p,
-        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
+fn late_header_acknowledgement_survives_unsent_replay_and_duplicates() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+    let first = r.issue(activation(1), participant(1, 1), 1);
+    r.settle(first, Dispatch::TransportUnknown).unwrap();
+    let replay = r.issue(activation(1), first.participation, 1);
+    r.settle(first, Dispatch::Worker(OperationOutcome::Accepted))
+        .unwrap();
+    r.settle(replay, Dispatch::DefinitelyUnsent).unwrap();
+    r.settle(first, Dispatch::Worker(OperationOutcome::Idempotent))
+        .unwrap();
+    let sibling = r.issue(activation(1), participant(1, 2), 2);
+    r.settle(sibling, Dispatch::Worker(OperationOutcome::Accepted))
+        .unwrap();
+    r.f.port(AttemptToLogicalBody::AttemptTerminal(
+        AttemptTerminal::Completed,
+    ));
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
     );
-    let token = AttemptRequestToken::new(NonZeroU64::new(1).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token,
-        request: AttemptAuthorization::BeginAdmission(request),
-    });
-    let issued = f.take(|b| {
-        matches!(b, LogicalEffectBody::AttemptPort(p)
-        if matches!(&p.body, LogicalToAttemptBody::AuthorizationReply { token: found, .. }
-            if *found == token))
-    });
-    let LogicalEffectBody::AttemptPort(issued) = issued.body else {
-        unreachable!()
-    };
-    assert_eq!(issued.activation, activation(1));
-    let LogicalToAttemptBody::AuthorizationReply {
-        decision: Ok(AttemptAuthorizationDecision::AdmissionStarted(issue)),
-        ..
-    } = issued.body
-    else {
-        panic!("the same logical activation must authorize its manifest member");
-    };
-    let settled = AttemptRequestToken::new(NonZeroU64::new(2).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest {
-        token: settled,
-        request: AttemptAuthorization::SettleAdmission {
-            issue,
-            participation: p,
-            operation_id: request.envelope().operation_id(),
-            outcome: Some(OperationOutcome::ResourceExhausted),
-            receipt: None,
-            prior_transport_unknown: false,
-        },
-    });
-    let reply = f.take(|b| {
-        matches!(b, LogicalEffectBody::AttemptPort(p)
-        if matches!(&p.body, LogicalToAttemptBody::AuthorizationReply { token: found, .. }
-            if *found == settled))
-    });
-    let LogicalEffectBody::AttemptPort(reply) = reply.body else {
-        unreachable!()
-    };
-    assert_eq!(reply.activation, activation(1));
-    assert!(
-        matches!(reply.body, LogicalToAttemptBody::AuthorizationReply {
-        token, decision: Ok(AttemptAuthorizationDecision::AdmissionRetryable),
-    } if token == settled)
-    );
-    assert_eq!(f.core.facts().conclusion(), None);
+    assert!(!r.f.core.facts().attempt().all_participations_closed);
 }
 
-pub(crate) mod abort;
+#[test]
+fn a_false_never_established_row_cannot_partially_close_a_live_roster() {
+    use novarocks_coordination_types::AttemptParticipationConvergence as C;
+    let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+    r.dispatch_initial(Dispatch::TransportUnknown);
+    r.f.send(LogicalInput::Cancelled(
+        LogicalCancellationReason::Requested,
+    ));
+    let first = participant(1, 1);
+    let before = r.f.core.facts().participation(activation(1), first);
+    let rows = vec![
+        (first, C::ClosureAcknowledged),
+        (participant(1, 2), C::NeverEstablished),
+    ];
+    let message = AttemptToLogical {
+        activation: activation(1),
+        action: AttemptActionId::new(9000.try_into().unwrap()),
+        body: AttemptToLogicalBody::ConvergenceProgress {
+            local_exited: false,
+            closure: Some(AttemptConvergenceClosure::Evidence(rows).into()),
+            lifecycle_runtime_filters: None,
+        },
+    };
+    struct NoEffects;
+    impl EffectSink for NoEffects {
+        fn emit(&mut self, _: LogicalEffect) {
+            panic!("invalid closure must not start cleanup");
+        }
+    }
+    assert_eq!(
+        r.f.core.handle(
+            r.f.now,
+            LogicalInput::AttemptPort(Box::new(message)),
+            &mut NoEffects
+        ),
+        Err(CoreFault::UnexpectedInput)
+    );
+    assert_eq!(r.f.core.facts().participation(activation(1), first), before);
+}
+
+#[test]
+fn original_worker_failures_never_authorize_success_or_erase_prior_unknown() {
+    for outcome in [
+        OperationOutcome::OwnerFailed,
+        OperationOutcome::OperationTimedOut,
+        OperationOutcome::IdentityMismatch,
+        OperationOutcome::ParticipationNotEstablished,
+        OperationOutcome::ParticipationConflict,
+        OperationOutcome::DomainConflict,
+        OperationOutcome::ParticipationTerminalReceipt,
+        OperationOutcome::InvalidStateOrRequest,
+        OperationOutcome::TerminalRejected,
+        OperationOutcome::Gone,
+        OperationOutcome::ResourceExhausted,
+        OperationOutcome::NotReady,
+        OperationOutcome::ReplyCapacityExceeded,
+    ] {
+        let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
+        let p = participant(1, 1);
+        let first = r.issue(activation(1), p, 1);
+        r.settle(first, Dispatch::TransportUnknown).unwrap();
+        let replay = r.issue(activation(1), p, 1);
+        r.settle(replay, Dispatch::Worker(outcome)).unwrap();
+        let sibling = r.issue(activation(1), participant(1, 2), 2);
+        r.settle(sibling, Dispatch::Worker(OperationOutcome::Accepted))
+            .unwrap();
+        r.f.port(AttemptToLogicalBody::AttemptTerminal(
+            AttemptTerminal::Completed,
+        ));
+        assert_eq!(
+            r.f.core.facts().conclusion(),
+            Some(LogicalConclusion::Failed)
+        );
+        assert!(aborted(&r, p));
+    }
+}

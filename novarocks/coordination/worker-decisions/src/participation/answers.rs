@@ -28,7 +28,7 @@ impl Answer {
     fn body(body: ParticipationReplyBody) -> Self {
         Self { body, effect: None }
     }
-    pub(super) fn emit(self, token: InputId, step: &mut ParticipationStep) {
+    pub(super) fn emit(self, token: NonZeroU64, step: &mut ParticipationStep) {
         if let Some(effect) = self.effect {
             step.effects.push(effect);
         }
@@ -47,10 +47,12 @@ impl TaskAnswerRef<'_> {
             Self::Decided(_) => true,
         }
     }
-    fn status(self) -> Result<TaskStatus, CoreError> {
+    // Staged output and metrics can change before the next publication.
+    // A replay of this version must agree with the subscription snapshot.
+    fn status(self) -> TaskStatus {
         match self {
-            Self::Live(task) => LiveParticipationCore::compose(task),
-            Self::Decided(task) => task.compose_status(),
+            Self::Live(task) => task.published.clone(),
+            Self::Decided(task) => task.status().clone(),
         }
     }
     fn initial_domains(self) -> Arc<Vec<novarocks_execution_types::TaskDomainReceipt>> {
@@ -79,12 +81,12 @@ impl TaskAnswerRef<'_> {
                     .pending_reply_outcome
                     .is_some_and(|outcome| outcome != OperationOutcome::Accepted)
                 {
-                    return Ok(LiveParticipationCore::creation_reply_body(task));
+                    return Ok(ParticipationCore::creation_reply_body(task));
                 }
             }
             Self::Decided(_) => {}
         }
-        let status = self.status()?;
+        let status = self.status();
         Ok(ParticipationReplyBody::Create {
             outcome: OperationOutcome::Idempotent,
             receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
@@ -121,26 +123,22 @@ impl TaskAnswerRef<'_> {
 pub(super) struct AnswerView<'a> {
     pub(super) identity: ParticipationRef,
     pub(super) state: ParticipationState,
-    pub(super) lease: InstalledLease,
-    pub(super) establishment: ParticipationEstablishment,
+    pub(super) header: HeaderClaim,
     pub(super) cause: Option<AbortCause>,
     pub(super) domains: &'a ParticipationDomains,
-    pub(super) quiesce: Option<&'a QuiesceDecision>,
     pub(super) live_tasks: Option<&'a BTreeMap<TaskIdentity, TaskRecord>>,
     pub(super) decided_tasks: &'a BTreeMap<TaskIdentity, DecidedTask>,
     pub(super) final_info:
         Option<&'a BTreeMap<TaskIdentity, crate::retention::FrozenFinalTaskInfo>>,
 }
 impl<'a> AnswerView<'a> {
-    pub(super) fn from_live(core: &'a LiveParticipationCore) -> Self {
+    pub(super) fn from_live(core: &'a ParticipationCore) -> Self {
         Self {
             identity: core.identity,
             state: core.state,
-            lease: core.lease,
-            establishment: core.establishment,
-            cause: core.closing.map(|closing| closing.origin.cause()),
+            header: core.header,
+            cause: core.closing.and_then(ParticipationClose::abort_cause),
             domains: &core.participation_domains,
-            quiesce: core.quiesce_decision.as_ref(),
             live_tasks: Some(&core.tasks),
             decided_tasks: &core.decided_tasks,
             final_info: Some(&core.final_info),
@@ -171,11 +169,7 @@ impl<'a> AnswerView<'a> {
         }
     }
     pub(super) fn closed_outcome(&self) -> OperationOutcome {
-        if self.cause == Some(AbortCause::LeaseExpired) {
-            OperationOutcome::LeaseExpired
-        } else {
-            OperationOutcome::ParticipationTerminalReceipt
-        }
+        OperationOutcome::ParticipationTerminalReceipt
     }
     pub(super) fn acknowledgement(
         &self,
@@ -183,20 +177,20 @@ impl<'a> AnswerView<'a> {
     ) -> ParticipationAcknowledgement {
         ParticipationAcknowledgement {
             outcome,
-            receipt: Arc::new(
-                novarocks_execution_types::ParticipationReceipt::new(self.identity, self.state)
-                    .with_lease(self.lease.receipt()),
-            ),
+            receipt: Arc::new(novarocks_execution_types::ParticipationReceipt::new(
+                self.identity,
+                self.state,
+            )),
             termination_cause: self.cause,
         }
     }
-    pub(super) fn establishment_acknowledgement(
+    pub(super) fn header_acknowledgement(
         &self,
         outcome: OperationOutcome,
     ) -> ParticipationAcknowledgement {
         let mut ack = self.acknowledgement(outcome);
         if let Some(current) = self.domains.credential() {
-            let initial = self.establishment.semantics;
+            let initial = self.header.semantics;
             let catalog = ParticipationDomainInput::Catalog {
                 version: DomainVersion::FIRST,
                 fingerprint: initial.catalog,
@@ -226,7 +220,6 @@ impl<'a> AnswerView<'a> {
             ];
             ack.receipt = Arc::new(
                 novarocks_execution_types::ParticipationReceipt::new(self.identity, self.state)
-                    .with_lease(self.lease.receipt())
                     .with_domains(domains),
             );
         }
@@ -273,10 +266,7 @@ impl<'a> AnswerView<'a> {
         if task.verify_participation(self.identity).is_err() {
             return Ok(OperationOutcome::IdentityMismatch);
         }
-        if !matches!(
-            self.state,
-            ParticipationState::Active | ParticipationState::Quiescing
-        ) {
+        if !matches!(self.state, ParticipationState::Active) {
             return Ok(self.closed_outcome());
         }
         Ok(match self.accepted_task(task)? {
@@ -290,7 +280,7 @@ impl<'a> AnswerView<'a> {
     }
     pub(super) fn terminal_command(
         &self,
-        token: InputId,
+        token: NonZeroU64,
         command: &mut ParticipationCommand,
     ) -> Result<Answer, CoreError> {
         let cancel = matches!(command, ParticipationCommand::Cancel { .. });
@@ -322,7 +312,7 @@ impl<'a> AnswerView<'a> {
                         if cancel {
                             Answer::body(ParticipationReplyBody::Task {
                                 outcome: OperationOutcome::Accepted,
-                                status: Arc::new(record.status()?),
+                                status: Arc::new(record.status()),
                             })
                         } else {
                             verdict(OperationOutcome::Idempotent)
@@ -381,16 +371,6 @@ impl<'a> AnswerView<'a> {
                     }
                 }
             }
-            ParticipationCommand::Renew { .. } => Answer::body(
-                ParticipationReplyBody::Participation(self.acknowledgement(self.closed_outcome())),
-            ),
-            ParticipationCommand::Quiesce => match self.quiesce {
-                Some(decision) => Answer::body(ParticipationReplyBody::Quiesce {
-                    outcome: OperationOutcome::ParticipationTerminalReceipt,
-                    receipt: decision.receipt.clone(),
-                }),
-                None => verdict(self.closed_outcome()),
-            },
             ParticipationCommand::Abort { .. } => {
                 Answer::body(ParticipationReplyBody::Participation(
                     self.acknowledgement(OperationOutcome::ParticipationTerminalReceipt),
@@ -403,7 +383,7 @@ impl<'a> AnswerView<'a> {
     }
     pub(super) fn decided_task_command(
         &self,
-        token: InputId,
+        token: NonZeroU64,
         command: &ParticipationCommand,
     ) -> Result<Option<Answer>, CoreError> {
         let Some(identity) = command.task() else {
@@ -414,10 +394,7 @@ impl<'a> AnswerView<'a> {
         };
         let answer = match command {
             ParticipationCommand::UpdateTask { payload, .. }
-                if matches!(
-                    self.state,
-                    ParticipationState::Active | ParticipationState::Quiescing
-                ) =>
+                if matches!(self.state, ParticipationState::Active) =>
             {
                 Answer {
                     body: ParticipationReplyBody::Verdict(RequestResult::Outcome(
@@ -435,7 +412,7 @@ impl<'a> AnswerView<'a> {
             }
             ParticipationCommand::Cancel { .. } => Answer::body(ParticipationReplyBody::Task {
                 outcome: OperationOutcome::Accepted,
-                status: Arc::new(task.compose_status()?),
+                status: Arc::new(task.status().clone()),
             }),
             ParticipationCommand::GetFinalInfo { stop_version, .. } => {
                 Answer::body(crate::retention::FrozenFinalTaskInfo::answer(

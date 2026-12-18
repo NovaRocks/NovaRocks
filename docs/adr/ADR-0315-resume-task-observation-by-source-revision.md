@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0347
     scope: "Include per-node split progress at installation and thereafter. Preserve immutable revisions, resumption and reply capacity checks."
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+  - id: ADR-0350
+    scope: "Rules 3 and 4 on ordered Quiesce and membership inference. Keep the applied prefix, generation, source revision and response capacity checks."
+    link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rule 8 on covered observation and the cumulative membership-list representation in rule 10"

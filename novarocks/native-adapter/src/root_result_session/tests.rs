@@ -46,7 +46,7 @@ use novarocks_execution_types::{
     TaskCreationInput, TaskDescriptor, TaskOperationId,
 };
 use novarocks_worker::{
-    HostRejection, ParticipationHost, PreparedTaskInstallation, ReleasedParticipationEvidence,
+    FinalParticipationEvidence, HostRejection, ParticipationHost, PreparedTaskInstallation,
     RunnableTask, SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement,
     TaskPreparationContext, TaskStatusReporter, WorkerCreateReply, WorkerParticipationReplyBody,
 };
@@ -56,8 +56,8 @@ impl ParticipationHost for RootParticipationHost {
     fn materialize(&self, _: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         Ok(())
     }
-    fn release(&self, _: ParticipationRef) -> ReleasedParticipationEvidence {
-        ReleasedParticipationEvidence::none()
+    fn release(&self, _: ParticipationRef) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,

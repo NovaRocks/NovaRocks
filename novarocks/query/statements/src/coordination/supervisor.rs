@@ -66,13 +66,12 @@ use super::{
 use novarocks_coordination_types::MonotonicClock;
 
 static NEXT_PROCESS_QUERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const DEFAULT_REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Explicit process bounds used by the logical execution supervisor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalExecutionSupervisorConfig {
-    max_admission_issues_per_participation: NonZeroUsize,
-    max_establish_authorizations_per_participation: NonZeroUsize,
+    operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
     rows: LogicalExecutionRowsConfig,
     remote_cleanup_timeout: Duration,
     diagnostic_timeout: Duration,
@@ -93,27 +92,23 @@ impl LogicalExecutionRowsConfig {
 }
 
 impl LogicalExecutionSupervisorConfig {
+    /// Cleanup starts with its own full remote error budget. The client
+    /// counter window and diagnostic reads run on independent clocks.
     pub const fn new(
-        max_admission_issues_per_participation: NonZeroUsize,
-        max_establish_authorizations_per_participation: NonZeroUsize,
+        max_error_duration: Duration,
+        operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
         rows: LogicalExecutionRowsConfig,
     ) -> Self {
+        assert!(
+            !max_error_duration.is_zero(),
+            "remote error duration must be nonzero"
+        );
         Self {
-            max_admission_issues_per_participation,
-            max_establish_authorizations_per_participation,
+            operation_wait_caps,
             rows,
-            remote_cleanup_timeout: DEFAULT_REMOTE_CLEANUP_TIMEOUT,
-            diagnostic_timeout: DEFAULT_REMOTE_CLEANUP_TIMEOUT,
+            remote_cleanup_timeout: max_error_duration,
+            diagnostic_timeout: DEFAULT_DIAGNOSTIC_TIMEOUT,
         }
-    }
-
-    /// Sets the one absolute observation budget that starts after the FE has
-    /// reached a logical terminal outcome. It governs FE tracking only; it
-    /// does not assert a Worker stop deadline.
-    pub const fn with_remote_cleanup_timeout(mut self, timeout: Duration) -> Self {
-        assert!(!timeout.is_zero(), "remote cleanup timeout must be nonzero");
-        self.remote_cleanup_timeout = timeout;
-        self
     }
 
     pub const fn with_diagnostic_timeout(mut self, timeout: Duration) -> Self {
@@ -1719,9 +1714,7 @@ async fn run_logical_role(
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: config.remote_cleanup_timeout,
-            admission_issues_per_participation: config.max_admission_issues_per_participation,
-            establish_per_participation: config.max_establish_authorizations_per_participation,
-            abort_per_participation: config.max_establish_authorizations_per_participation,
+            operation_wait_caps: config.operation_wait_caps,
             observation: ObservationBudgets {
                 diagnostics: config.diagnostic_timeout,
                 convergence: config.remote_cleanup_timeout,

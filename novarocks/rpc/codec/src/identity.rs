@@ -19,7 +19,7 @@
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::task_execution::identity::{
-    AdmissionEpochCapability, AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
+    ParticipationRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::novarocks;
@@ -71,40 +71,6 @@ pub fn decode_task_operation_id(
 
 pub fn encode_task_operation_id(value: TaskOperationId) -> novarocks::TaskOperationId {
     novarocks::TaskOperationId {
-        value: value.to_bytes().to_vec(),
-    }
-}
-
-/// Decodes an opaque worker admission ticket identity.
-pub fn decode_admission_ticket_id(
-    src: &novarocks::AdmissionTicketId,
-    path: FieldPath,
-) -> Result<AdmissionTicketId, ProtocolError> {
-    let bytes = decode_identity_bytes(&src.value, path.clone().field("value"))?;
-    AdmissionTicketId::try_from_bytes(bytes)
-        .map_err(|error| invalid(path.field("value"), error.to_string()))
-}
-
-pub fn encode_admission_ticket_id(value: AdmissionTicketId) -> novarocks::AdmissionTicketId {
-    novarocks::AdmissionTicketId {
-        value: value.to_bytes().to_vec(),
-    }
-}
-
-/// Decodes the opaque worker admission issuance epoch.
-pub fn decode_admission_epoch_capability(
-    src: &novarocks::AdmissionEpochCapability,
-    path: FieldPath,
-) -> Result<AdmissionEpochCapability, ProtocolError> {
-    let bytes = decode_identity_bytes(&src.value, path.clone().field("value"))?;
-    AdmissionEpochCapability::try_from_bytes(bytes)
-        .map_err(|error| invalid(path.field("value"), error.to_string()))
-}
-
-pub fn encode_admission_epoch_capability(
-    value: AdmissionEpochCapability,
-) -> novarocks::AdmissionEpochCapability {
-    novarocks::AdmissionEpochCapability {
         value: value.to_bytes().to_vec(),
     }
 }

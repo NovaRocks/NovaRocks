@@ -272,6 +272,7 @@ fn record_original_terminal_reply(
     delivery: &crate::WorkerTaskDelivery,
     operation: novarocks_execution_types::TaskOperationId,
     deadline: MonotonicInstant,
+    expected: OperationOutcome,
     mismatches: &Mutex<Vec<String>>,
 ) {
     let mut failures = mismatches.lock().unwrap();
@@ -282,9 +283,9 @@ fn record_original_terminal_reply(
         delivery.body(),
         ParticipationReplyBody::Verdict(
             novarocks_worker_decisions::participation::RequestResult::Outcome(
-                OperationOutcome::TerminalRejected
+                outcome
             )
-        )
+        ) if *outcome == expected
     ) {
         failures.push(format!(
             "the original Core late-update answer was {:?}",
@@ -326,7 +327,14 @@ fn real_node_retired_update_keeps_original_r_and_ingress_until_blocked_rich_drop
                     .await
             });
             let delivery = wait_original_update(resources, caller)?;
-            record_original_terminal_reply(scene, &delivery, operation, deadline, &recorded);
+            record_original_terminal_reply(
+                scene,
+                &delivery,
+                operation,
+                deadline,
+                OperationOutcome::TerminalRejected,
+                &recorded,
+            );
             // Inspection disposal follows the original external reply's end.
             // Ending that delivery still cannot retire a blocked raw Drop.
             drop(delivery);

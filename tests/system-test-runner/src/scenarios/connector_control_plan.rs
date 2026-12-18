@@ -923,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             specs[5].faults,
-            vec![(1, "establish-participation-ack-drop")]
+            vec![(1, "participation-creation-header-ack-drop")]
         );
         assert!(
             specs[5]
@@ -954,16 +954,16 @@ mod tests {
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
         use novarocks_dev_controls::QueryLifecycleFaultKind::{
-            CreateTaskAckDrop, EstablishParticipationAckDrop, RootTaskExecutionFailureBeforeData,
-            RuntimeFilterContributionAckDrop, RuntimeFilterFeedbackContractDigestCorrupt,
-            TaskStatusSubscriptionDrop,
+            CreateTaskAckDrop, ParticipationCreationHeaderAckDrop,
+            RootTaskExecutionFailureBeforeData, RuntimeFilterContributionAckDrop,
+            RuntimeFilterFeedbackContractDigestCorrupt, TaskStatusSubscriptionDrop,
         };
 
         let owner = Owner::default();
         let observations = [READER, GRPC, MATERIAL, LIFECYCLE, HOLD, FAILURE];
         let faults = [
             CreateTaskAckDrop,
-            EstablishParticipationAckDrop,
+            ParticipationCreationHeaderAckDrop,
             RootTaskExecutionFailureBeforeData,
             RuntimeFilterContributionAckDrop,
             RuntimeFilterFeedbackContractDigestCorrupt,

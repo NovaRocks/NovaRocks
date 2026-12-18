@@ -32,7 +32,6 @@ use crate::task_execution::{
     intent::{AckPayload, OperationAcknowledgement, OperationIntent},
     operation::OperationDispatchResult,
 };
-use novarocks_attempt::input::SendGeneration;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
@@ -241,7 +240,7 @@ impl BackendAbortSender<'_> {
         let operation = OperationIntent::AbortParticipation(request);
         let key = SendKey {
             operation: request.envelope().operation_id(),
-            generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
+            generation: AttemptActionId::new(NonZeroU64::MIN),
         };
         let guard = ctx
             .scope
@@ -267,7 +266,7 @@ impl BackendAbortSender<'_> {
             value: Mutex::new(None),
             outcome: Mutex::new(None),
         });
-        let control = send::ControlSend {
+        let control = send::ApplySend {
             operations: vec![operation],
             keys: Arc::new([key]),
             transport: ctx.transport,

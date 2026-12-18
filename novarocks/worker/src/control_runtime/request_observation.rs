@@ -33,7 +33,6 @@ pub(crate) const REQUEST_OBSERVATION_CAPTURES: usize = 1;
 pub(super) enum ParticipationObservationKind {
     #[default]
     Other,
-    Renew,
     Abort,
 }
 
@@ -183,7 +182,6 @@ pub(super) fn participation_event(
     kind: ParticipationObservationKind,
     body: &novarocks_worker_decisions::participation::ParticipationReplyBody,
     result: novarocks_worker_decisions::participation::RequestResult,
-    release_observation: Option<crate::RuntimeFilterReleaseObservation>,
 ) -> Option<TaskProtocolEvent> {
     use novarocks_worker_decisions::participation::ParticipationReplyBody;
     match body {
@@ -202,13 +200,6 @@ pub(super) fn participation_event(
                 ack.receipt.as_ref().clone(),
             );
             match kind {
-                ParticipationObservationKind::Renew => ack.receipt.lease().and_then(|lease| {
-                    TaskProtocolEvent::renew_participation_lease(
-                        ack.receipt.participation(),
-                        lease.sequence(),
-                        &original,
-                    )
-                }),
                 ParticipationObservationKind::Abort => {
                     TaskProtocolEvent::abort_participation(ack.receipt.participation(), &original)
                 }
@@ -235,11 +226,7 @@ pub(super) fn participation_event(
                     *termination_cause,
                 ),
             );
-            TaskProtocolEvent::release_participation(
-                *participation,
-                &original,
-                release_observation?,
-            )
+            TaskProtocolEvent::release_participation(*participation, &original)
         }
         _ => None,
     }

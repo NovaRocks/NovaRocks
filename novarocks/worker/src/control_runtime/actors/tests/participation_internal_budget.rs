@@ -71,7 +71,7 @@ impl Drop for OriginalFailure {
 }
 
 #[test]
-fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake() {
+fn a_paid_source_prefix_and_its_entire_close_fanout_commit_as_one_batch() {
     let mut f = Fixture::with_policy();
     let policy = f.policy.unwrap();
     let task = task(f.identity, 1);
@@ -238,7 +238,7 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     let prefix_inventory = h
         .fixture
         .runtime
-        .effect_inventory(actor(), prefix, None, ParticipationActor::MAX_STEP_ACTIONS)
+        .committed_effects(actor(), prefix)
         .unwrap();
     let prefix_count = prefix_inventory.len();
     let not_retired_while_effects_live = matches!(
@@ -248,27 +248,6 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     let core_receipt = h.inbox.observe_core(cut).unwrap();
     let prefix_effects = h.fixture.drain(prefix);
     let event_effects = h.fixture.drain(delivery.event);
-    let wakes = prefix_effects
-        .iter()
-        .filter(|effect| {
-            matches!(
-                effect,
-                WorkerAction::Participation(ParticipationEffect::WakeInternal)
-            )
-        })
-        .count();
-    let leaked_hints = prefix_effects.iter().any(|effect| {
-        matches!(
-            effect,
-            WorkerAction::Participation(
-                ParticipationEffect::ContinueTaskDomain { .. }
-                    | ParticipationEffect::ContinueRequestReplies { .. }
-                    | ParticipationEffect::ContinueReplies { .. }
-                    | ParticipationEffect::ContinueQuiesce
-                    | ParticipationEffect::ContinueClose { .. }
-            )
-        )
-    });
     let disposed = prefix_effects
         .iter()
         .filter(|effect| {
@@ -278,15 +257,44 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
             )
         })
         .count();
-    let retained = prefix_effects
+    // The deadline precedes the proposal cut. Preserve the exact close
+    // identity through the independent Task-local ordering boundary.
+    let closes: Vec<_> = prefix_effects
         .iter()
-        .filter(|effect| {
-            matches!(
-                effect,
-                WorkerAction::Participation(ParticipationEffect::RetireTask { .. })
-            )
+        .filter_map(|effect| match effect {
+            WorkerAction::Participation(ParticipationEffect::ApplyTaskClose {
+                task,
+                generation,
+                intent,
+            }) => Some((*task, *generation, *intent)),
+            _ => None,
         })
-        .count();
+        .collect();
+    let [(original, generation, intent)] = closes.as_slice() else {
+        panic!("one close for the only live Task");
+    };
+    assert_eq!(*original, task);
+    assert!(!prefix_effects.iter().any(|effect| matches!(
+        effect,
+        WorkerAction::Participation(ParticipationEffect::RetireTask { .. })
+    )));
+    let close = h.fixture.send(
+        ParticipationInput::ApplyTaskClose {
+            task,
+            generation: *generation,
+            intent: *intent,
+        },
+        None,
+        InputClass::Lifecycle,
+        2,
+    );
+    h.fixture.runtime.poll_one(Tick(31_000_000_001)).unwrap();
+    let applied = h.fixture.drain(close);
+    let retained=applied.iter().filter(|effect| matches!(effect,WorkerAction::Participation(ParticipationEffect::RetireTask{task:t,close_epoch,..}) if *t==task && close_epoch==generation)).count();
+    assert!(!applied.iter().any(|effect| matches!(
+        effect,
+        WorkerAction::Participation(ParticipationEffect::StopTask { .. }) | WorkerAction::Reply(_)
+    )));
     let publications = prefix_effects
         .iter()
         .filter(|effect| {
@@ -357,20 +365,18 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     drop(detached); // Original neutral rows leave the ingress lock before Drop.
     drop((pair, funding));
     let detach_retires_no_work = h.fixture.scope.snapshot().unwrap() == before_detach;
-    // The Wake represented a real remaining close scan. Follow that existing
-    // neutral cursor only after the original prefix's batch really retired.
-    let next = h.fixture.run(ParticipationInput::NextInternal, None);
+    let next = &prefix_effects;
     assert!(
         next.iter().any(|effect| matches!(
             effect,
             WorkerAction::Participation(ParticipationEffect::CloseFanoutPrepared {
-                targets: 0,
+                targets: 1,
                 ..
             })
         )),
-        "the finite scan completes without reviving an already terminal Task"
+        "the close preceding adjudication covers the one live Task"
     );
-    let no_duplicate_task_publication = !next.iter().any(|effect| {
+    let no_duplicate_task_publication = !event_effects.iter().any(|effect| {
         matches!(
             effect,
             WorkerAction::Participation(
@@ -392,12 +398,7 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
     assert_eq!(detached_count, 2);
     assert!(headers_live_before && actual_headers_reaped);
     assert!(detach_retires_no_work);
-    assert_eq!(wakes, 1);
-    assert!(!leaked_hints);
-    assert!(
-        no_reply,
-        "the neutral continuation creates no second RPC/token"
-    );
+    assert!(no_reply, "the complete fanout creates no second RPC/token");
     assert_eq!(disposed, 1);
     assert_eq!(retained, 1);
     assert_eq!(publications, 3);
@@ -450,12 +451,6 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
         0,
         "origin refinement publishes its state without issuing a second stop"
     );
-    // The two adjudications and terminal publication path emit nine effects,
-    // including the one first stop; a second stop would raise that total to ten.
-    // With three lease-close effects and the summary receipt, this sequence
-    // charges 14 pure units including its one original record visit.
-    // The Actor removes ContinueClose and adds its one prepaid Wake; neither
-    // operation removes that record visit from the output inventory twice.
     assert_eq!(
         prefix_effects
             .iter()
@@ -476,14 +471,17 @@ fn a_paid_source_prefix_and_remaining_close_slice_publish_one_real_internal_wake
             .count(),
         1
     );
-    assert_eq!(prefix_count, 3 + 5 + 4 + 1 - 1 + wakes);
+    assert!(prefix_count > policy.participation_actor().unwrap().max_effects_per_step);
     assert_eq!(prefix_effects.len(), prefix_count);
     assert!(no_duplicate_task_publication);
     let config = policy.participation_actor().unwrap();
-    assert_eq!(config.max_step_work, ParticipationCore::MAX_STEP_WORK + 1);
+    assert_eq!(
+        config.max_step_work,
+        crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+    );
     assert_eq!(
         config.max_effects_per_step,
-        ParticipationCore::MAX_STEP_ACTIONS + 1
+        crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
     );
     assert_eq!(config.turn_budget, 4 * (config.max_step_work + 1));
 }

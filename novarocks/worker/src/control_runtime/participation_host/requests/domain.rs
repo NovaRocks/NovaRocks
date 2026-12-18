@@ -47,7 +47,10 @@ use novarocks_execution_types::{
 use novarocks_worker_decisions::{
     creation::PayloadId,
     domain::{CredentialInput, CredentialState, ParticipationDomainInput, TaskDomainInput},
-    participation::{DomainRefusal, ParticipationCommand, ParticipationEffect, ParticipationInput},
+    participation::{
+        DomainRefusal, ParticipationCommand, ParticipationEffect, ParticipationInput,
+        TaskUpdateRefusal,
+    },
 };
 use std::{
     any::Any,
@@ -436,7 +439,7 @@ impl DomainCustody {
                 task,
                 payload,
                 progressions,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && state.task == Some(*task)
                 && *payload == self.0.binding.payload =>
             {
@@ -451,7 +454,7 @@ impl DomainCustody {
                     return Err((DomainHostError::WrongPlan, author));
                 }
                 Operation::TaskApply {
-                    request: *request,
+                    request: input_id(*request),
                     task: *task,
                     plan: progressions.clone(),
                 }
@@ -460,13 +463,13 @@ impl DomainCustody {
                 request,
                 payload,
                 progression,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && state.task.is_none()
                 && *payload == self.0.binding.payload
                 && author.is_participation() =>
             {
                 Operation::ParticipationApply {
-                    request: *request,
+                    request: input_id(*request),
                     progression: *progression,
                 }
             }
@@ -476,13 +479,13 @@ impl DomainCustody {
                     payload,
                     expected,
                 },
-            ) if state.request == Some(*request)
+            ) if state.request == Some(input_id(*request))
                 && state.task.is_none()
                 && *payload == self.0.binding.payload
                 && author.is_participation() =>
             {
                 Operation::Compare {
-                    request: *request,
+                    request: input_id(*request),
                     expected: *expected,
                 }
             }
@@ -593,7 +596,7 @@ impl DomainCustody {
                 request,
                 payload,
                 task,
-            }) if state.request == Some(*request)
+            }) if state.request == Some(input_id(*request))
                 && *payload == self.0.binding.payload
                 && *task == state.task =>
             {
@@ -683,10 +686,10 @@ impl DomainCustody {
         match input {
             ParticipationInput::ParticipationUpdateApplied { request, .. }
             | ParticipationInput::ParticipationCredentialCompared { request, .. } => {
-                state.task.is_none() && state.request == Some(*request)
+                state.task.is_none() && state.request == Some(input_id(*request))
             }
             ParticipationInput::TaskUpdateApplied { request, task, .. } => {
-                state.task == Some(*task) && state.request == Some(*request)
+                state.task == Some(*task) && state.request == Some(input_id(*request))
             }
             _ => false,
         }
@@ -1111,22 +1114,16 @@ impl DomainHostJob {
                 },
                 Rich::Task { updates, target },
             ) => {
-                let Some(descriptor) = target.descriptor() else {
-                    if !target.port().current().is_terminal() {
-                        return Err(DomainHostError::WrongPhase);
-                    }
-                    // The actual original Task ended before installation. No
-                    // Host application or queued depth is fabricated here.
-                    return Ok(Some(ParticipationInput::TaskUpdateApplied { request: *request, task: *task,
-                        result: Err(DomainRefusal {
-                            outcome: novarocks_execution_types::operation::DomainFailureOutcome::InvalidStateOrRequest,
-                            failure: novarocks_execution_types::operation::OperationDomainFailure::new(
-                                novarocks_execution_types::failure::FailureFact::new(
-                                    novarocks_execution_types::failure::FailureClass::Invariant,
-                                    crate::failure_reason::WorkerFailureReason::DomainAfterSeal.reason()),
-                                novarocks_execution_types::SafeDetail::truncating("the original Task ended before domain installation")),
-                        }) }));
-                };
+                // A Request admitted before retirement can still hold a descriptor
+                // after the original execution host has released its runtime.
+                if target.port().current().is_terminal() {
+                    return Ok(Some(ParticipationInput::TaskUpdateApplied {
+                        request: local_key(request.get()),
+                        task: *task,
+                        result: Err(TaskUpdateRefusal::Terminal),
+                    }));
+                }
+                let descriptor = target.descriptor().ok_or(DomainHostError::WrongPhase)?;
                 let result = match apply_planned_task_domain_updates(
                     target.host(),
                     descriptor,
@@ -1151,18 +1148,28 @@ impl DomainHostJob {
                                     cause: rejection.into_host().into_failure(),
                                     phase: TaskFailurePhase::Execution,
                                 });
-                        if !handoff.transferred || handoff.error.is_some() {
+                        // Retirement can also win during the host call. Only a
+                        // cleanly closed producer and its own published terminal
+                        // make an unadmitted failure a definite loser.
+                        let retired = !handoff.transferred
+                            && target.port().ingress().source_closed_normally()
+                            && target.port().current().is_terminal();
+                        if handoff.error.is_some() || (!handoff.transferred && !retired) {
                             target.refused_source = handoff.discarded.map(ManuallyDrop::new);
                             return Err(DomainHostError::Unresolved);
                         }
                         // A definite loser remains a real source destructor
                         // on this physical host, after the ingress lock left.
                         drop(handoff.discarded);
-                        Err(refusal)
+                        Err(if retired {
+                            TaskUpdateRefusal::Terminal
+                        } else {
+                            TaskUpdateRefusal::Domain(Box::new(refusal))
+                        })
                     }
                 };
                 Ok(Some(ParticipationInput::TaskUpdateApplied {
-                    request: *request,
+                    request: local_key(request.get()),
                     task: *task,
                     result,
                 }))
@@ -1216,7 +1223,7 @@ impl DomainHostJob {
                     Ok(())
                 };
                 Ok(Some(ParticipationInput::ParticipationUpdateApplied {
-                    request: *request,
+                    request: local_key(request.get()),
                     result,
                 }))
             }
@@ -1258,7 +1265,7 @@ impl DomainHostJob {
                     .expect("original Participation instance")
                     .clear_comparison_on_host();
                 Ok(Some(ParticipationInput::ParticipationCredentialCompared {
-                    request: *request,
+                    request: local_key(request.get()),
                     expected: *expected,
                     result: Ok(input.same_material),
                 }))
@@ -1351,3 +1358,5 @@ fn dispose_on_host(rich: &mut Rich) {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::{input_id, local_key};

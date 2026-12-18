@@ -18,7 +18,6 @@
 //! Route independent read-state inputs and drive original covered subscriptions.
 
 use crate::{
-    capacity::StepContext,
     effect::{AttemptEffect, EffectBody, EffectClass},
     error::{ParticipantObservationFailure, TaskExecutionError},
     execution::QueryTaskExecution,
@@ -64,7 +63,6 @@ pub(super) struct SubscriptionExhaustion {
 pub(super) struct Subscriptions {
     rows: BTreeMap<ParticipationRef, Row>,
     due: BTreeSet<(MonotonicInstant, ParticipationRef)>,
-    exhausted: BTreeMap<ParticipationRef, ParticipantObservationFailure>,
 }
 
 #[derive(Debug)]
@@ -74,7 +72,6 @@ pub(super) struct Subscriptions {
 )]
 pub(crate) enum SubscriptionStep {
     Idle,
-    Yield,
     Effect(AttemptEffect),
 }
 
@@ -99,7 +96,6 @@ impl Subscriptions {
         Ok(Self {
             rows,
             due: BTreeSet::new(),
-            exhausted: BTreeMap::new(),
         })
     }
 
@@ -126,39 +122,20 @@ impl Subscriptions {
             row.deadline = deadline;
         }
         let exhaustion = row.exhaustion();
-        let mut newly_exhausted = None;
-        if exhaustion != prior_exhaustion {
-            if let Some(state) = exhaustion {
-                self.exhausted.insert(participation, state);
-                newly_exhausted = Some(SubscriptionExhaustion {
-                    participation,
-                    state,
-                });
-            } else {
-                self.exhausted.remove(&participation);
-            }
-        }
+        let newly_exhausted = exhaustion
+            .filter(|_| exhaustion != prior_exhaustion)
+            .map(|state| SubscriptionExhaustion {
+                participation,
+                state,
+            });
         result.map(|value| (value, newly_exhausted))
     }
 
-    /// The frozen roster order also selects previously exhausted rows when
-    /// the original root starts waiting for terminal control.
-    pub(super) fn first_exhausted(&self) -> Option<SubscriptionExhaustion> {
-        self.exhausted
-            .first_key_value()
-            .map(|(&participation, &state)| SubscriptionExhaustion {
-                participation,
-                state,
-            })
-    }
-
-    #[cfg(test)]
-    pub(super) fn phase_for_test(
+    pub(super) fn exhaustion(
         &self,
         participation: ParticipationRef,
-    ) -> (SubscriptionStatus, Option<MonotonicInstant>) {
-        let original = &self.rows[&participation];
-        (original.controller.status(), original.deadline)
+    ) -> Option<ParticipantObservationFailure> {
+        self.rows.get(&participation)?.exhaustion()
     }
 
     pub(super) fn activate(
@@ -179,7 +156,11 @@ impl Subscriptions {
         participation: ParticipationRef,
     ) -> Result<(), TaskExecutionError> {
         self.update(now, participation, |row| {
-            row.controller.stop();
+            // Exhaustion already requested a close. Keep its precise cause
+            // for a later demand for the original root's terminal status.
+            if row.exhaustion().is_none() {
+                row.controller.stop();
+            }
             Ok(())
         })
         .map(|((), _)| ())
@@ -261,16 +242,12 @@ impl Subscriptions {
         now: MonotonicInstant,
         action: AttemptActionId,
         token: AttemptRequestToken,
-        context: &mut dyn StepContext,
     ) -> Result<SubscriptionStep, TaskExecutionError> {
         let Some((at, participation)) = self.due.first().copied() else {
             return Ok(SubscriptionStep::Idle);
         };
         if !now.has_reached(at) {
             return Ok(SubscriptionStep::Idle);
-        }
-        if !context.charge(1) {
-            return Ok(SubscriptionStep::Yield);
         }
         let minimum = execution.next_covered_generation(participation)?;
         let directive = self

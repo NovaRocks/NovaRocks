@@ -81,7 +81,7 @@ pub(crate) fn commit_task_projection(
     let task = match effect {
         ParticipationEffect::PublishTask { task, .. }
         | ParticipationEffect::PublishMetrics { task, .. }
-        | ParticipationEffect::PublishTaskConvergence { task, .. }
+        | ParticipationEffect::LocalTaskProgress { task, .. }
         | ParticipationEffect::SummaryConsumed { task, .. }
         | ParticipationEffect::PublishConclusion { task, .. }
         | ParticipationEffect::RetireTask { task, .. } => *task,
@@ -108,7 +108,7 @@ pub(crate) fn commit_task_projection(
         ParticipationEffect::PublishMetrics { snapshot, .. } => {
             current.with_status(snapshot.clone())
         }
-        ParticipationEffect::PublishTaskConvergence { snapshot, .. } => {
+        ParticipationEffect::LocalTaskProgress { snapshot, .. } => {
             current.with_convergence(*snapshot)
         }
         ParticipationEffect::SummaryConsumed { diagnostics, .. } => {
@@ -209,9 +209,9 @@ mod tests {
     use novarocks_worker_decisions::participation::ParticipationCommand;
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        lease::{LeaseBounds, MonotonicInstant},
         participation::{ParticipationConfig, ParticipationCore, ParticipationInput},
         proposal_summary::{Diagnostic, ProposalSummary, SourceId},
+        retention::MonotonicInstant,
     };
     use std::{
         collections::BTreeMap,
@@ -265,7 +265,7 @@ mod tests {
                 let (mut work, capacity) = scope
                     .reserve_next(
                         generation(),
-                        novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::MAX_STEP_ACTIONS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }),
+                        novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }),
                         kind,
                         WorkAdmission::External,
                     )
@@ -289,14 +289,13 @@ mod tests {
                 participation.worker_process_id(),
             );
             let config = ParticipationConfig {
-                request_horizon: crate::RequestHorizon::DEFAULT,
-                step_budget: ParticipationCore::MAX_STEP_WORK,
-                lease_bounds: LeaseBounds::DEFAULT,
+                client_timeout: std::time::Duration::from_secs(30),
+                info_max_age: std::time::Duration::from_secs(60),
                 metric_publish_interval: Duration::from_millis(100),
             };
             let core = ParticipationCore::new(
                 participation,
-                generation(),
+                std::num::NonZeroU64::MIN,
                 crate::control_runtime::actors::tests::initial_establishment(),
                 config,
             )
@@ -309,8 +308,8 @@ mod tests {
                         core,
                         scope.clone(),
                         AdmissionStorage {
-                            loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
-                            accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0, max_batch_items: 1, root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
+                            loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
+                            accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
                             participation: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
                         },
                         obligation_pairs[1].0.reference(),
@@ -320,11 +319,11 @@ mod tests {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         turn_budget: crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-                        max_step_work: crate::control_runtime::actors::ParticipationActor::MAX_STEP_WORK,
+                        max_step_work: crate::control_runtime::actors::ParticipationActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )
@@ -435,10 +434,7 @@ mod tests {
             // bodies complete on this host stack; acknowledge only the actual
             // runtime completion facts, never an emitted effect's position.
             for (_, input) in self.runtime.committed_batches(actor(), None, 64).unwrap() {
-                let inventory = self
-                    .runtime
-                    .effect_inventory(actor(), input, None, 15)
-                    .unwrap();
+                let inventory = self.runtime.committed_effects(actor(), input).unwrap();
                 let states: BTreeMap<_, _> = inventory.iter().map(|(d, s)| (d.id, *s)).collect();
                 for (descriptor, state) in inventory {
                     if state == EffectState::Pending {
@@ -473,7 +469,7 @@ mod tests {
                     WorkerAction::Participation(
                         ParticipationEffect::PublishTask { .. }
                             | ParticipationEffect::PublishMetrics { .. }
-                            | ParticipationEffect::PublishTaskConvergence { .. }
+                            | ParticipationEffect::LocalTaskProgress { .. }
                             | ParticipationEffect::SummaryConsumed { .. }
                             | ParticipationEffect::PublishConclusion { .. }
                             | ParticipationEffect::RetireTask { .. }
@@ -510,12 +506,26 @@ mod tests {
                         // it does not invoke a loader or execution host.
                         let (mut work, capacity) = self
                             .runtime
-                            .take_step_reservation(&ticket, *reservation)
+                            .take_step_reservation(
+                                &ticket,
+                                crate::control_runtime::request_endpoint::runtime_reservation(
+                                    *reservation,
+                                ),
+                            )
                             .unwrap()
                             .bind(WorkKind::Business)
                             .unwrap();
                         work.start().unwrap();
-                        assert!(self.jobs.insert(*reservation, (work, capacity)).is_none());
+                        assert!(
+                            self.jobs
+                                .insert(
+                                    crate::control_runtime::request_endpoint::runtime_reservation(
+                                        *reservation
+                                    ),
+                                    (work, capacity)
+                                )
+                                .is_none()
+                        );
                     }
                     _ => {}
                 }
@@ -780,10 +790,7 @@ mod tests {
             !actual.convergence().actual_stopped(),
             "terminal publication supplies no physical exit"
         );
-        let state = f
-            .runtime
-            .effect_inventory(actor(), input, None, 15)
-            .unwrap();
+        let state = f.runtime.committed_effects(actor(), input).unwrap();
         assert_eq!(
             state[0].1,
             EffectState::Published,
@@ -802,7 +809,7 @@ mod tests {
         let first = f.send(
             ParticipationInput::Summary {
                 task,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
                 cut: None,
                 summary: cleanup_summary(),
             },
@@ -811,7 +818,7 @@ mod tests {
         let second = f.send(
             ParticipationInput::Summary {
                 task,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
                 cut: None,
                 summary: cleanup_summary(),
             },
@@ -849,10 +856,7 @@ mod tests {
         let second_ticket = f.next().unwrap();
         assert_eq!(second_ticket.input, second);
         assert_eq!(
-            f.runtime
-                .effect_inventory(actor(), first, None, 15)
-                .unwrap()[0]
-                .1,
+            f.runtime.committed_effects(actor(), first).unwrap()[0].1,
             EffectState::Published
         );
         f.commit(&second_ticket);
@@ -939,7 +943,9 @@ mod tests {
             let summary_input = f.send(
                 ParticipationInput::Summary {
                     task,
-                    generation: generation(),
+                    generation: crate::control_runtime::request_endpoint::local_key(
+                        generation().get(),
+                    ),
                     cut: summary.cut,
                     summary: summary.summary,
                 },
@@ -1038,10 +1044,7 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             assert_eq!(f.scope.snapshot().unwrap().work, work_before);
             assert_eq!(
-                f.runtime
-                    .effect_inventory(actor(), input, None, 15)
-                    .unwrap()[0]
-                    .1,
+                f.runtime.committed_effects(actor(), input).unwrap()[0].1,
                 EffectState::Started,
                 "refusal supplies no body or capture exit"
             );
@@ -1074,10 +1077,7 @@ mod tests {
                 // The original started host call returned above; abandon only
                 // still-unstarted actions, without publishing their candidate,
                 // inventing an exit or releasing the original rich snapshot.
-                let remaining = f
-                    .runtime
-                    .effect_inventory(actor(), input, None, 15)
-                    .unwrap();
+                let remaining = f.runtime.committed_effects(actor(), input).unwrap();
                 let mut abandoned = 0;
                 for (descriptor, state) in remaining {
                     if state == EffectState::Pending {

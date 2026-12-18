@@ -33,19 +33,17 @@ use novarocks_attempt::{
     ids::IdSeed,
     start::{AttemptSources, AttemptStart, FrozenAttemptPlan, PayloadRef},
 };
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
-    AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
-    AttemptLifecyclePolicy, MonotonicInstant,
+    AttemptActivation, AttemptActivationIdentity, AttemptLifecyclePolicy, MonotonicInstant,
 };
+use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::WorkerProcessDescriptor;
-use novarocks_execution_types::{AdmissionEpochCapability, TaskIdentity};
 use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
 use novarocks_result_types::PerKind;
 use novarocks_rpc_codec::TransportBudget;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     sync::Arc,
     time::Duration,
 };
@@ -57,11 +55,11 @@ pub(crate) struct ManifestAttemptInputs {
     pub(crate) transport: TransportBudget,
     pub(crate) writers: BTreeSet<TaskIdentity>,
     pub(crate) summary_sources: PerKind<BTreeSet<TaskIdentity>>,
-    pub(crate) admission_epochs: BTreeMap<WorkerProcessId, AdmissionEpochCapability>,
     pub(crate) members: Arc<[FrozenMember]>,
     pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
     pub(crate) statement_detail: Option<novarocks_query::query_control::StatementDetailPlan>,
     pub(crate) statement_analyzed: bool,
+    pub(crate) require_all_task_terminals: bool,
 }
 
 impl ManifestAttemptInputs {
@@ -85,18 +83,15 @@ impl ManifestAttemptInputs {
                 .expect("declared kind")
                 .insert(task);
         }
-        let mut admission_epochs = BTreeMap::new();
+        let mut processes = BTreeSet::new();
         let mut members = Vec::with_capacity(manifest.participations().len());
         let mut backends = Vec::with_capacity(manifest.participations().len());
         for participation in manifest.participations() {
             let backend = participation.backend();
             let descriptor = backend.target().descriptor();
-            if admission_epochs
-                .insert(backend.process_id(), backend.admission_epoch_capability())
-                .is_some()
-            {
+            if !processes.insert(backend.process_id()) {
                 return Err(TaskExecutionError::Schedule(format!(
-                    "manifest repeats admission authority for backend {}",
+                    "manifest repeats exact backend {}",
                     backend.process_id()
                 )));
             }
@@ -114,11 +109,11 @@ impl ManifestAttemptInputs {
             transport,
             writers,
             summary_sources,
-            admission_epochs,
             members: members.into(),
             backends: backends.into(),
             statement_detail: None,
             statement_analyzed: false,
+            require_all_task_terminals: false,
         })
     }
 
@@ -246,13 +241,13 @@ impl PreparedManifestAttempt {
 pub(crate) struct AttemptPlanPolicy {
     pub(crate) coordination: CoordinationBudgets,
     pub(crate) retry: TaskUpdateRetryPolicy,
-    pub(crate) initial_lease: Duration,
-    pub(crate) steady_lease: Duration,
+    pub(crate) wait_caps: novarocks_execution_types::OperationWaitCaps,
+    pub(crate) max_error_duration: Duration,
+    pub(crate) statement_deadline: Option<MonotonicInstant>,
 }
 
 pub(crate) struct AttemptActivationInputs {
     pub(crate) identity: AttemptActivationIdentity,
-    pub(crate) authorization_limits: AttemptAuthorizationLimits,
     pub(crate) ids: IdSeed,
     pub(crate) initial_now: MonotonicInstant,
     pub(crate) lifecycle: AttemptLifecyclePolicy,
@@ -295,6 +290,20 @@ pub(crate) struct BoundAttemptManifestProjection {
 }
 
 impl AttemptManifestProjection {
+    pub(crate) fn diagnostic_participations(&self) -> usize {
+        let lifecycle = self.start.observe_lifecycle_diagnostics;
+        let profile = self.start.activation.policy.retain_diagnostics;
+        if lifecycle || profile {
+            self.start
+                .plan
+                .headers
+                .values()
+                .filter(|header| header.has_runtime_filter)
+                .count()
+        } else {
+            0
+        }
+    }
     pub(crate) fn pumps(&self) -> &[(PayloadRef, PumpKind)] {
         &self.start.plan.pumps
     }
@@ -330,7 +339,7 @@ impl AttemptManifestProjection {
         }
     }
 
-    /// Move the already bound graph's creation seeds and retain the Establish
+    /// Move the already bound graph's creation seeds and retain the creation header
     /// backing with one payload identity sequence. Core receives only the
     /// frozen protocol projection.
     pub(crate) fn from_prepared_manifest(
@@ -346,42 +355,32 @@ impl AttemptManifestProjection {
             transport,
             writers,
             summary_sources,
-            admission_epochs,
+            require_all_task_terminals,
             members,
             #[cfg(test)]
             backends,
             ..
         } = prepared.inputs;
         let identity = activation.identity;
-        if activation.authorization_limits.activation != identity {
-            return Err(TaskExecutionError::Schedule(
-                "attempt authorization limits differ from the exact activation".into(),
-            ));
-        }
         if identity.execution() != graph.execution_id() {
             return Err(TaskExecutionError::Schedule(
                 "attempt projection differs from the original bound manifest".into(),
             ));
         }
-        let window = policy.coordination.dispatch.create_permits();
-        let deployment_window = NonZeroUsize::new(window).ok_or_else(|| {
-            TaskExecutionError::Schedule("the attempt deployment window is empty".into())
-        })?;
         let mut next = *next_payload;
-        let (graph, creations) = graph.into_attempt_graph(&mut next)?;
+        let (graph, creations) = graph.into_attempt_graph(
+            &mut next,
+            policy
+                .wait_caps
+                .for_kind(novarocks_execution_types::OperationKind::CreateTask),
+        )?;
         let (establish_material, establish) = establish.take_material(&mut next)?;
         let establish = Arc::new(establish);
-        let windows = super::intent::RequestWindows::for_transport(transport)
-            .map_err(TaskExecutionError::Schedule)?;
         let message_limits = transport.message_limits();
-        let operation_bytes = |control| {
+        let response_field = |control| {
             let method = crate::rpc::task_transport::wire::apply_method(control);
-            crate::rpc::transport::apply_operations_max_bytes(message_limits, method).ok_or_else(
-                || {
-                    TaskExecutionError::Schedule(
-                        "Apply request limit cannot hold its response limit field".into(),
-                    )
-                },
+            novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
+                crate::rpc::transport::apply_response_limit(message_limits, method),
             )
         };
         let start = FrozenManifestStart {
@@ -391,31 +390,25 @@ impl AttemptManifestProjection {
             },
             plan: FrozenAttemptPlan {
                 graph,
-                authorization_limits: activation.authorization_limits,
                 writers,
                 summary_sources,
-                admission_epochs,
-                deployment_window,
-                establish_material,
+                headers: establish_material,
                 coordination: policy.coordination,
                 transport: FrozenTransportLimits {
-                    max_batch_items: transport.max_batch_items(),
-                    batch_target_encoded_bytes: transport.batch_target_encoded_bytes(),
-                    ordinary_request_max_bytes: operation_bytes(false)?,
-                    control_request_max_bytes: operation_bytes(true)?,
-                    ordinary_queued_max_bytes: windows.empty_queue_capacity(),
-                    max_query_backend_queued_operations: transport
-                        .max_query_backend_queued_operations(),
-                    max_query_backend_queued_bytes: transport.max_query_backend_queued_bytes(),
-                    max_backend_queued_operations: transport.max_backend_queued_operations(),
-                    max_backend_queued_bytes: transport.max_backend_queued_bytes(),
-                    coordinator_queue_residence: transport.coordinator_queue_residence(),
+                    ordinary_request_max_bytes: message_limits.request_max_bytes(false),
+                    ordinary_response_max_bytes: message_limits.response_max_bytes(false),
+                    control_request_max_bytes: message_limits.request_max_bytes(true),
+                    control_response_max_bytes: message_limits.response_max_bytes(true),
+                    ordinary_response_limit_field_bytes: response_field(false),
+                    control_response_limit_field_bytes: response_field(true),
                 },
                 retry: policy.retry,
                 pumps,
                 require_split_completion: activation.require_split_completion,
-                initial_lease: policy.initial_lease,
-                steady_lease: policy.steady_lease,
+                require_all_task_terminals,
+                wait_caps: policy.wait_caps,
+                statement_deadline: policy.statement_deadline,
+                max_error_duration: policy.max_error_duration,
             },
             ids: activation.ids,
             initial_now: activation.initial_now,

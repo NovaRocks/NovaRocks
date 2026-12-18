@@ -19,8 +19,6 @@ use super::*;
 use crate::task_execution::creation::{
     AttemptTopology, CreateTaskIntent, TaskCreationFacts, TaskCreationSeed, TaskTopologyView,
 };
-use crate::task_execution::intent::RequestWindows;
-use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 use novarocks_rpc_codec::TransportMessageLimits;
 use prost::Message;
 use std::collections::BTreeMap;
@@ -141,56 +139,13 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
     .unwrap()
 }
 
-fn budget(limits: TransportMessageLimits, target: usize) -> TransportBudget {
-    let defaults = TransportBudget::DEFAULT;
-    TransportBudget::new(
-        defaults.max_batch_items(),
-        target,
-        limits,
-        defaults.max_query_backend_queued_operations(),
-        defaults.max_query_backend_queued_bytes(),
-        defaults.max_backend_queued_operations(),
-        defaults.max_backend_queued_bytes(),
-        defaults.coordinator_queue_residence(),
-    )
-    .unwrap()
+fn item_len(intent: &OperationIntent) -> usize {
+    proto::ApplyTaskOperationsRequest {
+        operations: vec![encode_operation(intent).unwrap()],
+        ..Default::default()
+    }
+    .encoded_len()
 }
-
-fn minimum_windows(limits: TransportMessageLimits) -> TransportBudget {
-    let initial = budget(limits, 48 * 1024 * 1024);
-    let windows = RequestWindows::for_transport(initial).unwrap();
-    TransportBudget::new(
-        initial.max_batch_items(),
-        initial.batch_target_encoded_bytes(),
-        limits,
-        initial.max_query_backend_queued_operations(),
-        windows.ordinary_queued_max_bytes,
-        initial.max_backend_queued_operations(),
-        windows.ordinary_queued_max_bytes,
-        initial.coordinator_queue_residence(),
-    )
-    .unwrap()
-}
-
-#[test]
-fn original_queue_bound_is_required_even_when_wire_length_alone_would_fit() {
-    let transport = minimum_windows(TransportMessageLimits::DEFAULT);
-    let windows = RequestWindows::for_transport(transport).unwrap();
-    assert!(windows.ordinary_queued_max_bytes > windows.ordinary_request_max_bytes);
-    let understated = TransportBudget::new(
-        transport.max_batch_items(),
-        transport.batch_target_encoded_bytes(),
-        transport.message_limits(),
-        transport.max_query_backend_queued_operations(),
-        transport.max_query_backend_queued_bytes() - 1,
-        transport.max_backend_queued_operations(),
-        transport.max_backend_queued_bytes(),
-        transport.coordinator_queue_residence(),
-    )
-    .unwrap();
-    assert!(RequestWindows::for_transport(understated).is_err());
-}
-
 #[test]
 fn apply_methods_advertise_their_own_response_limits() {
     let limits = TransportMessageLimits {
@@ -198,16 +153,10 @@ fn apply_methods_advertise_their_own_response_limits() {
         control_response_max_bytes: 8192,
         ..TransportMessageLimits::DEFAULT
     };
-    let transport = budget(limits, 48 * 1024 * 1024);
+    let transport = TransportBudget::new(limits).unwrap();
     let worker = novarocks_cluster_types::testkit::worker_process_id();
-    let batches = encode_method_batches(
-        vec![
-            (false, encode_operation(&create(worker, 32)).unwrap()),
-            (true, encode_operation(&cancel_intent(2, worker)).unwrap()),
-        ],
-        transport,
-    )
-    .unwrap();
+    let batches = [create(worker, 32), cancel_intent(2, worker)]
+        .map(|i| encode_apply_batch(&[i], transport).unwrap());
     assert_eq!(batches.len(), 2);
     assert!(
         matches!(&batches[0].request, EncodedMethodRequest::Ordinary(request)
@@ -219,16 +168,14 @@ fn apply_methods_advertise_their_own_response_limits() {
     );
 }
 
-pub(super) async fn close(fixture: SinkFixture) {
-    let SinkFixture {
+pub(super) async fn close(fixture: WireFixture) {
+    let WireFixture {
         mut loopback,
-        sink,
-        acks,
+        client,
         mut runtime,
         governed,
     } = fixture;
-    drop(sink);
-    drop(acks);
+    drop(client);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     runtime.drain_original_apply_until(deadline).await.unwrap();
     runtime.drain_rpc_outgoing_until(deadline).await.unwrap();
@@ -253,11 +200,11 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
     ] {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let intent = create(backend, padding);
-        let bytes = intent.encoded_protobuf_bytes().unwrap();
-        let transport = budget(limits, 48 * 1024 * 1024);
-        assert!(bytes > transport.batch_target_encoded_bytes());
+        let bytes = item_len(&intent);
+        let transport = TransportBudget::new(limits).unwrap();
+        assert!(bytes > 48 * 1024 * 1024);
         assert!(bytes < transport.message_limits().ordinary_request_max_bytes);
-        let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
+        let fixture = wire_fixture_with_budget(Loopback::start().await, backend, transport);
         fixture
             .loopback
             .peer
@@ -273,9 +220,8 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
                 )),
             )]));
         let batch = released_batch(backend, vec![intent]);
-        assert_eq!(batch.operations().len(), 1);
-        submit_batch(&fixture, batch);
-        let acknowledgements = settled(&fixture.acks, 1).await;
+        assert_eq!(batch.len(), 1);
+        let acknowledgements = submit_batch(&fixture, batch).await;
         assert_eq!(
             acknowledgements[0].worker_outcome(),
             Some(OperationOutcome::Accepted)
@@ -301,34 +247,28 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
             std::time::Instant::now(),
         )
         .unwrap();
-        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded.operations.len(), 1);
         drop(acknowledgements);
         close(fixture).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
+async fn exact_message_limit_accepts_the_original_creation() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intent = create(backend, 1024);
-    let exact = intent.encoded_protobuf_bytes().unwrap()
+    let exact = item_len(&intent)
         + novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
             NonZeroU64::new(TransportMessageLimits::DEFAULT.ordinary_response_max_bytes as u64)
                 .unwrap(),
         );
-    assert!(intent.queued_bytes() > exact);
     let limits = TransportMessageLimits {
         ordinary_request_max_bytes: exact,
         control_request_max_bytes: exact,
         ..TransportMessageLimits::DEFAULT
     };
-    let transport = minimum_windows(limits);
-    let windows = RequestWindows::for_transport(transport).unwrap();
-    assert_eq!(
-        windows.empty_queue_capacity(),
-        windows.ordinary_queued_max_bytes
-    );
-    let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
+    let transport = TransportBudget::new(limits).unwrap();
+    let fixture = wire_fixture_with_budget(Loopback::start().await, backend, transport);
     fixture
         .loopback
         .peer
@@ -343,8 +283,7 @@ async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
                 .unwrap(),
             )),
         )]));
-    submit_batch(&fixture, released_batch(backend, vec![intent]));
-    let acknowledgements = settled(&fixture.acks, 1).await;
+    let acknowledgements = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
     assert_eq!(
         acknowledgements[0].worker_outcome(),
         Some(OperationOutcome::Accepted)
@@ -355,61 +294,25 @@ async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn wire_limit_is_checked_before_any_queue_reservation() {
+async fn wire_limit_is_checked_before_sending() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let intent = create(backend, 1024);
-    let exact = intent.encoded_protobuf_bytes().unwrap();
+    let exact = item_len(&intent);
     let limits = TransportMessageLimits {
         ordinary_request_max_bytes: exact - 1,
         control_request_max_bytes: exact - 1,
         ..TransportMessageLimits::DEFAULT
     };
-    let transport = minimum_windows(limits);
-    let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
-    let before = fixture.runtime.task_transport_supervisor().snapshot();
-    let TaskOperationQueueAdmission::Rejected(error) =
-        fixture.sink.try_reserve_queue(intent.queue_request())
-    else {
-        panic!("an indivisible operation must fail before reserving its queue");
-    };
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    assert_eq!(
-        fixture.runtime.task_transport_supervisor().snapshot(),
-        before
-    );
-    assert!(fixture.loopback.peer.applied().is_empty());
-    close(fixture).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original_window() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let transport = TransportBudget::DEFAULT;
-    let capacity = RequestWindows::for_transport(transport)
-        .unwrap()
-        .empty_queue_capacity();
-    let fixture = sink_fixture(Loopback::start().await, backend);
-    let request = crate::task_execution::intent::TaskOperationQueueRequest::create_task(
-        backend,
-        capacity + 1,
-        Ok(100),
-    );
-    let before = fixture.runtime.task_transport_supervisor().snapshot();
-    assert!(matches!(
-        fixture.sink.try_reserve_queue(request),
-        TaskOperationQueueAdmission::Rejected(_)
-    ));
-    assert_eq!(
-        fixture.runtime.task_transport_supervisor().snapshot(),
-        before
-    );
+    let transport = TransportBudget::new(limits).unwrap();
+    let fixture = wire_fixture_with_budget(Loopback::start().await, backend, transport);
+    assert!(encode_apply_batch(&[intent], transport).is_err());
     assert!(fixture.loopback.peer.applied().is_empty());
     close(fixture).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failure() {
-    use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult, SendGeneration};
+    use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
     use novarocks_coordination_types::AttemptActionId;
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();
@@ -418,8 +321,8 @@ async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failu
         control_response_max_bytes: 32,
         ..TransportMessageLimits::DEFAULT
     };
-    let transport = budget(limits, 48 * 1024 * 1024);
-    let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
+    let transport = TransportBudget::new(limits).unwrap();
+    let fixture = wire_fixture_with_budget(Loopback::start().await, backend, transport);
     let original = create(backend, 32);
     let operation_id = original.operation_id();
     let receipt = codec::encode_create_task_ack(&CreateTaskReceipt::new(
@@ -436,8 +339,7 @@ async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failu
             OperationOutcome::Accepted,
             Some(proto::task_operation_verdict::Ack::CreateTask(receipt)),
         )]));
-    submit_batch(&fixture, released_batch(backend, vec![original]));
-    let acknowledgements = settled(&fixture.acks, 1).await;
+    let acknowledgements = submit_batch(&fixture, released_batch(backend, vec![original])).await;
     let ack = &acknowledgements[0];
     assert_eq!(ack.operation_id(), operation_id);
     assert_eq!(
@@ -448,24 +350,19 @@ async fn apply_reply_larger_than_the_advertised_limit_reports_an_invariant_failu
     let observation = ack
         .attempt_observation(
             operation_id,
-            SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
-            None,
+            AttemptActionId::new(NonZeroU64::MIN),
+            true,
             None,
         )
         .unwrap();
-    let OperationReplyResult::Local {
-        result: LocalDispatchResult::NonWorkerRejected,
-        protocol_failure: Some(failure),
-        ..
-    } = observation.reply.result
-    else {
-        panic!("an oversized Apply frame must carry its typed protocol failure");
-    };
-    assert_eq!(failure.fact.class(), FailureClass::Invariant);
-    assert_eq!(
-        failure.detail.as_str(),
-        "Apply response violated the negotiated reply limit"
-    );
+    assert!(observation.reply_contract_violation);
+    assert!(matches!(
+        observation.reply.result,
+        OperationReplyResult::Local {
+            result: LocalDispatchResult::ApplyReplyContractViolation,
+            ..
+        }
+    ));
     let sent = fixture.loopback.peer.applied().pop().unwrap();
     assert_eq!(
         sent.response_max_bytes,

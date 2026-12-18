@@ -23,8 +23,7 @@ use crate::{
     start::LogicalFinishBoundary,
 };
 use novarocks_coordination_types::logical_port::{
-    AttemptAuthorization, AttemptAuthorizationFailure as PortAuthorizationFailure, AttemptTerminal,
-    AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt, LogicalToAttemptBody,
+    AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt, LogicalToAttemptBody,
 };
 
 impl LogicalExecutionCore {
@@ -42,95 +41,16 @@ impl LogicalExecutionCore {
         let activation = message.activation;
         self.attempt_mut(activation)?;
         match message.body {
-            AttemptToLogicalBody::AuthorizationRequest { token, request } => {
-                let closed = self.business_closed();
-                let now = self.now;
-                let attempt = self.attempt_mut(activation)?;
-                let decision =
-                    if closed && !matches!(request, AttemptAuthorization::SettleAdmission { .. }) {
-                        Err(crate::establish::EstablishIssueError::IssueAuthorityRevoked)
-                    } else {
-                        attempt.establish.authorize(now, request)
-                    };
-                // Returning this authorization already permits AP to hand off
-                // the exact operation. Freeze possible transmission in this
-                // SAME serial turn, as the former bridge's try_submit did;
-                // no later host/guard event may move this boundary.
-                let decision = decision.and_then(|decision| {
-                    if let novarocks_coordination_types::AttemptAuthorizationDecision::EstablishAuthorized(reference) = decision {
-                        let (participation, operation_id) = match request {
-                            AttemptAuthorization::Establish { participation, operation_id, .. }
-                            | AttemptAuthorization::ReauthorizeEstablish { participation, operation_id } => (participation, operation_id),
-                            _ => unreachable!("Establish authorization belongs to its exact request"),
-                        };
-                        attempt.establish.settle_establish(reference, participation, operation_id,
-                            novarocks_coordination_types::AttemptIssueSettlement::TransportOwned)?;
-                    }
-                    Ok(decision)
-                });
-                let refresh = match request {
-                    AttemptAuthorization::SettleAdmission { participation, .. }
-                    | AttemptAuthorization::Establish { participation, .. }
-                    | AttemptAuthorization::ReauthorizeEstablish { participation, .. } => {
-                        Some(participation)
-                    }
-                    AttemptAuthorization::BeginAdmission(request) => Some(request.participation()),
-                };
-                if let Some(p) = refresh
-                    && attempt.initialized
-                {
-                    let fact = attempt
-                        .establish
-                        .stand_down_fact(p)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                    attempt
-                        .stand_down
-                        .refresh_establish_fact(p, fact)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                }
-                let decision = decision.map_err(|error| match error {
-                    crate::establish::EstablishIssueError::AuthorizationBudgetExhausted => {
-                        PortAuthorizationFailure::EstablishBudgetExhausted(error.failure())
-                    }
-                    _ => PortAuthorizationFailure::Rejected(error.failure()),
-                });
-                self.attempt_reply(
-                    activation,
-                    LogicalToAttemptBody::AuthorizationReply { token, decision },
-                );
-            }
-            AttemptToLogicalBody::EstablishSettlement {
-                token,
-                authorization,
+            AttemptToLogicalBody::HeaderDispatch {
+                send,
                 participation,
                 operation_id,
                 settlement,
             } => {
-                let attempt = self.attempt_mut(activation)?;
-                let result = attempt.establish.settle_establish(
-                    authorization,
-                    participation,
-                    operation_id,
-                    settlement,
-                );
-                if result.is_ok() && attempt.initialized {
-                    let fact = attempt
-                        .establish
-                        .stand_down_fact(participation)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                    attempt
-                        .stand_down
-                        .refresh_establish_fact(participation, fact)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                }
-                self.attempt_reply(
-                    activation,
-                    LogicalToAttemptBody::EstablishSettlementReply {
-                        token,
-                        authorization,
-                        result: result.map(|_| ()).map_err(|error| error.failure()),
-                    },
-                );
+                self.attempt_mut(activation)?
+                    .stand_down
+                    .observe_dispatch(participation, send, operation_id, settlement)
+                    .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             AttemptToLogicalBody::AbortSettlement {
                 abort_action,
@@ -182,14 +102,28 @@ impl LogicalExecutionCore {
                 let succeeded = result.is_ok();
                 let attempt = self.attempt_mut(activation)?;
                 let root = attempt.root.as_mut().ok_or(CoreFault::UnexpectedInput)?;
+                // A malformed withdrawal must not seal the root or clear an earlier row.
+                if let Ok(withdrawals) = &result
+                    && withdrawals.iter().any(|w| {
+                        w.activation() != activation
+                            || w.root() != root.root()
+                            || w.participation().worker_process_id()
+                                == root.root().worker_process_id()
+                            || !attempt.stand_down.contains(w.participation())
+                    })
+                {
+                    return Err(CoreFault::UnexpectedInput);
+                }
                 root.settle(RootControlKind::Seal, token, succeeded)
                     .map_err(|_| CoreFault::UnexpectedInput)?;
                 match result {
                     Ok(withdrawals) => {
-                        if attempt.pending_withdrawals.is_some() {
-                            return Err(CoreFault::UnexpectedInput);
+                        for withdrawal in withdrawals.iter() {
+                            attempt
+                                .stand_down
+                                .withdraw(withdrawal.participation())
+                                .map_err(|_| CoreFault::UnexpectedInput)?;
                         }
-                        attempt.pending_withdrawals = Some((withdrawals, 0));
                     }
                     Err(failure) => self.accept_attempt_failure(
                         activation,
@@ -215,70 +149,69 @@ impl LogicalExecutionCore {
                         && !self.business_closed()
                         && !self.scope_cancellation_requested
                     {
-                        match self
-                            .attempt_mut(activation)?
-                            .establish
-                            .ensure_success_ready()
-                        {
-                            Ok(()) => {
-                                self.state.conclude(activation,LogicalConclusion::Succeeded).expect("completion-only success uses the original running activation");
-                                self.begin_conclusion();
-                                self.queue(LogicalEffectBody::Consumer(
-                                    ConsumerEffect::PublishCompletion,
-                                ));
-                            }
-                            Err(error) => self.conclude_failure(error.failure().error().clone()),
+                        if self.attempt.stand_down.headers_ready() {
+                            self.state
+                                .conclude(activation, LogicalConclusion::Succeeded)
+                                .expect(
+                                    "completion-only success uses the original running activation",
+                                );
+                            self.begin_conclusion();
+                            self.queue(LogicalEffectBody::Consumer(
+                                ConsumerEffect::PublishCompletion,
+                            ));
+                        } else {
+                            self.conclude_failure(
+                                LogicalRequestFailure::ResultProtocolViolation.error(),
+                            );
                         }
                     }
                 }
                 AttemptTerminal::Failed(failure) => {
-                    // Only this attempt's originating local admission failure
-                    // closes redemption without issuing new ticket-only Aborts.
-                    let input = failure.input();
-                    if !self.scope_cancellation_requested
-                        && self.state.require_running(activation).is_ok()
-                        && input.site()
-                            == novarocks_coordination_types::ExecutionFailureSite::Coordinator
-                        && input.fact().evidence()
-                            == novarocks_failure_types::FailureEvidence::Originating
-                        && input.fact().class() != novarocks_failure_types::FailureClass::Invariant
-                        && input.fact().reason().domain()
-                            == novarocks_failure_types::domain::WORKLOAD.get()
-                    {
-                        self.attempt_mut(activation)?
-                            .establish
-                            .close_after_local_refusal();
-                    }
                     self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
                 }
                 AttemptTerminal::Stopped { failure, .. } => {
                     self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
                 }
             },
-            AttemptToLogicalBody::AttemptLost { failure, .. } => {
-                // The host-authored value never inspects the failed attempt Core.
+            AttemptToLogicalBody::AttemptLost {
+                failure,
+                unknown_participations,
+                unresolved_actions: _,
+            } => {
+                // Pending sends are already retained by their original dispatch reports.
+                // A lost owner may also have crossed the boundary before reporting.
+                for p in unknown_participations {
+                    self.attempt_mut(activation)?
+                        .stand_down
+                        .mark_lost(p)
+                        .map_err(|_| CoreFault::UnexpectedInput)?;
+                }
                 self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
+            }
+            AttemptToLogicalBody::DiagnosticsPublished => {
+                if !self.start.policy.retain_diagnostics
+                    || self
+                        .ready
+                        .as_ref()
+                        .and_then(InternalReady::accepted)
+                        .is_none_or(|ready| ready.cut.activation != activation)
+                {
+                    return Err(CoreFault::UnexpectedInput);
+                }
+                self.attempt_mut(activation)?.profile_published = true;
             }
             AttemptToLogicalBody::ConvergenceProgress {
                 local_exited,
                 closure,
                 lifecycle_runtime_filters,
             } => {
+                let now = self.now;
                 let attempt = self.attempt_mut(activation)?;
+                if let Some(closure) = closure {
+                    Self::observe_closure(attempt, now, &closure)?;
+                }
                 if local_exited {
                     attempt.convergence.observe_attempt_local_exit();
-                }
-                if let Some(closure) = closure {
-                    if attempt.closure.is_some() {
-                        return Err(CoreFault::UnexpectedInput);
-                    }
-                    attempt.closure = Some(ClosurePass {
-                        original: closure,
-                        index: 0,
-                        validating: true,
-                        retiring: false,
-                        seen: BTreeSet::new(),
-                    });
                 }
                 if let Some(runtime_filters) = lifecycle_runtime_filters {
                     attempt.runtime_filters = Some(runtime_filters);

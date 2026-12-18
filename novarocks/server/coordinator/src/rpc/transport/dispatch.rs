@@ -88,7 +88,13 @@ impl<F: FnOnce()> Service<http::Request<BoxBody>> for RpcSubmission<F> {
                 }
                 Ok(())
             },
-            submitted,
+            || {
+                submitted();
+                #[cfg(novarocks_dev_controls)]
+                if self.acquired.slot().key.short_read {
+                    self.acquired.record_pool_event("short_read");
+                }
+            },
         )
     }
 }
@@ -103,7 +109,17 @@ impl Client {
         acquired: &CachedRpcChannel,
         method: RpcMethod,
     ) -> Result<ReservedRpcCall, ChannelAcquisitionError> {
-        let ready = acquired.channel().select_local_call().reserve(method);
+        self.wait_selected(acquired, method, acquired.channel().select_local_call())
+            .await
+    }
+
+    async fn wait_selected(
+        &self,
+        acquired: &CachedRpcChannel,
+        method: RpcMethod,
+        selected: novarocks_native_adapter::rpc_lane::SelectedRpcCall,
+    ) -> Result<ReservedRpcCall, ChannelAcquisitionError> {
+        let ready = selected.reserve(method);
         tokio::pin!(ready);
         loop {
             let changed = self.original_ready_notified();
@@ -207,7 +223,9 @@ impl Client {
     ) -> Result<ObservationClient, ChannelAcquisitionError> {
         if !matches!(
             method,
-            RpcMethod::GetFinalTaskInfo | RpcMethod::FetchTaskDynamicFilters
+            RpcMethod::GetFinalTaskInfo
+                | RpcMethod::FetchTaskDynamicFilters
+                | RpcMethod::GetFinalParticipationInfo
         ) {
             return Err(ChannelAcquisitionError::fatal(
                 "method is not an observation short read",
@@ -224,6 +242,24 @@ impl Client {
         self.subscription_client(None).await
     }
 
+    fn subscription_expired(&self) -> ChannelAcquisitionError {
+        #[cfg(novarocks_dev_controls)]
+        if self
+            .data_runtime
+            .subscription_scope
+            .as_ref()
+            .is_some_and(|scope| scope.is_active())
+            && let Ok(key) = self.channel_key(RpcMethod::SubscribeTaskStatus)
+            && let crate::rpc::data_runtime::RpcChannelPeer::Process(backend) = key.peer
+        {
+            eprintln!(
+                "{} backend={backend} event=expired",
+                novarocks_observation_markers::SUBSCRIPTION_POOL_EVENT
+            );
+        }
+        expired()
+    }
+
     /// Use the caller's original opening deadline at selection and at
     /// Channel.call. The caller applies the same deadline to the response
     /// headers. No grpc-timeout is sent for this long-lived stream.
@@ -232,13 +268,13 @@ impl Client {
         deadline: Instant,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
         if Instant::now() >= deadline {
-            return Err(expired());
+            return Err(self.subscription_expired());
         }
         let client = timeout_at(deadline, self.subscription_client(Some(deadline)))
             .await
-            .map_err(|_| expired())??;
+            .map_err(|_| self.subscription_expired())??;
         if Instant::now() >= deadline {
-            return Err(expired());
+            return Err(self.subscription_expired());
         }
         Ok(client)
     }
@@ -248,46 +284,61 @@ impl Client {
         deadline: Option<Instant>,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
         let method = RpcMethod::SubscribeTaskStatus;
-        let first = channel(&self.data_runtime, self.channel_key(method)?).await?;
-        // A sibling can still be dialing when we start waiting on a full
-        // socket. Keep existing SDK waiters in place and add newly published
-        // slots without losing a wake between the snapshot and the wait.
-        use futures::{StreamExt, stream::FuturesUnordered};
-        let mut pending = FuturesUnordered::new();
-        let mut waiting = Vec::new();
-        let slot = first.slot().clone();
-        let mut preferred = Some(first);
-        let (call, acquired) = loop {
-            let changed = self.original_ready_notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let siblings = self.data_runtime.sibling_channels(&slot);
-            for acquired in preferred.take().into_iter().chain(siblings) {
-                let index = acquired.slot().index;
-                if waiting.contains(&index) {
-                    continue;
+        use crate::rpc::data_runtime::SubscriptionRoute;
+
+        let key = self.channel_key(method)?;
+        let opening = self.data_runtime.open_subscription(key.clone())?;
+        loop {
+            if deadline.is_some_and(|at| Instant::now() >= at) {
+                return Err(self.subscription_expired());
+            }
+            // Watch the physical holders before rechecking availability. A
+            // returned stream can win even if the new TLS handshake stalls.
+            let acquired = match opening.route()? {
+                SubscriptionRoute::Ready(c) => c,
+                SubscriptionRoute::Dial(dial, siblings) => {
+                    tokio::select! {
+                        biased;
+                        _=wait_for_return(siblings)=>continue,
+                        result=super::acquire_dial(&self.data_runtime,key.clone(),*dial)=>result?,
+                    }
                 }
-                waiting.push(index);
-                pending.push(async move {
-                    let result = self.wait_call(&acquired, method).await;
-                    (acquired, result)
-                });
+            };
+            let Some(selected) = acquired
+                .channel()
+                .try_select_subscription()
+                .map_err(|e| ChannelAcquisitionError::retryable_network(e.to_string()))?
+            else {
+                continue;
+            };
+            let mut call = self.wait_selected(&acquired, method, selected).await?;
+            opening.bind(&acquired, &mut call)?;
+            return Ok((
+                self.observation_client(call, acquired.clone(), method, deadline),
+                acquired,
+            ));
+        }
+    }
+}
+
+async fn wait_for_return(siblings: Vec<CachedRpcChannel>) {
+    use futures::{StreamExt, stream::FuturesUnordered};
+    let mut returned = FuturesUnordered::new();
+    for sibling in siblings {
+        returned.push(async move {
+            loop {
+                let changed = sibling.channel().stream_ready_notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if !sibling.is_retired() && sibling.channel().available_streams() > 0 {
+                    return;
+                }
+                changed.await;
             }
-            tokio::select! {
-                biased;
-                Some((acquired, result)) = pending.next() => match result {
-                    Ok(call) => break (call, acquired),
-                    Err(error) if pending.is_empty() => return Err(error),
-                    Err(_) => continue,
-                },
-                _ = &mut changed => {}
-            }
-        };
-        drop(pending);
-        Ok((
-            self.observation_client(call, acquired.clone(), method, deadline),
-            acquired,
-        ))
+        });
+    }
+    if returned.next().await.is_none() {
+        std::future::pending::<()>().await;
     }
 }
 

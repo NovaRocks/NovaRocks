@@ -21,7 +21,9 @@ use novarocks_attempt::{
     error::TaskExecutionError,
     failure::{AttemptFailure, HostFailureRef},
     port_projection::{
-        FailureProjectionError, operation_failure_fact, operation_failure_input, project_failure,
+        AbortProjectionError, AbortReceiptFact, FailureProjectionError, operation_failure_fact,
+        operation_failure_input, project_abort_settlement, project_attempt_message,
+        project_failure,
     },
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
@@ -32,7 +34,7 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
-    failure::{FailureClass, FailureProjection},
+    failure::{FailureClass, FailureFact, FailureProjection},
     operation::OperationResult,
 };
 use std::num::NonZeroU64;
@@ -68,8 +70,9 @@ fn projection_keeps_the_original_establish_or_create_refusal() {
     );
     for (kind, refused) in [
         (
-            OperationKind::UpdateParticipation,
-            TaskExecutionError::PreReadyEstablishRejected {
+            OperationKind::CreationHeader,
+            TaskExecutionError::PreReadyHeaderRejected {
+                prior_unknown: false,
                 participation: original,
                 operation_id,
                 rejection: rejection.clone(),
@@ -171,13 +174,355 @@ fn host_projection_requires_the_exact_original_reference_without_reclassificatio
 
 #[test]
 fn wait_verdict_in_a_terminal_error_branch_remains_an_invariant() {
-    for outcome in [
-        OperationOutcome::NotReady,
-        OperationOutcome::ReleaseNotReady,
-        OperationOutcome::AdmissionTicketStillActive,
-    ] {
-        let fact = operation_failure_fact(outcome);
-        assert_eq!(fact.class(), FailureClass::Invariant);
-        assert!(fact.resource().is_none());
+    let fact = operation_failure_fact(OperationOutcome::NotReady);
+    assert_eq!(fact.class(), FailureClass::Invariant);
+    assert!(fact.resource().is_none());
+}
+use novarocks_attempt::port_output::{
+    AbortIssueSettlement, AttemptToLogical, AttemptToLogicalBody,
+};
+use novarocks_coordination_types::{
+    AttemptActionId, AttemptActivationIdentity, ExecutionFailure, SelectedTaskTermination,
+    logical_port as lp,
+};
+use novarocks_execution_types::{
+    ParticipationReceipt, ParticipationState, TaskFailure, TerminationDetail,
+};
+fn action(n: u64) -> AttemptActionId {
+    AttemptActionId::new(NonZeroU64::new(n).unwrap())
+}
+fn identity() -> (AttemptActivationIdentity, ParticipationRef, TaskOperationId) {
+    let p = participation();
+    (
+        AttemptActivationIdentity::from_parts(72, p.query_execution_id(), 9),
+        p,
+        operation(9000),
+    )
+}
+fn abort(
+    settlement: AbortIssueSettlement,
+    receipt_generation: Option<AttemptActionId>,
+) -> AttemptToLogical<AttemptFailure> {
+    let (a, p, op) = identity();
+    AttemptToLogical {
+        activation: a,
+        action: action(99),
+        body: AttemptToLogicalBody::AbortSettlement {
+            abort_action: action(10),
+            generation: action(30),
+            receipt_generation,
+            participation: p,
+            operation_id: op,
+            settlement,
+        },
     }
+}
+fn receipt(
+    message: &AttemptToLogical<AttemptFailure>,
+    outcome: OperationOutcome,
+    state: ParticipationState,
+) -> AbortReceiptFact {
+    let AttemptToLogicalBody::AbortSettlement {
+        participation,
+        operation_id,
+        receipt_generation,
+        ..
+    } = message.body
+    else {
+        unreachable!()
+    };
+    AbortReceiptFact {
+        generation: receipt_generation.unwrap(),
+        operation_id,
+        kind: OperationKind::AbortParticipation,
+        outcome,
+        receipt: Some(ParticipationReceipt::new(participation, state)),
+    }
+}
+#[test]
+fn exact_older_physical_worker_receipt_preserves_logical_abort_and_all_closing_states() {
+    for outcome in [
+        OperationOutcome::Accepted,
+        OperationOutcome::Idempotent,
+        OperationOutcome::ParticipationTerminalReceipt,
+        OperationOutcome::Gone,
+    ] {
+        for state in [
+            ParticipationState::Aborting,
+            ParticipationState::Releasing,
+            ParticipationState::TerminalRetained,
+            ParticipationState::Gone,
+        ] {
+            let message = abort(AbortIssueSettlement::Worker(outcome), Some(action(20)));
+            let original = receipt(&message, outcome, state);
+            let expected = lp::AbortWorkerClosure::try_from(state).unwrap();
+            let mut resolved = 0;
+            let projected = project_abort_settlement(&message, &mut |p, op, generation| {
+                resolved += 1;
+                assert_eq!(generation, action(20));
+                assert_eq!(p, original.receipt.as_ref().unwrap().participation());
+                assert_eq!(op, original.operation_id);
+                Some(original.clone())
+            })
+            .unwrap();
+            assert!(
+                matches!(projected,lp::AttemptToLogicalBody::AbortSettlement{abort_action,operation_id,settlement:lp::AbortIssueSettlement::Worker{outcome:actual,closure},..}if abort_action==action(10)&&operation_id==original.operation_id&&actual==outcome&&closure==expected)
+            );
+            assert_eq!(resolved, 1);
+        }
+    }
+}
+#[test]
+fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
+    for fault in 0..8 {
+        let message = abort(
+            AbortIssueSettlement::Worker(OperationOutcome::Accepted),
+            Some(action(20)),
+        );
+        let mut original = receipt(
+            &message,
+            OperationOutcome::Accepted,
+            ParticipationState::Aborting,
+        );
+        let expected = match fault {
+            0 => {
+                original.generation = action(21);
+                AbortProjectionError::WrongReceiptGeneration
+            }
+            1 => {
+                original.operation_id = novarocks_attempt::ids::OperationIds::new(
+                    novarocks_attempt::ids::IdSeed::new(999, 999),
+                )
+                .issue();
+                AbortProjectionError::WrongOperation
+            }
+            2 => {
+                original.kind = OperationKind::UpdateParticipation;
+                AbortProjectionError::WrongKind
+            }
+            3 => {
+                original.outcome = OperationOutcome::Idempotent;
+                AbortProjectionError::WrongOutcome
+            }
+            4 => {
+                original.receipt = None;
+                AbortProjectionError::MissingParticipationReceipt
+            }
+            5 => {
+                let (_, p, _) = identity();
+                let foreign = ParticipationRef::new(
+                    p.query_execution_id(),
+                    p.coordinator_process_id(),
+                    backend(999),
+                );
+                original.receipt = Some(ParticipationReceipt::new(
+                    foreign,
+                    ParticipationState::Aborting,
+                ));
+                AbortProjectionError::WrongParticipation
+            }
+            6 => {
+                original.receipt = Some(ParticipationReceipt::new(
+                    original.receipt.as_ref().unwrap().participation(),
+                    ParticipationState::Active,
+                ));
+                AbortProjectionError::NonClosingReceipt
+            }
+            7 => AbortProjectionError::MissingOriginalReceipt,
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            project_abort_settlement(&message, &mut |_, _, _| if fault == 7 {
+                None
+            } else {
+                Some(original.clone())
+            })
+            .unwrap_err(),
+            expected
+        );
+    }
+    let message = abort(
+        AbortIssueSettlement::Worker(OperationOutcome::OwnerFailed),
+        Some(action(20)),
+    );
+    let original = receipt(
+        &message,
+        OperationOutcome::OwnerFailed,
+        ParticipationState::Aborting,
+    );
+    assert_eq!(
+        project_abort_settlement(&message, &mut |_, _, _| Some(original.clone())).unwrap_err(),
+        AbortProjectionError::NonClosingOutcome
+    );
+}
+#[test]
+fn local_abort_outcomes_never_resolve_a_worker_or_gain_positive_closure() {
+    for input in [
+        AbortIssueSettlement::DefinitelyUnsent,
+        AbortIssueSettlement::TransportUnknown,
+        AbortIssueSettlement::FailedClosed,
+    ] {
+        let message = abort(input, None);
+        let projected = project_abort_settlement(&message, &mut |_, _, _| {
+            panic!("local outcome has no Worker receipt")
+        })
+        .unwrap();
+        assert!(matches!(
+            (input, projected),
+            (
+                AbortIssueSettlement::DefinitelyUnsent,
+                lp::AttemptToLogicalBody::AbortSettlement {
+                    settlement: lp::AbortIssueSettlement::DefinitelyUnsent,
+                    ..
+                }
+            ) | (
+                AbortIssueSettlement::TransportUnknown,
+                lp::AttemptToLogicalBody::AbortSettlement {
+                    settlement: lp::AbortIssueSettlement::TransportUnknown,
+                    ..
+                }
+            ) | (
+                AbortIssueSettlement::FailedClosed,
+                lp::AttemptToLogicalBody::AbortSettlement {
+                    settlement: lp::AbortIssueSettlement::FailedClosed,
+                    ..
+                }
+            )
+        ));
+        let with_receipt = abort(input, Some(action(20)));
+        assert_eq!(
+            project_abort_settlement(&with_receipt, &mut |_, _, _| panic!(
+                "unexpected receipt must not be resolved"
+            ))
+            .unwrap_err(),
+            AbortProjectionError::UnexpectedReceiptGeneration
+        );
+    }
+}
+fn roundtrip_failure(original: ExecutionFailure) {
+    let (a, _, _) = identity();
+    let message = lp::LogicalToAttempt {
+        activation: a,
+        body: lp::LogicalToAttemptBody::Stop {
+            reason: novarocks_coordination_types::AttemptStopReason::LogicalExecutionFailed,
+            failure: original.clone(),
+        },
+    };
+    let novarocks_attempt::input::AttemptInput::Port(projected) =
+        novarocks_attempt::input::AttemptInput::Port(message)
+    else {
+        unreachable!()
+    };
+    let novarocks_coordination_types::LogicalToAttemptBody::Stop { failure, .. } = projected.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        project_failure(&AttemptFailure::Logical(failure.clone()), &mut |_| panic!(
+            "passive logical cause must not mint or resolve a HostRef"
+        ))
+        .unwrap(),
+        original
+    );
+    let returned = AttemptToLogical {
+        activation: a,
+        action: action(11),
+        body: AttemptToLogicalBody::AttemptTerminal(
+            novarocks_attempt::port_output::AttemptTerminal::Failed(AttemptFailure::Logical(
+                failure,
+            )),
+        ),
+    };
+    let passive = project_attempt_message(
+        &returned,
+        &mut |_| panic!("original passive failure"),
+        &mut |_, _, _| None,
+    )
+    .unwrap();
+    assert_eq!(passive.activation, a);
+    assert_eq!(passive.action, action(11));
+    assert!(
+        matches!(passive.body,lp::AttemptToLogicalBody::AttemptTerminal(lp::AttemptTerminal::Failed(actual))if actual==original)
+    );
+}
+#[test]
+fn logical_selected_task_input_roundtrips_without_host_reference_or_fact_downgrade() {
+    let (a, p, _) = identity();
+    let task = TaskIdentity::new(
+        a.execution(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
+        p.worker_process_id(),
+    );
+    let selected = SelectedTaskTermination::new(
+        task,
+        TerminationDetail::Failed(TaskFailure::new(
+            QueryFailureReason::ResultProtocol.failure_fact(),
+            SafeDetail::truncating("original selected Task data-plane contract cause"),
+        )),
+    );
+    let original = ExecutionFailureInput::from_selected_task(&selected).unwrap();
+    assert!(matches!(original.site(),ExecutionFailureSite::Task{identity,..}if identity==task));
+    roundtrip_failure(ExecutionFailure::from_input(original));
+}
+#[test]
+fn logical_identity_refusal_roundtrips_with_same_definitive_input() {
+    let (_, p, op) = identity();
+    let input = ExecutionFailureInput::new(
+        FailureFact::new(
+            novarocks_execution_types::failure::FailureClass::Invariant,
+            novarocks_coordination_types::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
+        ),
+        SafeDetail::truncating("original CreateTask identity mismatch"),
+        ExecutionFailureSite::Operation {
+            participation: p,
+            operation_id: op,
+            kind: OperationKind::CreateTask,
+        },
+    );
+    let original = ExecutionFailure::from_input(input);
+    roundtrip_failure(original);
+}
+#[test]
+fn authoritative_root_projection_retains_complete_selected_task_beside_original_status() {
+    let (a, p, _) = identity();
+    let task = TaskIdentity::new(
+        a.execution(),
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
+        p.worker_process_id(),
+    );
+    let selected = SelectedTaskTermination::new(
+        task,
+        TerminationDetail::Failed(TaskFailure::new(
+            QueryFailureReason::ResultProtocol.failure_fact(),
+            SafeDetail::truncating("selected root producer cause"),
+        )),
+    );
+    let status = novarocks_execution_types::TaskStatus::try_new(
+        task,
+        novarocks_execution_types::TaskStatusVersion::new(4).unwrap(),
+        novarocks_execution_types::TaskState::Failed,
+        Some(selected.detail().clone()),
+        novarocks_execution_types::TaskOutputFacts::new(false),
+    )
+    .unwrap();
+    let original = Box::new(novarocks_coordination_types::AttemptRootProjection {
+        status,
+        failure: novarocks_coordination_types::AttemptRootFailure::Authoritative(selected),
+    });
+    let message = AttemptToLogical {
+        activation: a,
+        action: action(50),
+        body: AttemptToLogicalBody::RootStatus(original.clone()),
+    };
+    let actual = project_attempt_message(
+        &message,
+        &mut |_| panic!("selected task has no host reference"),
+        &mut |_, _, _| None,
+    )
+    .unwrap();
+    assert!(
+        matches!(actual.body,lp::AttemptToLogicalBody::RootStatus(projected)if projected==original)
+    );
 }

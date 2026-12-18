@@ -62,7 +62,7 @@ fn root_turn(
     turn
 }
 
-fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> EstablishReplayResult {
+fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> HeaderReplayResult {
     let runtime = f.f.runtime.clone();
     for claimed in 0..=2 {
         let host_address = f.f.root.service().participation(f.f.participation).unwrap();
@@ -70,11 +70,11 @@ fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> EstablishRepl
         host.dispatch.index_committed(&runtime, 64).unwrap();
         if let Some(probe) = host.dispatch.take_ready(&runtime, 64).unwrap() {
             let result = match &probe.effect {
-                WorkerAction::Participation(ParticipationEffect::EstablishProbed {
+                WorkerAction::Participation(ParticipationEffect::HeaderProbed {
                     request,
                     result,
                     ..
-                }) if request.token == input => result.clone(),
+                }) if request.token.get() == input.get() => result.clone(),
                 _ => panic!("the actual Participation probe follows route handoff order"),
             };
             drop(host);
@@ -202,7 +202,7 @@ fn ready_routes_cannot_consume_the_original_request_retirement_allowance() {
     drop(handles);
     pools.join();
     assert!(
-        matches!(probe_in_handoff_order(&mut f, first), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, first), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     assert!(
         f.f.root
@@ -216,7 +216,7 @@ fn ready_routes_cannot_consume_the_original_request_retirement_allowance() {
     );
     finish_conflict_return(&mut f, first, first_handle, first_getters, first_drops);
     assert!(
-        matches!(probe_in_handoff_order(&mut f, second), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, second), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     assert!(
         f.f.root
@@ -320,7 +320,7 @@ fn a_real_participation_lock_wait_releases_root_inventory_but_keeps_the_original
     drop(handles);
     pools.join();
     assert!(
-        matches!(probe_in_handoff_order(&mut f, input), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, input), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     assert!(
         address

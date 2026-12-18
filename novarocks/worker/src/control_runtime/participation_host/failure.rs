@@ -677,7 +677,7 @@ impl ParticipationHostRecord {
                 .drained()
                 .map_err(super::ParticipationIoHandoffError::Failure)?;
             self.advance_failed_parked_host_actions(&stage, ports)?;
-            self.advance_host_io_for_owner(handles, Some(&stage), budget)
+            self.advance_host_io_for_owner(handles, ports, Some(&stage), budget)
                 .map_err(super::ParticipationIoHandoffError::HostProgress)
         })();
         self.resources.failure = Some(original);
@@ -692,13 +692,9 @@ impl ParticipationHostRecord {
         stage
             .validate(&self.control_runtime, self.actor)
             .map_err(super::ParticipationIoHandoffError::ActorTurn)?;
-        for index in 0..self.resources.pending_host_jobs.close_fanouts.len() {
-            let Some(ticket) = self.resources.pending_host_jobs.close_fanouts[index]
-                .ticket
-                .take()
-            else {
-                continue;
-            };
+        if let Some(fanout) = self.resources.pending_host_jobs.close_fanout.as_mut()
+            && let Some(ticket) = fanout.ticket.take()
+        {
             let WorkerAction::Participation(
                 novarocks_worker_decisions::participation::ParticipationEffect::CloseExternalAdmission {
                     close,
@@ -706,12 +702,10 @@ impl ParticipationHostRecord {
                 },
             ) = ticket.effect
             else {
-                self.resources.pending_host_jobs.close_fanouts[index].ticket = Some(ticket);
+                fanout.ticket=Some(ticket);
                 return Err(super::ParticipationIoHandoffError::WrongOwner);
             };
-            let gate = self.resources.pending_host_jobs.close_fanouts[index]
-                .gate
-                .clone();
+            let gate = fanout.gate.clone();
             if let Err(refusal) = self.handoff_failed_participation_admission_close(
                 ticket,
                 close.abort_cause(),
@@ -719,7 +713,12 @@ impl ParticipationHostRecord {
                 stage,
                 gate,
             ) {
-                self.resources.pending_host_jobs.close_fanouts[index].ticket = refusal.ticket;
+                self.resources
+                    .pending_host_jobs
+                    .close_fanout
+                    .as_mut()
+                    .expect("same original close")
+                    .ticket = refusal.ticket;
                 return Err(super::ParticipationIoHandoffError::Task(refusal.error));
             }
         }

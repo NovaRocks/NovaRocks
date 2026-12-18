@@ -182,16 +182,11 @@ pre-prost resource checks, and the ordinary/control message boundaries. The
 current-gate case reads the BE management `/metrics?type=json` surface before,
 during, and after a runner-held original asynchronous ordinary RPC request,
 so an available gate can be distinguished from an unknown source. Actual Node
-resources are read only from an available original Node snapshot; protocol
-Context/ticket counts do not become capacity limits. The explicit
-`blocking-saturation-control` case holds all eight original ordinary running
-permits before Worker transfer and proves a ninth ordinary request waits.
-Control Cancel and a real Context's Quiesce/Release must still complete. A second
-Context uses its declared short lease: management must observe its actual
-execution custody retire before any application probe, followed by the exact
-LeaseExpired receipt. This validates independent timer progress without letting
-the probing RPC itself trigger expiry. The hold awaits the original test-role
-socket/cancellation asynchronously and does not fill a blocking thread pool.
+resources are read only from an available original Node snapshot.
+
+`blocking-saturation-control` 占满普通 RPC 运行许可并验证下一项等待。在此期间用
+Control 取消任务并关闭有订阅的参与。另一个没有订阅的参与在本地放弃。先由管理入口确认
+实际持有量回落，再用原身份查验 `Abandoned`，防止探测请求本身延后放弃。
 `async-scheduling-pressure` runs four distributed SQL queries, waits for real
 Exchange shuffle bytes while one remains active, and checks a small control
 receipt; it is a liveness check under ordinary async work, not proof that all
@@ -200,14 +195,8 @@ async worker threads can be saturated safely.
 termination, the `running_deadline` counter, holder release, and a later
 control receipt. HTTP/2 may end that half-open stream with a reset, leaving no
 readable gRPC status; a fully received unary request has separate status checks.
-`registry-contention-control` retains its existing scenario name but now
-holds one exact Context's Accepted preparation in the existing supervised
-RPC host action. While that original action remains held, another Context
-on the same BE must establish, renew its exact next lease, fence and Release.
-The held Task must still replay as Planned and not Installed before release;
-afterwards its real installation, covered stop, release and owner-idle barrier
-must complete. The runner uses the existing preparation-hold rendezvous; the
-poller stays free and no global registry mutex or lock-wait metric is involved.
+`registry-contention-control` 暂停同一 BE 上一个已接管 Task 的准备，核对重放仍是
+Planned，安装尚未发生。另一参与仍能接受创建与关闭。放行后验证原安装、停止与实际退出。
 Each selected case records its individual probes in `scenario-evidence.json`;
 the scenario must execute at least one probe to count as passed. These are
 correctness and coarse regression checks, not throughput benchmarks.
@@ -218,11 +207,8 @@ proves Worker ownership; Installed is a separate runtime-installation fact.
 The `accepted-preparation-control-races` case checks preparation/control races
 and authenticated covered-observation refusals. RPC subscriptions require
 nonzero generations; cursor-only requests cannot enter the production stream.
-Preparation count, byte and per-context position charges remain until the job
-actually exits. FE deployment positions remain occupied after Accepted or an
-unknown RPC outcome, and its window W must fit the exact backend's advertised
-per-context preparation capacity P. These are scenario and implementation
-contracts; a listed scenario does not establish a passing acceptance gate.
+已接管的输入保留到实际准备工作退出。准备线程决定本地进度，FE 不预领 BE 准备位置。
+首批普通 Apply 可以同时携带创建头和多个 Task，逐项核对接管、拒绝和重放。
 默认场景 `task-creation/normal-close-retention` 在两个独立接收端核对实际
 wire bytes、帧序号、EOS 与 typed normal-close。释放原 Context 后，在同集群
 观察另一个 Context 的新 Task 达到 Accepted 和 Installed，再读回两条旧事实。
@@ -237,8 +223,7 @@ wire bytes、帧序号、EOS 与 typed normal-close。释放原 Context 后，�
 `frozen-replay-and-membership` sends authenticated raw creates to one BE: a
 legal create, the identical request, and the same task identity with every
 body fact changed. Both replays must retain the winner's exact entity and
-return its current monotonic status, with no second apply marker and no lease
-renewal. Creates under another
+return its current monotonic status, with no second apply marker. Creates under another
 frontend process, another attempt or another backend's identity must read no
 receipt. An initial domain naming an edge the descriptor never froze fails
 preparation after Accepted; that spent identity remains retained, so a later
@@ -250,9 +235,8 @@ replay payload while its statement still runs, and the static plans must stay un
 the statement ends. With `create-task-ack-drop` armed, the lost
 acknowledgement must be resent as the same frozen create and answered by
 identity; every task must be priced, frozen and applied exactly once. A
-cancelled statement must release everything it froze. BE preparation input and
-its P/count/bytes charge remain owned until the actual preparation job exits;
-these FE gauges do not prove BE budget release.
+cancelled statement must release everything it froze. BE preparation input remains owned until the actual preparation job exits.
+These FE gauges do not prove BE resource release.
 A worker exit after admission ends the original computation. The
 `query-recovery/no-effect-read-after-worker-exit` and
 `query-recovery/write-after-worker-exit` scenarios check the participating
@@ -263,10 +247,11 @@ row once. The startup controls are `membership/pre-ready-read-worker-replaced`
 and `membership/pre-ready-dml-no-recovery`. A new worker at the same address
 has a new process identity and can serve future placements.
 
-A full per-target transport window cannot be
-produced at the default task transport budget without a capacity probe. That
-cross-target admission is therefore checked by the frontend's real admission
-pass and transport supervisor composition tests, not by these scenarios.
+`query-concurrency/subscription-liveness` 分开检查同一目标满流扩连接、同连接单流重置及
+双向暂停 Data 代理。保活超时、当前流退出和 BE 放弃各有独立观测。
+`query-concurrency/success-before-release-ack` 在正常关闭确认受阻时检查成功页、
+许可归还与原进程替换。`runtime-filter/final-participation-diagnostics` 核对每个参与的
+关闭确认、最终计数、RF 封存及同一份按需短读，保留无需求、超时和失败分支。
 
 ### 内存归属观测
 

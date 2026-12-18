@@ -21,7 +21,6 @@
 //! pending inventory comes directly from original batches and HostMachine.
 
 use super::host::HostRegistry;
-use crate::rpc::transport_capacity::RpcTransportCapacity;
 use novarocks_control_runtime::{actor_turn::Clock, observation::RuntimeObservation};
 use novarocks_control_runtime_core::identity::Tick;
 use novarocks_native_adapter::node_metrics::ControlRuntimeMetrics;
@@ -122,10 +121,7 @@ pub(crate) struct CoordinatorRuntimeMetrics {
     original: RuntimeObservation,
     host: Arc<CoordinatorHostObservations>,
     owner: std::sync::Weak<HostRegistry>,
-    layout: RpcTransportCapacity,
     common: ControlRuntimeMetrics,
-    process: IntGaugeVec,
-    keyed: IntGaugeVec,
     waits: IntGaugeVec,
     pending: IntGaugeVec,
     host_turns: IntGaugeVec,
@@ -157,26 +153,12 @@ impl CoordinatorRuntimeMetrics {
         original: RuntimeObservation,
         host: Arc<CoordinatorHostObservations>,
         owner: &Arc<HostRegistry>,
-        layout: RpcTransportCapacity,
     ) -> Result<Self, String> {
         Ok(Self {
             original,
             host,
             owner: Arc::downgrade(owner),
-            layout,
             common: ControlRuntimeMetrics::register(registry)?,
-            process: gauge(
-                registry,
-                "novarocks_control_runtime_transport_process",
-                "Nonblocking original process dimension usage/limits; unavailable samples are omitted.",
-                &["dimension", "resource"],
-            )?,
-            keyed: gauge(
-                registry,
-                "novarocks_control_runtime_transport_keyed",
-                "Original live backend-key dimension usage/limits. Retired keys disappear. Samples are diagnostic intervals and never admission grants.",
-                &["backend", "dimension", "resource"],
-            )?,
             waits: gauge(
                 registry,
                 "novarocks_control_runtime_capacity_waits",
@@ -204,21 +186,13 @@ impl CoordinatorRuntimeMetrics {
         })
     }
     pub(crate) fn sample(&self) {
-        self.process.reset();
-        self.keyed.reset();
         self.waits.reset();
         self.pending.reset();
         self.host_turns.reset();
         self.logical.reset();
         self.common.publish_counters(self.original.snapshot());
         let Some(owner) = self.owner.upgrade() else {
-            for source in [
-                "transport_process",
-                "transport_keys",
-                "waits",
-                "effects",
-                "logical",
-            ] {
+            for source in ["waits", "effects", "logical"] {
                 self.common.publish_availability(source, false);
             }
             return;
@@ -269,52 +243,6 @@ impl CoordinatorRuntimeMetrics {
             }
         }
         let (ledger, _runtime) = owner.observation_owners();
-        let transport = self.layout.snapshot(ledger).ok().flatten();
-        let process = transport
-            .as_ref()
-            .and_then(|sample| Some((metric_values(sample.used)?, metric_values(sample.limits)?)));
-        self.common
-            .publish_availability("transport_process", process.is_some());
-        if let Some((used, limits)) = process {
-            for (index, (used, limit)) in used.into_iter().zip(limits).enumerate() {
-                let dimension = (index + 1).to_string();
-                self.process
-                    .with_label_values(&[&dimension, "used"])
-                    .set(used);
-                self.process
-                    .with_label_values(&[&dimension, "limit"])
-                    .set(limit);
-            }
-        }
-        let targets = transport.and_then(|sample| {
-            sample
-                .targets
-                .into_iter()
-                .map(|target| {
-                    Some((
-                        target.backend,
-                        metric_values(target.used)?,
-                        metric_values(target.limits)?,
-                    ))
-                })
-                .collect::<Option<Vec<_>>>()
-        });
-        self.common
-            .publish_availability("transport_keys", targets.is_some());
-        if let Some(targets) = targets {
-            for (backend, used, limits) in targets {
-                let backend = backend.to_string();
-                for (index, (used, limit)) in used.into_iter().zip(limits).enumerate() {
-                    let dimension = (index + 7).to_string();
-                    self.keyed
-                        .with_label_values(&[&backend, &dimension, "used"])
-                        .set(used);
-                    self.keyed
-                        .with_label_values(&[&backend, &dimension, "limit"])
-                        .set(limit);
-                }
-            }
-        }
         let waits = ledger
             .try_capacity_waiter_snapshot()
             .ok()

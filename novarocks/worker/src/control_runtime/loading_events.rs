@@ -389,7 +389,7 @@ impl LoadingEvents {
     fn publish_canceled_load(&self) -> LoadingEventOutcome {
         // The actual canceled measurement did not produce a cost.
         // Core's current close state selects its own exact outcome,
-        // including LeaseExpired; no successful measurement is guessed.
+        // including Abandoned; no successful measurement is guessed.
         if self.send(
             LOADED,
             ParticipationInput::Loaded {
@@ -1024,18 +1024,13 @@ mod tests {
     fn commit_loader_cancel(f: &mut Fixture, host: &TaskHostRecord) {
         let input = f.send(
             ParticipationInput::Request(ParticipationCommand::Abort {
-                cause: AbortCause::LeaseExpired,
+                cause: AbortCause::Abandoned,
             }),
             Some(operation(7)),
             InputClass::Control,
             2,
         );
         let outputs = committed_world_input(f, input);
-        assert!(outputs.iter().any(|effect| matches!(
-            effect,
-            WorkerAction::Participation(ParticipationEffect::WakeInternal)
-        )));
-        let outputs = world(f, ParticipationInput::NextInternal);
         let epoch = outputs
             .iter()
             .find_map(|effect| match effect {
@@ -1052,7 +1047,7 @@ mod tests {
                 task: host.port().identity(),
                 generation: epoch,
                 intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
-                    novarocks_execution_types::AbortCause::LeaseExpired,
+                    novarocks_execution_types::AbortCause::Abandoned,
                 ),
             },
         );
@@ -1276,21 +1271,6 @@ mod tests {
         dispatch
             .publication_committed(&f.runtime, &publication)
             .unwrap();
-        // LoadedTask retains its actual initial-domain journal. Hand its
-        // original wake to the fixture's already paid metadata author before
-        // taking the separately ordered Accepted preparation reservation.
-        let wake = dispatch.take_ready(&f.runtime, 15).unwrap().unwrap();
-        assert!(matches!(
-            &wake.effect,
-            WorkerAction::Participation(ParticipationEffect::WakeInternal)
-        ));
-        let initial = f.send(
-            ParticipationInput::NextInternal,
-            None,
-            InputClass::Lifecycle,
-            2,
-        );
-        f.runtime.effect_completed(wake).unwrap();
         let preparation = dispatch.take_ready(&f.runtime, 15).unwrap().unwrap();
         assert!(matches!(
             &preparation.effect,
@@ -1307,7 +1287,7 @@ mod tests {
         );
         f.runtime.effect_completed(preparation).unwrap();
         f.runtime.effect_completed(publication).unwrap();
-        f.drain(loaded.event);
+        let initial_effects = f.drain(loaded.event);
         assert!(
             f.runtime
                 .input_custody(actor(), loaded.event)
@@ -1318,14 +1298,26 @@ mod tests {
         // The same real LoadedTask carried no initial domains. Consume its
         // Core-authored plan through this component's neutral receiver; the
         // original preparation stays dormant until that actual plan arrives.
-        let initial_effects = committed_world_input(&mut f, initial);
-        let [
-            WorkerAction::Participation(ParticipationEffect::InitialPreparationReady {
-                task,
-                progressions,
-                refusal,
-            }),
-        ] = initial_effects.as_slice()
+        assert_eq!(initial_effects.len(), 2);
+        let reply = initial_effects
+            .iter()
+            .find_map(|effect| match effect {
+                WorkerAction::Reply(reply) => Some(reply),
+                _ => None,
+            })
+            .expect("the same batch also settles the original Create");
+        assert_eq!(reply.request.operation, operation(1));
+        assert!(
+            matches!(reply.body.as_ref(),novarocks_worker_decisions::participation::ParticipationReplyBody::Create{outcome:novarocks_execution_types::OperationOutcome::Accepted, receipt} if receipt.identity()==host.port().identity())
+        );
+        let WorkerAction::Participation(ParticipationEffect::InitialPreparationReady {
+            task,
+            progressions,
+            refusal,
+        }) = initial_effects
+            .iter()
+            .find(|effect| !matches!(effect, WorkerAction::Reply(_)))
+            .unwrap()
         else {
             panic!("the original empty initial journal supplies its preparation plan");
         };
@@ -1503,7 +1495,7 @@ mod tests {
                 if matches!(reply.body.as_ref(),
                     novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
                         novarocks_worker_decisions::participation::RequestResult::Outcome(
-                            OperationOutcome::LeaseExpired)))
+                            OperationOutcome::ParticipationTerminalReceipt)))
         )));
         assert!(!host.observe_loading_exit().unwrap());
         assert_eq!(drops.load(Ordering::SeqCst), 0);

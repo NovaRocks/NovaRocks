@@ -482,8 +482,13 @@ async fn owner_error_reaches_only_the_original_observer_and_a_sibling_still_runs
     let mut source = OriginalLogicalExit::new();
     Arc::get_mut(&mut source).unwrap().decision = Some(statement.decision().clone());
     let original_id = client.reserve_identity().unwrap().execution();
-    let (_, _, release) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
-        &supervisor.registry.handle(), original_id, vec![], Some(source.clone()));
+    let (_, _, release) =
+        crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
+            &supervisor.registry.handle(),
+            original_id,
+            vec![],
+            Some(source.clone()),
+        );
     let mut exit = crate::api::LogicalExecutionExitObserver::new(source.clone());
     let error =
         QueryExecutionError::from_execution(fixture_execution_input("failed logical owner"));

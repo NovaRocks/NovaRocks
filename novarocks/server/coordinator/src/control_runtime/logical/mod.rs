@@ -45,5 +45,4 @@ mod tails;
 pub(crate) mod test_fixtures;
 
 #[cfg(test)]
-#[path = "tests/mod.rs"]
-mod integration_tests;
+mod tests;

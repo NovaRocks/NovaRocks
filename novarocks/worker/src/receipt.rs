@@ -25,8 +25,7 @@ use std::sync::Arc;
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, DomainVersion};
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskOperationId};
 use novarocks_execution_types::task_execution::operation::{
-    CreateTaskReceipt, OperationOutcome, ParticipationAdmissionTicketReceipt, ParticipationReceipt,
-    ReleaseOutcome, UpdateTaskReceipt,
+    CreateTaskReceipt, OperationOutcome, ParticipationReceipt, ReleaseOutcome, UpdateTaskReceipt,
 };
 use novarocks_execution_types::task_execution::status::{
     AbortCause, FinalTaskInfo, SafeDetail, TaskStatus,
@@ -191,12 +190,9 @@ impl TaskDynamicFilterRead {
 }
 
 pub type CreateTaskOutcome = OperationReceipt<CreateTaskReceipt>;
-pub type AdmissionTicketOutcome = OperationReceipt<ParticipationAdmissionTicketReceipt>;
 pub type UpdateTaskOutcome = OperationReceipt<UpdateTaskReceipt>;
 pub type ParticipationOutcome = OperationReceipt<ParticipationReceipt>;
 pub type ReleaseParticipationOutcome = OperationReceipt<ReleaseAcknowledgement>;
-pub type QuiesceParticipationOutcome =
-    OperationReceipt<novarocks_execution_types::QuiesceParticipationReceipt>;
 pub type CancelTaskOutcome = OperationReceipt<TaskStatus>;
 pub type DynamicFilterReadOutcome = OperationReceipt<TaskDynamicFilterRead>;
 pub type FinalTaskInfoOutcome = OperationReceipt<FinalTaskInfo>;

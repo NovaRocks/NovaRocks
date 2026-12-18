@@ -403,7 +403,7 @@ mod tests {
         for later in [
             failed(),
             TaskConclusion::Succeeded,
-            TaskConclusion::Terminated(TerminationDetail::Aborted(AbortCause::LeaseExpired)),
+            TaskConclusion::Terminated(TerminationDetail::Aborted(AbortCause::Abandoned)),
         ] {
             assert_eq!(
                 decide_conclusion(Some(&current), &later),

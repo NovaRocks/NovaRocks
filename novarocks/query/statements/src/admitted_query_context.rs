@@ -943,9 +943,7 @@ impl<'a> QueryPreparationContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_types::{
-        AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
-    };
+    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 
     use super::*;
     use crate::api::LiveWorkerTarget;
@@ -1151,10 +1149,6 @@ mod tests {
                         ),
                     )
                     .expect("valid test descriptor"),
-                    AdmissionEpochCapability::try_from_bytes(
-                        [u8::try_from(backend_idx + 1).expect("fixture backend index"); 16],
-                    )
-                    .expect("nonzero epoch"),
                 )
             })
             .collect();
@@ -1182,7 +1176,6 @@ mod tests {
                     ),
                 )
                 .expect("valid test descriptor"),
-                AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch"),
             )],
         )
         .expect("valid snapshot");

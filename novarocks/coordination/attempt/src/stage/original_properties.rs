@@ -16,20 +16,17 @@
 // under the License.
 
 //! Frozen multicast membership and each producer's original edge-open domain.
-//! Payload refs and queue grants here are passive component inputs, not WC proof.
+//! Payload refs here are passive component inputs, not WC proof.
 
 use super::*;
 use crate::{
     effect::TaskDomainIntent,
     ids::IdSeed,
-    input::{
-        AckPayload, OperationReply, OperationReplyResult, QueuedInputGrantRef, SendGeneration,
-        UpdateAdmission,
-    },
+    input::{AckPayload, OperationReply, OperationReplyResult, UpdateAdmission},
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
 use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
-use novarocks_coordination_types::AttemptActionId;
+
 use novarocks_execution_types::{
     CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
     OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
@@ -64,7 +61,10 @@ fn multicast(width: u32) -> Multicast {
         );
         let frozen_creation = FrozenCreation {
             resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),
-            queued_bytes: 512,
+            size: crate::start::OperationSize {
+                request: 512,
+                reply: 512,
+            },
         };
         tasks.insert(
             task,
@@ -195,6 +195,7 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
         let mut task = RemoteTask::new(
             seed,
             fixture.creation[&seed.task_id()],
+            novarocks_execution_types::OperationWaitCaps::DEFAULT,
             outbound.iter().map(|edge| edge.edge_id()).collect(),
             &mut ids,
             outbound
@@ -208,24 +209,20 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
         )
         .unwrap();
         let create = task.release_create().unwrap();
-        task.on_create_ack(
-            &accepted(
-                &create,
-                AckPayload::Create(Box::new(CreateTaskReceipt::new(
-                    seed.identity(),
-                    Vec::new(),
-                    TaskStatus::created(seed.identity()).with_installed(),
-                ))),
-            ),
-            true,
-        )
+        task.on_create_ack(&accepted(
+            &create,
+            AckPayload::Create(Box::new(CreateTaskReceipt::new(
+                seed.identity(),
+                Vec::new(),
+                TaskStatus::created(seed.identity()).with_installed(),
+            ))),
+        ))
         .unwrap();
         assert_eq!(task.state(), RemoteTaskState::Created);
         remote.insert(seed.identity(), task);
     }
     let mut tracker = EdgeOpenTracker::from_graph(&fixture.graph);
     let mut opens = BTreeMap::<TaskIdentity, Vec<(EdgeOpenVersion, Vec<ExchangeEdgeId>)>>::new();
-    let mut grant_sequence = 1;
     // Each exact Created observation feeds the original edge decision author.
     for destination in fixture.graph.tasks().map(|task| task.identity()) {
         for decision in tracker.note_created(destination) {
@@ -237,19 +234,11 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
             for producer in edge.producers() {
                 let task = remote.get_mut(producer).unwrap();
                 let update = task.prepare_edge_open(decision.edge_id()).unwrap();
-                let sequence = NonZeroU64::new(grant_sequence).unwrap();
-                grant_sequence += 1;
-                let grant = QueuedInputGrantRef::new(
-                    sequence,
-                    SendGeneration::new(AttemptActionId::new(sequence)),
-                    64,
-                );
                 assert_eq!(
-                    task.enqueue_update(ids.issue(), update, grant).unwrap(),
+                    task.enqueue_update(ids.issue(), update).unwrap(),
                     UpdateAdmission::Queued
                 );
-                let (intent, returned_grant) = task.next_update_intent().unwrap().unwrap();
-                assert_eq!(returned_grant, Some(grant));
+                let intent = task.next_update_intent().unwrap().unwrap();
                 let OperationIntent::UpdateTask {
                     identity, domains, ..
                 } = &intent

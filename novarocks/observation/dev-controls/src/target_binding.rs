@@ -111,24 +111,24 @@ pub fn read_exchange_probe_selector(path: &Path) -> io::Result<[u32; 3]> {
 /// binding. Reading them grants no observation or execution authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParticipationObservationRecord {
-    LeaseExpired,
+    Abandoned,
     TerminationCompleted,
 }
 
 impl ParticipationObservationRecord {
     pub const fn marker(self) -> &'static str {
         use novarocks_observation_markers::{
-            PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_TERMINATION_COMPLETED,
+            PARTICIPATION_ABANDONED, PARTICIPATION_TERMINATION_COMPLETED,
         };
         match self {
-            Self::LeaseExpired => PARTICIPATION_LEASE_EXPIRED,
+            Self::Abandoned => PARTICIPATION_ABANDONED,
             Self::TerminationCompleted => PARTICIPATION_TERMINATION_COMPLETED,
         }
     }
 
     fn path(self, binding: &Path) -> std::path::PathBuf {
         binding.with_extension(match self {
-            Self::LeaseExpired => "participation-expired",
+            Self::Abandoned => "participation-abandoned",
             Self::TerminationCompleted => "participation-terminated",
         })
     }

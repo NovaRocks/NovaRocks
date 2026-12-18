@@ -18,14 +18,14 @@
 //! Retirement-only custody of one uniquely moved original RPC causal cut.
 
 use super::*;
+use crate::control_runtime::request_endpoint::RequestBinding;
 use crate::control_runtime::source_positions::{
     DetachedSourcePosition, RetirementProbe, SourcePositionObservation, SourcePositionPair,
     UnusedPosition,
 };
-use novarocks_worker_decisions::creation::RequestReplyTag;
 
 pub(crate) struct RpcTailBinding<'a> {
-    pub request: RequestReplyTag,
+    pub request: RequestBinding,
     pub financial_scope: &'a ScopeHandle,
     pub original_report: &'a ReportSlot,
     pub target: &'a ActorRegistration,

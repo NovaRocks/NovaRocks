@@ -228,6 +228,20 @@ impl LogicalExecutionCore {
                     .convergence
                     .observe_obligation_registered()
                     .map_err(|_| CoreFault::UnexpectedInput)?;
+                self.run_registered_attempt()?;
+            }
+            (
+                GovernanceAction::Register(expected),
+                GovernanceFact::RegistrationCancelled { activation, reason },
+            ) => {
+                if expected != activation {
+                    return Err(CoreFault::ForeignActivation);
+                }
+                self.attempt_mut(activation)?
+                    .convergence
+                    .observe_obligation_not_created()
+                    .map_err(|_| CoreFault::UnexpectedInput)?;
+                self.cancel(reason);
             }
             (
                 GovernanceAction::Resolve(expected),

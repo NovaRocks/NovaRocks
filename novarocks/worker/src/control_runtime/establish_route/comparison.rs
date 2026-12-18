@@ -38,7 +38,7 @@ pub(super) struct Capture {
 pub(super) enum ComparisonState {
     Idle,
     InFlight,
-    Returned(Option<EstablishCredentialComparison>),
+    Returned(Option<HeaderCredentialComparison>),
     Unresolved {
         // A lost or partly destroyed body cannot be moved or retried.
         _capture: Box<ManuallyDrop<Capture>>,
@@ -243,7 +243,7 @@ impl EstablishRouteCustody {
         if leg.cancelled
             || !matches!(
                 leg.phase,
-                ProbePhase::Waiting(EstablishReplayResult::CompareCredential { .. })
+                ProbePhase::Waiting(HeaderReplayResult::CompareCredential { .. })
             )
             || !matches!(leg.comparison, ComparisonState::Idle)
         {
@@ -307,7 +307,7 @@ impl EstablishRouteCustody {
             ComparisonState::Idle
                 if matches!(
                     leg.phase,
-                    ProbePhase::Waiting(EstablishReplayResult::AwaitMaterialization)
+                    ProbePhase::Waiting(HeaderReplayResult::AwaitMaterialization)
                 ) && leg
                     .jobs
                     .as_ref()
@@ -350,7 +350,7 @@ impl EstablishRouteCustody {
                 WorkerMessage::Control(ControlMessage::Command {
                     work: self.root_author.work(),
                     request: None,
-                    command: ControlInput::RoutedEstablishOwnerFailed {
+                    command: ControlInput::RoutedHeaderOwnerFailed {
                         participation: self.participation,
                         request: self.request.request,
                     },

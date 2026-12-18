@@ -22,7 +22,7 @@
 //! adapter cannot accidentally reinterpret an idempotent replay as an apply.
 
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_types::task_execution::lease::LeaseSequence;
+
 use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
 use novarocks_execution_types::task_execution::status::TaskState;
 use novarocks_worker_decisions::participation::ParticipationAbortOrigin;
@@ -31,7 +31,7 @@ use crate::{CreateTaskOutcome, ParticipationOutcome, ReleaseParticipationOutcome
 
 /// The runtime-filter observation carried by an applied participation release.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterReleaseObservation {
+pub enum RuntimeFilterSealObservation {
     Absent,
     Available,
     Unavailable,
@@ -47,7 +47,7 @@ pub struct ParticipationLifecycleEvent {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParticipationLifecycleFact {
-    LocalLeaseExpired,
+    LocalAbandoned,
     AbortConverged(ParticipationAbortOrigin),
 }
 
@@ -63,10 +63,7 @@ pub enum TaskProtocolEvent {
     ParticipationEstablishConflict {
         participation: ParticipationRef,
     },
-    LeaseRenewed {
-        participation: ParticipationRef,
-        sequence: LeaseSequence,
-    },
+
     TaskCreateApplied {
         identity: TaskIdentity,
     },
@@ -75,7 +72,10 @@ pub enum TaskProtocolEvent {
     },
     ParticipationReleaseApplied {
         participation: ParticipationRef,
-        runtime_filter: RuntimeFilterReleaseObservation,
+    },
+    RuntimeFiltersSealed {
+        participation: ParticipationRef,
+        runtime_filter: RuntimeFilterSealObservation,
     },
     TaskTerminalRetained {
         identity: TaskIdentity,
@@ -106,18 +106,6 @@ impl TaskProtocolEvent {
         }
     }
 
-    /// Maps a lease receipt to the one progression that extends the lease.
-    pub fn renew_participation_lease(
-        participation: ParticipationRef,
-        sequence: LeaseSequence,
-        receipt: &ParticipationOutcome,
-    ) -> Option<Self> {
-        (receipt.outcome() == OperationOutcome::Accepted).then_some(Self::LeaseRenewed {
-            participation,
-            sequence,
-        })
-    }
-
     /// Maps a create receipt to its observable domain progression.
     ///
     /// A create replay is decided by the task identity it names, so there is
@@ -135,14 +123,10 @@ impl TaskProtocolEvent {
     pub fn release_participation(
         participation: ParticipationRef,
         receipt: &ReleaseParticipationOutcome,
-        runtime_filter: RuntimeFilterReleaseObservation,
     ) -> Option<Self> {
         (receipt.outcome() == OperationOutcome::Accepted
             && receipt.acknowledgement().map(|ack| ack.release()) == Some(ReleaseOutcome::Released))
-        .then_some(Self::ParticipationReleaseApplied {
-            participation,
-            runtime_filter,
-        })
+        .then_some(Self::ParticipationReleaseApplied { participation })
     }
 
     pub const fn task_terminal_retained(identity: TaskIdentity, state: TaskState) -> Self {
@@ -161,7 +145,7 @@ impl TaskProtocolEvent {
 
 #[cfg(test)]
 mod tests {
-    use super::{RuntimeFilterReleaseObservation, TaskProtocolEvent};
+    use super::TaskProtocolEvent;
     use crate::{
         CreateTaskOutcome, OperationReceipt, ParticipationOutcome, ReleaseAcknowledgement,
         ReleaseParticipationOutcome,
@@ -240,15 +224,8 @@ mod tests {
             ),
         );
         assert!(matches!(
-            TaskProtocolEvent::release_participation(
-                participation,
-                &receipt,
-                RuntimeFilterReleaseObservation::Available,
-            ),
-            Some(TaskProtocolEvent::ParticipationReleaseApplied {
-                runtime_filter: RuntimeFilterReleaseObservation::Available,
-                ..
-            })
+            TaskProtocolEvent::release_participation(participation, &receipt,),
+            Some(TaskProtocolEvent::ParticipationReleaseApplied { .. })
         ));
     }
 }

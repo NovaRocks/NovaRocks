@@ -18,9 +18,7 @@
 //! Pure decisions run on the same FE actor carrier as attempts. This adapter
 //! binds actual step guards; it executes no application future or destructor.
 
-use super::{
-    funding::LogicalStepReservations, geometry::OUTPUT_UNITS, observation::LogicalObservations,
-};
+use super::{funding::LogicalStepReservations, observation::LogicalObservations};
 use crate::control_runtime::actor::{CoordinatorEffect, CoordinatorInput};
 use novarocks_control_runtime::actor::ActorStep;
 use novarocks_control_runtime_core::{
@@ -31,7 +29,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_logical_execution::{
-    EffectSink, LogicalExecutionCore, StepBudget,
+    EffectSink, LogicalExecutionCore,
     effect::{LogicalEffect, LogicalLane, LogicalWorkKind},
     input::LogicalInput,
 };
@@ -93,19 +91,6 @@ pub(crate) struct LogicalActor {
     join_ready: bool,
     observations: Arc<LogicalObservations>,
 }
-struct Budget {
-    remaining: usize,
-    initial: usize,
-}
-impl StepBudget for Budget {
-    fn charge(&mut self, n: usize) -> bool {
-        if n > self.remaining {
-            return false;
-        }
-        self.remaining -= n;
-        true
-    }
-}
 #[derive(Default)]
 struct Sink(Vec<LogicalEffect>);
 impl EffectSink for Sink {
@@ -162,9 +147,6 @@ impl LogicalActor {
             input_class(&value),
             "logical input uses its original paid class"
         );
-        // Core traversal/effect selection and actual ActorStep emission both
-        // cost units. Keep one output and two units for a committed readiness
-        // transition. No callback shares a mutable ActorStep with Core.
         #[cfg(test)]
         let original_input_kind = match &value {
             LogicalInput::ActionResult { action, result } => format!(
@@ -177,16 +159,10 @@ impl LogicalActor {
             }
             other => format!("{:?}", std::mem::discriminant(other)),
         };
-        let initial = (step.remaining().saturating_sub(2) / 2).min(OUTPUT_UNITS - 1);
-        let mut budget = Budget {
-            remaining: initial,
-            initial,
-        };
         let mut out = Sink::default();
         if let Err(error) = self.core.handle(
             MonotonicInstant::from_origin(Duration::from_nanos(now.0)),
             value,
-            &mut budget,
             &mut out,
         ) {
             std::panic::panic_any(LogicalActorFailure::Protocol { _original: error });
@@ -213,10 +189,6 @@ impl LogicalActor {
                 crate::cluster_memory::observe_conclusion(&facts);
             }
         }
-        assert!(
-            step.charge(budget.initial - budget.remaining),
-            "reserved logical core work fits its real step"
-        );
         #[cfg(test)]
         if self.core.facts().conclusion().is_some() {
             let facts = self.core.facts();
@@ -254,16 +226,16 @@ impl LogicalActor {
             .unwrap_or(0)
             .checked_add(1)
             .expect("normal batch action identity exhausted");
-        let mut emitted = out.0.len();
+        let ready = self.core.facts().protocol_join_ready();
+        let emitted = out.0.len() + usize::from(ready != self.join_ready);
+        step.reserve_effect_batch(emitted);
         for effect in out.0 {
             let id = effect.action.get();
             self.emit(id, LogicalHostEffect::Protocol(Box::new(effect)), step);
         }
-        let ready = self.core.facts().protocol_join_ready();
         if ready != self.join_ready {
             self.emit(notice_id, LogicalHostEffect::JoinReadiness(ready), step);
             self.join_ready = ready;
-            emitted += 1;
         }
         self.observations.complete_step(
             emitted,
@@ -311,7 +283,6 @@ impl LogicalActor {
 }
 
 pub(super) fn input_class(input: &LogicalInput) -> InputClass {
-    use novarocks_coordination_types::logical_port::AttemptToLogicalBody;
     match input {
         LogicalInput::Timer => InputClass::Timer,
         LogicalInput::Cancelled(_) | LogicalInput::RegistryClose(_) => InputClass::Control,
@@ -319,12 +290,8 @@ pub(super) fn input_class(input: &LogicalInput) -> InputClass {
         | LogicalInput::Internal { .. }
         | LogicalInput::ConsumerClosed { .. }
         | LogicalInput::Snapshot { .. } => InputClass::Ordinary,
-        LogicalInput::AttemptPort(message) => match message.body {
-            AttemptToLogicalBody::AuthorizationRequest { .. }
-            | AttemptToLogicalBody::EstablishSettlement { .. } => InputClass::Ordinary,
-            _ => InputClass::Lifecycle,
-        },
-        LogicalInput::Started
+        LogicalInput::AttemptPort(_)
+        | LogicalInput::Started
         | LogicalInput::ActionResult { .. }
         | LogicalInput::ActionExited { .. }
         | LogicalInput::RegistryParticipation { .. }

@@ -27,7 +27,7 @@ use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
-    WorkerAdmissionEpochAuthority, WorkerResultRetainedLimits,
+    WorkerResultRetainedLimits,
 };
 
 // backend application composition and lifecycle owner.
@@ -71,9 +71,9 @@ use novarocks_execution_types::task_execution::operation::{
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 #[cfg(test)]
-use novarocks_worker::ParticipationHost;
+use novarocks_worker::FinalParticipationEvidence;
 #[cfg(test)]
-use novarocks_worker::ReleasedParticipationEvidence;
+use novarocks_worker::ParticipationHost;
 #[cfg(test)]
 use novarocks_worker::TaskStatusReporter;
 #[cfg(test)]
@@ -113,6 +113,9 @@ pub struct WorkerServerConfig {
     pub result_retained_limits: WorkerResultRetainedLimits,
     /// Time before stopped local work is counted as detached.
     pub termination_timeout: std::time::Duration,
+    pub wait_caps: novarocks_execution_types::OperationWaitCaps,
+    pub task_client_timeout: Duration,
+    pub task_info_max_age: Duration,
     /// Independent finite CPU/installation/stack resources for root encoding.
     pub root_producer_limits: RootProducerLimits,
 
@@ -286,7 +289,7 @@ struct WorkerApplicationServices {
     /// task's inbound topology exists.
     task_inbound_capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     /// The task substrate's runtime-filter participant owner. The RPC ingress
-    /// needs it directly, for the same reason: an `EstablishParticipation`
+    /// needs it directly, for the same reason: an `ParticipationCreationHeader`
     /// install is the only place a task-protocol query's participant exists.
     participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
 }
@@ -341,8 +344,8 @@ impl ParticipationHost for UnroutedParticipationHost {
         ))
     }
 
-    fn release(&self, _participation: ParticipationRef) -> ReleasedParticipationEvidence {
-        ReleasedParticipationEvidence::none()
+    fn release(&self, _participation: ParticipationRef) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
     }
 
     fn advance_shared_domain(
@@ -466,6 +469,9 @@ fn compose_worker_application_services(
     result_retained_limits: WorkerResultRetainedLimits,
     result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
     termination_timeout: std::time::Duration,
+    wait_caps: novarocks_execution_types::OperationWaitCaps,
+    task_client_timeout: Duration,
+    task_info_max_age: Duration,
     root_producer_limits: RootProducerLimits,
 
     preparation_limits: novarocks_worker::TaskPreparationLimits,
@@ -697,6 +703,8 @@ fn compose_worker_application_services(
     };
     let resolved = worker_node_config::ResolvedWorkerNodeConfig::try_new(
         rpc_ingress,
+        task_client_timeout,
+        task_info_max_age,
         preparation_limits,
         novarocks_worker::NodeWorkers {
             pollers: worker_count(1)?,
@@ -712,12 +720,6 @@ fn compose_worker_application_services(
     .map_err(|error| {
         WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error.to_string())
     })?;
-    // One fresh issuer for this process-local ledger, with its initial frontier.
-    let issuer_bytes = uuid::Uuid::now_v7().into_bytes();
-    let issuer = issuer_bytes[8..].try_into().expect("UUID issuer width");
-    let initial_admission_epoch =
-        novarocks_execution_types::AdmissionEpochCapability::try_from_issuer_and_stamp(issuer, 1)
-            .expect("UUID variant makes issuer nonzero");
     // A declared test refinement uses the same actual execution Host as the
     // Worker Node. This port cannot submit or reconstruct an UpdateTask.
     #[cfg(novarocks_dev_controls)]
@@ -725,14 +727,12 @@ fn compose_worker_application_services(
     let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
         observation: crate::worker_node_projection::observation_projection(),
         backend: worker_process_id,
-        initial_admission_epoch,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         participation_factory: rpc_participation_host.clone(),
         execution: execution_host,
         execution_ports,
         control: resolved.control,
         participation: resolved.participation,
-        tickets: resolved.tickets,
         geometry: resolved.geometry,
         workers: resolved.workers,
     })
@@ -744,6 +744,7 @@ fn compose_worker_application_services(
     let task_control = worker_node.task_control();
     let task_execution_ingress = WorkerNodeTaskIngress::new(
         task_control.clone(),
+        wait_caps,
         admission,
         rpc_participation_host.clone(),
     );
@@ -1062,6 +1063,9 @@ impl WorkerApplicationHost {
             announce,
             result_retained_limits,
             termination_timeout,
+            wait_caps,
+            task_client_timeout,
+            task_info_max_age,
             root_producer_limits,
 
             preparation_limits,
@@ -1185,6 +1189,9 @@ impl WorkerApplicationHost {
             result_retained_limits,
             result_retained_budget,
             termination_timeout,
+            wait_caps,
+            task_client_timeout,
+            task_info_max_age,
             root_producer_limits,
             preparation_limits,
             scan_stream_host,
@@ -1341,8 +1348,6 @@ impl WorkerApplicationHost {
             }
             let runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress> =
                 runtime_filter_ingress;
-            let admission_epoch: Arc<dyn WorkerAdmissionEpochAuthority> =
-                Arc::new(services.task_control.clone());
             let service = WorkerRpcService::new_observed(
                 Arc::clone(&services.task_execution_ingress),
                 Arc::clone(&services.participation_host)
@@ -1355,7 +1360,6 @@ impl WorkerApplicationHost {
                 WorkerHeartbeatResponder::new(
                     process_descriptor.clone(),
                     Arc::clone(&serving),
-                    admission_epoch,
                 ),
                 readiness_runtime.transport_memory_observation().cloned(),
             ).with_local_memory(local_memory);
@@ -1409,6 +1413,8 @@ impl WorkerApplicationHost {
                 TransportClass::Control,
                 None,
                 readiness_runtime.transport_memory_observation().cloned(),
+#[cfg(novarocks_dev_controls)]
+None,
             ).map_err(|error| {
                 WorkerApplicationError::new(
                     WorkerApplicationErrorKind::Start,
@@ -1435,6 +1441,8 @@ impl WorkerApplicationHost {
                 TransportClass::Data,
                 Some(Arc::new(root_reader)),
                 readiness_runtime.transport_memory_observation().cloned(),
+#[cfg(novarocks_dev_controls)]
+test_session.as_ref().and_then(|s|s.probe.as_ref()).map(|c|c.cancellation()),
             ).map_err(|error| {
                 WorkerApplicationError::new(
                     WorkerApplicationErrorKind::Start,

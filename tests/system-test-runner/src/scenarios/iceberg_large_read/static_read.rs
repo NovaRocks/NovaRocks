@@ -82,17 +82,6 @@ pub(super) fn configure(launch: &mut ScenarioLaunchConfig, expanded: bool) -> Re
                 .config_overlay
                 .set(role, RoleFile::Sidecar, REQUEST, EXPANDED_LIMIT.to_string());
         }
-        for property in [
-            "novarocks.runtime.task-query-worker-max-queued-bytes",
-            "novarocks.runtime.task-worker-max-queued-bytes",
-        ] {
-            launch.config_overlay.set(
-                RoleTarget::Fe,
-                RoleFile::Sidecar,
-                property,
-                (2 * EXPANDED_LIMIT).to_string(),
-            );
-        }
     }
     Ok(())
 }
@@ -648,7 +637,7 @@ pub(super) fn run(
     );
     let backend = context.handle().launched_worker_topology()?[0].verified_process_id()?;
     let catalog = read_single_static_catalog(context, 0, backend, CATALOG)?;
-    // Build before Establish so canonicalization cannot consume the lease.
+    // Finish canonicalization before opening the participation.
     let ScanInput {
         fragment,
         split,
@@ -663,6 +652,7 @@ pub(super) fn run(
     let primary = (|| -> Result<()> {
         let operation = create_operation(&create, &catalog, fragment, split)?;
         let request = proto::ApplyTaskOperationsRequest {
+            creation_header: None,
             operations: vec![operation],
             response_max_bytes: rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
         };
@@ -754,7 +744,7 @@ pub(super) fn run(
         );
     }
     let cleanup = session
-        .release_when_ready(context)
+        .release(context)
         .map(|state| evidence["release"] = json!(state.as_str_name()));
     let result = rpc::combine_raw_cleanup(primary, cleanup);
     evidence["passed"] = json!(result.is_ok());
@@ -810,6 +800,7 @@ fn static_iceberg_contract_crosses_default_apply_with_distinct_fields() -> Resul
     };
     let operation = create_operation(&create, &handle, input.fragment, input.split)?;
     let request = proto::ApplyTaskOperationsRequest {
+        creation_header: None,
         response_max_bytes: rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
         operations: vec![operation],
     };

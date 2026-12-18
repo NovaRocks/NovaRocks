@@ -30,7 +30,7 @@ use crate::control_runtime::{
 };
 use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, EstablishParticipation,
+    CredentialEpoch, CredentialUpdate, ParticipationCreationHeader,
 };
 use std::sync::{
     Barrier,
@@ -128,7 +128,11 @@ fn request(
     getter_gate: Option<Arc<Gate>>,
     drop_gate: Option<Arc<Gate>>,
     panic_drop: bool,
-) -> (EstablishParticipation, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+) -> (
+    ParticipationCreationHeader,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
     let getters = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let content = |getter_gate, drop_gate| {
@@ -142,10 +146,9 @@ fn request(
         }) as Arc<dyn CodecOwnedContent>
     };
     (
-        EstablishParticipation::new(
+        ParticipationCreationHeader::new(
             operation(),
             f.participation,
-            AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
             content(getter_gate, drop_gate),
             content(None, None),
             content(None, None),
@@ -157,7 +160,6 @@ fn request(
                     panic_drop,
                 }),
             ),
-            LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
             novarocks_execution_types::OperationIdentity::Background,
         ),
         getters,
@@ -208,27 +210,18 @@ fn finish_rpc(
     f.root
         .submit_request(
             input,
-            ControlInput::Establish {
+            ControlInput::CreationHeader {
                 request: projection.operation,
                 participation: projection.participation,
-                ticket: projection.ticket,
                 payload: projection.payload,
                 semantics: projection.semantics,
-                // This fixture has no Participation or prior grant. No credential matches
-                // are claimed; existing-participation routing remains a separate test face.
-                generation: generation(),
+                // Let the deadline elapse after the original getter returned its paid projection.
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
         )
         .unwrap();
-    f.runtime.poll_one(Tick(2)).unwrap();
+    f.runtime.poll_one(Tick(100_000_000_001)).unwrap();
     f.root.index_control_effects(64).unwrap();
-    let body = f.next_control_body();
-    let reference = crate::control_runtime::effect_dispatch::EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    f.complete_body(body);
-    f.root.control_completion_observed(reference).unwrap();
     let reply = f.next_control_body();
     let disposal = f
         .root
@@ -239,7 +232,9 @@ fn finish_rpc(
     let delivery = handle.try_take().unwrap();
     assert_eq!(
         delivery.body(),
-        &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone))
+        &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OperationTimedOut
+        )))
     );
     drop(delivery);
     disposal
@@ -284,29 +279,9 @@ fn the_original_paid_rpc_survives_a_blocked_getter_and_a_blocked_raw_destructor(
     let projection_waits = f.root.take_establish_ingress(input).unwrap().is_none();
     // Another actual Root RPC progresses while the first foreign getter owns
     // its loan. It does not need that source's lock or physical worker.
-    f.root
-        .submit_request(
-            other,
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    other_operation,
-                    f.participation,
-                    LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    f.capability,
-                ),
-                ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-            },
-        )
-        .unwrap();
+    f.root.submit_request(other, f.command()).unwrap();
     f.runtime.poll_one(Tick(1)).unwrap();
     f.root.index_control_effects(64).unwrap();
-    let body = f.next_control_body();
-    let reference = crate::control_runtime::effect_dispatch::EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    f.complete_body(body);
-    f.root.control_completion_observed(reference).unwrap();
     let reply = f.next_control_body();
     f.root.publish_request_reply(reply).unwrap();
     let delivery = other_external.try_take().unwrap();
@@ -478,57 +453,6 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
         },
         additional,
     );
-    let mut bytes = [12; 16];
-    bytes[6] = 0x70;
-    bytes[8] = 0x80;
-    let acquisition = TaskOperationId::try_from_bytes(bytes).unwrap();
-    let (acquire, mut acquire_external) = f
-        .root
-        .admit_request(
-            ActorId::new(3).unwrap(),
-            acquisition,
-            MonotonicInstant::from_origin(Duration::from_secs(10)),
-        )
-        .unwrap();
-    f.root
-        .submit_request(
-            acquire,
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    acquisition,
-                    f.participation,
-                    LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    f.capability,
-                ),
-                ticket: AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
-            },
-        )
-        .unwrap();
-    f.runtime.poll_one(Tick(1)).unwrap();
-    f.root.index_control_effects(64).unwrap();
-    let grant = f.next_control_body();
-    let receipt = match &grant.effect {
-        WorkerAction::Control {
-            effect:
-                ControlEffect::AdmissionReply {
-                    result: Ok(receipt),
-                    ..
-                },
-            admitted: None,
-        } => *receipt,
-        other => panic!("the original metadata-only ticket receipt: {other:?}"),
-    };
-    let reference = crate::control_runtime::effect_dispatch::EffectRef {
-        input: grant.input,
-        action: grant.descriptor.id,
-    };
-    f.complete_body(grant);
-    f.root.control_completion_observed(reference).unwrap();
-    let reply = f.next_control_body();
-    f.root.publish_request_reply(reply).unwrap();
-    drop(acquire_external.try_take().unwrap());
-    drop(acquire_external);
-    assert_eq!(f.root.reap_ready_requests(8).unwrap(), 1);
     let (raw, getters, drops) = request(&f, None, None, false);
     let (input, mut external) = f
         .root
@@ -548,17 +472,15 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
     else {
         panic!("the original getter returned its full neutral projection")
     };
-    assert_eq!(projection.ticket, receipt.ticket_id());
     f.root
         .submit_request(
             input,
-            ControlInput::Establish {
+            ControlInput::CreationHeader {
                 request: projection.operation,
                 participation: projection.participation,
-                ticket: projection.ticket,
                 payload: projection.payload,
                 semantics: projection.semantics,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
         )
         .unwrap();
@@ -570,11 +492,14 @@ fn timeout_while_the_original_materialize_effect_is_started_cannot_authorize_raw
             effect: ControlEffect::Materialize { reservation, .. },
             ..
         } => *reservation,
-        _ => panic!("the exact redeemed ticket elected this actual materialize effect"),
+        _ => panic!("the exact header elected the actual materialize effect"),
     };
     let (mut participation_work, participation_capacity) = f
         .runtime
-        .take_step_reservation(&materialize, reservation)
+        .take_step_reservation(
+            &materialize,
+            crate::control_runtime::request_endpoint::runtime_reservation(reservation),
+        )
         .unwrap()
         .bind(WorkKind::Business)
         .unwrap();
@@ -670,13 +595,12 @@ fn a_started_getter_can_withdraw_only_after_its_raw_child_really_exits_and_witho
         .root
         .submit_request(
             input,
-            ControlInput::Establish {
+            ControlInput::CreationHeader {
                 request: projection.operation,
                 participation: projection.participation,
-                ticket: projection.ticket,
                 payload: projection.payload,
                 semantics: wrong,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
         )
         .unwrap_err();
@@ -713,10 +637,9 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
             panic_getter,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = EstablishParticipation::new(
+    let raw = ParticipationCreationHeader::new(
         operation(),
         f.participation,
-        AdmissionTicketId::try_from_bytes([9; 16]).unwrap(),
         content(true),
         content(false),
         content(false),
@@ -728,7 +651,6 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
                 panic_drop: false,
             }),
         ),
-        LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
         novarocks_execution_types::OperationIdentity::Background,
     );
     let (input, mut external) = admit(&mut f);
@@ -758,7 +680,9 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
     f.root.publish_request_reply(failure_reply).unwrap();
     let delivery = external.try_take().unwrap();
     let owner_failed = delivery.body()
-        == &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed));
+        == &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OwnerFailed,
+        )));
     drop(delivery);
     drop(external);
     let source_exited = thread::spawn(move || disposal.run()).join().unwrap();
@@ -778,9 +702,8 @@ fn an_observed_getter_panic_reports_failure_then_retires_after_the_real_raw_exit
 
 #[test]
 fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
-    use crate::control_runtime::{
-        effect_dispatch::EffectRef,
-        process_control::{PROCESS_CONTROL_BOOTSTRAP_STORAGE, ProcessControlBinding},
+    use crate::control_runtime::process_control::{
+        PROCESS_CONTROL_BOOTSTRAP_STORAGE, ProcessControlBinding,
     };
 
     // Two paid R positions, one Establish aggregate (3 Work / 2 reports /
@@ -807,14 +730,12 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     let foreign_core = ControlCore::new(
         f.participation.worker_process_id(),
         ControlConfig {
-            step_budget: ControlCore::MAX_STEP_WORK,
+            info_max_age: std::time::Duration::from_secs(60),
         },
-        AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10)).unwrap(),
-        [8; 8],
         MonotonicInstant::ORIGIN,
     )
     .unwrap();
-    let foreign_capability = foreign_core.admission().capability();
+
     let mut foreign = ProcessControlOwner::bootstrap(
         &f.runtime,
         &f.ledger,
@@ -825,12 +746,11 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
             actor_config: ActorConfig {
                 mailbox: [4, 4, 4, 1],
                 max_batches: 8,
-                max_effects_per_step:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                max_effects_per_step: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 max_dependencies_per_effect:
-                    crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                    crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                 turn_budget: crate::control_runtime::actors::ControlActor::TURN_BUDGET,
-                max_step_work: crate::control_runtime::actors::ControlActor::MAX_STEP_WORK,
+                max_step_work: crate::control_runtime::actors::ControlActor::BATCH_COST,
             },
             admission_storage: AdmissionStorage {
                 loading: Default::default(),
@@ -858,84 +778,24 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     f.root
         .submit_request(
             input,
-            ControlInput::Establish {
+            ControlInput::CreationHeader {
                 request: projection.operation,
                 participation: projection.participation,
-                ticket: projection.ticket,
                 payload: projection.payload,
                 semantics: projection.semantics,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
         )
         .unwrap();
     let (foreign_input, mut foreign_external) = foreign
         .admit_request(ActorId::new(3).unwrap(), operation(), deadline)
         .unwrap();
-    foreign
-        .submit_request(
-            foreign_input,
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    operation(),
-                    f.participation,
-                    // The second Root's real five-second rule yields a refusal,
-                    // without asking for an unpaid ticket holder.
-                    LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    foreign_capability,
-                ),
-                ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-            },
-        )
-        .unwrap();
-    f.runtime.poll_one(Tick(2)).unwrap();
-    f.runtime.poll_one(Tick(2)).unwrap();
+    foreign.submit_request(foreign_input, f.command()).unwrap();
+    for _ in 0..2 {
+        f.runtime.poll_one(Tick(100_000_000_001)).unwrap();
+    }
 
     foreign.index_control_effects(64).unwrap();
-    let body = (0..ControlCore::MAX_STEP_WORK)
-        .find_map(|_| {
-            let ticket = foreign.take_control_effect(64).unwrap().unwrap();
-            let WorkerAction::AdmissionEpoch(projection) = &ticket.effect else {
-                return Some(ticket);
-            };
-            f.runtime
-                .commit_snapshot(
-                    &ticket,
-                    &foreign.resources().admission_snapshot,
-                    Arc::new(*projection),
-                )
-                .unwrap();
-            let reference = EffectRef {
-                input: ticket.input,
-                action: ticket.descriptor.id,
-            };
-            f.runtime.effect_completed(ticket).unwrap();
-            foreign.control_completion_observed(reference).unwrap();
-            None
-        })
-        .expect("the bounded foreign Root prefix exposes its semantic body");
-    let reference = EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    let body_id = body.descriptor.id;
-    f.runtime.effect_completed(body).unwrap();
-    for (descriptor, _) in f
-        .runtime
-        .effect_inventory(
-            foreign_actor,
-            foreign_input,
-            None,
-            ControlCore::MAX_STEP_WORK,
-        )
-        .unwrap()
-    {
-        if descriptor.dependencies.contains(&body_id) {
-            f.runtime
-                .acknowledge_dependency(foreign_actor, foreign_input, descriptor.id, body_id)
-                .unwrap();
-        }
-    }
-    foreign.control_completion_observed(reference).unwrap();
     let foreign_reply = foreign.take_control_effect(64).unwrap().unwrap();
     let (same_envelope_with_distinct_original_author, foreign_rejection) =
         match &foreign_reply.effect {
@@ -946,7 +806,9 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
                     && reply.request.author != external.request().author,
                 matches!(
                     &reply.body,
-                    ControlReplyBody::Admission(Err(OperationOutcome::InvalidStateOrRequest))
+                    ControlReplyBody::Verdict(RequestResult::Outcome(
+                        OperationOutcome::OperationTimedOut
+                    ))
                 ),
             ),
             _ => (false, false),
@@ -972,13 +834,6 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     let foreign_retired = foreign.reap_ready_requests(8).unwrap();
 
     f.root.index_control_effects(64).unwrap();
-    let body = f.next_control_body();
-    let reference = EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    f.complete_body(body);
-    f.root.control_completion_observed(reference).unwrap();
     let own_reply = f.next_control_body();
     let own_disposal = f.root.begin_rejected_ingress_disposal(&own_reply).unwrap();
     // take_disposal is one-shot. A broken foreign gate may already hold that
@@ -989,8 +844,10 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     };
     f.root.publish_request_reply(own_reply).unwrap();
     let own_delivery = external.try_take().unwrap();
-    let own_is_gone = own_delivery.body()
-        == &ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone));
+    let own_timed_out = own_delivery.body()
+        == &DirectoryDecision::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::OperationTimedOut,
+        )));
     drop(own_delivery);
     drop(external);
     let source_exited = thread::spawn(move || disposal.run()).join().unwrap();
@@ -1032,7 +889,7 @@ fn a_foreign_root_rejection_cannot_take_the_original_establish_raw_disposal() {
     assert!(refused);
     assert_eq!(drops_after_foreign_attempt, 0);
     assert_eq!(getter_count, 3);
-    assert!(own_is_gone);
+    assert!(own_timed_out);
     assert!(source_exited);
     assert_eq!(foreign_retired, 1);
     assert_eq!(original_retired, 1);

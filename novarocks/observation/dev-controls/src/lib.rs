@@ -65,11 +65,11 @@ pub enum QueryLifecycleFaultKind {
     MvContentTargetEnumerationClose,
     /// Drop one positive output row produced by the MV content author.
     MvContentApplyDropInsert,
-    /// Drops the acknowledgement of one `EstablishParticipation` after the
+    /// Drops the acknowledgement of one `ParticipationCreationHeader` after the
     /// backend has installed the context. The context exists and the coordinator
     /// does not know it, which is the unknown-outcome case the protocol's
     /// idempotent replay exists to survive.
-    EstablishParticipationAckDrop,
+    ParticipationCreationHeaderAckDrop,
     /// Drops the acknowledgement of one `CreateTask` after the task is
     /// admitted and running. It is the successor of the retired protocol's
     /// separate Stage and Start acknowledgements, because `CreateTask` is the
@@ -81,16 +81,20 @@ pub enum QueryLifecycleFaultKind {
     /// established. Cursors are unconsumed, so the observation is recovered by
     /// resubscribing rather than by re-running anything.
     TaskStatusSubscriptionDrop,
-    /// Drops the acknowledgement of one applied lease renewal. It has no
-    /// counterpart in the retired lifecycle: the query execution lease is a
-    /// domain the task protocol introduced.
-    LeaseRenewalAckDrop,
-    /// Stops answering lease renewals for the rest of the attempt, rather
-    /// than dropping one acknowledgement. The lease then genuinely expires and
-    /// the backend must stand its tasks down -- the failure path the retired
-    /// protocol's heartbeat-loss case asserted, which a single dropped
-    /// acknowledgement cannot reach because the coordinator simply resends it.
-    LeaseRenewalStop,
+    /// Hold the original first batch before header transfer.
+    ParticipationHeaderBeforeWorkerHold,
+    /// Delay the reply to the original participation diagnostic read.
+    FinalParticipationReadHold,
+    /// Hold the original RF seal job before it publishes its result.
+    RuntimeFilterSealHold,
+    /// Hold physical cleanup after publication of final RF evidence.
+    ParticipationCleanupHold,
+    /// Delay delivery of actual final counters until the action ends.
+    TaskFinalCountersHold,
+    /// Delay an acknowledged Release until the original action ends.
+    ParticipationReleaseAckHold,
+    /// Drop all replies after Release has closed this participation.
+    ParticipationReleaseAckDrop,
     /// Fails one task's local execution after the task started.
     ///
     /// It is deliberately not an acknowledgement drop: the subject is a task
@@ -100,8 +104,8 @@ pub enum QueryLifecycleFaultKind {
     /// never skips the create it follows.
     TaskExecutionFailure,
     /// Fails an admitted Task, then withholds only that exact Task's original
-    /// convergence frame until its finite runner action ends.
-    TaskExecutionFailureHoldConvergence,
+    /// final counters until its finite runner action ends.
+    TaskExecutionFailureHoldFinalCounters,
     /// Holds the exact original typed reader's asynchronous close.
     ConnectorReadReaderCloseHold,
     /// Park the first cleanup phase of the selected original Root.
@@ -112,20 +116,20 @@ pub enum QueryLifecycleFaultKind {
     /// a complete visible client prefix, then fails the original live Task.
     /// Client observation grants no ACK or replacement Task authority.
     TaskExecutionFailureAfterVisiblePrefix,
-    /// Holds one applied `EstablishParticipation` open so the harness can
+    /// Holds one applied `ParticipationCreationHeader` open so the harness can
     /// replace that exact backend process.
     ///
-    /// The successor of the retired `RestartAfterInitAck`: the establish is the task
+    /// The successor of the retired `RestartAfterInitAck`: the creation header is the task
     /// protocol's first per-backend admission point, so it is where a process
     /// replacement can still be observed against a context the backend really
     /// installed. It fabricates nothing -- it publishes a token-scoped marker
     /// and waits to be killed.
     ///
     /// Its arming is matched rather than consumed. The coordinator's own operation
-    /// wait is shorter than the hold, so it replays the establish while the
+    /// wait is shorter than the hold, so it replays the creation header while the
     /// rendezvous is still waiting, and answering that replay would tell the
     /// coordinator this backend is ready moments before the harness replaces it.
-    RestartAfterEstablishParticipation,
+    RestartAfterParticipationCreationHeader,
     /// Answers one admitted `CreateTask` with the protocol's first-creation
     /// refusal, `InvalidStateOrRequest`.
     ///
@@ -206,7 +210,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 43] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -215,19 +219,24 @@ impl QueryLifecycleFaultKind {
         Self::SplitConsumptionHold,
         Self::MvContentTargetEnumerationClose,
         Self::MvContentApplyDropInsert,
-        Self::EstablishParticipationAckDrop,
+        Self::ParticipationCreationHeaderAckDrop,
         Self::CreateTaskAckDrop,
         Self::CreateTaskBeforeWorkerHold,
         Self::TaskStatusSubscriptionDrop,
-        Self::LeaseRenewalAckDrop,
-        Self::LeaseRenewalStop,
+        Self::ParticipationHeaderBeforeWorkerHold,
+        Self::FinalParticipationReadHold,
+        Self::RuntimeFilterSealHold,
+        Self::ParticipationCleanupHold,
+        Self::TaskFinalCountersHold,
+        Self::ParticipationReleaseAckHold,
+        Self::ParticipationReleaseAckDrop,
         Self::TaskExecutionFailure,
-        Self::TaskExecutionFailureHoldConvergence,
+        Self::TaskExecutionFailureHoldFinalCounters,
         Self::ConnectorReadReaderCloseHold,
         Self::RootStagePending,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
-        Self::RestartAfterEstablishParticipation,
+        Self::RestartAfterParticipationCreationHeader,
         Self::CreateTaskRejectedAfterApply,
         Self::CreateTaskReceiptForeignTask,
         Self::TaskStatusForeignProcess,
@@ -261,21 +270,30 @@ impl QueryLifecycleFaultKind {
             Self::TaskUpdateTerminalAckDrop => "task-update-terminal-ack-drop",
             Self::MvContentTargetEnumerationClose => "mv-content-target-enumeration-close",
             Self::MvContentApplyDropInsert => "mv-content-apply-drop-insert",
-            Self::EstablishParticipationAckDrop => "establish-participation-ack-drop",
+            Self::ParticipationCreationHeaderAckDrop => "participation-creation-header-ack-drop",
             Self::CreateTaskAckDrop => "create-task-ack-drop",
             Self::CreateTaskBeforeWorkerHold => "create-task-before-worker-hold",
+            Self::ParticipationReleaseAckHold => "participation-release-ack-hold",
+            Self::ParticipationReleaseAckDrop => "participation-release-ack-drop",
+            Self::TaskFinalCountersHold => "task-final-counters-hold",
+            Self::ParticipationCleanupHold => "participation-cleanup-hold",
+            Self::RuntimeFilterSealHold => "runtime-filter-seal-hold",
+            Self::FinalParticipationReadHold => "final-participation-read-hold",
+            Self::ParticipationHeaderBeforeWorkerHold => "participation-header-before-worker-hold",
             Self::TaskStatusSubscriptionDrop => "task-status-subscription-drop",
-            Self::LeaseRenewalAckDrop => "lease-renewal-ack-drop",
-            Self::LeaseRenewalStop => "lease-renewal-stop",
             Self::TaskExecutionFailure => "task-execution-failure",
-            Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
+            Self::TaskExecutionFailureHoldFinalCounters => {
+                "task-execution-failure-hold-final-counters"
+            }
             Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
             Self::RootStagePending => "root-stage-pending",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
             }
-            Self::RestartAfterEstablishParticipation => "restart-after-establish-participation",
+            Self::RestartAfterParticipationCreationHeader => {
+                "restart-after-participation-creation-header"
+            }
             Self::CreateTaskRejectedAfterApply => "create-task-rejected-after-apply",
             Self::CreateTaskReceiptForeignTask => "create-task-receipt-foreign-task",
             Self::TaskStatusForeignProcess => "task-status-foreign-process",
@@ -318,33 +336,35 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 34] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 39] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackUnavailable,
     QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
     QueryLifecycleFaultKind::MvContentApplyDropInsert,
-    // The task protocol's four core-operation faults. Each drops an
-    // acknowledgement the backend already earned; none of them skips the
-    // operation, because a fault that never applied anything would exercise
-    // no replay path at all.
-    QueryLifecycleFaultKind::EstablishParticipationAckDrop,
+    // Original operation replies and the live observation stream.
+    QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop,
     QueryLifecycleFaultKind::CreateTaskAckDrop,
     QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
-    QueryLifecycleFaultKind::LeaseRenewalAckDrop,
-    QueryLifecycleFaultKind::LeaseRenewalStop,
+    QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
+    QueryLifecycleFaultKind::FinalParticipationReadHold,
+    QueryLifecycleFaultKind::RuntimeFilterSealHold,
+    QueryLifecycleFaultKind::ParticipationCleanupHold,
+    QueryLifecycleFaultKind::TaskFinalCountersHold,
+    QueryLifecycleFaultKind::ParticipationReleaseAckHold,
+    QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
     // The task protocol's two non-acknowledgement faults. One fails a task
-    // that really started; the other holds an applied establish open so the
+    // that really started; the other holds an applied creation header open so the
     // harness can replace that exact backend process. Neither can be written
     // as an acknowledgement drop, because in both cases the answer arriving
     // is not what the case is about.
     QueryLifecycleFaultKind::TaskExecutionFailure,
-    QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
     QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
-    QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+    QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
     // The exact ordinary Create remains outside Worker admission until the
     // runner releases it, proving unknown ownership during root completion.
     QueryLifecycleFaultKind::CreateTaskBeforeWorkerHold,
@@ -402,24 +422,26 @@ pub fn trigger_path(root: &Path, backend_index: usize, kind: QueryLifecycleFault
 
 /// Token-scoped socket for the runner's exact pre-Worker Create hold.
 pub fn create_before_worker_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
-    let path = restart_after_establish_rendezvous_socket_path(token)?;
+    let path = restart_after_creation_header_rendezvous_socket_path(token)?;
     Ok(path.with_file_name(format!("nr-cbw-{token}.sock")))
 }
 
 /// Returns the short, token-scoped Unix socket name used by the debug-only
-/// establish-before-restart rendezvous.
+/// header-before-restart rendezvous.
 ///
 /// The lifecycle-fault root is intentionally not used as the socket parent:
 /// worktree paths can exceed the platform Unix-socket pathname limit. The
 /// runner owns binding and unlinking this path, while the BE merely connects
 /// with the already validated lifecycle-fault token.
-pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
+pub fn restart_after_creation_header_rendezvous_socket_path(
+    token: &str,
+) -> Result<PathBuf, String> {
     if token.is_empty()
         || !token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
-        return Err("restart-after-establish rendezvous token is invalid".to_string());
+        return Err("restart-after-header rendezvous token is invalid".to_string());
     }
     // `temp_dir()` may itself be a long per-user macOS sandbox path. A Unix
     // socket is addressed by its literal pathname, so use the conventional
@@ -428,7 +450,7 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
     let path = PathBuf::from("/tmp").join(format!("nr-rfo-{token}.sock"));
     if path.to_string_lossy().len() > 100 {
         return Err(format!(
-            "restart-after-establish rendezvous socket path is too long: {}",
+            "restart-after-header rendezvous socket path is too long: {}",
             path.display()
         ));
     }
@@ -580,11 +602,8 @@ mod typed {
 
     /// Matches an armed fault without consuming it.
     ///
-    /// A one-shot claim answers "perturb this one operation". Some faults have
-    /// to answer "keep perturbing every one of these until the attempt ends" --
-    /// a lease that genuinely expires needs every renewal refused, not one.
-    /// Consuming the trigger would make the second renewal succeed and the
-    /// lease survive, which is the opposite of what such a case asserts.
+    /// Repeated replies for the same original operation can be lost until
+    /// the test ends. Keep the grant active across transport retries.
     pub fn match_persistent_fault(
         root: &Path,
         kind: QueryLifecycleFaultKind,

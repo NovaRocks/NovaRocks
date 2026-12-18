@@ -15,23 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public-core sequences use two real participation identities and complete
-//! admission request/receipt metadata. No Backend owner or I/O is simulated.
+//! Exercise the original activation and exact dispatch identity through public ports.
 use super::super::support::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
-    AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
-    ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
-    logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
+    AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
+    QueryFailureReason,
 };
 use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
-    ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
-    failure::FailureProjection,
+    ParticipationRef, SafeDetail, TaskOperationId, failure::FailureProjection,
 };
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use std::{num::NonZeroU64, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
 }
@@ -53,26 +47,6 @@ pub(crate) fn roster(attempt: u64) -> Vec<ParticipationRef> {
     vec![participant(attempt, 1), participant(attempt, 2)]
 }
 
-pub(crate) struct Admission {
-    pub request: AcquireParticipationAdmissionTicket,
-    pub receipt: ParticipationAdmissionTicketReceipt,
-}
-pub(crate) fn admission(p: ParticipationRef, tag: u8, valid_ms: u64) -> Admission {
-    let valid_for = LeaseValidFor::new(Duration::from_millis(valid_ms)).unwrap();
-    Admission {
-        request: AcquireParticipationAdmissionTicket::new(
-            operation(2000 + u128::from(tag)),
-            p,
-            valid_for,
-            AdmissionEpochCapability::try_from_bytes([tag; 16]).unwrap(),
-        ),
-        receipt: ParticipationAdmissionTicketReceipt::new(
-            AdmissionTicketId::try_from_bytes([tag; 16]).unwrap(),
-            p,
-            valid_for,
-        ),
-    }
-}
 pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFailure {
     ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::BackendLost.failure_fact(),
@@ -82,61 +56,11 @@ pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFail
         },
     ))
 }
-#[derive(Debug)]
-struct Metadata(ContentFingerprint);
-impl CodecOwnedContent for Metadata {
-    fn fingerprint(&self) -> ContentFingerprint {
-        self.0
-    }
-    fn encoded_len(&self) -> usize {
-        1
-    }
-}
-struct Secret;
-impl ConfidentialContent for Secret {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn matches(&self, other: &dyn ConfidentialContent) -> bool {
-        other.encoded_len() == 1
-    }
-}
-pub(crate) fn establish_request(
-    p: ParticipationRef,
-    receipt: ParticipationAdmissionTicketReceipt,
-    tag: u8,
-) -> AttemptAuthorization {
-    let content = |offset| {
-        Arc::new(Metadata(ContentFingerprint::from_bytes([tag + offset; 16])))
-            as Arc<dyn CodecOwnedContent>
-    };
-    let original = EstablishParticipation::new(
-        operation(3000 + u128::from(tag)),
-        p,
-        receipt.ticket_id(),
-        content(0),
-        content(1),
-        content(2),
-        CredentialUpdate::new(
-            CredentialDomainId::new(u64::from(tag)),
-            CredentialEpoch::new(1).unwrap(),
-            Arc::new(Secret),
-        ),
-        LeaseValidFor::new(Duration::from_secs(1)).unwrap(),
-        novarocks_execution_types::OperationIdentity::Background,
-    );
-    AttemptAuthorization::Establish {
-        participation: p,
-        operation_id: original.envelope().operation_id(),
-        ticket_id: original.admission_ticket_id(),
-        semantics: original.semantic_identity(),
-    }
-}
 #[derive(Clone, Copy)]
 pub(crate) struct Issued {
     pub activation: AttemptActivationIdentity,
     pub participation: ParticipationRef,
-    pub authorization: AttemptAuthorizationRef,
+    pub send: AttemptActionId,
     pub operation: TaskOperationId,
 }
 pub(crate) struct AttemptFixture {
@@ -166,119 +90,54 @@ impl AttemptFixture {
                 body,
             })));
     }
-    pub(crate) fn authorize(
-        &mut self,
-        a: AttemptActivationIdentity,
-        request: AttemptAuthorization,
-    ) -> Result<AttemptAuthorizationDecision, AttemptAuthorizationFailure> {
-        self.next += 1;
-        let token = AttemptRequestToken::new(NonZeroU64::new(self.next).unwrap());
-        self.send_port(
-            a,
-            AttemptToLogicalBody::AuthorizationRequest { token, request },
-        );
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::AttemptPort(p) if p.activation == a && matches!(p.body, LogicalToAttemptBody::AuthorizationReply { token: held, .. } if held == token)));
-        let LogicalEffectBody::AttemptPort(p) = effect.body else {
-            unreachable!()
-        };
-        let LogicalToAttemptBody::AuthorizationReply { decision, .. } = p.body else {
-            unreachable!()
-        };
-        decision
-    }
-    pub(crate) fn grant(
-        &mut self,
-        a: AttemptActivationIdentity,
-        p: ParticipationRef,
-        tag: u8,
-    ) -> Admission {
-        let original = admission(p, tag, 1000);
-        let AttemptAuthorizationDecision::AdmissionStarted(issue) = self
-            .authorize(a, AttemptAuthorization::BeginAdmission(original.request))
-            .unwrap()
-        else {
-            panic!("exact original admission reference required");
-        };
-        assert!(matches!(
-            self.authorize(
-                a,
-                AttemptAuthorization::SettleAdmission {
-                    issue,
-                    participation: p,
-                    operation_id: original.request.envelope().operation_id(),
-                    outcome: Some(OperationOutcome::Accepted),
-                    receipt: Some(original.receipt),
-                    prior_transport_unknown: false
-                }
-            ),
-            Ok(AttemptAuthorizationDecision::AdmissionGranted)
-        ));
-        original
-    }
     pub(crate) fn issue(
         &mut self,
-        a: AttemptActivationIdentity,
-        p: ParticipationRef,
-        grant: Admission,
+        activation: AttemptActivationIdentity,
+        participation: ParticipationRef,
         tag: u8,
     ) -> Issued {
-        let request = establish_request(p, grant.receipt, tag);
-        let AttemptAuthorization::Establish { operation_id, .. } = request else {
-            unreachable!()
+        let issue = Issued {
+            activation,
+            participation,
+            send: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
+            operation: operation(tag.into()),
         };
-        let AttemptAuthorizationDecision::EstablishAuthorized(authorization) =
-            self.authorize(a, request).unwrap()
-        else {
-            panic!("original Establish authorization required");
-        };
-        Issued {
-            activation: a,
-            participation: p,
-            authorization,
-            operation: operation_id,
-        }
+        self.settle(issue, AttemptIssueSettlement::TransportOwned)
+            .unwrap();
+        issue
     }
     pub(crate) fn settle(
         &mut self,
-        issued: Issued,
+        issue: Issued,
         settlement: AttemptIssueSettlement,
-    ) -> Result<(), ExecutionFailure> {
+    ) -> Result<(), novarocks_logical_execution::CoreFault> {
         self.next += 1;
-        let token = AttemptRequestToken::new(NonZeroU64::new(self.next).unwrap());
-        self.send_port(
-            issued.activation,
-            AttemptToLogicalBody::EstablishSettlement {
-                token,
-                authorization: issued.authorization,
-                participation: issued.participation,
-                operation_id: issued.operation,
-                settlement,
-            },
-        );
-        let effect = self.f.take(|b| matches!(b, LogicalEffectBody::AttemptPort(p) if p.activation == issued.activation && matches!(p.body, LogicalToAttemptBody::EstablishSettlementReply { token: held, .. } if held == token)));
-        let LogicalEffectBody::AttemptPort(p) = effect.body else {
-            unreachable!()
-        };
-        let LogicalToAttemptBody::EstablishSettlementReply { result, .. } = p.body else {
-            unreachable!()
-        };
-        result
+        let mut sink = Sink::default();
+        self.f.core.handle(
+            self.f.now,
+            LogicalInput::AttemptPort(Box::new(AttemptToLogical {
+                activation: issue.activation,
+                action: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
+                body: AttemptToLogicalBody::HeaderDispatch {
+                    send: issue.send,
+                    participation: issue.participation,
+                    operation_id: issue.operation,
+                    settlement,
+                },
+            })),
+            &mut sink,
+        )?;
+        self.f.effects.extend(sink.0);
+        self.f.core.check_invariants().unwrap();
+        Ok(())
     }
-    pub(crate) fn establish_initial(&mut self, settlement: AttemptIssueSettlement) -> Vec<Issued> {
+    pub(crate) fn dispatch_initial(&mut self, settlement: AttemptIssueSettlement) -> Vec<Issued> {
         roster(1)
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
                 let tag = 10 + i as u8;
-                let grant = self.grant(activation(1), p, tag);
-                let issued = self.issue(activation(1), p, grant, tag);
-                if matches!(
-                    settlement,
-                    AttemptIssueSettlement::TransportUnknown | AttemptIssueSettlement::Worker(_)
-                ) {
-                    self.settle(issued, AttemptIssueSettlement::TransportOwned)
-                        .unwrap();
-                }
+                let issued = self.issue(activation(1), p, tag);
                 self.settle(issued, settlement).unwrap();
                 issued
             })
@@ -298,5 +157,12 @@ impl AttemptFixture {
             activation: a,
             request,
         });
+    }
+}
+#[derive(Default)]
+struct Sink(Vec<LogicalEffect>);
+impl EffectSink for Sink {
+    fn emit(&mut self, e: LogicalEffect) {
+        self.0.push(e);
     }
 }

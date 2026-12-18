@@ -26,15 +26,14 @@ use novarocks_attempt::effect::EffectBody;
 use novarocks_control_runtime::actor_turn::{EffectTicket, InputPhase};
 use novarocks_control_runtime_core::effect::EffectState;
 use novarocks_coordination_types::{
-    AttemptRequestToken, AttemptStopReason, ExecutionFailure,
+    AttemptStopReason, ExecutionFailure,
     logical_port::{LogicalToAttempt as OwnerMessage, LogicalToAttemptBody as OwnerBody},
 };
 use std::sync::Mutex;
 
 struct OwnerActor {
     next: Arc<Mutex<Vec<OwnerMessage>>>,
-    reservation: ReservationId,
-    received: Arc<Mutex<Vec<novarocks_coordination_types::logical_port::AttemptToLogical>>>,
+    reservation: novarocks_control_runtime_core::identity::ReservationId,
 }
 impl TestActor for OwnerActor {
     fn handle(
@@ -45,14 +44,6 @@ impl TestActor for OwnerActor {
         step: &mut ActorStep<'_, CoordinatorEffect>,
     ) {
         assert!(step.charge(1));
-        if let CoordinatorInput::Logical(input) = input {
-            let novarocks_logical_execution::input::LogicalInput::AttemptPort(message) = *input
-            else {
-                panic!("original AP fact expected")
-            };
-            self.received.lock().unwrap().push(*message);
-            return;
-        }
         assert!(matches!(input, CoordinatorInput::Test(_)));
         let messages = std::mem::take(&mut *self.next.lock().unwrap());
         for (i, message) in messages.into_iter().enumerate() {
@@ -83,7 +74,6 @@ struct Owner {
     registration: ActorRegistration,
     next: Arc<Mutex<Vec<OwnerMessage>>>,
     triggers: Vec<StandingInputObligation<CoordinatorActor>>,
-    received: Arc<Mutex<Vec<novarocks_coordination_types::logical_port::AttemptToLogical>>>,
 }
 struct Fixture {
     runtime: ActorRuntime<CoordinatorActor>,
@@ -94,10 +84,9 @@ struct Fixture {
     payer: ReservationObligation,
     failure: WorkObligation,
     failure_payer: ReservationObligation,
-    capacity: AttemptCapacitySource,
     sources: AttemptSources,
     activation: AttemptActivationIdentity,
-    root: novarocks_execution_types::TaskIdentity,
+    participation: novarocks_execution_types::ParticipationRef,
     roles: Vec<StandingInputObligation<CoordinatorActor>>,
     owners: [Owner; 2],
     backend_inputs: Vec<InputId>,
@@ -109,12 +98,7 @@ fn failure() -> ExecutionFailure {
 }
 impl Fixture {
     fn new(admit_original: bool) -> Self {
-        let layout =
-            RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
-                .unwrap();
-        let ledger =
-            RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
-                .unwrap();
+        let ledger = RuntimeLedger::new(ResourceVector::default());
         let runtime = ActorRuntime::new();
         let epoch = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, epoch).unwrap();
@@ -140,7 +124,7 @@ impl Fixture {
         let (mut failure, failure_payer) = reserve(&scope, WorkKind::Cleanup, 0);
         failure.start().unwrap();
         let mut start = super::start();
-        let max_step_work = start.minimum_core_step_units().unwrap() + OUTPUT_UNITS;
+        let max_step_work = 1;
         let turn_budget = 4 * (max_step_work + 1);
         // ActorStep refunds its unused per-step allowance. Size the finite
         // prefix against actual turn units, including owner-ticket creation,
@@ -150,13 +134,12 @@ impl Fixture {
         let (mut work, payer) = reserve(&scope, WorkKind::Settlement, backend_count + 64);
         work.start().unwrap();
         start.sources.owner = AttemptSourceId(positive(11));
-        start.sources.qa = start.sources.owner;
         let sources = start.sources;
         let activation = start.activation.identity;
-        let root = start.plan.graph.root;
+        let participation = *start.plan.headers.keys().next().unwrap();
         let members: Arc<[FrozenMember]> = start
             .plan
-            .establish_material
+            .headers
             .keys()
             .map(|&participation| FrozenMember {
                 participation,
@@ -170,12 +153,11 @@ impl Fixture {
             start,
             &members,
             scope.clone(),
-            layout,
             ActorConfig {
                 mailbox: sources.mailbox,
                 max_batches: backend_count + 64,
-                max_effects_per_step: OUTPUT_UNITS,
-                max_dependencies_per_effect: 0,
+                max_effects_per_step: 1,
+                max_dependencies_per_effect: 1,
                 turn_budget,
                 max_step_work,
             },
@@ -184,7 +166,9 @@ impl Fixture {
                 let mut core = Core::new(start)?;
                 if admit_original {
                     assert_eq!(members.len(), 1);
-                    core.admit_original_for_test(members[0].participation);
+                    let streams =
+                        super::confirmed_streams(&mut core, sources, MonotonicInstant::ORIGIN);
+                    assert!(streams.contains_key(&members[0].participation));
                 }
                 Ok(core)
             },
@@ -202,26 +186,20 @@ impl Fixture {
             .into_standing_input()
             .unwrap();
         let proof = author.author().unwrap();
-        let capacity = registered
-            .bind(
-                &runtime,
-                AttemptEffectAuthors {
-                    business: proof.clone(),
-                    publication: proof.clone(),
-                    reply: proof.clone(),
-                    cleanup: proof.clone(),
-                    settlement: proof,
-                },
-                &payer,
-                &work,
-            )
+        registered
+            .bind(AttemptEffectAuthors {
+                business: proof.clone(),
+                publication: proof.clone(),
+                reply: proof.clone(),
+                cleanup: proof.clone(),
+                settlement: proof,
+            })
             .unwrap();
         let make_owner = |id| {
             let scope = ledger.open_scope_next(None, epoch).unwrap();
             let (mut work, payer) = reserve(&scope, WorkKind::Settlement, 8);
             work.start().unwrap();
             let next = Arc::new(Mutex::new(Vec::new()));
-            let received = Arc::new(Mutex::new(Vec::new()));
             let registration = runtime
                 .register_bound(
                     ActorId::new(id).unwrap(),
@@ -229,13 +207,12 @@ impl Fixture {
                     CoordinatorActor::Test(Box::new(OwnerActor {
                         next: Arc::clone(&next),
                         reservation: payer.id(),
-                        received: Arc::clone(&received),
                     })),
                     ActorConfig {
                         mailbox: [8; 4],
                         max_batches: 8,
                         max_effects_per_step: 2,
-                        max_dependencies_per_effect: 0,
+                        max_dependencies_per_effect: 1,
                         max_step_work: 3,
                         turn_budget: 16,
                     },
@@ -248,7 +225,6 @@ impl Fixture {
                 registration,
                 next,
                 triggers: Vec::new(),
-                received,
             }
         };
         let owners = [make_owner(11), make_owner(21)];
@@ -277,10 +253,9 @@ impl Fixture {
             payer,
             failure,
             failure_payer,
-            capacity,
             sources,
             activation,
-            root,
+            participation,
             roles: vec![author, root_reply],
             owners,
             backend_inputs: Vec::new(),
@@ -360,7 +335,7 @@ impl Fixture {
             self.runtime.poll_one(Tick(1)).unwrap();
             if self
                 .runtime
-                .effect_inventory(side.registration.actor(), input, None, 2)
+                .committed_effects(side.registration.actor(), input)
                 .is_ok()
             {
                 break;
@@ -405,12 +380,19 @@ impl Fixture {
     }
     fn park_backend(&mut self) {
         for n in 0..self.backend_count {
+            let op = novarocks_execution_types::testkit::task_operation_id();
             let id = self.fill(
                 self.sources.backend_source,
-                AttemptInput::Executor(ExecutorFact::SendStarted {
-                    effect: AttemptActionId::new(positive(900 + n as u64)),
-                    started_at: MonotonicInstant::ORIGIN,
-                }),
+                AttemptInput::Executor(ExecutorFact::Operation(
+                    OperationAcknowledgement::transport_unknown(op, OperationKind::CreateTask)
+                        .attempt_observation(
+                            op,
+                            AttemptActionId::new(positive(900 + n as u64)),
+                            false,
+                            None,
+                        )
+                        .unwrap(),
+                )),
             );
             self.backend_inputs.push(id);
         }
@@ -453,7 +435,7 @@ impl Fixture {
             matches(&ticket.effect)
                 && self
                     .runtime
-                    .effect_inventory(ticket.actor, ticket.input, None, OUTPUT_UNITS)
+                    .committed_effects(ticket.actor, ticket.input)
                     .unwrap()
                     .iter()
                     .any(|(descriptor, state)| {
@@ -467,7 +449,7 @@ impl Fixture {
             .into_iter()
             .any(|input| {
                 self.runtime
-                    .effect_inventory(self.registration.actor(), input, None, OUTPUT_UNITS)
+                    .committed_effects(self.registration.actor(), input)
                     .unwrap()
                     .into_iter()
                     .any(|(descriptor, _)| {
@@ -492,7 +474,7 @@ impl Fixture {
         for input in self.runtime.pending_batches(actor, None, 64).unwrap() {
             let effects = self
                 .runtime
-                .effect_inventory(actor, input, None, OUTPUT_UNITS)
+                .committed_effects(actor, input)
                 .unwrap()
                 .into_iter()
                 .map(|(descriptor, state)| {
@@ -532,7 +514,7 @@ impl Fixture {
         {
             for (descriptor, state) in self
                 .runtime
-                .effect_inventory(self.registration.actor(), input, None, OUTPUT_UNITS)
+                .committed_effects(self.registration.actor(), input)
                 .unwrap()
             {
                 if state == EffectState::Pending {
@@ -546,139 +528,38 @@ impl Fixture {
         }
     }
     fn park_publication(&mut self) {
-        let demand = self.fill(
-            self.sources.observation,
-            AttemptInput::Port(novarocks_coordination_types::LogicalToAttempt {
-                activation: self.activation,
-                body: LogicalToAttemptBody::TerminalControlDemand {
-                    token: AttemptRequestToken::new(positive(40)),
-                    root: self.root,
-                },
+        self.fill(self.sources.actor, AttemptInput::StartProtocol);
+        self.poll();
+        assert!(
+            self.parked_effect(false),
+            "original publication: {}",
+            self.diagnostic()
+        );
+        self.claim_parked_metadata();
+    }
+    fn park_process(&mut self) {
+        use novarocks_attempt::input::{MembershipObservation, MembershipView};
+        let participation = self.participation;
+        self.fill(
+            self.sources.membership,
+            AttemptInput::Membership(MembershipView {
+                revision: 1,
+                processes: [(
+                    participation,
+                    MembershipObservation::ExactReplacement(
+                        novarocks_cluster_types::testkit::worker_process_id(),
+                    ),
+                )]
+                .into(),
             }),
         );
         self.poll();
-        // Demand is an immediate request/reply, not a publication wait. First
-        // hand its exact reply to the actual LP actor and acknowledge the
-        // original processed-input metadata before reusing this root source.
+        assert!(
+            self.parked_effect(true),
+            "original process observation: {}",
+            self.diagnostic()
+        );
         self.claim_parked_metadata();
-        for ticket in std::mem::take(&mut self.parked) {
-            if let CoordinatorEffect::Attempt(effect) = &ticket.effect {
-                let EffectBody::Port(original) = &effect.protocol.body else {
-                    panic!("only the original terminal-demand reply precedes the seal")
-                };
-                assert!(
-                    matches!(original.body,novarocks_attempt::port_output::AttemptToLogicalBody::TerminalControlResult{token,result:Ok(())} if token==AttemptRequestToken::new(positive(40)))
-                );
-                let projected = novarocks_attempt::port_projection::project_attempt_message(
-                    original,
-                    &mut |_| None,
-                    &mut |_, _| None,
-                    &mut |_, _, _| None,
-                )
-                .unwrap();
-                let mut position = self
-                    .runtime
-                    .reserve_admitted_input_for(
-                        &self.owners[0].registration,
-                        self.registration.actor(),
-                        InputClass::Lifecycle,
-                        &self.owners[0].work,
-                    )
-                    .unwrap()
-                    .into_standing_input()
-                    .unwrap();
-                self.runtime
-                    .fill_from_effect(
-                        &ticket,
-                        &position,
-                        CoordinatorInput::Logical(Box::new(
-                            novarocks_logical_execution::input::LogicalInput::AttemptPort(
-                                Box::new(projected),
-                            ),
-                        )),
-                    )
-                    .unwrap();
-                self.runtime.effect_completed(ticket).unwrap();
-                self.poll();
-                assert!(
-                    matches!(self.owners[0].received.lock().unwrap().as_slice(),[message] if matches!(message.body,novarocks_coordination_types::logical_port::AttemptToLogicalBody::TerminalControlResult{token,result:Ok(())} if token==AttemptRequestToken::new(positive(40))))
-                );
-                assert!(position.retire_ready_after_exit().unwrap());
-                position.close_after_exit().unwrap();
-            } else {
-                assert!(
-                    matches!(ticket.effect,CoordinatorEffect::AttemptRootControlProcessed(input) if input==demand)
-                );
-                self.runtime.effect_completed(ticket).unwrap();
-            }
-        }
-        self.runtime
-            .retire_input(self.registration.actor(), demand)
-            .unwrap();
-        // Finish the demand's one real immediate continuation. No horizon is
-        // advanced, and the builtin occurrence must actually retire first.
-        if self.runtime.next_deadline() == Some(Tick(1)) {
-            assert_eq!(self.runtime.advance_time(Tick(1), 64).unwrap(), 1);
-            self.poll();
-            let timer = self
-                .runtime
-                .pending_timer_input(self.registration.actor())
-                .unwrap()
-                .expect("original demand continuation Tick");
-            assert!(
-                self.runtime
-                    .effect_inventory(self.registration.actor(), timer, None, OUTPUT_UNITS)
-                    .unwrap()
-                    .is_empty()
-            );
-            self.runtime
-                .retire_input(self.registration.actor(), timer)
-                .unwrap();
-        }
-        // Continue the original Tick path to its empty initial ProtocolBatch.
-        // Hold that exact publication without returning PublicationApplied or
-        // adding an unrelated observation input while publication is parked.
-        for _ in 0..32 {
-            if self.parked_effect(false) {
-                assert_eq!(self.runtime.next_deadline(), None);
-                self.claim_parked_metadata();
-                return;
-            }
-            self.runtime.advance_time(Tick(1), 64).unwrap();
-            if !self.runtime.poll_one(Tick(1)).unwrap() {
-                break;
-            }
-        }
-        panic!(
-            "original publication did not reach pending result boundary: {}",
-            self.diagnostic()
-        );
-    }
-    fn park_process(&mut self) {
-        self.send_batch(
-            0,
-            vec![OwnerBody::BeginConvergence {
-                mode: novarocks_coordination_types::AttemptConvergenceMode::Normal,
-                remote_deadline: MonotonicInstant::from_origin(Duration::from_secs(3)),
-                computation_ready: None,
-                retain_diagnostics: false,
-            }],
-        );
-        for _ in 0..32 {
-            if self.parked_effect(true) {
-                assert_eq!(self.runtime.next_deadline(), None);
-                self.claim_parked_metadata();
-                return;
-            }
-            self.runtime.advance_time(Tick(1), 64).unwrap();
-            if !self.runtime.poll_one(Tick(1)).unwrap() {
-                break;
-            }
-        }
-        panic!(
-            "original process observation did not reach pending reply boundary: {}",
-            self.diagnostic()
-        );
     }
     fn assert_stop(&self, input: InputId) {
         assert_eq!(
@@ -711,7 +592,7 @@ impl Fixture {
     fn finish(mut self) {
         // Parked metadata was accepted by this fixture under its ORIGINAL
         // tickets, but no external Work/future was ever started or reported a
-        // result. Stop advances the actor epoch. A late metadata completion
+        // result. Stop closes business admission. A late metadata completion
         // must therefore consume those same origin-only tickets, never try to
         // abandon an old batch under the new current generation.
         for ticket in self.parked.drain(..) {
@@ -729,14 +610,19 @@ impl Fixture {
         {
             for (descriptor, state) in self
                 .runtime
-                .effect_inventory(self.registration.actor(), input, None, OUTPUT_UNITS)
+                .committed_effects(self.registration.actor(), input)
                 .unwrap()
             {
                 assert_ne!(state, EffectState::Started);
-                if state != EffectState::Completed {
-                    self.runtime
-                        .abandon_unstarted_effect(self.registration.actor(), input, descriptor.id)
+                if state == EffectState::Pending {
+                    // A normal Stop preserves the actor generation. Consume the
+                    // committed metadata without fabricating owner failure.
+                    let ticket = self
+                        .runtime
+                        .take_effect(self.registration.actor(), input, descriptor.id)
                         .unwrap();
+                    let receipt = self.runtime.effect_completed_with_receipt(ticket).unwrap();
+                    self.runtime.acknowledge_completed_effect(&receipt).unwrap();
                 }
             }
         }
@@ -755,7 +641,7 @@ impl Fixture {
             );
             assert!(
                 self.runtime
-                    .effect_inventory(self.registration.actor(), timer, None, OUTPUT_UNITS)
+                    .committed_effects(self.registration.actor(), timer)
                     .unwrap()
                     .iter()
                     .all(|(_, state)| matches!(
@@ -777,7 +663,6 @@ impl Fixture {
             assert!(role.retire_ready_after_exit().unwrap());
             role.close_after_exit().unwrap();
         }
-        self.capacity.close_after_exit().unwrap();
         for side in &mut self.owners {
             for role in &mut side.triggers {
                 assert!(role.retire_ready_after_exit().unwrap());
@@ -859,39 +744,29 @@ fn owner_stop_reaches_actual_adapter_while_process_observation_has_no_reply() {
     f.finish();
 }
 #[test]
-fn owner_lifecycle_head_precedes_stop_across_classes_without_starving_control() {
-    for first in [
-        OwnerBody::AuthorizationReply {
-            token: AttemptRequestToken::new(positive(910)),
-            decision: Ok(
-                novarocks_coordination_types::AttemptAuthorizationDecision::AdmissionRetryable,
-            ),
-        },
-        OwnerBody::EstablishSettlementReply {
-            token: AttemptRequestToken::new(positive(911)),
-            authorization: novarocks_coordination_types::AttemptAuthorizationRef::new(positive(
-                911,
-            )),
-            result: Ok(()),
-        },
-    ] {
-        let mut f = Fixture::new(false);
-        f.park_publication();
-        let stop = f.stop();
-        let inputs = f.send_batch(0, vec![first, stop]);
-        f.poll();
-        f.assert_stop(inputs[1]);
-        let committed = f
-            .runtime
-            .committed_batches(f.registration.actor(), None, f.backend_count + 64)
-            .unwrap();
-        let ordinal = |input| committed.iter().find(|(_, id)| *id == input).unwrap().0;
-        assert!(
-            ordinal(inputs[0]) < ordinal(inputs[1]),
-            "actual owner FIFO commits Lifecycle before Control"
-        );
-        f.finish();
-    }
+fn owner_convergence_precedes_stop_without_starving_control() {
+    let first = OwnerBody::BeginConvergence {
+        mode: novarocks_coordination_types::AttemptConvergenceMode::Normal,
+        remote_deadline: MonotonicInstant::from_origin(Duration::from_secs(3)),
+        computation_ready: None,
+        retain_diagnostics: false,
+    };
+    let mut f = Fixture::new(false);
+    f.park_publication();
+    let stop = f.stop();
+    let inputs = f.send_batch(0, vec![first, stop]);
+    f.poll();
+    f.assert_stop(inputs[1]);
+    let committed = f
+        .runtime
+        .committed_batches(f.registration.actor(), None, f.backend_count + 64)
+        .unwrap();
+    let ordinal = |input| committed.iter().find(|(_, id)| *id == input).unwrap().0;
+    assert!(
+        ordinal(inputs[0]) < ordinal(inputs[1]),
+        "actual owner FIFO commits convergence before Stop"
+    );
+    f.finish();
 }
 #[test]
 fn foreign_current_ticket_cannot_publish_original_owner_control() {

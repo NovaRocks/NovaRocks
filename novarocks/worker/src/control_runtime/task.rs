@@ -1726,14 +1726,7 @@ impl TaskHostRecord {
         intent: novarocks_worker_decisions::participation::TaskCloseIntent,
         gate: Arc<super::participation_close::ParticipationCloseGate>,
     ) -> Result<(), TaskHostError> {
-        let kind = match intent {
-            novarocks_worker_decisions::participation::TaskCloseIntent::Quiesce => {
-                TaskLifecycleInputKind::QuiesceClose
-            }
-            novarocks_worker_decisions::participation::TaskCloseIntent::Abort(_) => {
-                TaskLifecycleInputKind::ParticipationClose
-            }
-        };
+        let kind = TaskLifecycleInputKind::ParticipationClose;
         let author = self.issue_lifecycle_author_bound(kind, Some((generation, intent)))?;
         self.resources
             .causal
@@ -3336,11 +3329,8 @@ impl TaskHostRecord {
                 .observe_cut_exit(cut, true, false)
                 .map_err(|error| TaskHostError::Causal(error.into()))?;
         }
-        // Each original input can hold its producer and a distinct financial
-        // author, plus at most one explicit author and guard per step action.
-        // The two original input positions bound this temporary observation;
-        // it carries identities, not Work or header custody.
-        const AUTHOR_BOUND: usize = 2 * super::actors::ParticipationActor::MAX_STEP_ACTIONS + 2;
+        // One logical batch may pin several real authors. Wake every
+        // original author whose input is actually retired below.
         let before = self.resources.causal.host_input_inventory(cut)?;
         let mut authors = [Vec::new(), Vec::new()];
         for (index, input) in before.into_iter().enumerate() {
@@ -3349,7 +3339,7 @@ impl TaskHostRecord {
                     .resources
                     .causal
                     .runtime()
-                    .input_header_authors(self.actor, input, AUTHOR_BOUND)
+                    .input_all_header_authors(self.actor, input)
                     .map_err(TaskHostError::ActorTurn)?;
             }
         }
@@ -3587,12 +3577,7 @@ impl TaskHostRecord {
         );
         if let Ok(batches) = runtime.committed_batches(self.actor, None, 64) {
             for (batch, input) in batches {
-                if let Ok(effects) = runtime.effect_inventory(
-                    self.actor,
-                    input,
-                    None,
-                    super::actors::ParticipationActor::MAX_STEP_ACTIONS,
-                ) {
+                if let Ok(effects) = runtime.committed_effects(self.actor, input) {
                     for (effect, state) in effects {
                         let kind = runtime
                             .pending_effect_metadata(self.actor, input, effect.id)

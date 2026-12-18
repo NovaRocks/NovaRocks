@@ -115,6 +115,7 @@ pub struct EffectBatchState {
     max_dependencies: usize,
     last_action: u64,
     effects: BTreeMap<ActionId, EffectRecord>,
+    dependents: BTreeMap<ActionId, Vec<ActionId>>,
     pending: VecDeque<ActionId>,
 }
 impl EffectBatchState {
@@ -134,6 +135,7 @@ impl EffectBatchState {
             max_dependencies,
             last_action: 0,
             effects: BTreeMap::new(),
+            dependents: BTreeMap::new(),
             pending: VecDeque::new(),
         }
     }
@@ -199,6 +201,14 @@ impl EffectBatchState {
                 return Err(EffectError::DuplicateDependency);
             }
         }
+        // Install reverse links only after every dependency has passed
+        // validation. A rejected descriptor must leave no successors.
+        for predecessor in dependencies.keys() {
+            self.dependents
+                .entry(*predecessor)
+                .or_default()
+                .push(descriptor.id);
+        }
         self.last_action = descriptor.id.get();
         self.pending.push_back(descriptor.id);
         self.effects.insert(
@@ -257,6 +267,26 @@ impl EffectBatchState {
             .take(budget)
             .map(|(_, record)| (record.descriptor.clone(), record.state))
             .collect()
+    }
+    /// The exact committed successors of one original effect. The caller
+    /// verifies publication or completion before advancing this relation.
+    pub fn release_dependents(&mut self, predecessor: ActionId) -> Result<(), EffectError> {
+        if self.phase != BatchPhase::Committed {
+            return Err(EffectError::NotCommitted);
+        }
+        if !self.effects.contains_key(&predecessor) {
+            return Err(EffectError::UnknownAction);
+        }
+        for id in self.dependents.remove(&predecessor).unwrap_or_default() {
+            if self
+                .effects
+                .get(&id)
+                .is_some_and(|r| r.state == EffectState::Pending)
+            {
+                self.dependency_published(id, predecessor)?;
+            }
+        }
+        Ok(())
     }
     pub fn dependency_published(
         &mut self,

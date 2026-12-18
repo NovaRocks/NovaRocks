@@ -132,9 +132,8 @@ impl TerminationLatch {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ParticipationEvent {
-    Establish,
-    EstablishCompleted,
-    Quiesce,
+    Header,
+    HeaderCompleted,
     Release,
     ReleaseCompleted,
     Abort,
@@ -159,25 +158,17 @@ pub fn classify_participation_transition(
     use ParticipationState as State;
 
     match (state, event) {
-        (State::Absent, Event::Establish) => ParticipationTransition::Apply(State::Establishing),
+        (State::Absent, Event::Header) => ParticipationTransition::Apply(State::Establishing),
         (State::Absent, Event::Abort) => ParticipationTransition::Apply(State::TerminalRetained),
-        (State::Establishing, Event::EstablishCompleted) => {
+        (State::Establishing, Event::HeaderCompleted) => {
             ParticipationTransition::Apply(State::Active)
         }
-        (State::Absent | State::Establishing | State::Active, Event::Quiesce) => {
-            ParticipationTransition::Apply(State::Quiescing)
-        }
-        (State::Quiescing, Event::Quiesce) => ParticipationTransition::Idempotent,
-        (State::Quiescing, Event::Establish | Event::EstablishCompleted) => {
-            ParticipationTransition::AlreadyTerminal
-        }
-        (State::Quiescing, Event::Release) => ParticipationTransition::Apply(State::Releasing),
-        (State::Quiescing, Event::Abort) => ParticipationTransition::Apply(State::Aborting),
+        (State::Establishing, Event::Release) => ParticipationTransition::Apply(State::Releasing),
         (State::Establishing, Event::Abort) => ParticipationTransition::Apply(State::Aborting),
-        (State::Establishing, Event::Establish) => ParticipationTransition::Idempotent,
+        (State::Establishing, Event::Header) => ParticipationTransition::Idempotent,
         (State::Active, Event::Release) => ParticipationTransition::Apply(State::Releasing),
         (State::Active, Event::Abort) => ParticipationTransition::Apply(State::Aborting),
-        (State::Active, Event::Establish | Event::EstablishCompleted) => {
+        (State::Active, Event::Header | Event::HeaderCompleted) => {
             ParticipationTransition::Idempotent
         }
         (State::Releasing, Event::ReleaseCompleted) => {
@@ -189,7 +180,9 @@ pub fn classify_participation_transition(
             ParticipationTransition::Apply(State::TerminalRetained)
         }
         (State::Aborting, Event::Abort) => ParticipationTransition::Idempotent,
-        (State::TerminalRetained, Event::Reap) => ParticipationTransition::Apply(State::Gone),
+        (State::Releasing | State::Aborting | State::TerminalRetained, Event::Reap) => {
+            ParticipationTransition::Apply(State::Gone)
+        }
         (State::TerminalRetained, _) | (State::Gone, _) => ParticipationTransition::AlreadyTerminal,
         _ => ParticipationTransition::Illegal,
     }
@@ -199,13 +192,11 @@ pub fn classify_participation_transition(
 pub enum ParticipationOperationKind {
     CreateTask,
     AdvanceDomain,
-    RenewLease,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum OperationAdmission {
     Admit,
-    WaitForCreationGate,
     NotEstablished,
     TerminalReceipt,
     Gone,
@@ -213,19 +204,14 @@ pub enum OperationAdmission {
 
 pub fn classify_operation_admission(
     state: ParticipationState,
-    kind: ParticipationOperationKind,
+    _kind: ParticipationOperationKind,
 ) -> OperationAdmission {
     match state {
-        ParticipationState::Absent | ParticipationState::Establishing => match kind {
-            ParticipationOperationKind::CreateTask => OperationAdmission::WaitForCreationGate,
-            _ => OperationAdmission::NotEstablished,
-        },
-        ParticipationState::Active => OperationAdmission::Admit,
-        ParticipationState::Quiescing if kind == ParticipationOperationKind::RenewLease => {
-            OperationAdmission::Admit
+        ParticipationState::Absent | ParticipationState::Establishing => {
+            OperationAdmission::NotEstablished
         }
+        ParticipationState::Active => OperationAdmission::Admit,
         ParticipationState::Releasing
-        | ParticipationState::Quiescing
         | ParticipationState::Aborting
         | ParticipationState::TerminalRetained => OperationAdmission::TerminalReceipt,
         ParticipationState::Gone => OperationAdmission::Gone,
@@ -302,7 +288,7 @@ mod tests {
         let peer = TerminationDetail::Aborted(AbortCause::PeerTaskFailed);
         latch.latch(peer.clone());
         for candidate in [
-            TerminationDetail::Aborted(AbortCause::LeaseExpired),
+            TerminationDetail::Aborted(AbortCause::Abandoned),
             TerminationDetail::Canceled(
                 novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
             ),
@@ -317,7 +303,7 @@ mod tests {
         assert_eq!(
             classify_participation_transition(
                 ParticipationState::Absent,
-                ParticipationEvent::Establish
+                ParticipationEvent::Header
             ),
             ParticipationTransition::Apply(ParticipationState::Establishing)
         );
@@ -326,12 +312,12 @@ mod tests {
                 ParticipationState::Establishing,
                 ParticipationOperationKind::CreateTask
             ),
-            OperationAdmission::WaitForCreationGate
+            OperationAdmission::NotEstablished
         );
         assert_eq!(
             classify_operation_admission(
                 ParticipationState::TerminalRetained,
-                ParticipationOperationKind::RenewLease
+                ParticipationOperationKind::AdvanceDomain
             ),
             OperationAdmission::TerminalReceipt
         );

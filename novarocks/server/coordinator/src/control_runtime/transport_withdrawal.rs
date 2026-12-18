@@ -36,11 +36,8 @@ pub(crate) struct AttemptEffectEnvelope {
 }
 impl AttemptEffectEnvelope {
     pub(crate) fn new(protocol: AttemptEffect) -> Arc<Self> {
-        let handoff = matches!(
-            protocol.body,
-            EffectBody::SendBatch { .. } | EffectBody::AdmitQueuedInput { .. }
-        )
-        .then(|| Arc::new(HandoffCell::new()));
+        let handoff = matches!(protocol.body, EffectBody::SendBatch { .. })
+            .then(|| Arc::new(HandoffCell::new()));
         Arc::new(Self {
             protocol,
             handoff,
@@ -55,7 +52,7 @@ impl AttemptEffectEnvelope {
     pub(super) fn handoff_for_dispatch(&self, stopped_business: bool) -> Option<Arc<HandoffCell>> {
         let cell = self.handoff()?;
         if stopped_business {
-            // The admission or its committed ordinary batch can share the
+            // A committed ordinary batch can share the
             // timer input needed to drive Stop. Withdraw the original cell
             // here so that its unused teardown can retire that same input.
             // Control batches are Settlement and never enter this branch.
@@ -65,10 +62,7 @@ impl AttemptEffectEnvelope {
     }
 
     pub(crate) fn is_attempt_port(&self) -> bool {
-        matches!(
-            self.protocol.body,
-            EffectBody::Port(_) | EffectBody::EstablishAuthorization { .. }
-        )
+        matches!(self.protocol.body, EffectBody::Port(_))
     }
 
     /// A ready control operation still has a real result and Join. Neither
@@ -76,11 +70,11 @@ impl AttemptEffectEnvelope {
     pub(crate) fn independent_transport(&self) -> bool {
         match &self.protocol.body {
             EffectBody::SendBatch { batch, .. } => batch.control_progress,
-            EffectBody::AdmitQueuedInput { operation, .. } => operation.requires_control_progress(),
             EffectBody::OpenSubscription(_)
             | EffectBody::CloseSubscription { .. }
             | EffectBody::ConfirmReadState { .. }
             | EffectBody::ReadDynamicFilters { .. }
+            | EffectBody::CollectParticipationInfo { .. }
             | EffectBody::CollectDiagnostics { .. }
             | EffectBody::DisposeDiagnosticInfo { .. }
             | EffectBody::StartPump {
@@ -117,6 +111,7 @@ impl AttemptEffectEnvelope {
                 | EffectBody::PumpOperationSettled { .. }
                 | EffectBody::ReadDynamicFilters { .. }
                 | EffectBody::AdmitDynamicFilterFeedback { .. }
+                | EffectBody::CollectParticipationInfo { .. }
                 | EffectBody::CollectDiagnostics { .. }
                 | EffectBody::DisposeDiagnosticInfo { .. }
         )
@@ -137,7 +132,7 @@ impl AttemptEffectEnvelope {
     pub(crate) fn is_transport_release(&self) -> bool {
         matches!(
             self.protocol.body,
-            EffectBody::ReleaseQueuedInput { .. } | EffectBody::ReleaseCreationPayload { .. }
+            EffectBody::ReleaseCreationPayload { .. }
         )
     }
 

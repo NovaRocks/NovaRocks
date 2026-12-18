@@ -68,6 +68,17 @@ async fn completion_retires_original_source_actor_host_and_scope_after_committed
     f.close_ap();
     f.until(|f| f.has(|e| matches!(e, LogicalEffectBody::AttemptLifecycleDiagnostic(_))))
         .await;
+    // The same committed lifecycle fact now advances the Core to release
+    // without manufacturing an immediate continuation or advancing time.
+    f.until(|f| {
+        f.has(|e| {
+            matches!(
+                e,
+                LogicalEffectBody::Governance(GovernanceEffect::ReleaseExecutionStage)
+            )
+        })
+    })
+    .await;
     for _ in 0..32 {
         f.round().await;
     }
@@ -75,17 +86,7 @@ async fn completion_retires_original_source_actor_host_and_scope_after_committed
         f.runtime.snapshot(f.registration.actor()).unwrap().inputs,
         0
     );
-    assert_eq!(
-        f.runtime.next_deadline(),
-        Some(Tick(1)),
-        "Core retains an immediate continuation; polling ready actors alone never converts it"
-    );
-    assert!(!f.has(|e| matches!(
-        e,
-        LogicalEffectBody::Governance(GovernanceEffect::ReleaseExecutionStage)
-    )));
-    // Match the production poller: convert due timers under its finite budget,
-    // without advancing to the 100ms remote observation deadline.
+    assert_eq!(f.runtime.next_deadline(), None);
     f.convert_timers = true;
 
     f.until(|f| {

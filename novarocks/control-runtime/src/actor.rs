@@ -100,6 +100,7 @@ pub struct ActorStep<'a, E> {
     scope: &'a crate::transaction::ScopeHandle,
     turn: &'a mut TurnBudget,
     work_remaining: usize,
+    atomic_effects: bool,
     batch: EffectBatchState,
     payloads: std::collections::BTreeMap<novarocks_control_runtime_core::identity::ActionId, E>,
     reservations: std::collections::BTreeMap<ReservationId, crate::obligation::StepRegistration>,
@@ -132,6 +133,7 @@ impl<'a, E> ActorStep<'a, E> {
             scope,
             turn: budget,
             work_remaining: work_budget,
+            atomic_effects: false,
             payloads: std::collections::BTreeMap::new(),
             reservations: std::collections::BTreeMap::new(),
             max_reservations: max_effects,
@@ -205,7 +207,7 @@ impl<'a, E> ActorStep<'a, E> {
         if !self.retained {
             return Err((EffectEmissionError::Unfunded, effect));
         }
-        if !self.charge(1) {
+        if !self.atomic_effects && !self.charge(1) {
             return Err((EffectEmissionError::Yield, effect));
         }
         if self.metadata.len() + self.payloads.len() >= self.max_reservations {
@@ -289,7 +291,29 @@ impl<'a, E> ActorStep<'a, E> {
         self.reservations.insert(guard.reservation_id(), guard);
         Ok(())
     }
-    /// Traversal and effect production consume the same finite turn budget.
+    /// Charge one atomic decision and retain its actual output geometry. The
+    /// batch must be declared before transferring any original registrations.
+    /// Each member still needs its original author and its own real exit.
+    pub fn reserve_effect_batch(&mut self, count: usize) {
+        assert!(
+            !self.atomic_effects
+                && self.batch.is_empty()
+                && self.metadata.is_empty()
+                && self.reservations.is_empty(),
+            "an atomic decision owns one fresh step"
+        );
+        assert!(self.charge(1), "an original decision requires a step");
+        self.batch = EffectBatchState::new(
+            self.scope.id(),
+            self.batch.generation(),
+            self.batch.input(),
+            count,
+            count,
+        );
+        self.max_reservations = count;
+        self.atomic_effects = true;
+    }
+    /// Explicitly metered steps continue to consume the original turn budget.
     pub fn charge(&mut self, units: usize) -> bool {
         if units > self.work_remaining {
             return false;
@@ -334,7 +358,7 @@ impl<'a, E> ActorStep<'a, E> {
         {
             return Err((EffectEmissionError::Unfunded, effect));
         }
-        if !self.charge(1) {
+        if !self.atomic_effects && !self.charge(1) {
             return Err((EffectEmissionError::Yield, effect));
         }
         if !self.metadata.is_empty()

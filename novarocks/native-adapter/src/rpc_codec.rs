@@ -287,6 +287,15 @@ fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
         return resource_preflight::check_status_subscription(raw)
             .map_err(|error| Status::invalid_argument(format!("RPC codec preflight: {error}")));
     }
+    if TypeId::of::<U>() == TypeId::of::<proto::GetFinalParticipationInfoResponse>() {
+        // The transport enforces the negotiated method limit before this
+        // decoder sees a complete frame. Scan the nested layout before prost.
+        return resource_preflight::check_final_participation_reply(
+            raw,
+            novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
+        )
+        .map_err(operation_reply_failure);
+    }
     let result = if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskOperationsRequest>() {
         resource_preflight::check_operation_batch(raw)
     } else if TypeId::of::<U>() == TypeId::of::<proto::ApplyTaskControlOperationsRequest>() {
@@ -298,141 +307,4 @@ fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn original_unary_plan_encodes_a_real_frame_and_keeps_its_backing_after_body_exit() {
-        use hyper::body::Body;
-        use tonic::codec::EncodeBody;
-        let request = proto::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![proto::TaskOperation {
-                envelope: Some(proto::TaskOperationEnvelope {
-                    operation_id: Some(proto::TaskOperationId {
-                        value: vec![0x71; 16],
-                    }),
-                    max_wait_millis: 1000,
-                }),
-                operation: Some(proto::task_operation::Operation::CreateTask(
-                    proto::CreateTaskRequest {
-                        frozen_fragment: bytes::Bytes::from(vec![0x31; 9000]),
-                        creation_metadata: bytes::Bytes::from(vec![0x42; 128]),
-                    },
-                )),
-            }],
-        };
-        let expected = request.encode_to_vec();
-        let plan = UnaryEncodingPlan::for_original_operation(expected.len()).unwrap();
-        assert_eq!(plan.retained_bytes(), expected.len() + 5);
-        let reply = resource_preflight::OperationReplyDecodePlan::for_response(
-            1,
-            novarocks_rpc_codec::TransportBudget::DEFAULT
-                .message_limits()
-                .ordinary_response_max_bytes,
-        )
-        .unwrap();
-        let mut codec = RpcProstCodec::<
-            proto::ApplyTaskOperationsRequest,
-            proto::ApplyTaskOperationsResponse,
-        >::with_original_operation_plans(reply, plan);
-        let encoder = codec.encoder();
-        let source = tokio_stream::iter([Ok::<_, Status>(request)]);
-        let mut body = Box::pin(EncodeBody::new_client(
-            encoder,
-            source,
-            None,
-            Some(expected.len()),
-        ));
-        let frame = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx))
-            .await
-            .unwrap()
-            .unwrap()
-            .into_data()
-            .unwrap();
-        assert_eq!(frame.len(), plan.retained_bytes());
-        assert_eq!(&frame[5..], expected.as_slice());
-        let retained = frame.clone();
-        let pointer = retained.as_ptr();
-        drop(body);
-        drop(frame);
-        assert_eq!(retained.as_ptr(), pointer);
-        assert_eq!(&retained[5..], expected.as_slice());
-        assert_eq!(
-            proto::ApplyTaskOperationsRequest::decode(retained.slice(5..))
-                .unwrap()
-                .operations
-                .len(),
-            1
-        );
-        drop(retained);
-    }
-
-    #[tokio::test]
-    async fn original_unary_plan_rejects_a_different_message_before_any_encoding_growth() {
-        use hyper::body::Body;
-        use tonic::codec::EncodeBody;
-        let plan = UnaryEncodingPlan::for_original_operation(1).unwrap();
-        let reply = resource_preflight::OperationReplyDecodePlan::for_response(
-            1,
-            novarocks_rpc_codec::TransportBudget::DEFAULT
-                .message_limits()
-                .ordinary_response_max_bytes,
-        )
-        .unwrap();
-        let mut codec = RpcProstCodec::<
-            proto::ApplyTaskOperationsRequest,
-            proto::ApplyTaskOperationsResponse,
-        >::with_original_operation_plans(reply, plan);
-        let request = proto::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![proto::TaskOperation::default(); 32],
-        };
-        let mut body = Box::pin(EncodeBody::new_client(
-            codec.encoder(),
-            tokio_stream::iter([Ok::<_, Status>(request)]),
-            None,
-            None,
-        ));
-        let error = std::future::poll_fn(|cx| body.as_mut().poll_frame(cx))
-            .await
-            .unwrap()
-            .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::Internal);
-        // The original unary caller drops a failed body; it does not repoll
-        // a failed encoder or publish any partial gRPC frame.
-        drop(body);
-    }
-
-    #[test]
-    fn decoder_dispatches_resource_checks_by_message_type() {
-        let raw = proto::ApplyTaskOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![proto::TaskOperation::default(); 33],
-        }
-        .encode_to_vec();
-        assert_eq!(
-            check_resource_shape::<proto::ApplyTaskOperationsRequest>(&raw)
-                .unwrap_err()
-                .code(),
-            tonic::Code::ResourceExhausted
-        );
-        assert!(check_resource_shape::<proto::HeartbeatRequest>(&raw).is_ok());
-
-        let control = proto::ApplyTaskControlOperationsRequest {
-            response_max_bytes: 0,
-            operations: vec![proto::TaskControlOperation::default(); 33],
-        }
-        .encode_to_vec();
-        assert_eq!(
-            check_resource_shape::<proto::ApplyTaskControlOperationsRequest>(&control)
-                .unwrap_err()
-                .code(),
-            tonic::Code::ResourceExhausted
-        );
-    }
-}
-
-#[cfg(test)]
-#[path = "rpc_codec/reply_tests.rs"]
-mod reply_tests;
+mod tests;

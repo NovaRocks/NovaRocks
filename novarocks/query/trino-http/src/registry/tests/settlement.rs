@@ -18,14 +18,14 @@
 use super::*;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    TaskExecutionCounters, TaskOutputFacts, TaskResourceFacts, TaskState, TaskStatus,
-    TaskStatusVersion,
-    identity::TaskIdentity,
-    task_execution::task_convergence::{TaskConvergenceReceipt, TaskConvergenceVersion},
+    TaskExecutionCounters, TaskFinalCounters, TaskOutputFacts, TaskResourceFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TaskStopVersion, identity::TaskIdentity,
 };
 use novarocks_query::query_control::{
-    StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance, StatementTaskObservation,
+    CounterObservation, StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance,
+    StatementTaskObservation,
 };
+use novarocks_query::session_error::QueryServiceError;
 use novarocks_workload_control::ResultWindowAlias;
 
 fn capture_observation_window(
@@ -108,16 +108,17 @@ fn observe_task(
             identity: task,
             acceptance: Some(StatementTaskAcceptance::Accepted),
             status: Some(Arc::new(status)),
-            convergence: None,
         }])
         .unwrap();
     writer
 }
 
 fn process_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
+    use novarocks_execution_types::SafeDetail;
     use novarocks_execution_types::failure::{
         FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope, memory_reason,
     };
+    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
     let failure = FailureFact::new(
         FailureClass::Resource,
         memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
@@ -142,59 +143,10 @@ fn process_memory_limit_error(task: TaskIdentity) -> QueryServiceError {
     ))
 }
 
-pub(super) fn local_memory_limit_error(task: TaskIdentity, raised: bool) -> QueryServiceError {
-    use novarocks_execution_types::{
-        TaskFailurePhase,
-        failure::{
-            FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
-            memory_reason,
-        },
-        local_memory::{LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers},
-    };
-    use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-
-    let failure = FailureFact::new(
-        FailureClass::Resource,
-        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
-    )
-    .with_resource(ResourceFacts {
-        request_scope: Some(ResourceScope::Request),
-        constraint_scope: Some(ResourceScope::Query),
-        dimension: ResourceDimension::Bytes,
-        requested: Some(if raised { 1152 } else { 512 }),
-        required_growth: raised.then_some(896),
-        limit: Some(1_024),
-        live: None,
-        committed: (!raised).then_some(1_536),
-    });
-    let consumers = LocalMemoryConsumers::encode_with_allocated(
-        &[
-            LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Stage(task.stage_id()),
-                bytes: 1_280,
-            },
-            LocalMemoryConsumerBytes {
-                consumer: LocalMemoryConsumer::Named("RuntimeFilter"),
-                bytes: 256,
-            },
-        ],
-        if raised { -264 } else { 1536 },
-    )
-    .unwrap();
-    QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
-        failure,
-        consumers,
-        ExecutionFailureSite::Task {
-            identity: task,
-            phase: TaskFailurePhase::Execution,
-        },
-    ))
-}
-
-fn observe_complete_receipt(writer: &StatementExecutionWriter, task: TaskIdentity) {
-    let receipt = TaskConvergenceReceipt::actual_stopped(
+fn publish_stop(writer: &StatementExecutionWriter, task: TaskIdentity) {
+    let receipt = TaskFinalCounters::actual_stopped(
         task,
-        TaskConvergenceVersion::FIRST,
+        TaskStopVersion::FIRST,
         TaskExecutionCounters {
             total_drivers: Some(2),
             completed_drivers: Some(2),
@@ -206,12 +158,10 @@ fn observe_complete_receipt(writer: &StatementExecutionWriter, task: TaskIdentit
         },
     );
     writer
-        .observe_tasks(vec![StatementTaskObservation {
-            identity: task,
-            acceptance: None,
-            status: None,
-            convergence: Some(receipt),
-        }])
+        .observe_counter(
+            task.query_execution_id(),
+            &CounterObservation::Stopped(receipt),
+        )
         .unwrap();
 }
 
@@ -276,8 +226,8 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert!(first.await.err().unwrap().is_cancelled());
     let another_retry = request(Arc::clone(&fixture.registry), Arc::clone(&entry));
 
-    observe_complete_receipt(&writer, task);
-    observe_complete_receipt(&writer, task);
+    publish_stop(&writer, task);
+    publish_stop(&writer, task);
     let terminal = retry.await.unwrap();
     let duplicate = another_retry.await.unwrap();
     assert!(Arc::ptr_eq(&terminal, &duplicate));
@@ -465,7 +415,7 @@ async fn failure_and_management_kill_freeze_unknown_fields_before_a_late_receipt
         assert!(wire.get("nextUri").is_none());
         assert_eq!(fixture.protocol_metrics(), (0, 1));
 
-        observe_complete_receipt(&writer, task);
+        publish_stop(&writer, task);
         let replay = get(&fixture.registry, &entry, terminal_token).await;
         assert!(Arc::ptr_eq(&terminal, &replay));
         assert_eq!(bytes(&replay), frozen);
@@ -1259,7 +1209,7 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
                 "{message} (external effect disposition={effect:?} do_not_retry=true; do not retry statement)"
             )
         );
-        assert!(!decision.protocol_fail(local_memory_limit_error(task, false)));
+        assert!(!decision.protocol_fail(crate::fixtures::local_memory_limit_error(task, false)));
         for exited in [false, true] {
             if exited {
                 release.wait().await;
@@ -1405,4 +1355,130 @@ async fn cluster_memory_wakes_append_without_changing_the_published_prefix() {
     drop(terminal);
     fixture.assert_released().await;
     fixture.registry.finalize().await;
+}
+
+// Retain the actual last data page while the terminal owner runs independently
+// of client traffic. The fixture only publishes facts from the original graph.
+async fn finish_with_missing_stop(
+    fixture: &Fixture,
+) -> (Arc<QueryEntry>, u64, StatementExecutionWriter, TaskIdentity) {
+    let window = capture_observation_window(fixture);
+    let (entry, _) = fixture.register();
+    let pending = get(&fixture.registry, &entry, 0).await;
+    let (writer, task) = accept_observed_task(fixture, window.await.unwrap(), TaskState::Finished);
+    writer
+        .observe_counter(
+            task.query_execution_id(),
+            &CounterObservation::Expected(Arc::from([task])),
+        )
+        .unwrap();
+    let token = next(&pending);
+    drop(pending);
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, token).await;
+    let terminal = next(&data);
+    fixture.outcome(&entry).await;
+    fixture.assert_decided();
+    assert!(matches!(
+        entry.state.lock().await.phase,
+        Phase::Finishing { .. }
+    ));
+    (entry, terminal, writer, task)
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn successful_counter_cutoff_wakes_without_get_and_late_stop_only_updates_info() {
+    for original_ms in [None, Some(10_000)] {
+        let fixture = Fixture::configured(
+            true,
+            false,
+            OutputMode::Rows,
+            Duration::from_secs(180),
+            original_ms,
+        );
+        let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+        let limit = match original_ms {
+            Some(_) => {
+                tokio::time::Instant::from_std(fixture.captured().cancellation.deadline().unwrap())
+            }
+            None => tokio::time::Instant::now() + fixture.state.control.termination_timeout(),
+        };
+        let closed = writer.counter_observation_closed(task.query_execution_id());
+        tokio::pin!(closed);
+        assert!(futures::poll!(closed.as_mut()).is_pending());
+        tokio::time::advance(limit - tokio::time::Instant::now() - Duration::from_millis(1)).await;
+        assert!(matches!(
+            entry.state.lock().await.phase,
+            Phase::Finishing { .. }
+        ));
+        assert!(fixture.registry.heartbeat(&entry, token).await);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        wait_settled(&entry).await;
+        assert_eq!(tokio::time::Instant::now(), limit);
+        assert!(futures::poll!(closed.as_mut()).is_ready());
+        let page = get(&fixture.registry, &entry, token).await;
+        let original = bytes(&page);
+        let stats = &json(&page)["stats"];
+        assert_eq!(stats["state"], "FINISHED");
+        for field in [
+            "physicalInputBytes",
+            "processedBytes",
+            "physicalWrittenBytes",
+            "completedSplits",
+        ] {
+            assert!(stats.get(field).is_none(), "unexpected terminal {field}");
+        }
+
+        publish_stop(&writer, task);
+        let detail =
+            crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
+        assert_eq!(detail.status(), StatusCode::OK);
+        let raw = axum::body::to_bytes(detail.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let info: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(info["queryStats"]["physicalInputDataSize"], "20B");
+        let row = &info["stages"]["stages"][0]["tasks"][0]["nova"];
+        assert_eq!(row["taskCounters"]["physicalInputDataSize"], "11B");
+        assert_eq!(row["exitCounters"]["physicalInputDataSize"], "20B");
+        let replay = get(&fixture.registry, &entry, token).await;
+        assert!(Arc::ptr_eq(&page, &replay));
+        assert_eq!(bytes(&replay), original);
+        drop((page, replay));
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn irreversible_loss_finishes_early_and_drain_releases_open_observers() {
+    for drain in [false, true] {
+        let fixture = Fixture::new(true, false, Duration::from_secs(180));
+        let (entry, token, writer, task) = finish_with_missing_stop(&fixture).await;
+        let before = tokio::time::Instant::now();
+        let closed = writer.counter_observation_closed(task.query_execution_id());
+        tokio::pin!(closed);
+        assert!(futures::poll!(closed.as_mut()).is_pending());
+        if drain {
+            fixture.registry.finalize().await;
+            assert!(matches!(entry.state.lock().await.phase, Phase::Expired));
+        } else {
+            writer
+                .observe_counter(
+                    task.query_execution_id(),
+                    &CounterObservation::Unavailable(task),
+                )
+                .unwrap();
+            wait_settled(&entry).await;
+            let page = get(&fixture.registry, &entry, token).await;
+            let stats = &json(&page)["stats"];
+            assert_eq!(stats["state"], "FINISHED");
+            assert!(stats.get("physicalInputBytes").is_none());
+            drop(page);
+            fixture.registry.finalize().await;
+        }
+        assert!(futures::poll!(closed.as_mut()).is_ready());
+        assert_eq!(tokio::time::Instant::now(), before);
+        fixture.assert_released().await;
+    }
 }

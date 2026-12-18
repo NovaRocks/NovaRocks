@@ -386,7 +386,7 @@ impl ParticipationHostRecord {
             || self
                 .resources
                 .pending_host_jobs
-                .close_fanouts
+                .close_fanout
                 .iter()
                 .any(|f| f.ticket.is_some())
             || self.resources.pending_host_jobs.actor_seal.is_some()
@@ -473,21 +473,6 @@ impl ParticipationHostRecord {
     ) -> Result<(), ParticipationIoHandoffError> {
         if budget == 0 {
             return Ok(());
-        }
-        if self.resources.pending_host_jobs.fence_wait.is_some() {
-            let stage = original
-                .drained()
-                .map_err(ParticipationIoHandoffError::Failure)?;
-            let ticket = self
-                .resources
-                .pending_host_jobs
-                .fence_wait
-                .take()
-                .expect("the original parked Quiesce reply");
-            if let Err((error, ticket)) = self.finish_failed_reply_effect(&stage, ticket) {
-                self.resources.pending_host_jobs.fence_wait = Some(ticket);
-                return Err(ParticipationIoHandoffError::Request(error));
-            }
         }
         let Some(ticket) = self.resources.pending_host_jobs.actor_effect.take() else {
             return Ok(());
@@ -641,11 +626,11 @@ impl ParticipationHostRecord {
             WorkerAction::Participation(
                 novarocks_worker_decisions::participation::ParticipationEffect::PublishTask { .. }
                 | novarocks_worker_decisions::participation::ParticipationEffect::PublishMetrics { .. }
-                | novarocks_worker_decisions::participation::ParticipationEffect::PublishTaskConvergence {
+                | novarocks_worker_decisions::participation::ParticipationEffect::LocalTaskProgress {
                     ..
                 }
                 | novarocks_worker_decisions::participation::ParticipationEffect::PublishConclusion { .. }
-                | novarocks_worker_decisions::participation::ParticipationEffect::PublishParticipationConvergence {
+                | novarocks_worker_decisions::participation::ParticipationEffect::LocalHostReleased {
                     ..
                 },
             ) => self.complete_host_effect(ticket).map_err(|refusal| {

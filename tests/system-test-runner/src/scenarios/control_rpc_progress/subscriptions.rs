@@ -19,12 +19,10 @@
 use super::*;
 use crate::scenarios::{
     rpc,
-    task_creation::{RawBackendSession, outcome, quiesce_session, receipt_verdict},
+    task_creation::{RawBackendSession, outcome},
 };
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_proto::{common, novarocks as proto};
-use novarocks_rpc_codec::TransportBudget;
-use proto::task_operation_verdict::Ack;
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 
@@ -46,6 +44,7 @@ fn send(root: &Path, key: &str, value: impl Serialize) -> Result<()> {
 
 fn with_query(seed: &RawBackendSession, query_id: common::UniqueId) -> RawBackendSession {
     RawBackendSession {
+        next_snapshot_generation: std::sync::atomic::AtomicU64::new(1),
         index: seed.index,
         connector: seed.connector.clone(),
         control_connector: seed.control_connector.clone(),
@@ -53,48 +52,9 @@ fn with_query(seed: &RawBackendSession, query_id: common::UniqueId) -> RawBacken
         backend: seed.backend,
         coordinator: seed.coordinator,
         query_id,
-        establish_request: None,
+        creation_header: None,
         original_deadline: seed.original_deadline,
     }
-}
-fn receipts(
-    response: rpc::RawUnaryResponse<proto::ApplyTaskOperationsResponse>,
-    envelopes: Vec<Option<proto::TaskOperationEnvelope>>,
-) -> Result<Vec<proto::TaskOperationReceipt>> {
-    ensure!(
-        response.grpc_status == 0,
-        "subscription setup gRPC {}: {:?}",
-        response.grpc_status,
-        response.grpc_message
-    );
-    let replies = response.message.context("missing reply")?.receipts;
-    ensure!(
-        replies.len() == envelopes.len(),
-        "wrong subscription setup reply count"
-    );
-    for (reply, expected) in replies.iter().zip(envelopes) {
-        let id = expected.context("missing operation envelope")?.operation_id;
-        ensure!(
-            id.is_some() && reply.operation_id == id,
-            "subscription setup operation mismatch"
-        );
-    }
-    Ok(replies)
-}
-fn apply(
-    seed: &RawBackendSession,
-    operations: Vec<proto::TaskOperation>,
-) -> Result<Vec<proto::TaskOperationReceipt>> {
-    let ids = operations.iter().map(|op| op.envelope.clone()).collect();
-    receipts(
-        rpc::raw_apply_task_operations_until(
-            &seed.connector,
-            &seed.authorization,
-            operations,
-            seed.original_deadline,
-        )?,
-        ids,
-    )
 }
 fn provision(
     seed: &RawBackendSession,
@@ -110,130 +70,32 @@ fn provision(
     )?;
     rpc::verify_heartbeat_process(&heartbeat, seed.backend)?;
     let mode = rpc::heartbeat_catalog_mode(&heartbeat)?;
-    let epoch = heartbeat
-        .admission_epoch_capability
-        .context("missing admission epoch")?;
     while sessions.len() < total {
-        let n = (total - sessions.len()).min(TransportBudget::DEFAULT.max_batch_items());
-        let next = (0..n)
-            .map(|_| with_query(seed, RawBackendSession::declare_identity().0))
-            .collect::<Vec<_>>();
-        let acquire = next
-            .iter()
-            .map(|session| {
-                rpc::raw_acquire_admission_ticket(
-                    session.participation_under(seed.coordinator, 1),
-                    epoch.clone(),
-                )
-            })
-            .collect();
-        let tickets = apply(seed, acquire)?;
-        let establish = next
-            .iter()
-            .zip(&tickets)
-            .map(|(session, reply)| {
-                let Some(Ack::ParticipationAdmissionTicket(ticket)) = &receipt_verdict(reply)?.ack
-                else {
-                    bail!("missing ticket at {}: {reply:?}", sessions.len())
-                };
-                Ok(rpc::raw_establish(
-                    session.participation_under(seed.coordinator, 1),
-                    ticket
-                        .ticket_id
-                        .clone()
-                        .context("ticket omitted identity")?,
-                    mode,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let established = apply(seed, establish)?;
-        let mut rejected = None;
-        for (session, reply) in next.into_iter().zip(established) {
-            if outcome(&reply)? == proto::TaskOperationOutcome::Accepted {
-                sessions.push(session)
-            } else {
-                rejected = Some(reply)
-            }
-        }
+        let mut session = with_query(seed, RawBackendSession::declare_identity().0);
+        let header =
+            rpc::raw_creation_header(session.participation_under(seed.coordinator, 1), mode);
+        session.creation_header = Some(header.clone());
+        sessions.push(session);
+        let reply = seed.apply_header(header, "subscribe to an empty participation")?;
         ensure!(
-            rejected.is_none(),
-            "subscription establishment failed at {}: {rejected:?}",
+            outcome(&reply)? == proto::TaskOperationOutcome::Accepted,
+            "subscription header failed at {}: {reply:?}",
             sessions.len()
         );
     }
     Ok(())
 }
-fn lifecycle_batch(
-    seed: &RawBackendSession,
-    ops: Vec<proto::TaskControlOperation>,
-) -> Result<Vec<proto::TaskOperationReceipt>> {
-    let ids = ops.iter().map(|op| op.envelope.clone()).collect();
-    receipts(
-        rpc::raw_unary_response_until(
-            &seed.control_connector,
-            "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations",
-            &seed.authorization,
-            proto::ApplyTaskControlOperationsRequest {
-                response_max_bytes: rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
-                operations: ops,
-            },
-            seed.original_deadline,
-        )?,
-        ids,
-    )
-}
 fn cleanup(context: &mut ScenarioContext, sessions: &[RawBackendSession]) -> Result<()> {
-    use proto::task_control_operation::Control;
-    for chunk in sessions.chunks(TransportBudget::DEFAULT.max_batch_items()) {
-        let controls = |release: bool| {
-            chunk
-                .iter()
-                .map(|s| {
-                    let participation = Some(s.participation_under(s.coordinator, 1));
-                    proto::TaskControlOperation {
-                        envelope: Some(rpc::raw_operation_envelope(1000)),
-                        control: Some(if release {
-                            Control::ReleaseParticipation(proto::ReleaseParticipationRequest {
-                                participation,
-                            })
-                        } else {
-                            Control::QuiesceParticipation(proto::QuiesceParticipationRequest {
-                                participation,
-                            })
-                        }),
-                    }
-                })
-                .collect()
-        };
-        for reply in lifecycle_batch(&chunk[0], controls(false))? {
-            ensure!(
-                matches!(&receipt_verdict(&reply)?.ack,Some(Ack::QuiesceParticipation(q)) if q.fence_revision!=0 && q.accepted_count==0),
-                "missing subscription fence: {reply:?}"
-            );
-        }
-        let mut requests: Vec<proto::TaskControlOperation> = controls(true);
-        while !requests.is_empty() {
-            let replies = lifecycle_batch(&chunk[0], requests.clone())?;
-            let mut pending = vec![];
-            for (request, reply) in requests.into_iter().zip(replies) {
-                let Some(Ack::ReleaseParticipation(released)) = &receipt_verdict(&reply)?.ack
-                else {
-                    bail!("missing release: {reply:?}")
-                };
-                match proto::ReleaseParticipationOutcome::try_from(released.outcome)? {
-                    proto::ReleaseParticipationOutcome::Released => {}
-                    proto::ReleaseParticipationOutcome::NotReady => pending.push(request),
-                    other => bail!("unconfirmed release: {other:?}"),
-                }
-            }
-            requests = pending;
-            if !requests.is_empty() {
-                wait(context, "subscription release")?
-            }
+    let mut failures = Vec::new();
+    for session in sessions {
+        match session.release(context) {
+            Ok(proto::ReleaseParticipationOutcome::Released) => {}
+            other => failures.push(format!("{}: {other:?}", session.query_id.lo)),
         }
     }
+    ensure!(failures.is_empty(), "unconfirmed releases: {failures:?}");
     context.action(format!(
-        "verified fencing and release of {} distinct subscription participations",
+        "verified closure of {} distinct subscription participations",
         sessions.len()
     ));
     Ok(())
@@ -297,9 +159,7 @@ pub(super) fn held_reads(
                 .is_ok_and(|endpoint| Some(endpoint.port()) == row.grpc_port)
         })
         .context("no matching BE")?;
-    // raw_establish grants 30 s. Waiting past the first lease would make
-    // this a test of expiry, and would consume the cleanup deadline.
-    let lease_end = Instant::now() + Duration::from_secs(30);
+    let deadline = context.deadline();
     let seed = RawBackendSession::establish_declared(
         context,
         index,
@@ -308,31 +168,45 @@ pub(super) fn held_reads(
     )?;
     let mut sessions = vec![with_query(&seed, seed.query_id)];
     let result = (|| {
-        let total = slots * streams + streams - 1;
+        let total = slots * streams + streams + 1;
         provision(&seed, &mut sessions, total)?;
         let ids = sessions
             .iter()
             .map(|s| (s.query_id.hi, s.query_id.lo))
             .collect::<Vec<_>>();
         send(root, "probe-input", (token, peer, ids))?;
-        while !root.join("probe-held").try_exists()? && !root.join("probe-error").try_exists()? {
-            ensure!(
-                Instant::now() < lease_end,
-                "subscriptions did not open within the original lease"
-            );
-            wait(context, "opening held subscriptions")?;
-        }
-        let (distribution, replaced, old, new): (BTreeMap<usize, usize>, usize, usize, usize) =
-            receive(context, root, "probe-held")?;
+        let (original, extended, active): (BTreeMap<usize, usize>, usize, usize) =
+            receive(context, root, "probe-expanded")?;
         ensure!(
-            distribution.len() == slots
+            original.keys().copied().eq(0..slots)
+                && original.values().all(|&n| n == streams)
+                && extended >= slots
+                && active == streams,
+            "subscription expansion replaced an original slot: {original:?}, extra={extended}, used={active}"
+        );
+        // Before invalidation all original generations and the extension
+        // must be live. The previous SQL also owns one short-read socket.
+        await_observation_usage(context, index, slots + 2, total - 1, deadline)?;
+        send(root, "probe-replace", token)?;
+        let (distribution, replaced, old, new, extra): (
+            BTreeMap<usize, usize>,
+            usize,
+            usize,
+            usize,
+            usize,
+        ) = receive(context, root, "probe-held")?;
+        ensure!(
+            distribution == original
+                && extra == extended
+                && distribution.len() == slots
                 && distribution.values().all(|&n| n == streams)
                 && replaced < slots
                 && old < slots * streams
-                && new >= slots * streams
-                && new < total,
+                && extra >= slots
+                && new == total - 1,
             "invalid subscription generations"
         );
+        await_observation_usage(context, index, slots + 2, total, deadline)?;
         context.action(format!("BE[{index}] returned catch-up on {distribution:?} and replacement of slot {replaced} while original bodies stayed open"));
         let mut reads = Vec::new();
         let mut dials = Vec::new();
@@ -380,17 +254,22 @@ pub(super) fn held_reads(
             matched("statistics") > 0 && matched("filter") > 0,
             "missing short read while holding subscriptions: {reads:?}"
         );
-        // All original slots, one replacement and one independent short socket.
-        await_observation_usage(context, index, slots + 2, total, lease_end)?;
-        let fences = [
-            quiesce_session(&sessions[old])?.fence_revision,
-            quiesce_session(&sessions[new])?.fence_revision,
-        ];
-        send(root, "probe-fences", fences)?;
+        // Base slots plus an extension, replacement and independent short socket.
+        await_observation_usage(context, index, slots + 3, total, deadline)?;
+        send(root, "probe-read-complete", token)?;
+        let progress: Vec<(usize, u64, u64)> = receive(context, root, "probe-progress")?;
+        ensure!(
+            progress.len() == 3
+                && progress[0].0 == old
+                && (slots * streams..new).contains(&progress[1].0)
+                && progress[2].0 == new
+                && progress.iter().all(|(_, before, after)| after > before),
+            "missing original subscription progress: {progress:?}"
+        );
         let closed: usize = receive(context, root, "probe-exit")?;
         ensure!(closed == total, "fixture did not retire all bodies");
-        await_observation_usage(context, index, slots + 1, 0, lease_end)?;
-        context.action(format!("observed both matched Quiesce fences {fences:?} on the old and replacement streams after the short reads"));
+        await_observation_usage(context, index, slots + 1, 0, deadline)?;
+        context.action(format!("verified old, extended and replacement streams advanced after short reads: {progress:?}"));
         Ok(())
     })();
     let stop = if root.join("probe-input").exists() {

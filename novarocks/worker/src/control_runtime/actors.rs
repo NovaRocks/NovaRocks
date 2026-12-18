@@ -19,6 +19,7 @@
 //! handoff. Host jobs, rich sources and reply channels stay outside this actor.
 
 use crate::control_admission::{AdmissionStorage, ScopeAdmissionPort};
+use crate::control_runtime::request_endpoint::{RequestBinding, input_id};
 use novarocks_control_runtime::{
     actor::{Actor, ActorStep},
     actor_turn::InputAuthor,
@@ -30,16 +31,42 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_execution_types::{ParticipationState, TaskIdentity};
+use novarocks_worker_decisions::creation::RequestReplyTag;
 use novarocks_worker_decisions::{
-    creation::RequestReplyTag,
-    lease::MonotonicInstant,
     participation::{
         ParticipationCore, ParticipationEffect, ParticipationInput, ParticipationRequestSettlement,
     },
+    retention::MonotonicInstant,
 };
 use std::{collections::BTreeMap, time::Duration};
 
 pub(crate) use crate::task_proposal_ingress::RequestMetadata;
+
+/// Join the pure result with its still-live runtime author for delivery.
+#[derive(Debug, Clone)]
+pub(crate) struct BoundReply<R> {
+    pub request: RequestBinding,
+    decision: R,
+}
+impl<R> BoundReply<R> {
+    fn new(author: &InputAuthor, tag: RequestReplyTag, decision: R) -> Self {
+        Self {
+            request: RequestBinding {
+                author: author.work(),
+                token: input_id(tag.token),
+                operation: tag.operation,
+                deadline: tag.deadline,
+            },
+            decision,
+        }
+    }
+}
+impl<R> std::ops::Deref for BoundReply<R> {
+    type Target = R;
+    fn deref(&self) -> &R {
+        &self.decision
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum ParticipationMessage {
@@ -51,7 +78,7 @@ pub(crate) enum ParticipationMessage {
     /// A declared experimental action selects this same admitted R occurrence.
     /// It changes no pure protocol input and allocates no additional position.
     #[cfg(novarocks_dev_controls)]
-    TestOwnerPanicOnRenew {
+    TestOwnerPanicOnRequest {
         work: ScopedWorkRef,
         request: RequestMetadata,
         command: ParticipationInput,
@@ -65,7 +92,7 @@ pub(crate) enum ParticipationMessage {
 )]
 #[derive(Clone, Debug)]
 pub(crate) enum WorkerAction {
-    AdmissionEpoch(super::node_metrics::ControlAdmissionProjection),
+    ControlRetention(super::node_metrics::ControlRetentionProjection),
     Participation(ParticipationEffect),
     Control {
         effect: novarocks_worker_decisions::control::ControlEffect,
@@ -73,8 +100,9 @@ pub(crate) enum WorkerAction {
         /// batch. Ticket grants carry protocol metadata without a reservation.
         admitted: Option<novarocks_control_runtime_core::identity::ReservationId>,
     },
-    Reply(ParticipationRequestSettlement),
-    ControlReply(novarocks_worker_decisions::control::ControlRequestSettlement),
+    Reply(BoundReply<ParticipationRequestSettlement>),
+    ControlReply(BoundReply<novarocks_worker_decisions::control::ControlRequestSettlement>),
+    ForwardAbort(RequestBinding),
     OwnerFailed {
         scope: ScopeId,
         generation: Generation,
@@ -93,16 +121,15 @@ pub(crate) struct ParticipationActor {
     // Read-only origins only. Reply decisions/once cells remain in their
     // original pure Core/host owners; no credit is cloned by these proofs.
     request_authors: BTreeMap<InputId, InputAuthor>,
-    // The builtin timer is the retained actor's one coalesced continuation.
-    // It allocates no Work or second self-mailbox position.
-    retained_continuation: Option<Tick>,
+    expired_before_retirement: Option<ParticipationEffect>,
+    pub(super) final_info_expiry: super::lifecycle_read::FinalInfoExpiry,
 }
 impl ParticipationActor {
-    // The pure bound includes its selector probes and representation swap.
-    // The adapter adds at most one coalesced scheduling effect.
-    pub(crate) const MAX_STEP_WORK: usize = ParticipationCore::MAX_STEP_WORK + 1;
-    pub(crate) const MAX_STEP_ACTIONS: usize = ParticipationCore::MAX_STEP_ACTIONS + 1;
-    pub(crate) const TURN_BUDGET: usize = 4 * (Self::MAX_STEP_WORK + 1);
+    // The runtime schedules one atomic decision. Its actual member count
+    // comes from the original decision and is not an admission limit.
+    pub(crate) const BATCH_COST: usize = 1;
+    pub(crate) const BATCH_SLOTS: usize = 1;
+    pub(crate) const TURN_BUDGET: usize = 4 * (Self::BATCH_COST + 1);
     pub(crate) fn new(
         core: ParticipationCore,
         scope: ScopeHandle,
@@ -129,7 +156,8 @@ impl ParticipationActor {
             timer_work,
             lifetime_work,
             request_authors: BTreeMap::new(),
-            retained_continuation: None,
+            expired_before_retirement: None,
+            final_info_expiry: Default::default(),
         }
     }
 }
@@ -158,7 +186,10 @@ impl Actor for ParticipationActor {
             );
         }
         #[cfg(novarocks_dev_controls)]
-        let panic_on_renew = matches!(&message, ParticipationMessage::TestOwnerPanicOnRenew { .. });
+        let panic_on_request = matches!(
+            &message,
+            ParticipationMessage::TestOwnerPanicOnRequest { .. }
+        );
         let (work, request, command) = match message {
             ParticipationMessage::Command {
                 work,
@@ -166,7 +197,7 @@ impl Actor for ParticipationActor {
                 command,
             } => (work, request, command),
             #[cfg(novarocks_dev_controls)]
-            ParticipationMessage::TestOwnerPanicOnRenew {
+            ParticipationMessage::TestOwnerPanicOnRequest {
                 work,
                 request,
                 command,
@@ -175,24 +206,14 @@ impl Actor for ParticipationActor {
                     matches!(
                         &command,
                         ParticipationInput::Request(
-                            novarocks_worker_decisions::participation::ParticipationCommand::Renew { .. }
+                            novarocks_worker_decisions::participation::ParticipationCommand::Release | novarocks_worker_decisions::participation::ParticipationCommand::UpdateParticipation { .. }
                         )
                     ),
-                    "the selected experimental turn retains its original Renew"
+                    "the selected experimental turn retains its original operation"
                 );
                 (work, Some(request), command)
             }
-            ParticipationMessage::Timer => {
-                let command = if metadata_timer
-                    && self.retained_continuation.take().is_some()
-                    && self.core.has_internal_work()
-                {
-                    ParticipationInput::NextInternal
-                } else {
-                    ParticipationInput::Tick
-                };
-                (self.timer_work, None, command)
-            }
+            ParticipationMessage::Timer => (self.timer_work, None, ParticipationInput::Tick),
         };
         let mut admission = ScopeAdmissionPort::new(
             self.scope.clone(),
@@ -227,17 +248,17 @@ impl Actor for ParticipationActor {
                 "one original proof per R token"
             );
         }
-        let result = match request {
+        let mut result = match request {
             Some(request) => {
-                let original = RequestReplyTag {
+                let original = RequestBinding {
                     author: work,
                     token: envelope.input,
                     operation: request.operation,
                     deadline: request.deadline,
                 };
                 match command {
-                    ParticipationInput::Request(command) => self.core.handle_request(now, original, command, &mut admission),
-                    ParticipationInput::RootEndAcknowledged { task } => self.core.handle_root_end_acknowledged(now, original, task, &mut admission),
+                    ParticipationInput::Request(command) => self.core.handle_request(now, original.decision_tag(), command, &mut admission),
+                    ParticipationInput::RootEndAcknowledged { task } => self.core.handle_root_end_acknowledged(now, original.decision_tag(), task, &mut admission),
                     _ => panic!("an admitted Participation R carries its original command or End ACK"),
                 }
             }
@@ -250,17 +271,16 @@ impl Actor for ParticipationActor {
             )
         });
         #[cfg(novarocks_dev_controls)]
-        if panic_on_renew && request.is_some_and(|request| !now.has_reached(request.deadline)) {
+        if panic_on_request && request.is_some_and(|request| !now.has_reached(request.deadline)) {
             // The pure decision exists but no effect/reply has left this turn.
             // Common catches this panic and owns the actual scope-failure path.
             self.request_authors.clear();
             panic!(
                 "declared Participation owner panic participation={:?} operation={}",
                 self.core.identity(),
-                request.expect("original Renew metadata").operation
+                request.expect("original operation metadata").operation
             );
         }
-        let internal_ready = self.core.has_internal_work();
         if !step.is_retained()
             && matches!(
                 self.core.state(),
@@ -274,15 +294,38 @@ impl Actor for ParticipationActor {
             // conclusion-before-stop publication keep their separate duties.
             step.stop_producing();
         }
-        assert!(
-            step.charge(result.records_visited),
-            "bounded participation traversal"
-        );
+        if let Some(origin) = self.core.retention_origin() {
+            self.final_info_expiry.get_or_init(|| origin);
+        }
+        // Protocol expiry closes reads immediately. Metadata can only be sent
+        // after the actual scope is detached. Preserve the exact expiry fact
+        // alongside this actor until that independent handoff.
+        if step.is_retained()
+            && result
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, ParticipationEffect::RetainParticipation { .. }))
+        {
+            result.effects.extend(self.expired_before_retirement.take());
+        } else if !step.is_retained()
+            && let Some(index) = result
+                .effects
+                .iter()
+                .position(|effect| matches!(effect, ParticipationEffect::Expired { .. }))
+        {
+            assert!(
+                self.expired_before_retirement
+                    .replace(result.effects.remove(index))
+                    .is_none()
+            );
+        }
+        step.reserve_effect_batch(result.effects.len() + result.requests.len());
         let guards = admission.take_guards();
         let mut reservations = BTreeMap::new();
         for guard in guards {
             reservations.insert(
-                guard.reservation_id(),
+                std::num::NonZeroU64::new(guard.reservation_id().get())
+                    .expect("registered reservation"),
                 ScopedWorkRef {
                     scope: guard.scope().id(),
                     work: guard.work_id(),
@@ -296,26 +339,13 @@ impl Actor for ParticipationActor {
         }
         let mut next = 0u64;
         let mut publications = BTreeMap::<TaskIdentity, ActionId>::new();
-        let mut reply_preparations = BTreeMap::<InputId, Vec<ActionId>>::new();
+        let mut reply_preparations = BTreeMap::<std::num::NonZeroU64, Vec<ActionId>>::new();
         for effect in result.effects {
-            // These hints carry no host facts or payload. The Core retains
-            // its cursors; one prepaid self-source selects the next slice.
-            if matches!(
-                &effect,
-                ParticipationEffect::ContinueTaskDomain { .. }
-                    | ParticipationEffect::ContinueRequestReplies { .. }
-                    | ParticipationEffect::ContinueQuiesce
-                    | ParticipationEffect::ContinueClose { .. }
-                    | ParticipationEffect::ContinueReplies { .. }
-            ) {
-                continue;
-            }
             if step.is_retained()
                 && matches!(
                     &effect,
                     ParticipationEffect::RetainParticipation { .. }
                         | ParticipationEffect::Expired { .. }
-                        | ParticipationEffect::WakeInternal
                 )
             {
                 step.metadata(WorkerAction::Participation(effect))
@@ -345,9 +375,13 @@ impl Actor for ParticipationActor {
                     );
                     EffectKind::Business
                 }
+                ParticipationEffect::PublishFinalCounters(counters) => {
+                    dependencies.extend(publications.get(&counters.identity()).copied());
+                    EffectKind::Publication
+                }
                 ParticipationEffect::PublishTask { task, .. }
                 | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::PublishTaskConvergence { task, .. }
+                | ParticipationEffect::LocalTaskProgress { task, .. }
                 | ParticipationEffect::SummaryConsumed { task, .. }
                 | ParticipationEffect::RetireTask { task, .. }
                 | ParticipationEffect::FinalizeTaskExecution { task, .. }
@@ -364,7 +398,11 @@ impl Actor for ParticipationActor {
                     EffectKind::Cleanup
                 }
                 ParticipationEffect::SettlementBarrier { task, work: role } => {
-                    assert_eq!(*role, work, "settlement uses its original admitted Work");
+                    assert_eq!(
+                        role.get(),
+                        work.work.get(),
+                        "settlement uses its original admitted Work"
+                    );
                     if let Some(previous) = publications.get(task) {
                         dependencies.push(*previous);
                     }
@@ -382,9 +420,12 @@ impl Actor for ParticipationActor {
             next += 1;
             let id = ActionId::new(next).unwrap();
             match &effect {
+                ParticipationEffect::PublishFinalCounters(counters) => {
+                    publications.insert(counters.identity(), id);
+                }
                 ParticipationEffect::PublishTask { task, .. }
                 | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::PublishTaskConvergence { task, .. }
+                | ParticipationEffect::LocalTaskProgress { task, .. }
                 | ParticipationEffect::SummaryConsumed { task, .. }
                 | ParticipationEffect::RetireTask { task, .. }
                 | ParticipationEffect::FinalizeTaskExecution { task, .. }
@@ -427,49 +468,25 @@ impl Actor for ParticipationActor {
             }
             let proof = self
                 .request_authors
-                .remove(&reply.request.token)
+                .remove(&input_id(reply.request.token))
                 .expect("the pure reply returns its original R origin");
-            assert_eq!(
-                proof.work(),
-                reply.request.author,
-                "pure request metadata preserves the original author"
-            );
             step.effect_from_author(
                 &proof,
                 EffectDescriptor {
                     id: ActionId::new(next).unwrap(),
-                    work: reply.request.author,
+                    work: proof.work(),
                     kind: EffectKind::Reply,
                     dependencies,
                 },
-                WorkerAction::Reply(reply),
+                WorkerAction::Reply(BoundReply::new(&proof, reply.request, reply)),
             )
             .unwrap_or_else(|(error, _)| panic!("bounded participation reply handoff: {error:?}"));
-        }
-        self.retained_continuation = (internal_ready && step.is_retained()).then_some(Tick(
-            u64::try_from(now.since_origin().as_nanos()).expect("runtime Tick fits its origin"),
-        ));
-        if internal_ready && !step.is_retained() {
-            next += 1;
-            step.effect(
-                EffectDescriptor {
-                    id: ActionId::new(next).unwrap(),
-                    work: self.timer_work,
-                    kind: EffectKind::Publication,
-                    dependencies: Vec::new(),
-                },
-                WorkerAction::Participation(ParticipationEffect::WakeInternal),
-            )
-            .unwrap_or_else(|(error, _)| panic!("bounded Participation internal wake: {error:?}"));
         }
     }
     fn next_deadline(&self) -> Option<Tick> {
         self.core
             .next_deadline()
             .map(|at| Tick(u64::try_from(at.since_origin().as_nanos()).unwrap_or(u64::MAX)))
-            .into_iter()
-            .chain(self.retained_continuation)
-            .min()
     }
     fn owner_failed(
         scope: ScopeId,

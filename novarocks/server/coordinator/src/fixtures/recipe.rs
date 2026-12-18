@@ -48,7 +48,6 @@ use crate::task_execution::{
         install::InstallAttemptHost,
         transport::{FrozenSubscriptionStageInputs, stage_subscription_endpoints},
     },
-    lease::RequestedLeaseDurations,
     manifest_projection::{AttemptPlanPolicy, ManifestAttemptInputs},
     sources::{AttemptEstablishFacts, SubmissionTaskPlans},
 };
@@ -1096,16 +1095,25 @@ impl DormantAttemptOwner for RecipeDormant {
                 &QueryCredentialLeases::empty(),
             )
             .unwrap();
+            let logical = self.logical.bound().unwrap();
             let mut establish_preparation =
                 crate::task_execution::host::transport::EstablishMaterialPreparation::new();
             establish_preparation
-                .freeze(&establish, actual.participations().iter().copied())
+                .freeze(
+                    &establish,
+                    actual.participations().iter().copied(),
+                    logical
+                        .start
+                        .budgets
+                        .operation_wait_caps
+                        .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
+                )
                 .unwrap();
             let process = self
                 .process
                 .upgrade()
                 .expect("same original fixture process");
-            let logical = self.logical.bound().unwrap();
+
             let link = logical.links.borrow(activation).unwrap();
             let split_observation = { self.observation.split.lock().unwrap().take() };
             let mut split = match split_observation.as_ref() {
@@ -1161,7 +1169,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     "the original graph collector is captured once before installation"
                 );
             }
-            let lease = RequestedLeaseDurations::DEFAULT;
             let installed = Arc::new(
                 InstallAttemptHost {
                     observe_task_summaries: false,
@@ -1174,7 +1181,7 @@ impl DormantAttemptOwner for RecipeDormant {
                             panic!("original split cancellation fixture has one participation")
                         };
                         OriginalSendHandoffFixture {
-                            target: OriginalSendTarget::AdmissionTicket(participation),
+                            target: OriginalSendTarget::CreationHeader(participation),
                             observation: &observation.admission_handoff,
                         }
                     }),
@@ -1185,15 +1192,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     data: &self.data,
                     clock: self.clock.clone(),
                     activation,
-                    authorization_limits:
-                        novarocks_coordination_types::AttemptAuthorizationLimits {
-                            activation,
-                            establish_per_participation: logical
-                                .start
-                                .budgets
-                                .establish_per_participation,
-                            abort_per_participation: logical.start.budgets.abort_per_participation,
-                        },
                     logical: &logical,
                     link: &link,
                     logical_inputs: &mut inputs,
@@ -1212,8 +1210,9 @@ impl DormantAttemptOwner for RecipeDormant {
                     policy: AttemptPlanPolicy {
                         coordination: CoordinationBudgets::DEFAULT,
                         retry: Default::default(),
-                        initial_lease: lease.initial(),
-                        steady_lease: lease.steady(),
+                        wait_caps: logical.start.budgets.operation_wait_caps,
+                        max_error_duration: logical.start.budgets.remote_cleanup_timeout,
+                        statement_deadline: logical.start.statement_deadline,
                     },
                     ids: IdSeed::new(1, 100),
                     retain_diagnostics,
@@ -1398,20 +1397,18 @@ fn manual_process_with_observation_budget(
         observation::RuntimeObservation,
         transaction::RuntimeLedger,
     };
-    let layout = data.transport_capacity().clone();
     let clock: Arc<dyn Clock> = Arc::new(CoordinatorClock(clock));
     let observation = RuntimeObservation::new(Some(clock.clone()));
     let limit = NonZeroUsize::new(8).unwrap();
 
-    let limits = layout
-        .process_limits()
-        .checked_add(&budget.byte_windows(limit).unwrap())
+    let limits = budget
+        .byte_windows(limit)
         .unwrap()
         .checked_add(&ObservationBackingQuote::process_limit(budget, limit).unwrap())
         .unwrap();
     let ledger = RuntimeLedger::with_keyed_families_and_observation(
         limits,
-        layout.keyed_families(),
+        [],
         [],
         history.clone(),
         observation.clone(),
@@ -1436,7 +1433,7 @@ fn manual_process_with_observation_budget(
         registration_open: Mutex::new(true),
         runtime,
         ledger,
-        layout,
+        transport_budget: data.transport_budget(),
         host,
         members: Arc::new(MembershipRegistry::new()),
         worker_processes,
@@ -1531,14 +1528,12 @@ fn original_recipe_supervisor_config(
         LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
     };
     let config = LogicalExecutionSupervisorConfig::new(
-        NonZeroUsize::MIN,
-        NonZeroUsize::MIN,
+        budgets.map_or(Duration::from_secs(60), |(_, remote)| remote),
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     );
     match budgets {
-        Some((diagnostics, remote)) => config
-            .with_diagnostic_timeout(diagnostics)
-            .with_remote_cleanup_timeout(remote),
+        Some((diagnostics, _)) => config.with_diagnostic_timeout(diagnostics),
         None => config,
     }
 }

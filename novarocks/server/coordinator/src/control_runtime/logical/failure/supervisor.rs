@@ -193,11 +193,6 @@ impl LogicalFailureSupervisor {
             > = FuturesUnordered::new();
             for endpoint in &endpoints {
                 let endpoint = endpoint.clone();
-                let requests = endpoint.clone();
-                watches.push(Box::pin(async move {
-                    requests.requests.changed().await;
-                    None
-                }));
                 let facts = endpoint.clone();
                 watches.push(Box::pin(async move {
                     facts.facts.changed().await;
@@ -567,26 +562,6 @@ impl LogicalFailureSupervisor {
             while originals.fail_one_pending_request() {}
         }
         for endpoint in endpoints {
-            // Original pending request replies must precede a StartupReady
-            // wait: the startup itself may be awaiting exactly this LP reply.
-            loop {
-                match endpoint.requests.publish_one_owner_failed(session, failure) {
-                    Ok(Some(_)) => (),
-                    Ok(None)
-                    | Err(
-                        crate::task_execution::host::port::requests::RequestError::ReplyBorrowed,
-                    ) => break,
-                    Err(crate::task_execution::host::port::requests::RequestError::Runtime(
-                        ActorTurnError::ActorFailed,
-                    )) => break,
-                    Err(error) => {
-                        return Err(QueryExecutionError::new(
-                            novarocks_coordination_types::QueryExecutionErrorKind::Failed,
-                            format!("original failed-owner request reply was refused: {error:?}"),
-                        ));
-                    }
-                }
-            }
             if stopped.contains(&endpoint.activation())
                 || !controls_ready.contains(&endpoint.activation())
             {

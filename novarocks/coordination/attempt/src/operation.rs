@@ -17,48 +17,9 @@
 
 use novarocks_execution_types::OperationOutcome;
 
-/// A verdict that was actually produced by a Worker operation.
-///
-/// The execution contract now contains only the closed Worker verdict set.
-/// This wrapper keeps receipt settlement distinct from coordinator transport and
-/// observation results at the query coordination boundary.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct WorkerReceiptOutcome(OperationOutcome);
-
-impl WorkerReceiptOutcome {
-    pub const fn from_contract(outcome: OperationOutcome) -> Self {
-        Self(outcome)
-    }
-
-    pub const fn outcome(self) -> OperationOutcome {
-        self.0
-    }
-}
-
-/// A rejection before Worker admission has no Worker verdict for this send.
-/// An earlier send of the same operation may still have an unknown outcome.
-/// Its category is carried by RPC ingress metadata.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum IngressRejection {
-    WaitingCapacity,
-    BodyLimit,
-    UnclassifiedCapacity,
-}
-
-/// The results of dispatching one immutable Worker operation.
-///
-/// A Worker receipt carries a validated Worker verdict. An ingress refusal
-/// settles only its own send. Losing the transport response leaves the remote
-/// effect unknown and authorizes replaying only that exact request.
-/// Observation and destination delivery have separate event types.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum OperationDispatchResult {
-    WorkerReceipt(WorkerReceiptOutcome),
-    IngressRejected(IngressRejection),
-    NonWorkerRejected,
-    TransportUnknown,
-}
-
+pub use novarocks_coordination_types::{
+    IngressRejection, OperationDispatchResult, WorkerReceiptOutcome,
+};
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum CoordinatorAction {
     Settled,
@@ -72,18 +33,22 @@ pub enum CoordinatorAction {
 pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction {
     let receipt = match result {
         OperationDispatchResult::WorkerReceipt(receipt) => receipt,
-        // Current Task admission fails this attempt closed. D06 may retry a
-        // provably pre-admission busy response only with a bounded owner.
-        OperationDispatchResult::IngressRejected(_) => return CoordinatorAction::FailAttempt,
-        OperationDispatchResult::NonWorkerRejected => return CoordinatorAction::FailAttempt,
-        OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
+        // This tagged rejection precedes Worker admission. The original
+        // operation retains its deadline and backs off without a new identity.
+        OperationDispatchResult::IngressRejected(IngressRejection::WaitingCapacity)
+        | OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
+        OperationDispatchResult::IngressRejected(
+            IngressRejection::BodyLimit | IngressRejection::UnclassifiedCapacity,
+        ) => return CoordinatorAction::FailAttempt,
+        OperationDispatchResult::NonWorkerRejected
+        | OperationDispatchResult::ApplyReplyContractViolation => {
+            return CoordinatorAction::FailAttempt;
+        }
     };
     match receipt.outcome() {
         OperationOutcome::Accepted | OperationOutcome::Idempotent => CoordinatorAction::Settled,
         OperationOutcome::OperationTimedOut => CoordinatorAction::FailOperationClosed,
-        OperationOutcome::ReleaseNotReady
-        | OperationOutcome::AdmissionTicketStillActive
-        | OperationOutcome::NotReady => CoordinatorAction::RetryAfterProgress,
+        OperationOutcome::NotReady => CoordinatorAction::RetryAfterProgress,
         OperationOutcome::ParticipationTerminalReceipt
         | OperationOutcome::Gone
         | OperationOutcome::TerminalRejected => CoordinatorAction::StopSendingAndReconcile,
@@ -92,7 +57,6 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
         | OperationOutcome::ParticipationNotEstablished
         | OperationOutcome::ParticipationConflict
         | OperationOutcome::DomainConflict
-        | OperationOutcome::LeaseExpired
         | OperationOutcome::InvalidStateOrRequest
         | OperationOutcome::ReplyCapacityExceeded
         | OperationOutcome::ResourceExhausted => CoordinatorAction::FailAttempt,
@@ -127,7 +91,7 @@ mod tests {
     }
 
     #[test]
-    fn only_transport_unknown_replays_the_exact_operation() {
+    fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
         assert_eq!(
             coordinator_action(OperationDispatchResult::TransportUnknown),
             CoordinatorAction::RetryExactRequest
@@ -144,14 +108,23 @@ mod tests {
             coordinator_action(OperationDispatchResult::IngressRejected(
                 IngressRejection::WaitingCapacity,
             )),
-            CoordinatorAction::FailAttempt
+            CoordinatorAction::RetryExactRequest
         );
+        for reason in [
+            IngressRejection::BodyLimit,
+            IngressRejection::UnclassifiedCapacity,
+        ] {
+            assert_eq!(
+                coordinator_action(OperationDispatchResult::IngressRejected(reason)),
+                CoordinatorAction::FailAttempt
+            );
+        }
         assert_eq!(
             coordinator_action(OperationDispatchResult::NonWorkerRejected),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::AdmissionTicketStillActive)),
+            coordinator_action(receipt(OperationOutcome::NotReady)),
             CoordinatorAction::RetryAfterProgress
         );
     }

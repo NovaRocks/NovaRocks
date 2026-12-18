@@ -123,8 +123,10 @@ impl ConvergenceCommand {
         if self.computation_ready != new.computation_ready {
             return Err(PortControlError::ConflictingCut);
         }
-        if new.mode == AttemptConvergenceMode::Cleanup {
-            self.mode = AttemptConvergenceMode::Cleanup;
+        if new.mode == AttemptConvergenceMode::LogicalOwnerFailed
+            || self.mode == AttemptConvergenceMode::Normal
+        {
+            self.mode = new.mode;
         }
         self.remote_deadline = self.remote_deadline.min(new.remote_deadline);
         self.retain_diagnostics |= new.retain_diagnostics;
@@ -576,6 +578,9 @@ impl SourcePublishedSlot {
             }
             let cell = publication.cell.as_ref().ok_or(PortControlError::Closed)?;
             let mut next = *cell.read();
+            // An in-flight Stop keeps its original cancellation reason. Only
+            // this supervised handoff transfers the duty to issue Abort.
+            command.mode = AttemptConvergenceMode::LogicalOwnerFailed;
             if let Some(prior) = next.convergence {
                 // The failed owner may not have polled Backend RecordReady yet.
                 // The cell's SAME already committed cut remains authoritative.

@@ -35,7 +35,7 @@ const LOG_BYTES: u64 = 2 * 1024 * 1024;
 const MARKERS: usize = 8;
 const LINE_BYTES: usize = 384;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const PARTICIPATION: &str = novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+const PARTICIPATION: &str = novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
 const ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 
 #[derive(Debug)]

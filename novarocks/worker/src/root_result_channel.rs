@@ -3760,7 +3760,7 @@ mod tests {
         let job = tokio::spawn(async move { reader.read(&request).await.unwrap() });
         tokio::task::yield_now().await;
         assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 1);
-        channel.close(RootRetentionClose::LeaseExpired);
+        channel.close(RootRetentionClose::Abandoned);
         let delivery = tokio::time::timeout(Duration::from_millis(100), job)
             .await
             .unwrap()

@@ -42,7 +42,7 @@ use std::{
     thread::{self, ThreadId},
 };
 
-fn activate(f: &mut Harness) {
+pub(super) fn activate(f: &mut Harness) {
     let input = model_fact(
         f,
         ParticipationInput::MaterializationFinished {
@@ -320,7 +320,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
     let ready = ready(&f, 2);
     let (published_work, mut published_handle) = admit(&mut f, &ready, operation(131));
     let published_input = published_handle.request().token;
-    submit_renew(&mut f, published_work);
+    submit_rejected_subscription(&mut f, published_work);
     let ticket = reply(&f, published_input);
     let decided = match &ticket.effect {
         WorkerAction::Reply(reply) => reply.body.clone(),
@@ -331,7 +331,7 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(ticket, None)
+        .publish_fixture_reply(ticket)
         .unwrap();
     let published_delivery = published_handle.try_take().unwrap();
     let original_body = published_delivery.body() == decided.as_ref()
@@ -405,10 +405,13 @@ fn bounded_failure_publication_preserves_the_published_reply_and_fills_only_the_
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(empty_work, renew())
+        .submit_request(empty_work, rejected_subscription())
         .unwrap_err();
     let original_command_returned = matches!(refusal.error, ParticipationRequestError::OwnerFailed)
-        && matches!(refusal.command, Some(ParticipationCommand::Renew { .. }));
+        && matches!(
+            refusal.command,
+            Some(ParticipationCommand::Subscribe { generation: 0, .. })
+        );
 
     // This is the already-admitted R, with the same operation and unfilled
     // actual input. The real failed actor refuses its feedback input gate.
@@ -957,65 +960,13 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
         }))
         .unwrap();
     f.runtime.poll_one(Tick(2)).unwrap();
-    let wake_actions = f
-        .runtime
-        .ready_effects(
-            control_actor(),
-            root_fence_input,
-            ControlCore::MAX_STEP_WORK,
-        )
-        .unwrap();
-    let mut wake = None;
-    for action in wake_actions {
-        let ticket = f
-            .runtime
-            .take_effect(control_actor(), root_fence_input, action)
-            .unwrap();
-        match &ticket.effect {
-            WorkerAction::AdmissionEpoch(_) => {
-                // The real fence also updates its neutral admission inventory.
-                f.runtime.effect_completed(ticket).unwrap();
-            }
-            WorkerAction::Control {
-                effect: ControlEffect::WakeInternal,
-                ..
-            } => {
-                assert!(
-                    wake.replace(ticket).is_none(),
-                    "one original fence continuation"
-                );
-            }
-            _ => panic!("the original fence emits only its projection and continuation"),
-        }
-    }
-    let wake = wake.expect("the real fence schedules its own continuation");
-    assert!(matches!(
-        &wake.effect,
-        WorkerAction::Control {
-            effect: ControlEffect::WakeInternal,
-            ..
-        }
-    ));
-    // Consume this actual neutral wake before reusing the fixture's original
-    // serial Control input role for Core-selected internal work. No new role,
-    // synthetic token, or guessed ContinueFence operation is introduced.
-    f.runtime.effect_completed(wake).unwrap();
-    f.runtime
-        .retire_input(control_actor(), root_fence_input)
-        .unwrap();
-    let root_input = f
-        .input
-        .fill(WorkerMessage::Control(ControlMessage::Command {
-            work: f.metadata_resources[2].work.reference(),
-            request: None,
-            command: ControlInput::NextInternal,
-        }))
-        .unwrap();
-    f.runtime.poll_one(Tick(3)).unwrap();
+    let root_input = root_fence_input;
     let actions = f
         .runtime
-        .ready_effects(control_actor(), root_input, ControlCore::MAX_STEP_WORK)
-        .unwrap();
+        .committed_effects(control_actor(), root_input)
+        .unwrap()
+        .into_iter()
+        .map(|(descriptor, _)| descriptor.id);
     let mut abort = None;
     let mut route_published = false;
     for action in actions {
@@ -1049,6 +1000,26 @@ fn real_parent_fence_uses_one_prepaid_participation_role_and_failed_owner_abando
             } => {
                 assert_eq!(*participation, f.identity);
                 assert!(abort.replace(ticket).is_none());
+            }
+            WorkerAction::ControlRetention(_) => {
+                let predecessor = ticket.descriptor.id;
+                f.runtime.effect_completed(ticket).unwrap();
+                for (record, _) in f
+                    .runtime
+                    .committed_effects(control_actor(), root_input)
+                    .unwrap()
+                {
+                    if record.dependencies.contains(&predecessor) {
+                        f.runtime
+                            .acknowledge_dependency(
+                                control_actor(),
+                                root_input,
+                                record.id,
+                                predecessor,
+                            )
+                            .unwrap();
+                    }
+                }
             }
             other => {
                 panic!("unexpected real Root fence effect requires its actual owner: {other:?}")

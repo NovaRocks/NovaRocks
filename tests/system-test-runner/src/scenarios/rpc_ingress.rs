@@ -19,8 +19,8 @@
 
 use super::task_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
-    observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
-    receipt_verdict, session_control,
+    observe_all_canceled_and_stopped, outcome, raw_create_identity, receipt_verdict,
+    session_control,
 };
 use crate::scenario::ScenarioFeatures;
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
@@ -59,8 +59,8 @@ use super::direct_execution_controls::{
 
 use super::rpc::{
     RawUnaryConnection, RawUnaryResponse, authorization_header, heartbeat_catalog_mode,
-    raw_acquire_admission_ticket, raw_establish, raw_operation_envelope, raw_participation,
-    raw_unary_response, raw_unary_response_until,
+    raw_creation_header, raw_operation_envelope, raw_participation, raw_unary_response,
+    raw_unary_response_until,
 };
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -106,8 +106,8 @@ struct RegistryContentionControl {
 
 #[derive(Clone, PartialEq, Message)]
 struct PaddedOperations {
-    #[prost(message, repeated, tag = "1")]
-    operations: Vec<proto::TaskOperation>,
+    #[prost(message, optional, tag = "3")]
+    creation_header: Option<proto::ParticipationCreationHeader>,
     #[prost(uint64, tag = "2")]
     response_max_bytes: u64,
     #[prost(bytes, tag = "2047")]
@@ -148,27 +148,41 @@ impl Scenario for ApplyReplyCapacityRefusal {
                 envelope: Some(raw_operation_envelope(1_000)),
                 control: Some(control),
             };
-            // While admission is open, the original RF declaration can still
-            // change. The Release quote must cover that reply possibility.
+            // Cancel can report a full task status. Release now only reports closure.
             let operations = vec![
+                control_cancel(session.backend).operations.remove(0),
                 operation(Control::ReleaseParticipation(
                     proto::ReleaseParticipationRequest {
                         participation: Some(participation.clone()),
                     },
                 )),
-                operation(Control::RenewLease(proto::RenewParticipationLeaseRequest {
-                    participation: Some(participation),
-                    lease: Some(proto::ParticipationLeaseGrant {
-                        sequence: 1,
-                        valid_for_millis: 30_000,
-                    }),
-                })),
             ];
             let ids: Vec<_> = operations
                 .iter()
                 .map(|operation| operation.envelope.as_ref().unwrap().operation_id.clone())
                 .collect();
-            let limit = 1_024;
+            let request = proto::ApplyTaskControlOperationsRequest {
+                operations: operations.clone(),
+                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
+            };
+            use novarocks_rpc_codec::operation::{decode_control_operation_batch, wire_size};
+            let decoded = decode_control_operation_batch(
+                &request,
+                novarocks_rpc_codec::TransportBudget::DEFAULT,
+                novarocks_rpc_codec::FieldPath::root("mixed_control"),
+            )?;
+            let release_bytes = wire_size::scalar_operation_reply_bound(&decoded[1])
+                .map_err(|_| anyhow::anyhow!("release size overflow"))?;
+            ensure!(
+                wire_size::scalar_operation_reply_bound(&decoded[0])
+                    .is_ok_and(|bytes| bytes > release_bytes),
+                "fixture needs a larger Cancel bound"
+            );
+            let limit = u64::try_from(
+                release_bytes
+                    + wire_size::minimum_reply_capacity_refusal()
+                        .map_err(|_| anyhow::anyhow!("refusal size overflow"))?,
+            )?;
             let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
                 raw_unary_response_until(
                     &session.control_connector,
@@ -192,28 +206,29 @@ impl Scenario for ApplyReplyCapacityRefusal {
                 body.encoded_len() as u64 <= limit,
                 "mixed control reply exceeded the declared message limit"
             );
-            let [release, renew] = body.receipts.as_slice() else {
+            let [cancel, release] = body.receipts.as_slice() else {
                 anyhow::bail!("mixed control batch changed its two receipts: {body:?}");
             };
             ensure!(
-                release.operation_id == ids[0] && renew.operation_id == ids[1],
+                cancel.operation_id == ids[0] && release.operation_id == ids[1],
                 "mixed control batch changed its original operation identities"
             );
             ensure!(
-                outcome(release)? == proto::TaskOperationOutcome::ReplyCapacityExceeded
-                    && receipt_verdict(release)?.ack.is_none(),
-                "Release did not return a bare capacity refusal: {release:?}"
+                outcome(cancel)? == proto::TaskOperationOutcome::ReplyCapacityExceeded
+                    && receipt_verdict(cancel)?.ack.is_none(),
+                "missing capacity refusal: {cancel:?}"
             );
             ensure!(
-                outcome(renew)? == proto::TaskOperationOutcome::Accepted,
-                "reply capacity refusal blocked an independent renewal: {renew:?}"
+                outcome(release)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(release)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) if ack.participation.as_ref()==Some(&participation) && ack.outcome==proto::ReleaseParticipationOutcome::Released as i32),
+                "independent Release failed: {release:?}"
             );
-            context.action("the small Apply response kept the exact Release capacity refusal and independent accepted renewal in one successful gRPC reply");
+            context.action("a bounded control response carried the exact Cancel refusal and the sibling Release acknowledgement");
             Ok(())
         })();
-        let release = session.release_when_ready(context).and_then(|outcome| {
+        let release = session.release(context).and_then(|outcome| {
             ensure!(
-                outcome == proto::ReleaseParticipationOutcome::Released,
+                outcome == proto::ReleaseParticipationOutcome::AlreadyTerminal,
                 "normal Release with the full receive limit did not settle: {outcome:?}"
             );
             Ok(())
@@ -294,6 +309,7 @@ impl Scenario for OuterPreflightRejection {
             ORDINARY_PATH,
             &authorization,
             proto::ApplyTaskOperationsRequest {
+                creation_header: None,
                 response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
                 operations: vec![proto::TaskOperation::default(); 33],
             },
@@ -302,11 +318,11 @@ impl Scenario for OuterPreflightRejection {
         ensure!(
             response.grpc_status == tonic::Code::ResourceExhausted as u16
                 && response.message.is_none(),
-            "33 operations must fail at codec resource preflight before typed dispatch: status={} detail={:?}",
+            "Apply cannot hold the 33 missing operation identities at preflight: status={} detail={:?}",
             response.grpc_status,
             response.grpc_message
         );
-        context.action("33-item batch rejected by the raw codec resource preflight");
+        context.action("rejected 33 malformed operations before dispatch");
         let rows = read_worker_metrics(context, 0)?;
         for class in ["ordinary", "control"] {
             let header_rejections = metric(
@@ -326,8 +342,195 @@ impl Scenario for OuterPreflightRejection {
             "preflight rejection escaped into Worker: before={before_worker:?} after={after_worker:?} created={tasks_created}"
         );
         context.action("Tower body_limit counters advanced; Worker reservations and created tasks remained zero");
-        Ok(())
+        verify_real_batches(context)
     }
+}
+
+fn verify_real_batches(context: &mut ScenarioContext) -> Result<()> {
+    use proto::task_operation_verdict::Ack;
+    // One above the old operation count limit. Real exchange receivers stay
+    // open until their own Cancel arrives, independent of preparation order.
+    let session = RawBackendSession::connect(context, 0, None, None)?;
+    let header = session
+        .creation_header
+        .clone()
+        .context("missing first header")?;
+    let creates: Vec<_> = (1..=33)
+        .map(|id| {
+            let mut create = RawCreate::values(&session, id);
+            create.exchange_input = true;
+            create.pipeline_dop = 1;
+            create
+        })
+        .collect();
+    let result = (|| {
+        let operations = creates.iter().map(RawCreate::operation).collect::<Vec<_>>();
+        let response = super::rpc::raw_apply_until(
+            &session.connector,
+            &session.authorization,
+            Some(header.clone()),
+            operations.clone(),
+            session.original_deadline,
+        )?;
+        ensure!(
+            response.grpc_status == tonic::Code::Ok as u16,
+            "ordinary batch refused: {:?}",
+            response.grpc_message
+        );
+        let batch = response.message.context("missing ordinary reply")?;
+        let ack = batch
+            .header_receipt
+            .context("missing first header receipt")?;
+        ensure!(
+            ack.operation_id.is_some()
+                && ack.operation_id
+                    == header
+                        .envelope
+                        .context("missing header envelope")?
+                        .operation_id
+                && outcome(&ack)? == proto::TaskOperationOutcome::Accepted
+                && matches!(receipt_verdict(&ack)?.ack.as_ref(), Some(Ack::Participation(value)) if value.participation==header.participation),
+            "incorrect creation header acknowledgement: {ack:?}"
+        );
+        ensure!(
+            batch.receipts.len() == creates.len(),
+            "lost ordinary receipts"
+        );
+        for ((item, operation), receipt) in creates.iter().zip(&operations).zip(&batch.receipts) {
+            let identity = raw_create_identity(item);
+            ensure!(
+                receipt.operation_id.is_some()
+                    && receipt.operation_id
+                        == operation
+                            .envelope
+                            .as_ref()
+                            .context("missing create envelope")?
+                            .operation_id
+                    && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::CreateTask(value)) if value.identity.as_ref()==Some(&identity)),
+                "wrong Create for {:?}: {receipt:?}",
+                identity
+            );
+        }
+        let controls = creates
+            .iter()
+            .map(|create| proto::TaskControlOperation {
+                envelope: Some(raw_operation_envelope(15_000)),
+                control: Some(proto::task_control_operation::Control::CancelTask(
+                    proto::CancelTaskRequest {
+                        identity: Some(raw_create_identity(create)),
+                        reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+                    },
+                )),
+            })
+            .collect::<Vec<_>>();
+        let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
+            raw_unary_response_until(
+                &session.control_connector,
+                CONTROL_PATH,
+                &session.authorization,
+                proto::ApplyTaskControlOperationsRequest {
+                    response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
+                    operations: controls.clone(),
+                },
+                session.original_deadline,
+            )?;
+        ensure!(
+            response.grpc_status == tonic::Code::Ok as u16,
+            "control batch refused: {:?}",
+            response.grpc_message
+        );
+        let batch = response.message.context("missing control reply")?;
+        ensure!(
+            batch.header_receipt.is_none() && batch.receipts.len() == creates.len(),
+            "control receipt count or header changed"
+        );
+        for ((item, operation), receipt) in creates.iter().zip(&controls).zip(&batch.receipts) {
+            let identity = raw_create_identity(item);
+            ensure!(
+                receipt.operation_id.is_some()
+                    && receipt.operation_id
+                        == operation
+                            .envelope
+                            .as_ref()
+                            .context("missing cancel envelope")?
+                            .operation_id
+                    && outcome(receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(receipt)?.ack.as_ref(),Some(Ack::CancelTask(value)) if value.identity.as_ref()==Some(&identity)),
+                "wrong Cancel for {:?}: {receipt:?}",
+                identity
+            );
+        }
+        // Reserve one exact Create reply and only the required minimum
+        // refusal for its sibling. A full retry must recognize the first
+        // identity and admit the second for the first time.
+        use novarocks_rpc_codec::operation::wire_size;
+        use proto::TaskOperationOutcome as O;
+        let pair = [
+            RawCreate::values(&session, 34),
+            RawCreate::values(&session, 35),
+        ];
+        let operations = pair.iter().map(RawCreate::operation).collect::<Vec<_>>();
+        let limited = wire_size::create_reply_bound()
+            .map_err(|_| anyhow::anyhow!("Create bound overflow"))?
+            + wire_size::minimum_reply_capacity_refusal()
+                .map_err(|_| anyhow::anyhow!("minimum refusal overflow"))?;
+        for (limit, expected) in [
+            (
+                u64::try_from(limited)?,
+                [O::Accepted, O::ReplyCapacityExceeded],
+            ),
+            (
+                super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                [O::Idempotent, O::Accepted],
+            ),
+        ] {
+            let response: RawUnaryResponse<proto::ApplyTaskOperationsResponse> =
+                raw_unary_response_until(
+                    &session.connector,
+                    ORDINARY_PATH,
+                    &session.authorization,
+                    proto::ApplyTaskOperationsRequest {
+                        creation_header: None,
+                        response_max_bytes: limit,
+                        operations: operations.clone(),
+                    },
+                    session.original_deadline,
+                )?;
+            ensure!(
+                response.grpc_status == 0,
+                "partial batch failed: {:?}",
+                response.grpc_message
+            );
+            let body = response.message.context("partial batch omitted receipts")?;
+            ensure!(
+                body.encoded_len() as u64 <= limit
+                    && body.receipts.len() == 2
+                    && body.header_receipt.is_none(),
+                "wrong partial reply size"
+            );
+            for (index, receipt) in body.receipts.iter().enumerate() {
+                ensure!(
+                    receipt.operation_id
+                        == operations[index].envelope.as_ref().unwrap().operation_id
+                        && outcome(receipt)? == expected[index],
+                    "incorrect refusal/retry at item {index}: {receipt:?}"
+                );
+                let ack = receipt_verdict(receipt)?.ack.as_ref();
+                if expected[index] == O::ReplyCapacityExceeded {
+                    ensure!(ack.is_none(), "refused Create acquired an acknowledgement");
+                } else {
+                    ensure!(
+                        matches!(ack,Some(Ack::CreateTask(ack)) if ack.identity==Some(raw_create_identity(&pair[index]))),
+                        "foreign retried identity"
+                    );
+                }
+            }
+        }
+        context.action("matched a creation header and 33 Create receipts followed by all 33 exact Cancel replies");
+        Ok(())
+    })();
+    super::rpc::combine_raw_cleanup(result, session.release(context).map(|_| ()))
 }
 
 impl Scenario for QueryMessageBounds {
@@ -358,10 +561,10 @@ impl Scenario for QueryMessageBounds {
         );
         let response = heartbeat.message.context("heartbeat omitted response")?;
         super::rpc::verify_heartbeat_process(&response, backend)?;
-        let epoch = response
-            .admission_epoch_capability
-            .context("heartbeat omitted admission epoch")?;
-        let binary = raw_acquire_admission_ticket(raw_participation(backend), epoch);
+        let binary = raw_creation_header(
+            raw_participation(backend),
+            heartbeat_catalog_mode(&response)?,
+        );
         for size in [
             FORMER_ORDINARY_BATCH_TARGET,
             FORMER_ORDINARY_BATCH_TARGET + 1,
@@ -378,10 +581,9 @@ impl Scenario for QueryMessageBounds {
                 )?;
             ensure!(
                 response.grpc_status == 0
-                    && response
-                        .message
-                        .as_ref()
-                        .is_some_and(|body| body.receipts.len() == 1),
+                    && response.message.as_ref().is_some_and(
+                        |body| body.header_receipt.is_some() && body.receipts.is_empty()
+                    ),
                 "legal ordinary request failed: status={} detail={:?}",
                 response.grpc_status,
                 response.grpc_message
@@ -736,6 +938,12 @@ impl Scenario for BlockingSaturationControl {
                 .config_overlay
                 .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
         }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Config,
+            "task.client.timeout",
+            "3s",
+        );
         Ok(launch)
     }
 
@@ -769,7 +977,7 @@ impl Scenario for BlockingSaturationControl {
         // that a freshly launched process has no active Participation custody.
         wait_execution_custody(context, 0.0)?;
         let operations = held_operations(&intent, &control_connector, &authorization, backend)?;
-        let (operation, _) = ticket_operation(
+        let (operation, _) = header_operation(
             &control_connector,
             &authorization,
             backend,
@@ -779,24 +987,26 @@ impl Scenario for BlockingSaturationControl {
             .queries
             .get(8)
             .context("missing declared control Participation")?;
-        let (releasable, _) = establish_declared_participation(
+        let releasable = establish_declared_participation(
             &connector,
             &control_connector,
             &authorization,
             backend,
-            (releasable_query.participation(backend), None),
+            releasable_query.participation(backend),
             context.deadline(),
         )?;
+        let mut listener = RawUnaryConnection::connect_until(&connector, context.deadline())?;
+        let current = listener.hold_subscription(&authorization, releasable.clone(), 1)?;
         let expiring_query = intent
             .queries
             .get(9)
             .context("missing declared timer Participation")?;
-        let (expiring, expiring_lease) = establish_declared_participation(
+        let expiring = establish_declared_participation(
             &connector,
             &control_connector,
             &authorization,
             backend,
-            (expiring_query.participation(backend), Some(1_000)),
+            expiring_query.participation(backend),
             context.deadline(),
         )?;
         let before_expiry = wait_execution_custody(context, 2.0)?;
@@ -825,13 +1035,20 @@ impl Scenario for BlockingSaturationControl {
             wait_ingress_slot(context, "ordinary", "running", 8.0)?;
             context.action("BE[0] eight original asynchronous RPC requests retained their actual ordinary running permits before Worker transfer; the ordinary running gate is full");
 
-            held.start_waiter(&authorization, operation.clone())?;
+            held.start_waiter(
+                &authorization,
+                proto::ApplyTaskOperationsRequest {
+                    creation_header: Some(operation.clone()),
+                    operations: vec![],
+                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                },
+            )?;
             wait_ingress_slot(context, "ordinary", "waiting", 1.0)?;
             context.action("ninth ordinary request visibly waited at the RPC ingress gate");
 
             // Management sampling cannot deliver a Worker input to this
             // Participation. Its actual execution Scope must disappear BEFORE a
-            // typed RPC probe could itself observe time and expire the lease.
+            // typed RPC probe could itself observe the loss of the client.
             let after_expiry = wait_execution_custody(context, 1.0)?;
             ensure!(
                 metric(
@@ -854,24 +1071,7 @@ impl Scenario for BlockingSaturationControl {
                     )? == 1.0,
                 "original ordinary saturation ended before the independent timer observation"
             );
-            let probe = proto::ApplyTaskControlOperationsRequest {
-                response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
-                operations: vec![proto::TaskControlOperation {
-                    envelope: Some(raw_operation_envelope(15_000)),
-                    control: Some(proto::task_control_operation::Control::RenewLease(
-                        proto::RenewParticipationLeaseRequest {
-                            participation: Some(expiring.clone()),
-                            lease: Some(proto::ParticipationLeaseGrant {
-                                sequence: expiring_lease
-                                    .sequence
-                                    .checked_add(1)
-                                    .context("timer Participation lease sequence overflow")?,
-                                valid_for_millis: expiring_lease.requested_valid_for_millis,
-                            }),
-                        },
-                    )),
-                }],
-            };
+            let probe = control_release(expiring.clone());
             let probe_id = probe.operations[0]
                 .envelope
                 .as_ref()
@@ -886,16 +1086,19 @@ impl Scenario for BlockingSaturationControl {
                     intent.deadline,
                 )?,
                 &probe_id,
-                proto::TaskOperationOutcome::LeaseExpired,
+                proto::TaskOperationOutcome::ParticipationTerminalReceipt,
                 "original timer Participation",
             )?;
-            let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
+            let Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) =
                 &receipt_verdict(&timer)?.ack
             else {
                 anyhow::bail!("timer Participation omitted its typed Participation receipt");
             };
             ensure!(
                 ack.participation.as_ref() == Some(&expiring)
+                    && ack.termination_cause
+                        == Some(proto::ParticipationAbortCause::Abandoned as i32)
+                    && ack.outcome == proto::ReleaseParticipationOutcome::AlreadyTerminal as i32
                     && matches!(
                         proto::ParticipationState::try_from(ack.state),
                         Ok(proto::ParticipationState::Aborting
@@ -909,15 +1112,13 @@ impl Scenario for BlockingSaturationControl {
                     .join("ordinary-full-original-timer.json"),
                 serde_json::to_vec_pretty(
                     &serde_json::json!({"participation":format!("{expiring:?}"),
-                    "initial_sequence":expiring_lease.sequence,
-                    "requested_valid_for_millis":expiring_lease.requested_valid_for_millis,
-                    "effective_valid_for_millis":expiring_lease.effective_valid_for_millis,
+"task_client_timeout_ms":3000,
                     "before_probe_execution_custody":after_expiry,
                     "before_expiry_execution_custody":before_expiry,
-                    "outcome":"LeaseExpired"}),
+"outcome":"Abandoned"}),
                 )?,
             )?;
-            context.action("the original short-lease Participation's actual execution custody fell from two to one while all eight ordinary permits remained held, before any Worker probe; its exact later control receipt confirmed LeaseExpired");
+            context.action("execution custody fell from two to one before a typed probe confirmed abandonment, while the subscribed sibling remained active");
 
             // No task was created in this participation. A typed Worker refusal proves
             // control-lane progress without claiming that a real task was canceled.
@@ -951,40 +1152,6 @@ impl Scenario for BlockingSaturationControl {
             "task-free Cancel returned the exact Worker refusal while eight original ordinary requests and one waiter were present",
         );
 
-            let quiesce_request = control_quiesce(releasable.clone());
-            let quiesce_id = quiesce_request.operations[0]
-                .envelope
-                .as_ref()
-                .and_then(|envelope| envelope.operation_id.clone())
-                .context("Quiesce probe omitted operation id")?;
-            let quiesce = raw_unary_response_until(
-                &control_connector,
-                CONTROL_PATH,
-                &authorization,
-                quiesce_request,
-                intent.deadline,
-            )?;
-            let receipt = exact_probe_receipt(
-                quiesce,
-                &quiesce_id,
-                proto::TaskOperationOutcome::Accepted,
-                "Quiesce",
-            )?;
-            let Some(proto::task_operation_verdict::Ack::QuiesceParticipation(ack)) =
-                &receipt_verdict(&receipt)?.ack
-            else {
-                anyhow::bail!("Quiesce control omitted its typed acknowledgement: {receipt:?}");
-            };
-            ensure!(
-                ack.participation.as_ref() == Some(&releasable)
-                    && ack.fence_revision != 0
-                    && ack.accepted_count == 0
-                    && proto::ParticipationState::try_from(ack.state)
-                        == Ok(proto::ParticipationState::Quiescing),
-                "task-free Quiesce did not freeze the exact empty accepted-task set: {ack:?}"
-            );
-            context.action("Quiesce installed fence version one with an empty accepted-task set under ordinary saturation");
-
             let release_request = control_release(releasable.clone());
             let release_id = release_request.operations[0]
                 .envelope
@@ -1013,14 +1180,15 @@ impl Scenario for BlockingSaturationControl {
                 ack.participation.as_ref() == Some(&releasable)
                     && proto::ReleaseParticipationOutcome::try_from(ack.outcome)
                         == Ok(proto::ReleaseParticipationOutcome::Released)
-                    && proto::ParticipationState::try_from(ack.state)
-                        == Ok(proto::ParticipationState::TerminalRetained)
+                    && matches!(
+                        proto::ParticipationState::try_from(ack.state)?,
+                        proto::ParticipationState::Releasing
+                            | proto::ParticipationState::TerminalRetained
+                    )
                     && ack.termination_cause.is_none(),
                 "task-free participation did not release normally under ordinary saturation: {ack:?}"
             );
-            context.action(
-            "Release of the exact quiesced, task-free participation returned Released and TerminalRetained under ordinary saturation",
-        );
+            context.action("the subscribed sibling acknowledged Release under ordinary saturation");
 
             let still_full = read_worker_metrics(context, 0)?;
             ensure!(
@@ -1057,7 +1225,8 @@ impl Scenario for BlockingSaturationControl {
                 .action("ordinary running/waiting returned to zero after release and queue drain");
             Ok(())
         })();
-        held.finish_after(primary)
+        drop(current);
+        super::rpc::combine_raw_cleanup(held.finish_after(primary), listener.close())
     }
 }
 
@@ -1412,9 +1581,23 @@ impl Scenario for DisposalControl {
             context.action("the original unused replay assignment entered its destructor on the sole lifecycle worker");
             // Keep both calls in flight. The occupied lifecycle worker can
             // delay the second reply while a third call waits for ingress.
-            pending.start_waiter(&session.authorization, create.operation())?;
+            pending.start_waiter(
+                &session.authorization,
+                proto::ApplyTaskOperationsRequest {
+                    creation_header: None,
+                    operations: vec![create.operation()],
+                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                },
+            )?;
             wait_ingress_slot(context, "ordinary", "running", 1.0)?;
-            waiter.start_waiter(&session.authorization, create.operation())?;
+            waiter.start_waiter(
+                &session.authorization,
+                proto::ApplyTaskOperationsRequest {
+                    creation_header: None,
+                    operations: vec![create.operation()],
+                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
+                },
+            )?;
             wait_ingress_slot(context, "ordinary", "waiting", 1.0)?;
             let identity = raw_create_identity(&create);
             let cancel = session_control(
@@ -1488,8 +1671,7 @@ impl Scenario for DisposalControl {
         let result = waiter.finish_after(pending.finish_after(primary));
         let cleanup = (|| -> Result<()> {
             ensure!(
-                session.release_when_ready(context)?
-                    == proto::ReleaseParticipationOutcome::Released,
+                session.release(context)? == proto::ReleaseParticipationOutcome::Released,
                 "original Participation did not release"
             );
             super::result_delivery_support::await_idle(
@@ -1592,69 +1774,20 @@ impl Scenario for RegistryContentionControl {
             held.backend == sibling.backend && held.query_id != sibling.query_id,
             "host-action isolation must use two actual Participations on the same backend"
         );
-        let original = sibling
-            .establish_request
-            .as_ref()
-            .context("sibling lost original Establish")?;
-        let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
-            &original.operation
-        else {
-            anyhow::bail!("sibling original operation is not a Participation update");
-        };
-        let Some(proto::update_participation_request::Command::Establish(establish)) =
-            &update.command
-        else {
-            anyhow::bail!("sibling original update is not Establish");
-        };
-        let mut lease = establish
-            .initial_lease
-            .context("sibling omitted its actual initial lease")?;
-        lease.sequence = lease
-            .sequence
-            .checked_add(1)
-            .context("sibling lease sequence overflow")?;
-        let renewed = session_control(
-            &sibling,
-            proto::task_control_operation::Control::RenewLease(
-                proto::RenewParticipationLeaseRequest {
-                    participation: Some(sibling.participation_under(sibling.coordinator, 1)),
-                    lease: Some(lease),
-                },
-            ),
-        )?;
+        let header = sibling
+            .creation_header
+            .clone()
+            .context("missing sibling creation header")?;
+        let replay = sibling.apply_header(header, "sibling creation replay")?;
         ensure!(
-            outcome(&renewed)? == proto::TaskOperationOutcome::Accepted,
-            "same-backend sibling renewal did not complete while the host action was held: {renewed:?}"
-        );
-        let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
-            &receipt_verdict(&renewed)?.ack
-        else {
-            anyhow::bail!("sibling renewal omitted its exact Participation receipt");
-        };
-        let receipt = ack
-            .lease
-            .as_ref()
-            .context("sibling renewal omitted its lease receipt")?;
-        ensure!(
-            ack.participation.as_ref()
-                == Some(&sibling.participation_under(sibling.coordinator, 1))
-                && ack.state == proto::ParticipationState::Active as i32
-                && receipt.sequence == lease.sequence
-                && receipt.requested_valid_for_millis == lease.valid_for_millis
-                && receipt.effective_valid_for_millis > 0
-                && receipt.effective_valid_for_millis <= lease.valid_for_millis,
-            "sibling renewal changed its original Participation or lease: {ack:?}"
-        );
-        let sibling_fence = quiesce_session(&sibling)?;
-        ensure!(
-            sibling_fence.fence_revision != 0 && sibling_fence.accepted_count == 0,
-            "sibling fence invented Task membership: {sibling_fence:?}"
+            outcome(&replay)? == proto::TaskOperationOutcome::Idempotent,
+            "sibling header replay failed: {replay:?}"
         );
         ensure!(
-            sibling.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+            sibling.release(context)? == proto::ReleaseParticipationOutcome::Released,
             "same-backend sibling did not actually release while the host action was held"
         );
-        context.action("the independent same-BE Participation established, renewed its exact next lease, fenced and actually Released before the held host action was released");
+        context.action("same-backend sibling replayed its original header and acknowledged closure during the held host action");
 
         let replay = held.apply(
             create.operation(),
@@ -1679,17 +1812,12 @@ impl Scenario for RegistryContentionControl {
         );
         rendezvous.release()?;
         await_installed(context, &held, &create)?;
-        let fence = quiesce_session(&held)?;
         let identities = vec![raw_create_identity(&create)];
         ensure!(
-            fence.fence_revision != 0 && fence.accepted_count == identities.len() as u64,
-            "held Participation fence changed original Task membership: {fence:?}"
-        );
-        observe_all_canceled_and_stopped(context, &held, &fence, &identities)?;
-        ensure!(
-            held.release_when_ready(context)? == proto::ReleaseParticipationOutcome::Released,
+            held.release(context)? == proto::ReleaseParticipationOutcome::Released,
             "held Participation did not actually release after its host action exited"
         );
+        observe_all_canceled_and_stopped(context, &held, &identities)?;
         super::result_delivery_support::await_idle(
             context,
             "participation-host-action",
@@ -1933,7 +2061,7 @@ fn held_operations(
     connector: &RpcEndpointConnector,
     authorization: &str,
     backend: WorkerProcessId,
-) -> Result<Vec<(proto::TaskOperation, String)>> {
+) -> Result<Vec<(proto::ParticipationCreationHeader, String)>> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
         connector,
         HEARTBEAT_PATH,
@@ -1947,9 +2075,7 @@ fn held_operations(
     );
     let response = heartbeat.message.context("heartbeat omitted response")?;
     super::rpc::verify_heartbeat_process(&response, backend)?;
-    let epoch = response
-        .admission_epoch_capability
-        .context("heartbeat omitted epoch")?;
+    let mode = heartbeat_catalog_mode(&response)?;
     intent
         .holds
         .iter()
@@ -1963,20 +2089,20 @@ fn held_operations(
                 .get(hold.query_index)
                 .context("hold query outside frozen set")?;
             Ok((
-                raw_acquire_admission_ticket(query.participation(backend), epoch.clone()),
+                raw_creation_header(query.participation(backend), mode),
                 hold.token.clone(),
             ))
         })
         .collect()
 }
 
-fn ticket_operation(
+fn header_operation(
     control_connector: &RpcEndpointConnector,
     authorization: &str,
     backend: WorkerProcessId,
     deadline: Instant,
 ) -> Result<(
-    proto::TaskOperation,
+    proto::ParticipationCreationHeader,
     novarocks_execution_types::CatalogManagementMode,
 )> {
     let heartbeat: RawUnaryResponse<proto::HeartbeatResponse> = raw_unary_response_until(
@@ -1993,11 +2119,8 @@ fn ticket_operation(
     let response = heartbeat.message.context("heartbeat omitted response")?;
     super::rpc::verify_heartbeat_process(&response, backend)?;
     let catalog_mode = heartbeat_catalog_mode(&response)?;
-    let epoch = response
-        .admission_epoch_capability
-        .context("heartbeat omitted admission epoch")?;
     Ok((
-        raw_acquire_admission_ticket(raw_participation(backend), epoch),
+        raw_creation_header(raw_participation(backend), catalog_mode),
         catalog_mode,
     ))
 }
@@ -2007,73 +2130,11 @@ fn establish_declared_participation(
     control_connector: &RpcEndpointConnector,
     authorization: &str,
     backend: WorkerProcessId,
-    declared: (proto::ParticipationRef, Option<u64>),
+    target_participation: proto::ParticipationRef,
     deadline: Instant,
-) -> Result<(proto::ParticipationRef, proto::ParticipationLeaseReceipt)> {
-    let (declared_participation, lease_duration_millis) = declared;
-    let (mut acquisition, catalog_mode) =
-        ticket_operation(control_connector, authorization, backend, deadline)?;
-    match acquisition.operation.as_mut() {
-        Some(proto::task_operation::Operation::AcquireParticipationAdmissionTicket(request)) => {
-            request.participation = Some(declared_participation.clone());
-        }
-        _ => anyhow::bail!("ticket helper produced wrong operation"),
-    }
-    let target_participation = declared_participation;
-    let acquisition_id = acquisition
-        .envelope
-        .as_ref()
-        .and_then(|envelope| envelope.operation_id.clone())
-        .context("ticket acquisition omitted operation id")?;
-    let response = raw_unary_response_until(
-        connector,
-        ORDINARY_PATH,
-        authorization,
-        proto::ApplyTaskOperationsRequest {
-            response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-            operations: vec![acquisition],
-        },
-        deadline,
-    )?;
-    let receipt = exact_probe_receipt(
-        response,
-        &acquisition_id,
-        proto::TaskOperationOutcome::Accepted,
-        "Admission ticket",
-    )?;
-    let Some(proto::task_operation_verdict::Ack::ParticipationAdmissionTicket(ticket)) =
-        receipt_verdict(&receipt)?.ack.clone()
-    else {
-        anyhow::bail!("ticket acquisition omitted ticket acknowledgement");
-    };
-    ensure!(
-        ticket.participation.as_ref() == Some(&target_participation)
-            && ticket.valid_for_millis == 10_000,
-        "admission ticket did not bind the exact participation and requested validity: {ticket:?}"
-    );
-    let ticket_id = ticket
-        .ticket_id
-        .context("ticket acknowledgement omitted id")?;
-    let mut operation = raw_establish(target_participation.clone(), ticket_id, catalog_mode);
-    let Some(proto::task_operation::Operation::UpdateParticipation(update)) =
-        operation.operation.as_mut()
-    else {
-        anyhow::bail!("original Establish factory produced the wrong operation");
-    };
-    let Some(proto::update_participation_request::Command::Establish(establish)) =
-        update.command.as_mut()
-    else {
-        anyhow::bail!("original Establish factory produced the wrong command");
-    };
-    let initial = establish
-        .initial_lease
-        .as_mut()
-        .context("original Establish omitted its lease grant")?;
-    if let Some(millis) = lease_duration_millis {
-        initial.valid_for_millis = millis;
-    }
-    let requested_sequence = initial.sequence;
-    let requested_duration = initial.valid_for_millis;
+) -> Result<proto::ParticipationRef> {
+    let (_, mode) = header_operation(control_connector, authorization, backend, deadline)?;
+    let establish = raw_creation_header(target_participation.clone(), mode);
     ensure!(
         establish.catalog_assignment.is_some() && establish.initial_runtime_filter.is_some(),
         "original Establish omitted its catalog or runtime-filter domain"
@@ -2115,56 +2176,32 @@ fn establish_declared_participation(
             )),
         },
     ];
-    let establish_id = operation
-        .envelope
-        .as_ref()
-        .and_then(|envelope| envelope.operation_id.clone())
-        .context("Establish probe omitted operation id")?;
-    let establish = raw_unary_response_until(
+    let response = super::rpc::raw_apply_until(
         connector,
-        ORDINARY_PATH,
         authorization,
-        proto::ApplyTaskOperationsRequest {
-            response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-            operations: vec![operation],
-        },
+        Some(establish.clone()),
+        vec![],
         deadline,
     )?;
-    let receipt = exact_probe_receipt(
-        establish,
-        &establish_id,
-        proto::TaskOperationOutcome::Accepted,
-        "Establish",
-    )?;
+    let receipt = super::rpc::only_header_receipt(response, &establish, "creation")?;
+    ensure!(
+        outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+        "header refused: {receipt:?}"
+    );
     let Some(proto::task_operation_verdict::Ack::Participation(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
     else {
         anyhow::bail!("Establish omitted its typed participation acknowledgement");
     };
-    let lease = ack
-        .lease
-        .as_ref()
-        .context("Establish omitted its initial lease receipt")?;
     ensure!(
         ack.participation.as_ref() == Some(&target_participation)
             && proto::ParticipationState::try_from(ack.state)
                 == Ok(proto::ParticipationState::Active)
             && ack.termination_cause.is_none()
-            && ack.accepted_domains == expected_domains
-            && lease.sequence == requested_sequence
-            && lease.requested_valid_for_millis == requested_duration
-            && lease.effective_valid_for_millis > 0
-            && lease.effective_valid_for_millis <= lease.requested_valid_for_millis,
+            && ack.accepted_domains == expected_domains,
         "Establish did not install the exact active participation and initial facts: {ack:?}"
     );
-    Ok((
-        target_participation,
-        proto::ParticipationLeaseReceipt {
-            sequence: lease.sequence,
-            requested_valid_for_millis: lease.requested_valid_for_millis,
-            effective_valid_for_millis: lease.effective_valid_for_millis,
-        },
-    ))
+    Ok(target_participation)
 }
 
 /// Read management-only original execution custody. A timer proof must be
@@ -2280,24 +2317,6 @@ fn exact_probe_receipt(
     Ok(receipt)
 }
 
-fn control_quiesce(
-    target_participation: proto::ParticipationRef,
-) -> proto::ApplyTaskControlOperationsRequest {
-    proto::ApplyTaskControlOperationsRequest {
-        response_max_bytes: super::rpc::RAW_CONTROL_RESPONSE_MAX_BYTES,
-        operations: vec![proto::TaskControlOperation {
-            envelope: Some(raw_operation_envelope(15_000)),
-            control: Some(
-                proto::task_control_operation::Control::QuiesceParticipation(
-                    proto::QuiesceParticipationRequest {
-                        participation: Some(target_participation),
-                    },
-                ),
-            ),
-        }],
-    }
-}
-
 fn control_release(
     target_participation: proto::ParticipationRef,
 ) -> proto::ApplyTaskControlOperationsRequest {
@@ -2338,7 +2357,7 @@ impl HeldOrdinary {
     fn start(
         connector: &RpcEndpointConnector,
         authorization: &str,
-        operations: Vec<(proto::TaskOperation, String)>,
+        operations: Vec<(proto::ParticipationCreationHeader, String)>,
         backend: WorkerProcessId,
         deadline: Instant,
     ) -> Result<Self> {
@@ -2364,7 +2383,8 @@ impl HeldOrdinary {
                     &authorization,
                     proto::ApplyTaskOperationsRequest {
                         response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-                        operations: vec![operation],
+                        creation_header: Some(operation),
+                        operations: vec![],
                     },
                     Some(&token_for_request),
                     deadline,
@@ -2381,22 +2401,17 @@ impl HeldOrdinary {
         Ok(held)
     }
 
-    fn start_waiter(&mut self, authorization: &str, operation: proto::TaskOperation) -> Result<()> {
+    fn start_waiter(
+        &mut self,
+        authorization: &str,
+        request: proto::ApplyTaskOperationsRequest,
+    ) -> Result<()> {
         ensure!(self.waiter.is_none(), "ordinary waiter already started");
         let client = self.connection.client();
         let authorization = authorization.to_owned();
         let deadline = self.deadline;
         self.waiter = Some(thread::spawn(move || {
-            client.response_with_hold_until(
-                ORDINARY_PATH,
-                &authorization,
-                proto::ApplyTaskOperationsRequest {
-                    response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-                    operations: vec![operation],
-                },
-                None,
-                deadline,
-            )
+            client.response_with_hold_until(ORDINARY_PATH, &authorization, request, None, deadline)
         }));
         Ok(())
     }
@@ -2456,7 +2471,8 @@ impl HeldOrdinary {
                                 && response
                                     .message
                                     .as_ref()
-                                    .is_some_and(|body| body.receipts.len() == 1),
+                                    .is_some_and(|body| body.receipts.is_empty()
+                                        && body.header_receipt.is_some()),
                             "held ordinary probe failed: status={} detail={:?}",
                             response.grpc_status,
                             response.grpc_message
@@ -2575,9 +2591,12 @@ fn probe(
     Ok((connector, control_connector, authorization, backend))
 }
 
-fn pad_ordinary(operation: proto::TaskOperation, target: usize) -> Result<PaddedOperations> {
+fn pad_ordinary(
+    operation: proto::ParticipationCreationHeader,
+    target: usize,
+) -> Result<PaddedOperations> {
     let mut request = PaddedOperations {
-        operations: vec![operation],
+        creation_header: Some(operation),
         response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
         padding: Vec::new(),
     };

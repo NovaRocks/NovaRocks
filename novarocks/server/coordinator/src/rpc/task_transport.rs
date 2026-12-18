@@ -19,76 +19,28 @@
 //!
 //! Original sink/send wire capabilities and their current host tests.
 
-#[cfg(test)]
-use std::collections::{BTreeMap, VecDeque};
-use std::fmt;
-#[cfg(test)]
-use std::future::Future;
-#[cfg(test)]
-use std::num::NonZeroU64;
-#[cfg(test)]
-use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Mutex;
-use std::time::Duration;
-
-#[cfg(test)]
-use once_cell::sync::Lazy;
-#[cfg(test)]
-use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
-#[cfg(test)]
-use prometheus::{IntCounter, Registry};
-
-use crate::task_execution::operation::OperationDispatchResult;
-#[cfg(test)]
-use novarocks_attempt::config::DispatchLane;
-#[cfg(test)]
-use novarocks_cluster_types::WorkerProcessId;
-#[cfg(test)]
-use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution::task_execution::{
-    AcquireParticipationAdmissionTicket, OperationKind, OperationOutcome, ParticipationRef,
-    TaskIdentity, TaskOperationId, UpdateParticipation,
+use novarocks_coordination_types::OperationDispatchResult;
+use novarocks_execution_types::{
+    AdvanceParticipationDomain, OperationKind, OperationOutcome, ParticipationCreationHeader,
+    ParticipationRef, TaskIdentity, TaskOperationId,
 };
-#[cfg(test)]
-use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 use novarocks_rpc_codec::operation as codec;
 use novarocks_rpc_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, ReceiptHeader, RevisionStatusSubscription,
-    decode_receipt_batch, encode_abort_participation,
-    encode_acquire_participation_admission_ticket, encode_advance_participation_domain,
+    decode_receipt_batch, encode_abort_participation, encode_advance_participation_domain,
     encode_cancel_task, encode_control_operation_batch_with_response_limit, encode_create_task,
-    encode_establish_participation, encode_operation_batch_with_response_limit,
-    encode_release_participation, encode_renew_lease, encode_update_task,
+    encode_operation_batch_with_response_limit, encode_release_participation, encode_update_task,
 };
-#[cfg(test)]
-use novarocks_rpc_codec::rpc::RpcEndpointDomain;
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::{TransportBudget, domain as codec_domain};
+use std::{fmt, time::Duration};
 
 use novarocks_execution::task_execution::operation::ParticipationReceipt;
 
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
-#[cfg(test)]
-use crate::task_execution::intent::{
-    DispatchBatch, TaskOperationQueueAdmission, TaskOperationSink, TaskOperationSubmit,
-};
-#[cfg(test)]
-use crate::wake::StatusIntakeWake;
-
-#[cfg(test)]
-use super::data_runtime::CoordinatorDataRuntime;
-#[cfg(test)]
-use super::transport::ChannelAcquisitionError;
-#[cfg(test)]
-use super::transport::Client;
-#[cfg(test)]
-use super::transport_supervisor::{
-    RpcTransportBackpressure, RpcTransportLane, RpcTransportReadyWake, RpcTransportWaiter,
-};
 
 pub(crate) struct RpcCallSource {
     pub(crate) acquired: super::data_runtime::CachedRpcChannel,
@@ -96,32 +48,5 @@ pub(crate) struct RpcCallSource {
 }
 
 #[cfg(test)]
-mod metrics;
-#[cfg(test)]
-mod send;
-#[cfg(test)]
-mod sink;
-pub(crate) mod wire;
-#[cfg(test)]
-use metrics::*;
-#[cfg(test)]
-use send::*;
-#[cfg(test)]
-use sink::*;
-#[cfg(test)]
-use wire::*;
-
-#[cfg(test)]
-pub(crate) use sink::RpcTaskOperationSink;
-#[cfg(test)]
-pub(crate) use sink::RpcTaskTransportCreationError;
-#[cfg(test)]
-pub(crate) use sink::{TaskAckIntake, TaskAckIntakeHandle, TaskOperationIntakeEvent};
-
-#[cfg(test)]
-fn is_small_control(intent: &OperationIntent) -> bool {
-    intent.method() == RpcMethod::ApplyTaskControlOperations
-}
-
-#[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod wire;

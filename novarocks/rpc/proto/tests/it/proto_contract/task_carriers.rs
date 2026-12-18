@@ -311,3 +311,29 @@ fn create_task_carriers_separate_frozen_plan_from_task_assignment() {
     );
     assert_eq!(encoded_field_numbers(&assignment), vec![1, 2, 3]);
 }
+
+#[test]
+fn shared_header_and_ordered_receipts_have_independent_presence() {
+    let header = novarocks::ParticipationCreationHeader {
+        envelope: Some(Default::default()),
+        ..Default::default()
+    };
+    assert_eq!(encoded_field_numbers(&header), [13]);
+    let mut request = novarocks::ApplyTaskOperationsRequest {
+        response_max_bytes: 65536,
+        creation_header: Some(header),
+        operations: vec![],
+    };
+    let mut reply = novarocks::ApplyTaskOperationsResponse {
+        header_receipt: Some(Default::default()),
+        receipts: vec![],
+    };
+    assert_eq!(encoded_field_numbers(&request), [2, 3]);
+    assert_eq!(encoded_field_numbers(&reply), [2]);
+    request.operations = vec![Default::default(); 2];
+    reply.receipts = vec![Default::default(); 2];
+    assert_eq!(encoded_field_numbers(&request), [1, 1, 2, 3]);
+    assert_eq!(encoded_field_numbers(&reply), [1, 1, 2]);
+    assert_eq!(roundtrip_message(&request), request);
+    assert_eq!(roundtrip_message(&reply), reply);
+}

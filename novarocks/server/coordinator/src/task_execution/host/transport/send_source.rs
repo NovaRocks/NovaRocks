@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The host binds a committed SendBatch to its original queue-stage guard.
+//! Bind each committed SendBatch to its original operation rows and Work.
 
 use super::{
-    ActorSendReports, ActorTransportWork, AdmissionSource, BoundSend, FrozenSendRequests,
-    PreparedSendBatch, QueueWindow, SendBindingError, SendKey, prepare_actor_transport,
+    ActorSendReports, ActorTransportWork, BoundSend, FrozenSendRequests, PreparedSendBatch,
+    SendBindingError, SendKey, SendPayloads, prepare_actor_transport,
 };
 use crate::{
     control_runtime::{
@@ -27,15 +27,10 @@ use crate::{
         host::PreparedEffectJob,
         transport_withdrawal::AttemptEffectEnvelope,
     },
-    rpc::{
-        apply_send_owner::ApplySendPort,
-        transport::Client,
-        transport_capacity::{RpcTransportCapacity, TransportCapacityError},
-    },
+    rpc::{apply_send_owner::ApplySendPort, transport::Client},
     task_execution::host::failure_lifecycle::LifecycleStarts,
 };
 use novarocks_attempt::effect::EffectBody;
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
     causal_input::CausalInputObligation,
@@ -65,23 +60,12 @@ pub(super) fn control_work_resources() -> ReservationResources {
     ReservationResources::new(ResourceVector::default(), ROLE_STORAGE)
 }
 
-pub(crate) fn send_queue_resources(
-    layout: &RpcTransportCapacity,
-    backend: WorkerProcessId,
-    items: usize,
-    bytes: usize,
-) -> Result<ReservationResources, TransportCapacityError> {
-    let mut resources = layout.queue_resources(backend, items, bytes)?;
-    resources.owned_slots = ROLE_STORAGE;
-    Ok(resources)
-}
-
 #[derive(Clone)]
 pub(crate) struct SendContext {
     pub(crate) registration: ActorRegistration,
     pub(crate) ledger: RuntimeLedger,
     pub(crate) scope: ScopeHandle,
-    pub(crate) layout: RpcTransportCapacity,
+    pub(crate) parent: ReservationId,
     pub(crate) transport: TransportBudget,
     pub(crate) client: Client,
     pub(crate) apply: ApplySendPort,
@@ -97,7 +81,6 @@ pub(crate) struct SendContext {
 pub(crate) enum SendPreflightError {
     Batch(SendBindingError),
     WrongClient,
-    WrongBudget,
     WrongOwner,
     Reports,
 }
@@ -139,15 +122,12 @@ impl PreparedActorSend {
     pub(crate) fn prepare(
         effect: Arc<AttemptEffectEnvelope>,
         requests: &FrozenSendRequests,
-        admission: &AdmissionSource,
+        payloads: &SendPayloads,
         context: SendContext,
         reports: Arc<ActorSendReports>,
     ) -> Result<Self, (SendPreflightError, SendContext, Arc<ActorSendReports>)> {
         let prepared = (|| {
-            let batch = PreparedSendBatch::resolve(effect.clone(), requests)
-                .map_err(SendPreflightError::Batch)?;
-            batch
-                .check_grants(admission.grants())
+            let batch = PreparedSendBatch::resolve(effect.clone(), requests, payloads)
                 .map_err(SendPreflightError::Batch)?;
             let EffectBody::SendBatch {
                 batch: protocol, ..
@@ -155,19 +135,15 @@ impl PreparedActorSend {
             else {
                 unreachable!("validated original SendBatch");
             };
-            if context.client.worker_process_id() != protocol.backend {
+            if !context.client.matches_backend(protocol.backend) {
                 return Err(SendPreflightError::WrongClient);
-            }
-            if !context.layout.accepts_transport_budget(context.transport) {
-                return Err(SendPreflightError::WrongBudget);
             }
             if !context.scope.belongs_to_ledger(&context.ledger)
                 || !context.registration.matches_scope(&context.scope)
-                || !admission.matches_scope(&context.scope)
             {
                 return Err(SendPreflightError::WrongOwner);
             }
-            if !reports.matches(effect.protocol.id, batch.keys(), batch.operations())
+            if !reports.matches(effect.protocol.id, &batch.keys, &protocol.operations)
                 || !reports.matches_receiver(&context.registration)
             {
                 return Err(SendPreflightError::Reports);
@@ -196,7 +172,7 @@ impl PreparedActorSend {
         runtime: &ActorRuntime<CoordinatorActor>,
         ticket: &EffectTicket<CoordinatorEffect>,
         result: CausalInputObligation<CoordinatorActor>,
-        admission: &mut AdmissionSource,
+        #[cfg(test)] payloads: &SendPayloads,
     ) -> Result<
         (
             PreparedEffectJob,
@@ -204,7 +180,7 @@ impl PreparedActorSend {
         ),
         SendClaimRefusal,
     > {
-        let EffectBody::SendBatch { batch, reservation } = &self.effect.protocol.body else {
+        let EffectBody::SendBatch { .. } = &self.effect.protocol.body else {
             unreachable!("validated original SendBatch");
         };
         let checked = (|| {
@@ -212,7 +188,6 @@ impl PreparedActorSend {
             if !matches!(&ticket.effect, CoordinatorEffect::Attempt(effect) if Arc::ptr_eq(effect, &self.effect))
                 || ticket.actor != self.context.registration.actor()
                 || !runtime.owns_scope(ticket.actor, &self.context.scope)?
-                || !admission.matches_scope(&self.context.scope)
                 || !self
                     .context
                     .registration
@@ -220,15 +195,17 @@ impl PreparedActorSend {
             {
                 return Err(ActorTurnError::ReservationOwnerMismatch);
             }
-            self.batch
-                .check_grants(admission.grants())
-                .map_err(|_| ActorTurnError::InputNotReserved)?;
-            match (reservation, batch.control_progress) {
-                (Some(token), false) => runtime
-                    .take_step_reservation(ticket, ReservationId::new(token.0.get()).unwrap()),
-                (None, true) => admission.control_work().map_err(ActorTurnError::Runtime),
-                _ => Err(ActorTurnError::ReservationOwnerMismatch),
-            }
+            // Work owns the already committed send's receipts and withdrawal
+            // even after business stops. Only its HandoffCell may permit I/O.
+            self.context
+                .scope
+                .reserve_child_next(
+                    ticket.generation,
+                    self.context.parent,
+                    control_work_resources(),
+                    WorkKind::Settlement,
+                )
+                .map_err(ActorTurnError::Runtime)
         })();
         let guard = match checked {
             Ok(guard) => guard,
@@ -241,80 +218,32 @@ impl PreparedActorSend {
             }
         };
 
-        let kind = if batch.control_progress {
-            WorkKind::Settlement
-        } else {
-            WorkKind::Business
-        };
-        let (work, mut capacity) = guard.bind(kind).expect("original queue guard kind");
-        let header = work.retirement_observer();
-        if batch.control_progress {
-            let report = ReportSlot::reserve_exit_observer_for_admitted(
-                &mut capacity,
-                self.context.observer,
-            )
-            .expect("control Work exit observer");
-            let original =
-                ReportedWork::try_new(work, capacity, report).expect("original control Work");
-            let (operations, keys) = self.batch.into_control();
-            let deadline = tokio::time::Instant::now() + operations[0].backend_run_key().1;
-            let control = super::send::ControlSend {
-                operations,
-                keys,
-                transport: self.context.transport,
-                client: self.context.client,
-                clock: self.context.clock,
-                generation: ticket.generation,
-                deadline,
-                lifecycle: self.lifecycle,
-                reports: super::send_reports::SendReports::Actor(self.reports),
-            };
-            let job = prepare_actor_transport(
-                self.effect,
-                result,
-                original,
-                self.context.observer,
-                |_| ActorTransportWork::Control(Box::new(control)),
-            )
-            .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
-            return Ok((job, header));
+        let (work, mut capacity) = guard
+            .bind(WorkKind::Settlement)
+            .expect("original physical send");
+        #[cfg(test)]
+        if let Some(observer) = &payloads.send_work_observer {
+            observer(work.id());
         }
-        let window = QueueWindow::split(
-            &mut capacity,
-            self.context.layout.clone(),
-            batch.backend,
-            batch.operations.len(),
-            batch.queued_bytes,
-        )
-        .expect("original committed queue geometry");
+        let header = work.retirement_observer();
         let report =
             ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, self.context.observer)
-                .expect("original guard's paid exit report");
-        let original = ReportedWork::try_new(work, capacity, report)
-            .expect("same original queue Work and exit report");
+                .expect("original send exit observer");
+        let original =
+            ReportedWork::try_new(work, capacity, report).expect("same send owner and exit report");
         let context = self.context;
-        let job = prepare_actor_transport(
-            self.effect,
-            result,
-            original,
-            context.observer,
-            |registration| {
-                let (queue, resolved) = admission
-                    .bind_send(self.batch, window, registration)
-                    .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
-                ActorTransportWork::Send(Box::new(BoundSend {
-                    scope_generation: ticket.generation,
-                    transport: context.transport,
-                    queue,
-                    resolved,
-                    client: context.client,
-                    apply: context.apply,
-                    reports: super::send_reports::SendReports::Actor(self.reports),
-                    clock: context.clock,
-                    lifecycle: self.lifecycle,
-                }))
-            },
-        )
+        let job = prepare_actor_transport(self.effect, result, original, context.observer, |_| {
+            ActorTransportWork::Send(Box::new(BoundSend {
+                scope_generation: ticket.generation,
+                transport: context.transport,
+                resolved: self.batch,
+                client: context.client,
+                apply: context.apply,
+                reports: super::send_reports::SendReports::Actor(self.reports),
+                clock: context.clock,
+                lifecycle: self.lifecycle,
+            }))
+        })
         .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
         Ok((job, header))
     }

@@ -88,13 +88,6 @@ pub fn project_failure(
             ExecutionFailureInput::from_selected_task(original)
                 .ok_or(FailureProjectionError::MissingSelectedTaskCause)?
         }
-        AttemptFailure::EstablishReplayExhausted { participation, .. } => failure_input(
-            QueryFailureReason::ObservationLost,
-            "coordinator task protocol could not continue",
-            ExecutionFailureSite::Backend {
-                process: participation.worker_process_id(),
-            },
-        ),
         AttemptFailure::BackendReplaced {
             original,
             replacement,
@@ -123,19 +116,19 @@ fn project_task_failure(
         | E::HostExecution(host)
         | E::SplitAssignment(host)
         | E::Actor(host)
-        | E::RpcTransport(host)
-        | E::Establish(host) => resolve_host(host.original).ok_or(
+        | E::RpcTransport(host) => resolve_host(host.original).ok_or(
             FailureProjectionError::MissingOriginalHostFailure(host.original),
         )?,
         E::Execution(original) => protocol_failure(original),
-        E::PreReadyEstablishRejected {
+        E::PreReadyHeaderRejected {
             participation,
             operation_id,
             rejection,
+            ..
         } => operation_failure_input(
             *participation,
             *operation_id,
-            OperationKind::UpdateParticipation,
+            OperationKind::CreationHeader,
             rejection,
         ),
         E::OperationFailed {
@@ -165,7 +158,7 @@ fn project_task_failure(
             SafeDetail::truncating("coordinator task protocol capacity bound was exceeded"),
             ExecutionFailureSite::Coordinator,
         ),
-        E::PreReadyEstablishTransportUnknown { backend }
+        E::PreReadyHeaderTransportUnknown { backend }
         | E::ParticipantUnobservable {
             backend,
             state: ParticipantObservationFailure::Transport(_),
@@ -182,7 +175,7 @@ fn project_task_failure(
             DETAIL,
             ExecutionFailureSite::Backend { process: *backend },
         ),
-        E::QueueResidenceExpired { .. } => failure_input(
+        E::OperationDeadlineExpired { .. } => failure_input(
             QueryFailureReason::TransportDeadline,
             DETAIL,
             ExecutionFailureSite::Coordinator,
@@ -215,9 +208,6 @@ fn project_task_failure(
         | E::UnknownOperation
         | E::MissingReceipt(_)
         | E::DomainReceipt(_)
-        | E::QuiesceFenceConflict { .. }
-        | E::QuiesceAcceptedCount { .. }
-        | E::QuiesceAcceptedWithoutStatus { .. }
         | E::Identity(_)
         | E::EdgeAlreadyOpened(_)
         | E::Observation(_)
@@ -227,7 +217,9 @@ fn project_task_failure(
             ..
         }
         | E::DispatchRejected {
-            result: OperationDispatchResult::NonWorkerRejected,
+            result:
+                OperationDispatchResult::NonWorkerRejected
+                | OperationDispatchResult::ApplyReplyContractViolation,
             ..
         } => failure_input(
             QueryFailureReason::PreparationProtocol,
@@ -286,7 +278,6 @@ enum TaskProtocolFailureReason {
     ParticipationNotEstablished,
     ParticipationConflict,
     DomainConflict,
-    LeaseExpired,
     ParticipationTerminalReceipt,
     InvalidStateOrRequest,
     TerminalRejected,
@@ -304,7 +295,6 @@ impl TaskProtocolFailureReason {
             OperationOutcome::ParticipationNotEstablished => Self::ParticipationNotEstablished,
             OperationOutcome::ParticipationConflict => Self::ParticipationConflict,
             OperationOutcome::DomainConflict => Self::DomainConflict,
-            OperationOutcome::LeaseExpired => Self::LeaseExpired,
             OperationOutcome::ParticipationTerminalReceipt => Self::ParticipationTerminalReceipt,
             OperationOutcome::InvalidStateOrRequest => Self::InvalidStateOrRequest,
             OperationOutcome::TerminalRejected => Self::TerminalRejected,
@@ -316,9 +306,7 @@ impl TaskProtocolFailureReason {
             // it cannot manufacture Resource, Task acceptance or BackendLost.
             OperationOutcome::Accepted
             | OperationOutcome::Idempotent
-            | OperationOutcome::ReleaseNotReady
-            | OperationOutcome::NotReady
-            | OperationOutcome::AdmissionTicketStillActive => Self::NonterminalVerdictAtFailure,
+            | OperationOutcome::NotReady => Self::NonterminalVerdictAtFailure,
         }
     }
 }
@@ -339,7 +327,6 @@ impl novarocks_execution_types::failure::FailureProjection for TaskProtocolFailu
             Self::ParticipationNotEstablished => (FailureClass::Invariant, 17),
             Self::ParticipationConflict => (FailureClass::Invariant, 18),
             Self::DomainConflict => (FailureClass::Invariant, 19),
-            Self::LeaseExpired => (FailureClass::Control, 20),
             Self::ParticipationTerminalReceipt => (FailureClass::Control, 21),
             Self::InvalidStateOrRequest => (FailureClass::Invariant, 22),
             Self::TerminalRejected => (FailureClass::Control, 23),
@@ -370,14 +357,6 @@ pub fn local_protocol_refusal(
     )
 }
 
-/// Original immutable Establish metadata, resolved from the same retained host request.
-#[derive(Clone, Copy, Debug)]
-pub struct EstablishAuthorizationFacts {
-    pub participation: ParticipationRef,
-    pub operation_id: TaskOperationId,
-    pub ticket_id: novarocks_execution_types::AdmissionTicketId,
-    pub semantics: novarocks_execution_types::EstablishSemanticIdentity,
-}
 /// A projection of one canonical Worker acknowledgement, with its original
 /// physical send generation. This value conveys no transport or issue authority.
 #[derive(Clone, Debug)]
@@ -413,7 +392,6 @@ pub fn abort_worker_closure(
         OperationOutcome::Accepted
             | OperationOutcome::Idempotent
             | OperationOutcome::ParticipationTerminalReceipt
-            | OperationOutcome::LeaseExpired
             | OperationOutcome::Gone
     ) {
         return Err(AbortProjectionError::NonClosingOutcome);
@@ -500,11 +478,6 @@ pub fn project_abort_settlement(
 pub enum PortProjectionError {
     Failure(FailureProjectionError),
     Abort(AbortProjectionError),
-    MissingOriginalEstablish {
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    },
-    MismatchedOriginalEstablish,
 }
 impl std::fmt::Display for PortProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -512,93 +485,29 @@ impl std::fmt::Display for PortProjectionError {
     }
 }
 impl std::error::Error for PortProjectionError {}
-/// Total passive outbound projection. Rich original lookups remain in the
-/// Source; no missing immutable Establish or physical receipt fact is guessed.
+/// Total passive outbound projection. Rich original lookups remain in the host.
 pub fn project_attempt_message(
     message: &crate::port_output::AttemptToLogical<AttemptFailure>,
     resolve_host: &mut impl FnMut(HostFailureRef) -> Option<ExecutionFailureInput>,
-    resolve_establish: &mut impl FnMut(
-        ParticipationRef,
-        TaskOperationId,
-    ) -> Option<EstablishAuthorizationFacts>,
     resolve_abort: &mut impl FnMut(
         ParticipationRef,
         TaskOperationId,
         novarocks_coordination_types::AttemptActionId,
     ) -> Option<AbortReceiptFact>,
 ) -> Result<novarocks_coordination_types::logical_port::AttemptToLogical, PortProjectionError> {
-    use crate::port_output::{
-        AttemptAuthorization as Auth, AttemptTerminal as Terminal, AttemptToLogicalBody as In,
-    };
+    use crate::port_output::{AttemptTerminal as Terminal, AttemptToLogicalBody as In};
     use novarocks_coordination_types::logical_port as lp;
     let mut failure = |original: &AttemptFailure| {
         project_failure(original, resolve_host).map_err(PortProjectionError::Failure)
     };
     let body = match &message.body {
-        In::AuthorizationRequest { token, request } => {
-            let request = match request {
-                Auth::BeginAdmission(original) => {
-                    lp::AttemptAuthorization::BeginAdmission(*original)
-                }
-                Auth::SettleAdmission {
-                    issue,
-                    participation,
-                    operation_id,
-                    outcome,
-                    receipt,
-                    prior_transport_unknown,
-                } => lp::AttemptAuthorization::SettleAdmission {
-                    issue: *issue,
-                    participation: *participation,
-                    operation_id: *operation_id,
-                    outcome: *outcome,
-                    receipt: *receipt,
-                    prior_transport_unknown: *prior_transport_unknown,
-                },
-                Auth::Establish {
-                    participation,
-                    operation_id,
-                } => {
-                    let original = resolve_establish(*participation, *operation_id).ok_or(
-                        PortProjectionError::MissingOriginalEstablish {
-                            participation: *participation,
-                            operation_id: *operation_id,
-                        },
-                    )?;
-                    if original.participation != *participation
-                        || original.operation_id != *operation_id
-                    {
-                        return Err(PortProjectionError::MismatchedOriginalEstablish);
-                    }
-                    lp::AttemptAuthorization::Establish {
-                        participation: *participation,
-                        operation_id: *operation_id,
-                        ticket_id: original.ticket_id,
-                        semantics: original.semantics,
-                    }
-                }
-                Auth::ReauthorizeEstablish {
-                    participation,
-                    operation_id,
-                } => lp::AttemptAuthorization::ReauthorizeEstablish {
-                    participation: *participation,
-                    operation_id: *operation_id,
-                },
-            };
-            lp::AttemptToLogicalBody::AuthorizationRequest {
-                token: *token,
-                request,
-            }
-        }
-        In::EstablishSettlement {
-            token,
-            authorization,
+        In::HeaderDispatch {
+            send,
             participation,
             operation_id,
             settlement,
-        } => lp::AttemptToLogicalBody::EstablishSettlement {
-            token: *token,
-            authorization: *authorization,
+        } => lp::AttemptToLogicalBody::HeaderDispatch {
+            send: *send,
             participation: *participation,
             operation_id: *operation_id,
             settlement: *settlement,
@@ -606,6 +515,7 @@ pub fn project_attempt_message(
         In::AbortSettlement { .. } => {
             project_abort_settlement(message, resolve_abort).map_err(PortProjectionError::Abort)?
         }
+        In::DiagnosticsPublished => lp::AttemptToLogicalBody::DiagnosticsPublished,
         In::RootStatus(original) => lp::AttemptToLogicalBody::RootStatus(original.clone()),
         In::SealResult { token, result } => lp::AttemptToLogicalBody::SealResult {
             token: *token,
@@ -661,7 +571,3 @@ pub fn project_attempt_message(
         body,
     })
 }
-
-#[cfg(test)]
-#[path = "port_projection/tests.rs"]
-mod tests;

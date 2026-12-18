@@ -54,10 +54,7 @@ impl OriginalInputAuthorReturnObligation {
         index: usize,
         endpoints: Arc<crate::task_execution::host::port::AttemptPortEndpoints>,
     ) -> Option<Self> {
-        (endpoints.producer_exited()
-            && endpoints.facts.is_closed()
-            && endpoints.requests.is_empty())
-        .then_some(Self {
+        (endpoints.producer_exited() && endpoints.facts.is_closed()).then_some(Self {
             bank,
             index,
             endpoints,
@@ -383,7 +380,7 @@ mod tests {
                 failure_publication::FailurePublicationError,
                 failure_residual::{FailureResidualReceiveObligation, ResidualVerdict},
                 failure_supervisor::FailureCleanupRequest,
-                port::requests::test_support::{EPOCH, Fixture, OBSERVER, activation},
+                port::test_support::{EPOCH, Fixture, OBSERVER, activation},
             },
         };
         use novarocks_control_runtime::{

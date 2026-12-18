@@ -17,7 +17,7 @@
 
 //! Act as a second authorized subscriber on the original role runtime.
 //! The runner establishes real, distinct participations on the chosen BE.
-//! This fixture owns every extra streaming body until the runner fences it.
+//! This fixture owns every extra streaming body until the runner finishes the independent short reads.
 use super::{Action, ControlRpc};
 use crate::rpc::{data_runtime::CachedRpcChannel, transport::Client};
 use anyhow::{Context, Result, ensure};
@@ -222,7 +222,7 @@ async fn run(
     let slots = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
         CoordinatorRpcLane::Observation,
     );
-    let streams = novarocks_native_adapter::rpc_lane::STREAMS_PER_CONNECTION;
+    let streams = novarocks_native_adapter::rpc_lane::RpcLaneChannel::probe_streams();
     let capacity = slots * streams;
     publish(
         root,
@@ -233,7 +233,7 @@ async fn run(
         serde_json::from_slice(&published(&root.join("probe-input")).await?)?;
     ensure!(
         nomination == token
-            && ids.len() == capacity + streams - 1
+            && ids.len() == capacity + streams + 1
             && ids.iter().collect::<BTreeSet<_>>().len() == ids.len(),
         "invalid extra subscription identities"
     );
@@ -259,12 +259,52 @@ async fn run(
         counts.len() == slots && counts.values().all(|&n| n == streams),
         "incorrect actual subscription distribution"
     );
+    // Reach a genuinely new physical connection while every original
+    // position is still occupied. Only then exercise explicit replacement.
+    let mut extra = subscribe(
+        client,
+        process,
+        &ids,
+        capacity..capacity + streams,
+        deadline,
+        slots,
+    )
+    .await?;
+    ensure!(
+        extra.iter().all(|b| b.channel.probe_slot() >= slots
+            && b.channel.same_generation_for_test(&extra[0].channel)
+            && b.channel.channel().available_streams() == 0),
+        "missing independent subscription extension"
+    );
+    ensure!(
+        bodies
+            .iter()
+            .all(|b| !b.channel.is_retired() && b.channel.channel().available_streams() == 0),
+        "an original stream retired during expansion"
+    );
+    publish(
+        root,
+        "probe-expanded",
+        json!([counts, extra[0].channel.probe_slot(), extra.len()]),
+    )?;
+    let replace: String = serde_json::from_slice(&published(&root.join("probe-replace")).await?)?;
+    ensure!(replace == token, "foreign subscription replacement");
+    // The role scope and probe-cancel race the entire run, including this
+    // handoff. Cancellation drops every held body before probe-stopped.
     let old = bodies[0].channel.clone();
     ensure!(
         client.invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &old),
         "original channel not installed"
     );
-    let mut new = subscribe(client, process, &ids, capacity..ids.len(), deadline, slots).await?;
+    let mut new = subscribe(
+        client,
+        process,
+        &ids,
+        capacity + streams..ids.len(),
+        deadline,
+        slots,
+    )
+    .await?;
     ensure!(
         new.iter()
             .all(|b| b.channel.probe_slot() == old.probe_slot()
@@ -274,29 +314,48 @@ async fn run(
     client
         .retire_short_probe_channel()
         .map_err(anyhow::Error::msg)?;
-    // One position remains for the real SQL status subscription. Keep all
+    // The replacement has room for the real SQL status subscription. Keep all
     // original streams alive, including those on the replaced generation.
     publish(
         root,
         "probe-held",
-        json!([counts, old.probe_slot(), bodies[0].index, new[0].index]),
+        json!([
+            counts,
+            old.probe_slot(),
+            bodies[0].index,
+            new[0].index,
+            extra[0].channel.probe_slot()
+        ]),
     )?;
-    let fences: Vec<u64> = serde_json::from_slice(&published(&root.join("probe-fences")).await?)?;
-    ensure!(fences.len() == 2, "missing independent Quiesce receipts");
-    for (body, fence) in [&mut bodies[0], &mut new[0]].into_iter().zip(fences) {
+    let token_received: String =
+        serde_json::from_slice(&published(&root.join("probe-read-complete")).await?)?;
+    ensure!(token_received == token, "foreign probe completion");
+    // Drain buffered heartbeats and demand fresh progress from the old,
+    // expanded and replacement generation after the short reads finish.
+    let mut progress = Vec::new();
+    for body in [&mut bodies[0], &mut extra[0], &mut new[0]] {
+        let mut prior = 0;
         loop {
-            match body.next().await? {
-                CoveredStatusStreamFact::Bookmark(_) => continue,
-                CoveredStatusStreamFact::Quiesce(q)
-                    if q.fence_revision().is_some_and(|r| r.get() == fence)
-                        && q.accepted_count() == 0 =>
-                {
-                    break;
-                }
-                other => anyhow::bail!("unexpected held stream progress: {other:?}"),
-            }
+            let next = futures::poll!(Box::pin(body.next()));
+            let std::task::Poll::Ready(event) = next else {
+                break;
+            };
+            let CoveredStatusStreamFact::Bookmark(b) = event? else {
+                anyhow::bail!("unexpected task on a header-only participation")
+            };
+            ensure!(b.generation == 1 && b.sequence > prior, "stale bookmark");
+            prior = b.sequence;
         }
+        let CoveredStatusStreamFact::Bookmark(b) = body.next().await? else {
+            anyhow::bail!("expected bookmark on held subscription")
+        };
+        ensure!(
+            b.generation == 1 && b.sequence > prior,
+            "original subscription did not advance"
+        );
+        progress.push((body.index, prior, b.sequence));
     }
-    drop((bodies, old, new));
+    drop((bodies, old, extra, new));
+    publish(root, "probe-progress", json!(progress))?;
     publish(root, "probe-exit", json!(ids.len()))
 }

@@ -35,7 +35,7 @@ use novarocks_execution_types::task_execution::status::{
     TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
     TerminationDetail,
 };
-use novarocks_execution_types::{FinalTaskInfoKey, TaskConvergenceVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, TaskStopVersion};
 use novarocks_proto::novarocks;
 
 use crate::{FieldPath, ProtocolError};
@@ -103,7 +103,7 @@ pub(crate) fn encode_cancel_reason(value: CancelReason) -> i32 {
 pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCause, ProtocolError> {
     match novarocks::ParticipationAbortCause::try_from(value) {
         Ok(novarocks::ParticipationAbortCause::QueryFailed) => Ok(AbortCause::QueryFailed),
-        Ok(novarocks::ParticipationAbortCause::LeaseExpired) => Ok(AbortCause::LeaseExpired),
+        Ok(novarocks::ParticipationAbortCause::Abandoned) => Ok(AbortCause::Abandoned),
         Ok(novarocks::ParticipationAbortCause::PeerTaskFailed) => Ok(AbortCause::PeerTaskFailed),
         Ok(novarocks::ParticipationAbortCause::Unspecified) | Err(_) => Err(invalid_enum(
             path,
@@ -115,7 +115,7 @@ pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCau
 pub(crate) fn encode_abort_cause(value: AbortCause) -> i32 {
     let encoded = match value {
         AbortCause::QueryFailed => novarocks::ParticipationAbortCause::QueryFailed,
-        AbortCause::LeaseExpired => novarocks::ParticipationAbortCause::LeaseExpired,
+        AbortCause::Abandoned => novarocks::ParticipationAbortCause::Abandoned,
         AbortCause::PeerTaskFailed => novarocks::ParticipationAbortCause::PeerTaskFailed,
     };
     encoded as i32
@@ -714,7 +714,7 @@ pub(crate) fn decode_final_task_info_key(
     let identity =
         identity.ok_or_else(|| missing(identity_path.clone(), "task identity required"))?;
     let identity = decode_task_identity(identity, identity_path)?;
-    let version = TaskConvergenceVersion::new(actual_stop_version)
+    let version = TaskStopVersion::new(actual_stop_version)
         .map_err(|error| invalid(path.field("actual_stop_version"), error.to_string()))?;
     Ok(FinalTaskInfoKey::new(identity, version))
 }

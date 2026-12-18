@@ -21,6 +21,8 @@
 mod source_io;
 pub(crate) use source_io::{RequestIoError, RequestIoProgress};
 
+use crate::control_runtime::request_endpoint::RequestBinding;
+
 use super::request_endpoint::{RequestDelivery, RequestEndpoint, RequestExternalWait};
 pub(crate) use super::request_ready::ControlRequestReady;
 use super::request_ready::RequestExternalLeg;
@@ -38,6 +40,7 @@ use super::{
     process_control::ProcessControlOwner,
     service::ParticipationHostAddress,
 };
+use crate::control_runtime::request_endpoint::runtime_generation;
 use crate::control_runtime_policy::{PolicyError, StorageNeed};
 use novarocks_control_runtime::{
     actor_turn::{
@@ -63,20 +66,20 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_execution_types::{
-    EstablishParticipation, LeaseValidFor, OperationOutcome, ParticipationRef, TaskOperationId,
+    OperationOutcome, ParticipationCreationHeader, ParticipationRef, TaskOperationId,
 };
 use novarocks_worker_decisions::{
-    control::{ControlCore, ControlEffect, ControlInput},
-    creation::{PayloadId, RequestReplyTag},
-    lease::MonotonicInstant,
-    participation::{EstablishReplayRequest, RequestResult},
+    control::{ControlEffect, ControlInput},
+    creation::PayloadId,
+    participation::{HeaderReplayRequest, RequestResult},
+    retention::MonotonicInstant,
 };
 use std::sync::Arc;
 
 pub(crate) const CONTROL_REQUEST_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ControlCore::MAX_STEP_WORK,
+    effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
     cuts: 0,
     replies: 1,
     completions: 1,
@@ -123,10 +126,8 @@ pub(crate) enum ControlRequestError {
     WrongRequest,
     WrongEffect,
     WrongPhase,
-    MissingBody,
     MissingObservationPort,
     BodyResultMismatch,
-    AdmissionReceiptMismatch,
     SubmissionUnresolved,
     IngressNotEnabled,
     IngressPending,
@@ -168,15 +169,11 @@ impl std::fmt::Display for ControlRequestError {
             }
             Self::WrongEffect => f.write_str("Control request received the wrong effect"),
             Self::WrongPhase => f.write_str("Control request is in the wrong lifecycle phase"),
-            Self::MissingBody => f.write_str("Control request original body is missing"),
             Self::MissingObservationPort => {
                 f.write_str("Control request observation port is missing")
             }
             Self::BodyResultMismatch => {
                 f.write_str("Control request body result differs from its original receipt")
-            }
-            Self::AdmissionReceiptMismatch => {
-                f.write_str("Control request admission receipt does not match")
             }
             Self::SubmissionUnresolved => {
                 f.write_str("Control request submission remains unresolved")
@@ -212,10 +209,8 @@ impl std::error::Error for ControlRequestError {
             | Self::WrongRequest
             | Self::WrongEffect
             | Self::WrongPhase
-            | Self::MissingBody
             | Self::MissingObservationPort
             | Self::BodyResultMismatch
-            | Self::AdmissionReceiptMismatch
             | Self::SubmissionUnresolved
             | Self::IngressNotEnabled
             | Self::IngressPending
@@ -271,7 +266,7 @@ pub(crate) enum ControlRequestPublishRefusal {
     Publication {
         error: ActorTurnError,
         ticket: EffectTicket<WorkerAction>,
-        _original_body: Arc<ControlReplyBody>,
+        _original_body: Arc<DirectoryDecision>,
     },
     Completion(EffectCompletionRefusal<WorkerAction>),
 }
@@ -295,18 +290,27 @@ impl std::fmt::Debug for ControlRequestPublishRefusal {
 
 pub(crate) use novarocks_worker_decisions::control::ControlReplyBody;
 
-type Endpoint = RequestEndpoint<ControlReplyBody>;
-pub(crate) type ControlRequestHandle = RequestExternalWait<ControlReplyBody>;
-pub(crate) type ControlRequestDelivery = RequestDelivery<ControlReplyBody>;
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "RequestDelivery already shares the decision in an Arc. Boxing Reply would allocate twice on the common path."
+)]
+pub(crate) enum DirectoryDecision {
+    Reply(ControlReplyBody),
+    ForwardAbort,
+}
+type Endpoint = RequestEndpoint<DirectoryDecision>;
+pub(crate) type ControlRequestHandle = RequestExternalWait<DirectoryDecision>;
+pub(crate) type ControlRequestDelivery = RequestDelivery<DirectoryDecision>;
 pub(super) use super::request_endpoint::RequestNotice as ControlRequestNotice;
 
 #[must_use = "The original request remains owned on ingress refusal"]
 pub(crate) struct EstablishIngressBeginRefusal {
     pub error: ControlRequestError,
-    _original_request: std::mem::ManuallyDrop<EstablishParticipation>,
+    _original_request: std::mem::ManuallyDrop<ParticipationCreationHeader>,
 }
 impl EstablishIngressBeginRefusal {
-    pub(super) fn new(error: ControlRequestError, request: EstablishParticipation) -> Self {
+    pub(super) fn new(error: ControlRequestError, request: ParticipationCreationHeader) -> Self {
         Self {
             error,
             _original_request: std::mem::ManuallyDrop::new(request),
@@ -322,12 +326,8 @@ impl std::fmt::Debug for EstablishIngressBeginRefusal {
 }
 #[derive(Clone, Copy)]
 enum RequestKind {
-    ObserveTicket,
+    Abort,
     CreateWithoutParticipation,
-    Acquire {
-        participation: ParticipationRef,
-        valid_for: LeaseValidFor,
-    },
     Establish,
 }
 /// Neutral responsibility transferred by a validated original Root effect.
@@ -335,7 +335,7 @@ enum RequestKind {
 pub(super) struct ValidatedEstablishRoute {
     root: ActorId,
     participation: ParticipationRef,
-    request: EstablishReplayRequest,
+    request: HeaderReplayRequest,
     order: u64,
 }
 /// Root already retains the same original route and return position. This
@@ -412,56 +412,6 @@ pub(crate) struct ControlRequestCustody {
     withdrawal: bool,
 }
 impl ControlRequestCustody {
-    /// Observe the original pure ticket owner through this same admitted R.
-    /// This read neither enters the operation replay table nor redeems a grant.
-    pub(crate) fn submit_ticket_observation(
-        &mut self,
-        ticket: novarocks_execution_types::AdmissionTicketId,
-        participation: ParticipationRef,
-        preflight: bool,
-    ) -> Result<(), ControlRequestError> {
-        if self.submitted || self.started || self.ingress_enabled || self.permit.is_none() {
-            return Err(ControlRequestError::WrongPhase);
-        }
-        self.authority
-            .as_mut()
-            .expect("original observation R authority")
-            .start()
-            .map_err(ControlRequestError::Exit)?;
-        self.started = true;
-        self.permit
-            .as_ref()
-            .expect("original observation R input")
-            .bind()
-            .map_err(ControlRequestError::ActorTurn)?;
-        self.kind = Some(RequestKind::ObserveTicket);
-        let message = WorkerMessage::Control(ControlMessage::ObserveTicket {
-            work: self.author.work(),
-            request: RequestMetadata {
-                operation: self.request().operation,
-                deadline: self.request().deadline,
-            },
-            ticket,
-            participation,
-            preflight,
-        });
-        match self
-            .permit
-            .take()
-            .expect("same original observation input")
-            .fill(message)
-        {
-            Ok(input) => {
-                assert_eq!(input, self.input_id());
-                self.submitted = true;
-                Ok(())
-            }
-            Err((error, original)) => {
-                self.failed_submission = Some(original);
-                Err(ControlRequestError::ActorTurn(error))
-            }
-        }
-    }
     pub(crate) fn admit(
         root: &ProcessControlOwner,
         source: ActorId,
@@ -561,7 +511,7 @@ impl ControlRequestCustody {
             }
         };
         let author = permit.author().unwrap_or_else(|_| std::process::abort());
-        let request = RequestReplyTag {
+        let request = RequestBinding {
             author: author.work(),
             token: permit.id(),
             operation,
@@ -724,7 +674,7 @@ impl ControlRequestCustody {
     }
     pub(crate) fn begin_establish_ingress(
         &mut self,
-        request: EstablishParticipation,
+        request: ParticipationCreationHeader,
         payload: PayloadId,
     ) -> Result<EstablishIngressJob, EstablishIngressBeginRefusal> {
         // A refusal or invariant must never unwind an opaque DTO on a poller.
@@ -827,7 +777,7 @@ impl ControlRequestCustody {
             .map_err(ControlRequestError::ActorTurn)?;
         let WorkerAction::Control {
             effect:
-                ControlEffect::RouteEstablish {
+                ControlEffect::RouteHeader {
                     participation,
                     request,
                 },
@@ -838,7 +788,7 @@ impl ControlRequestCustody {
         };
         if ticket.actor != self.actor
             || ticket.descriptor.work != self.author.work()
-            || request.request != self.request()
+            || request.request != self.request().decision_tag()
             || !self.submitted
             || self.route_issued
             || self.creator.is_some()
@@ -851,7 +801,6 @@ impl ControlRequestCustody {
             .ok_or(ControlRequestError::IngressPending)?;
         if projection.participation != *participation
             || projection.operation != request.request.operation
-            || projection.ticket != request.ticket
             || projection.payload != request.payload
             || projection.semantics != request.semantics
         {
@@ -881,7 +830,7 @@ impl ControlRequestCustody {
             effect:
                 ControlEffect::Materialize {
                     participation,
-                    establishment,
+                    header: establishment,
                     reservation,
                     generation,
                 },
@@ -895,13 +844,12 @@ impl ControlRequestCustody {
             .ok_or(ControlRequestError::IngressPending)?;
         if ticket.actor != self.actor
             || ticket.input != self.input_id()
-            || reservation != original
+            || reservation.get() != original.get()
             || !self.submitted
             || self.withdrawal
             || self.route_issued
             || projection.participation != *participation
             || projection.operation != establishment.operation
-            || projection.ticket != establishment.ticket
             || projection.payload != establishment.payload
             || projection.semantics != establishment.semantics
         {
@@ -918,7 +866,7 @@ impl ControlRequestCustody {
         Ok(ValidatedMaterializationSource::new(
             self.runtime.clone(),
             self.actor,
-            *generation,
+            runtime_generation(*generation),
             *establishment,
             self.request(),
             loan,
@@ -954,7 +902,7 @@ impl ControlRequestCustody {
             effect:
                 ControlEffect::Materialize {
                     participation,
-                    establishment,
+                    header: establishment,
                     generation: _,
                     reservation,
                 },
@@ -968,14 +916,13 @@ impl ControlRequestCustody {
             .ok_or(ControlRequestError::IngressPending)?;
         if ticket.actor != self.actor
             || ticket.input != self.input_id()
-            || reservation != original
+            || reservation.get() != original.get()
             || !self.submitted
             || self.route_issued
             || self.creator.is_some()
             || self.withdrawal
             || p.participation != *participation
             || p.operation != establishment.operation
-            || p.ticket != establishment.ticket
             || p.payload != establishment.payload
             || p.semantics != establishment.semantics
             || !jobs.matches_materialization(&self.runtime, ticket)
@@ -1080,7 +1027,7 @@ impl ControlRequestCustody {
             .map_err(ControlRequestError::ActorTurn)?;
         let WorkerAction::Control {
             effect:
-                ControlEffect::CancelEstablishRoute {
+                ControlEffect::CancelHeaderRoute {
                     participation,
                     request,
                 },
@@ -1090,7 +1037,7 @@ impl ControlRequestCustody {
             return Err(ControlRequestError::WrongEffect);
         };
         if ticket.actor != self.actor
-            || *request != self.request()
+            || *request != self.request().decision_tag()
             || !self.route_issued
             || self
                 .ingress_projection()
@@ -1308,7 +1255,7 @@ impl ControlRequestCustody {
     pub(super) fn is_retired(&self) -> bool {
         self.retired
     }
-    pub(crate) fn request(&self) -> RequestReplyTag {
+    pub(crate) fn request(&self) -> RequestBinding {
         self.endpoint.request
     }
     pub(crate) fn input_id(&self) -> InputId {
@@ -1407,23 +1354,18 @@ impl ControlRequestCustody {
                 return Err(reject(ControlRequestError::IngressPending, command));
             };
             let matches_projection = matches!(&command,
-                ControlInput::Establish { request, participation, ticket, payload, semantics, .. }
-                if *request == projection.operation && *participation == projection.participation && *ticket == projection.ticket
+                ControlInput::CreationHeader { request, participation, payload, semantics, .. }
+                if *request == projection.operation && *participation == projection.participation
                     && *payload == projection.payload && *semantics == projection.semantics);
             if self.authority.is_none() || !self.started || !matches_projection {
                 return Err(reject(ControlRequestError::WrongRequest, command));
             }
         }
         let kind = match &command {
-            ControlInput::Acquire { request, .. }
-                if request.envelope().operation_id() == self.request().operation =>
+            ControlInput::Abort { .. } => RequestKind::Abort,
+            ControlInput::CreationHeader { request, .. }
+                if *request == self.request().operation =>
             {
-                RequestKind::Acquire {
-                    participation: request.participation(),
-                    valid_for: request.valid_for(),
-                }
-            }
-            ControlInput::Establish { request, .. } if *request == self.request().operation => {
                 RequestKind::Establish
             }
             ControlInput::CreateWithoutParticipationAddress { .. } => {
@@ -1504,9 +1446,17 @@ impl ControlRequestCustody {
         ControlRequestPublishRefusal,
     > {
         let reject = |error, ticket| ControlRequestPublishRefusal::Rejected { error, ticket };
-        let (settlement, decided_body) = match &ticket.effect {
+        let decision = match &ticket.effect {
             WorkerAction::ControlReply(reply) if reply.request == self.request() => {
-                (reply.settlement, reply.body.clone())
+                if !reply.body.matches(reply.result) {
+                    return Err(reject(ControlRequestError::BodyResultMismatch, ticket));
+                }
+                DirectoryDecision::Reply(reply.body.clone())
+            }
+            WorkerAction::ForwardAbort(original)
+                if *original == self.request() && matches!(self.kind, Some(RequestKind::Abort)) =>
+            {
+                DirectoryDecision::ForwardAbort
             }
             _ => return Err(reject(ControlRequestError::WrongRequest, ticket)),
         };
@@ -1528,52 +1478,31 @@ impl ControlRequestCustody {
             if let Err(error) = self.runtime.validate_effect_ticket(&ticket) {
                 return Err(reject(ControlRequestError::ActorTurn(error), ticket));
             }
-            if !decided_body.matches(settlement.result) {
-                return Err(reject(ControlRequestError::BodyResultMismatch, ticket));
-            }
-            match (self.kind, &decided_body) {
-                (
-                    Some(RequestKind::CreateWithoutParticipation),
-                    ControlReplyBody::CreateParticipation(_)
-                    | ControlReplyBody::Verdict(RequestResult::Outcome(
-                        OperationOutcome::OwnerFailed,
-                    )),
-                ) => {}
-                (Some(RequestKind::CreateWithoutParticipation), _)
-                | (_, ControlReplyBody::CreateParticipation(_)) => {
-                    return Err(reject(ControlRequestError::WrongEffect, ticket));
+            let event = if let DirectoryDecision::Reply(decided_body) = &decision {
+                match (self.kind, decided_body) {
+                    (
+                        Some(RequestKind::CreateWithoutParticipation),
+                        ControlReplyBody::CreateParticipation(_) | ControlReplyBody::Verdict(_),
+                    ) => {}
+                    (Some(RequestKind::CreateWithoutParticipation), _)
+                    | (_, ControlReplyBody::CreateParticipation(_)) => {
+                        return Err(reject(ControlRequestError::WrongEffect, ticket));
+                    }
+                    _ => {}
                 }
-                (
-                    Some(RequestKind::Acquire {
-                        participation,
-                        valid_for,
-                    }),
-                    ControlReplyBody::Admission(Ok(receipt)),
-                ) if receipt.participation() != participation
-                    || receipt.valid_for() != valid_for =>
-                {
-                    return Err(reject(
-                        ControlRequestError::AdmissionReceiptMismatch,
-                        ticket,
-                    ));
+
+                if matches!(self.kind, Some(RequestKind::Establish)) {
+                    super::request_observation::establish_event(
+                        self.request().operation,
+                        decided_body,
+                    )
+                } else {
+                    None
                 }
-                (
-                    Some(RequestKind::Acquire { .. }),
-                    ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Accepted)),
-                ) => {
-                    return Err(reject(ControlRequestError::MissingBody, ticket));
-                }
-                (Some(RequestKind::Establish), ControlReplyBody::Admission(_)) => {
-                    return Err(reject(ControlRequestError::WrongEffect, ticket));
-                }
-                _ => {}
-            }
-            let event = if matches!(self.kind, Some(RequestKind::Establish)) {
-                super::request_observation::establish_event(self.request().operation, &decided_body)
             } else {
                 None
             };
-            let body = Arc::new(decided_body);
+            let body = Arc::new(decision);
             if let Err((error, body)) =
                 self.runtime
                     .commit_reply(&ticket, &self.endpoint.reply, body)
@@ -1747,11 +1676,9 @@ mod tests {
         identity::{Generation, Tick},
         scope::ScopeError,
     };
-    use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    };
+
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_worker_decisions::{admission::AdmissionTicketConfig, control::ControlConfig};
+    use novarocks_worker_decisions::control::{ControlConfig, ControlCore};
     use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
     fn generation() -> Generation {
@@ -1772,7 +1699,7 @@ mod tests {
         ledger: RuntimeLedger,
         root: ProcessControlOwner,
         requests: BTreeMap<InputId, ControlRequestCustody>,
-        capability: AdmissionEpochCapability,
+
         participation: ParticipationRef,
     }
     struct HostInput {
@@ -1833,15 +1760,12 @@ mod tests {
             let core = ControlCore::new(
                 backend,
                 ControlConfig {
-                    step_budget: ControlCore::MAX_STEP_WORK,
+                    info_max_age: std::time::Duration::from_secs(60),
                 },
-                AdmissionTicketConfig::new(Duration::from_secs(5), Duration::from_secs(10))
-                    .unwrap(),
-                [9; 8],
                 MonotonicInstant::ORIGIN,
             )
             .unwrap();
-            let capability = core.admission().capability();
+
             let root = ProcessControlOwner::bootstrap(
                 &runtime,
                 &ledger,
@@ -1853,11 +1777,11 @@ mod tests {
                         mailbox: [4, 4, 4, 1],
                         max_batches: 8,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ControlActor::MAX_STEP_ACTIONS,
+                            crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
                         turn_budget: crate::control_runtime::actors::ControlActor::TURN_BUDGET,
-                        max_step_work: crate::control_runtime::actors::ControlActor::MAX_STEP_WORK,
+                        max_step_work: crate::control_runtime::actors::ControlActor::BATCH_COST,
                     },
                     admission_storage,
                 },
@@ -1875,7 +1799,6 @@ mod tests {
                 ledger,
                 root,
                 requests: BTreeMap::new(),
-                capability,
                 participation,
             }
         }
@@ -1898,16 +1821,9 @@ mod tests {
             (input, handle)
         }
         fn command(&self) -> ControlInput {
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    operation(),
-                    self.participation,
-                    // Core's five-second ticket limit produces the genuine
-                    // neutral AdmissionReply without an unpaid ticket holder.
-                    LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    self.capability,
-                ),
-                ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
+            ControlInput::CreateWithoutParticipationAddress {
+                participation: self.participation,
+                task: crate::control_runtime::actors::tests::task(self.participation, 1),
             }
         }
         fn submit(&mut self, input: InputId) {
@@ -1918,23 +1834,12 @@ mod tests {
                 .submit(command)
                 .unwrap();
         }
-        fn body(&mut self, input: InputId) {
-            for _ in 0..ControlCore::MAX_STEP_WORK {
-                let ticket = self.reply(input);
-                let projection = matches!(&ticket.effect, WorkerAction::AdmissionEpoch(_));
-                self.complete_body(ticket);
-                if !projection {
-                    return;
-                }
-            }
-            panic!("the original bounded Root step must expose its actual body");
-        }
         fn complete_body(&self, ticket: EffectTicket<WorkerAction>) {
-            if let WorkerAction::AdmissionEpoch(projection) = &ticket.effect {
+            if let WorkerAction::ControlRetention(projection) = &ticket.effect {
                 self.runtime
                     .commit_snapshot(
                         &ticket,
-                        &self.root.resources().admission_snapshot,
+                        &self.root.resources().directory_snapshot,
                         Arc::new(*projection),
                     )
                     .unwrap();
@@ -1943,11 +1848,7 @@ mod tests {
             let input = ticket.input;
             let completed = ticket.descriptor.id;
             self.runtime.effect_completed(ticket).unwrap();
-            for (descriptor, _) in self
-                .runtime
-                .effect_inventory(actor(), input, None, ControlCore::MAX_STEP_WORK)
-                .unwrap()
-            {
+            for (descriptor, _) in self.runtime.committed_effects(actor(), input).unwrap() {
                 if descriptor.dependencies.contains(&completed) {
                     self.runtime
                         .acknowledge_dependency(actor(), input, descriptor.id, completed)
@@ -1958,7 +1859,14 @@ mod tests {
         fn reply(&self, input: InputId) -> EffectTicket<WorkerAction> {
             let ready = self
                 .runtime
-                .ready_effects(actor(), input, ControlCore::MAX_STEP_WORK)
+                .ready_effects(
+                    actor(),
+                    input,
+                    self.runtime
+                        .committed_effects(actor(), input)
+                        .unwrap()
+                        .len(),
+                )
                 .unwrap();
             assert_eq!(ready.len(), 1);
             self.runtime.take_effect(actor(), input, ready[0]).unwrap()
@@ -1970,9 +1878,9 @@ mod tests {
             ticket
         }
         fn next_control_body(&mut self) -> EffectTicket<WorkerAction> {
-            for _ in 0..ControlCore::MAX_STEP_WORK {
+            loop {
                 let ticket = self.root.take_control_effect(64).unwrap().unwrap();
-                if matches!(&ticket.effect, WorkerAction::AdmissionEpoch(_)) {
+                if matches!(&ticket.effect, WorkerAction::ControlRetention(_)) {
                     let reference = crate::control_runtime::effect_dispatch::EffectRef {
                         input: ticket.input,
                         action: ticket.descriptor.id,
@@ -1983,7 +1891,6 @@ mod tests {
                     return ticket;
                 }
             }
-            panic!("the bounded Root publication prefix must expose its actual body");
         }
         fn complete_ordered_body(&mut self, ticket: EffectTicket<WorkerAction>) {
             let reference = crate::control_runtime::effect_dispatch::EffectRef {
@@ -2041,11 +1948,8 @@ mod tests {
         }
         fn finish_ordered_host_input(&mut self, host: HostInput) {
             self.root.index_control_effects(64).unwrap();
-            for _ in 0..ControlCore::MAX_STEP_WORK {
-                let original = self
-                    .runtime
-                    .effect_inventory(actor(), host.input, None, ControlCore::MAX_STEP_WORK)
-                    .unwrap();
+            loop {
+                let original = self.runtime.committed_effects(actor(), host.input).unwrap();
                 if original.iter().all(|(_, state)| {
                     *state == novarocks_control_runtime_core::effect::EffectState::Completed
                 }) {
@@ -2054,28 +1958,17 @@ mod tests {
                 }
                 let ticket = self
                     .root
-                    .take_control_effect(ControlCore::MAX_STEP_WORK)
+                    .take_control_effect(crate::control_runtime::actors::ControlActor::BATCH_SLOTS)
                     .unwrap()
                     .expect("the original HostInput still owns its actual effect");
                 match &ticket.effect {
-                    WorkerAction::AdmissionEpoch(_) => self.complete_ordered_body(ticket),
-                    WorkerAction::Control {
-                        effect: ControlEffect::WakeInternal,
-                        admitted: None,
-                    } => {
-                        assert_eq!(
-                            ticket.input, host.input,
-                            "this original batch's coalesced maintenance hint"
-                        );
-                        self.root.handoff_internal_wake(ticket).unwrap();
-                    }
+                    WorkerAction::ControlRetention(_) => self.complete_ordered_body(ticket),
                     _ => panic!(
                         "original HostInput {:?} inventory={original:?}; actual taken ticket input={:?}, descriptor={:?}, effect={:?}",
                         host.input, ticket.input, ticket.descriptor, ticket.effect
                     ),
                 }
             }
-            panic!("the original HostInput's finite effect prefix did not retire");
         }
         fn drain_original_internal_source(&mut self, now: Tick) {
             use crate::control_runtime::control_internal::InternalAdvance;
@@ -2083,9 +1976,7 @@ mod tests {
                 self.runtime.close_timer_source(actor()).unwrap(),
                 novarocks_control_runtime::actor_turn::TimerSourceState::ClosedDrained
             );
-            // The real source selects the Core's own coalesced continuation.
-            // This fixture never constructs a NextInternal command or cursor.
-            for _ in 0..ControlCore::MAX_STEP_WORK {
+            loop {
                 match self.root.advance_internal().unwrap() {
                     InternalAdvance::Idle => return,
                     InternalAdvance::Submitted(input) => {
@@ -2094,13 +1985,9 @@ mod tests {
                         while let Some(ticket) = self.root.take_control_effect(64).unwrap() {
                             assert_eq!(ticket.input, input);
                             match &ticket.effect {
-                                WorkerAction::AdmissionEpoch(_) => {
+                                WorkerAction::ControlRetention(_) => {
                                     self.complete_ordered_body(ticket)
                                 }
-                                WorkerAction::Control {
-                                    effect: ControlEffect::WakeInternal,
-                                    admitted: None,
-                                } => self.root.handoff_internal_wake(ticket).unwrap(),
                                 _ => panic!(
                                     "the original maintenance source emitted an unhandled actual effect: {:?}",
                                     ticket.effect
@@ -2113,7 +2000,6 @@ mod tests {
                     ),
                 }
             }
-            panic!("the original finite maintenance source did not reach idle");
         }
         fn finish_host_input(&self, mut host: HostInput) {
             self.runtime.retire_input(actor(), host.input).unwrap();
@@ -2202,7 +2088,7 @@ mod tests {
         assert!(!f.retire(input));
         f.submit(input);
         f.runtime.poll_one(Tick(1)).unwrap();
-        f.body(input);
+
         let reply = f.reply(input);
         f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
         assert!(!f.retire(input));
@@ -2216,9 +2102,10 @@ mod tests {
         );
         let delivery = handle.try_take().unwrap();
         assert!(matches!(
-            delivery.body(),
-            ControlReplyBody::Admission(Err(OperationOutcome::InvalidStateOrRequest))
-        ));
+                    delivery.body(),
+        DirectoryDecision::Reply(ControlReplyBody::CreateParticipation(body))
+         if matches!(body.as_ref(),novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::ParticipationNotEstablished)))
+                ));
         assert!(handle.try_take().is_none());
         drop(handle);
         assert!(
@@ -2249,7 +2136,7 @@ mod tests {
         assert_eq!(f.root.request_ready().registered() as u64, 1);
         f.submit(input);
         f.runtime.poll_one(Tick(1)).unwrap();
-        f.body(input);
+
         let reply = f.reply(input);
         f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
         assert!(
@@ -2269,8 +2156,7 @@ mod tests {
         f.submit(first);
         f.submit(second);
         f.runtime.poll_one(Tick(1)).unwrap();
-        f.body(first);
-        f.body(second);
+
         let reply_a = f.reply(first);
         let refused = f
             .requests
@@ -2317,7 +2203,7 @@ mod tests {
             drop(handle);
             f.submit(input);
             f.runtime.poll_one(Tick(step as u64 + 1)).unwrap();
-            f.body(input);
+
             let reply = f.reply(input);
             f.requests.get_mut(&input).unwrap().publish(reply).unwrap();
             assert!(f.retire(input));
@@ -2338,8 +2224,7 @@ mod tests {
         second.submit(input_b);
         first.runtime.poll_one(Tick(1)).unwrap();
         second.runtime.poll_one(Tick(1)).unwrap();
-        first.body(input_a);
-        second.body(input_b);
+
         let reply_a = first.reply(input_a);
         let refusal = second
             .requests
@@ -2389,11 +2274,11 @@ mod tests {
         use novarocks_execution_types::{
             ContentFingerprint, CredentialDomainId, CredentialEpoch, ParticipationState,
         };
-        use novarocks_worker_decisions::{control::EstablishSemanticFacts, creation::PayloadId};
+        use novarocks_worker_decisions::{control::HeaderFacts, creation::PayloadId};
         let participation_storage = StorageNeed {
             inputs: 1,
             batches: 1,
-            effects: ControlCore::MAX_STEP_WORK,
+            effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
             captures: 1,
             work: 1,
             ..StorageNeed::default()
@@ -2401,7 +2286,7 @@ mod tests {
         let host_storage = StorageNeed {
             inputs: 1,
             batches: 1,
-            effects: ControlCore::MAX_STEP_WORK,
+            effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
             work: 1,
             ..StorageNeed::default()
         };
@@ -2428,69 +2313,17 @@ mod tests {
         // Exactly one process-owned source pays its original one Work,
         // input/batch, fixed effect inventory and capture; Requests stays two.
         f.root.enable_internal_source().unwrap();
-        let (acquire, mut acquire_handle) = f.admit();
-        let command = ControlInput::Acquire {
-            request: AcquireParticipationAdmissionTicket::new(
-                operation(),
-                f.participation,
-                LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                f.capability,
-            ),
-            ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-        };
-        f.requests
-            .get_mut(&acquire)
-            .unwrap()
-            .submit(command)
-            .unwrap();
-        f.runtime.poll_one(Tick(1)).unwrap();
-        let grant = f.ordered_reply(acquire);
-        let receipt = match &grant.effect {
-            WorkerAction::Control {
-                effect:
-                    ControlEffect::AdmissionReply {
-                        result: Ok(receipt),
-                        ..
-                    },
-                admitted: None,
-            } => *receipt,
-            other => panic!("the original metadata-only ticket receipt: {other:?}"),
-        };
-        assert_eq!(receipt.participation(), f.participation);
-        f.complete_ordered_body(grant);
-        let reply = f.ordered_reply(acquire);
-        let reference = EffectRef {
-            input: reply.input,
-            action: reply.descriptor.id,
-        };
-        f.requests
-            .get_mut(&acquire)
-            .unwrap()
-            .publish(reply)
-            .unwrap();
-        f.root.control_completion_observed(reference).unwrap();
-        let delivered = acquire_handle.try_take().unwrap();
-        assert!(
-            matches!(delivered.body(), ControlReplyBody::Admission(Ok(actual)) if *actual == receipt)
-        );
-        drop(delivered);
-        assert!(f.retire(acquire));
-        drop(acquire_handle);
-
-        assert_eq!(f.root.request_ready().registered() as u64, 0);
-
         let mut bytes = [12; 16];
         bytes[6] = 0x70;
         bytes[8] = 0x80;
         let operation = TaskOperationId::try_from_bytes(bytes).unwrap();
         let (establish, external) = f.admit_operation(operation);
         let participation = f.participation;
-        let establish_command = || ControlInput::Establish {
+        let establish_command = || ControlInput::CreationHeader {
             request: operation,
             participation,
-            ticket: receipt.ticket_id(),
             payload: PayloadId(1),
-            semantics: EstablishSemanticFacts {
+            semantics: HeaderFacts {
                 requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([1; 16]),
                 shared_filter: ContentFingerprint::from_bytes([2; 16]),
@@ -2500,9 +2333,8 @@ mod tests {
                 query_options: ContentFingerprint::from_bytes([3; 16]),
                 credential_domain_id: CredentialDomainId::new(1),
                 credential_epoch: CredentialEpoch::new(1).unwrap(),
-                initial_lease_valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
             },
-            generation: generation(),
+            generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
         };
         f.requests
             .get_mut(&establish)
@@ -2521,7 +2353,9 @@ mod tests {
                         ..
                     },
                 admitted: Some(original),
-            } if *participation == f.participation && reservation == original => *reservation,
+            } if *participation == f.participation && reservation.get() == original.get() => {
+                *original
+            }
             _ => panic!("the real establish must issue its own materialization guard"),
         };
         let guard = f
@@ -2575,15 +2409,14 @@ mod tests {
             Arc::new(ParticipationState::Absent),
         );
         let materialized = f.host_input(
-            ControlInput::EstablishmentDecided {
+            ControlInput::HeaderDecided {
                 participation: f.participation,
-                decision:
-                    novarocks_worker_decisions::participation::ParticipationEstablishmentDecision {
-                        state: ParticipationState::Aborting,
-                        outcome: Ok(OperationOutcome::OwnerFailed),
-                        acknowledgement: None,
-                        decided_at: MonotonicInstant::from_origin(Duration::from_nanos(3)),
-                    },
+                decision: novarocks_worker_decisions::participation::HeaderDecision {
+                    state: ParticipationState::Aborting,
+                    outcome: Ok(OperationOutcome::OwnerFailed),
+                    acknowledgement: None,
+                    decided_at: MonotonicInstant::from_origin(Duration::from_nanos(3)),
+                },
             },
             host_storage,
         );
@@ -2605,8 +2438,6 @@ mod tests {
         assert_eq!(*route.read(), ParticipationState::Absent);
         f.publish_route(route_ticket, &route);
         assert_eq!(*route.read(), ParticipationState::Aborting);
-        let body = f.ordered_reply(materialized.input);
-        f.complete_ordered_body(body);
         let final_reply = f.ordered_reply(materialized.input);
         let reference = EffectRef {
             input: final_reply.input,
@@ -2628,7 +2459,7 @@ mod tests {
         let routed_request = match &joined_body.effect {
             WorkerAction::Control {
                 effect:
-                    ControlEffect::RouteEstablish {
+                    ControlEffect::RouteHeader {
                         participation,
                         request,
                     },
@@ -2642,7 +2473,7 @@ mod tests {
         f.complete_ordered_body(joined_body);
         assert!(!f.retire(joined));
         let routed_result = f.host_input(
-            ControlInput::RoutedEstablishFinished {
+            ControlInput::RoutedHeaderFinished {
                 participation: f.participation,
                 request: routed_request,
                 result: Ok(OperationOutcome::InvalidStateOrRequest),
@@ -2655,7 +2486,7 @@ mod tests {
         let joined_reply = f.ordered_reply(routed_result.input);
         assert!(
             matches!(&joined_reply.effect, WorkerAction::ControlReply(reply)
-            if reply.request == routed_request && reply.result == RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest))
+            if reply.request.decision_tag() == routed_request && reply.result == RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest))
         );
         let reference = EffectRef {
             input: joined_reply.input,
@@ -2673,7 +2504,7 @@ mod tests {
         assert!(f.requests[&establish].endpoint.reply.is_committed());
         assert!(
             f.runtime
-                .effect_inventory(actor(), establish, None, ControlCore::MAX_STEP_WORK)
+                .committed_effects(actor(), establish)
                 .unwrap()
                 .iter()
                 .any(
@@ -2729,10 +2560,7 @@ mod tests {
         let retained = f.host_input(
             ControlInput::ExecutionRetired {
                 participation: f.participation,
-                retirement:
-                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
-                        close_epoch: generation(),
-                    },
+                retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             host_storage,
         );
@@ -2748,7 +2576,7 @@ mod tests {
         assert!(
             matches!(&retire_participation.effect, WorkerAction::Control {
             effect: ControlEffect::RetireReservation(actual), admitted: None,
-        } if *actual == participation_capacity.id())
+        } if actual.get() == participation_capacity.id().get())
         );
         participation_work.body_exited().unwrap();
         participation_work.captures_exited().unwrap();
@@ -2762,10 +2590,7 @@ mod tests {
         let expired = f.host_input(
             ControlInput::ParticipationExpired {
                 participation: f.participation,
-                retirement:
-                    novarocks_worker_decisions::retention::ParticipationRetirementIdentity::Protocol {
-                        close_epoch: generation(),
-                    },
+                retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             host_storage,
         );

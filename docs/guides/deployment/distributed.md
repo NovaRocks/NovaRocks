@@ -130,8 +130,8 @@ handler 前拒绝错误域，不转发到另一条 listener：
 
 | worker endpoint | 接受的方法 |
 | --- | --- |
-| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
-| Control | `ApplyTaskControlOperations`、`Heartbeat` |
+| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`GetFinalParticipationInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
+| Control | `ApplyTaskControlOperations`、`Heartbeat`、`FetchCatalogManifestPage`、`GetMemoryInfo` |
 
 `TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已采纳的快照和未覆盖项控制后续发送，重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0347](../../adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)。
 
@@ -235,7 +235,7 @@ task.termination-timeout=1m
 
 采用 Trino 时长语法，支持 `ns`、`us`、`ms`、`s`、`m`、`h`、`d`。最小值是 `1ms`，换算到毫秒之前就会拒绝 `0.9ms`。用 `bin/launcher run --etc-dir DIR --print-config` 和启动日志核对各角色的生效值。旧程序可能拒绝显式设置该键，回退前核对对应版本的支持矩阵。
 
-- coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。例如 `novarocks.properties` 中的 `novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms` 仍约束逻辑执行的远端清理，设置更长的本地期限不会续期。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
+- coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。远端清理的重试窗口由 `query.remote-task.max-error-duration` 给出，增加本地等待时间不能延长已开始的远端清理。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
 - 已成功结算的语句在残余已交接且进入本地清理后才开始计时。超期的本地 GC 不改写成功结果。正常分页、慢客户端产生的背压和单纯的远端等待不触发这项计时。
 - worker 在原位置观察停止中的 Task、参与和 Root producer。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
 
@@ -251,11 +251,38 @@ task.termination-timeout=1m
 [配置支持矩阵](config-support.md)，也可用部署版本的 `--config-support` 查看声明。
 Trino 属性按外部版本、别名及支持分类诊断，见 [ADR-0346](../../adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)。
 
-保留 coordinator 的 `novarocks.runtime.task-dispatch-{create,update,lifecycle}-permits`。
-部署窗口沿用 Create 许可。`task-dispatch-control-permits` 默认 4，仍供宿主和报告存储使用，
-不限制一次取消能推进的操作总数。`task-{query-worker,worker}-max-queued-{operations,bytes}`
-管理实际普通发送队列。保留 `task-operation-*` 的组批、排队和等待参数。
-`coordinator-workload.logical-*` 中的参与票据、建立、行投递和远端清理期限仍由原宿主使用。
+### 参与创建、断流和关闭
+
+coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 worker。每个 Task 单独接管。
+收到 Release 或 Abort 确认表示该参与已封闭，不能据此判断所有工作都已退出。
+最终计数来自实际停止的 Task。运行时过滤器信息只在有需求、关闭已确认和计数齐备时按参与读取一次。
+原语句可以先归还许可。统计缺项不会按零填充，迟到的详情也不改写已发布的终页。
+
+在各角色的 `config.properties` 中按需设置以下时长。使用默认值时无需显式添加。
+
+| 角色 | 属性 | 默认值 | 起算条件 |
+|---|---|---|---|
+| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。清理从首次清理决定起另计同长窗口 |
+| worker | `task.client.timeout` | `2m` | 没有有效订阅时，从断流和最近有效访问两者较晚的时刻起算 |
+| worker | `task.info.max-age` | `5m` | 对应终态信息首次记入，重放和读取不续期 |
+
+部署时分别用 `bin/launcher run --etc-dir DIR --print-config` 检查两端。
+较长的重试窗口加最长单次调用，须短于 worker 放弃期，后者又须短于保留期。
+默认值满足 `60s + 15s < 120s < 300s`。给最后的在途调用留出时间，并让保留期覆盖合法重放。
+单个进程只检查自己负责的属性。创建或单发头默认最多 15 秒，轻操作默认最多 5 秒，
+沿用 `novarocks.runtime.task-operation-{create,update}-wait-cap-ms`。重试不能延长原期限。
+
+从 `novarocks.properties` 删除以下旧键。表中省略 `novarocks.runtime.` 前缀，
+旧的 `backend` 和 `frontend-workload` 别名一并删除。
+
+| 删除的键 | 现行机制 |
+|---|---|
+| `task-dispatch-{create,update,lifecycle}-permits`、`task-{query-worker,worker}-max-queued-{operations,bytes}` | 按目标连接实际就绪发送，等待可取消 |
+| `task-operation-{max-batch-items,batch-target-encoded-bytes,queue-residence-ms}` | 按真实请求和回复边界组批，等待计入原操作时限 |
+| `participation-lease-{min,max}-ms` | 使用当前订阅与有效访问判断失联 |
+| `coordinator-workload.logical-{participation-admission-issue-capacity,participation-establish-capacity,remote-cleanup-timeout-ms}` | 首批创建，远端清理独立计时 |
+
+保留 `task-dispatch-control-permits`，默认 4，用于宿主控制和回报存储。行投递和 split 专用设置继续生效。
 各键的真实拼写和角色见[配置矩阵](config-support.md)。
 
 升级前保存原版本程序和各角色整套目录，按下文[升级集群](#升级集群)切换。
@@ -355,6 +382,11 @@ file.refresh-period=5s
 
 Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进程、端点、方向和通信类别。
 握手和首个认证请求受原期限保护。长订阅与短观察分开拨号，同代并发拨号共享结果。
+每个实际参与的 worker 进程使用独立的状态订阅。coordinator 在同一目标的基础连接流位
+已满时按需扩展长订阅连接，已有流保持原位，额外连接空闲后回收。请按峰值流数和换代重叠
+估算文件描述符及认证开销。读取最终 Task 信息和参与的运行时过滤器信息走短观察连接。
+HTTP/2 保活间隔和超时默认各 60 秒。断网检测结束后才开始计算无订阅时间。
+同一连接的其他查询、连接 PING 和已替换订阅的迟到退出都不能刷新这次参与的活性。
 连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
 版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
 
@@ -405,11 +437,8 @@ Scope 失效和按类型分类的容量事务结果；`exhausted` 仍是普通�
 保留准确类别，该区间不输出，其它原指标仍可采集。
 Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；
 queued 不等于实际执行器排队，body 退出也不等于报告已消费或额度已归还。
-`novarocks_worker_admission{resource}` 的逻辑票据数是元数据观察，
-不授予容量，也不证明真实退出。
-`novarocks_protocol_retention{owner,resource}` 分别观察 `context`、`ticket`、
-`control` 与 `inbound` 原保管者的记录库存。`ticket_records`、`acquisition_decisions`、
-`replay_decisions` 不等同于 `logical_live_grants`；拒绝重放可有 decision 而无 ticket。
+`novarocks_protocol_retention{owner,resource}` 按 `participation`、`control` 和 `inbound`
+区分记录。删除旧票据的库存和重放面板。参与目录、执行中的 Task 和实际持有的资源分别观察。
 `compact_participations` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
 保管者，冷 Core 后失败时二者可以重叠。失败 Core 未提供的 `decided_task_records`
 明确不可用，不从目录数或 Task 地址反推。`control{directory_records}` 仅是 Root 原目录行数，

@@ -19,19 +19,14 @@
 //! install a Join. A Backend completion consumes its original row obligation
 //! after the same Join and original role observations, never a numeric hint.
 
-use super::transport::SendKey;
 use novarocks_control_runtime::{
     completion::ReportSlot,
     exit_custody::{ExitCustody, ExitCustodyError, ExitCustodyPhase, ExitObligation},
     exit_work::{ExitWorkError, PanicSink, run_blocking, run_future},
-    obligation::ReservationObligation,
     reported_work::ReportedWork,
     transaction::{RuntimeError, ScopeHandle},
 };
-use novarocks_control_runtime_core::{
-    completion::ConsumerKind,
-    identity::{ConsumerId, ReservationId, WorkId},
-};
+use novarocks_control_runtime_core::{completion::ConsumerKind, identity::ConsumerId};
 use std::{
     future::Future,
     mem::ManuallyDrop,
@@ -505,115 +500,15 @@ enum TransportRegistrationState {
     Unattached,
     Issued,
 }
-struct OriginalSendQueue {
-    partition: ReservationId,
-    quota: QueueReturn,
-    keys: Arc<[SendKey]>,
-}
-enum QueueReturn {
-    Lent,
-    Staged(ReservationObligation),
-    Taken,
-}
-impl OriginalSendQueue {
-    fn take_quota(&mut self) -> Option<ReservationObligation> {
-        if !matches!(self.quota, QueueReturn::Staged(_)) {
-            return None;
-        }
-        let QueueReturn::Staged(queue) = std::mem::replace(&mut self.quota, QueueReturn::Taken)
-        else {
-            unreachable!("qualified original queue")
-        };
-        Some(queue)
-    }
-}
 struct TransportRegistration {
     scope: ScopeHandle,
-    parent: WorkId,
     state: Mutex<TransportRegistrationState>,
-    send: Mutex<Option<OriginalSendQueue>>,
     actor_result: Mutex<actor_result::ActorResultState>,
     retained: Mutex<Option<Arc<Self>>>,
 }
 #[derive(Clone)]
 pub(crate) struct TransportJoinRegistration {
     original: Weak<TransportRegistration>,
-}
-impl TransportJoinRegistration {
-    /// Bind the actual queue partition to the original ordered operation keys.
-    pub(crate) fn register_send(
-        &self,
-        partition: &ReservationObligation,
-        keys: Arc<[SendKey]>,
-    ) -> bool {
-        assert!(!keys.is_empty(), "one original input for every send member");
-        let Some(record) = self.original.upgrade() else {
-            return false;
-        };
-        if !partition.belongs_to_bound_work(&record.scope, record.parent) {
-            return false;
-        }
-        let state = record
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !matches!(*state, TransportRegistrationState::Unattached) {
-            return false;
-        }
-        let mut send = record
-            .send
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if send.is_some() {
-            return false;
-        }
-        *send = Some(OriginalSendQueue {
-            partition: partition.id(),
-            quota: QueueReturn::Lent,
-            keys,
-        });
-        true
-    }
-
-    pub(crate) fn matches_send(&self, partition: ReservationId, keys: &Arc<[SendKey]>) -> bool {
-        self.original.upgrade().is_some_and(|record| {
-            record
-                .send
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .is_some_and(|send| send.partition == partition && Arc::ptr_eq(&send.keys, keys))
-        })
-    }
-
-    pub(crate) fn same_send_owner(&self, other: &Self) -> bool {
-        self.original.ptr_eq(&other.original)
-    }
-
-    /// The capture returns the actual partition without refunding anything.
-    pub(crate) fn stage_queue(
-        &self,
-        queue: ReservationObligation,
-    ) -> Result<(), ReservationObligation> {
-        let Some(record) = self.original.upgrade() else {
-            return Err(queue);
-        };
-        if !queue.belongs_to(&record.scope) {
-            return Err(queue);
-        }
-        let mut send = record
-            .send
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(send) = send.as_mut() else {
-            return Err(queue);
-        };
-        if send.partition != queue.id() || !matches!(send.quota, QueueReturn::Lent) {
-            return Err(queue);
-        }
-        send.quota = QueueReturn::Staged(queue);
-        Ok(())
-    }
 }
 #[must_use = "retain parent custody until physical returns and all children exit"]
 pub(crate) struct OriginalTransportJoinObligation {
@@ -706,13 +601,10 @@ impl OriginalTransportJoinObligation {
         panic: PanicSink,
     ) -> Result<(Self, ExitObligation, TransportJoinHandoff), CustodyRefusal> {
         let scope = original.work().scope().clone();
-        let parent = original.work().id();
         let (role, exit) = OriginalRole::new(original, observer, panic)?;
         let transport_registration = Arc::new(TransportRegistration {
             scope,
-            parent,
             state: Mutex::new(TransportRegistrationState::Unattached),
-            send: Mutex::new(None),
             actor_result: Mutex::new(actor_result::ActorResultState::Unbound),
             retained: Mutex::new(None),
         });
@@ -761,7 +653,7 @@ impl OriginalTransportJoinObligation {
     pub(crate) fn poll_shared_completion(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<Option<ReservationObligation>, CustodyError>> {
+    ) -> Poll<Result<(), CustodyError>> {
         match self.role.poll_join(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -779,22 +671,8 @@ impl OriginalTransportJoinObligation {
         if !matches!(*state, TransportRegistrationState::Unattached) {
             return Poll::Ready(Err(CustodyError::CompletionAlreadyIssued));
         }
-        // The capture stages the partition. Only observing the original Join
-        // and local report permits the actor to release it.
-        let mut send = self
-            .transport_registration
-            .send
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let queue = match send.as_mut() {
-            Some(send) => Some(
-                send.take_quota()
-                    .ok_or(CustodyError::OriginalCapturesUnresolved)?,
-            ),
-            None => None,
-        };
         *state = TransportRegistrationState::Issued;
-        Poll::Ready(Ok(queue))
+        Poll::Ready(Ok(()))
     }
     /// Retire only the original unused local role after factory/spawn failed
     /// without returning a Join. This emits no Backend completion and releases
@@ -814,14 +692,8 @@ impl OriginalTransportJoinObligation {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()),
             TransportRegistrationState::Unattached
-        ) || self
-            .transport_registration
-            .send
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .is_some()
-            || self.role.report.publication_state()?
-                != novarocks_control_runtime_core::completion::SlotState::RevokedUnused
+        ) || self.role.report.publication_state()?
+            != novarocks_control_runtime_core::completion::SlotState::RevokedUnused
             || !self.role.custody.actual_exit_ready()?
         {
             return Ok(false);

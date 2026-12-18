@@ -17,50 +17,29 @@
 
 //! The original Task row owns the initial domain journal. Accepted publication
 //! precedes classification; actual installation supplies queued depths before
-//! the same bounded journal commits. No separate host-side domain authority exists.
+//! the prepared domain journal commits. No separate host-side domain authority exists.
 
-use super::{CoreError, LiveParticipationCore, ParticipationEffect, ParticipationStep, TaskShape};
+use super::{CoreError, ParticipationCore, ParticipationEffect, ParticipationStep, TaskShape};
 use crate::{
     creation::{AdmissionPort, AdmissionRefusal, CreationCost},
-    domain::{TaskDomainInput, TaskDomainTransaction, TaskDomainTransactionProgress, TaskDomains},
+    domain::{TaskDomainInput, TaskDomainTransaction, TaskDomains},
     task::CreationPhase,
 };
 use novarocks_execution_types::{
-    DomainConflict, TaskConclusion, TaskDomainReceipt, TaskFailurePhase, TaskIdentity,
-    TerminationDetail,
+    TaskConclusion, TaskFailurePhase, TaskIdentity, TerminationDetail,
 };
 use std::sync::Arc;
 
 #[derive(Debug)]
 pub(crate) enum InitialCreation {
-    Projecting {
-        transaction: TaskDomainTransaction,
-    },
     AwaitingPreparationFailure,
+    // The Task row outlives installation. Keep its temporary projection off
+    // the row once the host has committed or discarded it.
     AwaitingInstallation {
-        transaction: TaskDomainTransaction,
-    },
-    Completing {
-        transaction: TaskDomainTransaction,
-    },
-    RollingBack {
-        transaction: TaskDomainTransaction,
-        finish: InitialFinish,
-    },
-    DisposingReceipts {
-        domains: TaskDomains,
-        receipts: Vec<TaskDomainReceipt>,
-        finish: InitialFinish,
+        transaction: Box<TaskDomainTransaction>,
     },
 }
-#[derive(Debug)]
-pub(crate) enum InitialFinish {
-    Install,
-    RejectPreparation(DomainConflict),
-    AlreadyDecided,
-}
-
-impl LiveParticipationCore {
+impl ParticipationCore {
     pub(super) fn loaded_task(
         &mut self,
         task: TaskIdentity,
@@ -80,52 +59,42 @@ impl LiveParticipationCore {
         }
         let domains =
             TaskDomains::from_frozen_shape(shape.split_nodes, shape.edges, shape.destinations);
-        let transaction = TaskDomainTransaction::new(domains, initial_domains);
-        // Initial-domain validity is a preparation result, not a new
-        // pre-Accepted refusal. Reserve and publish the original Accepted
-        // entity before classifying its journal, just as the production
-        // acceptance boundary did before this owner migration.
-        self.tasks
-            .get_mut(&task)
-            .expect("original loading Task")
-            .initial_creation = Some(InitialCreation::Projecting { transaction });
+        let transaction = Box::new(TaskDomainTransaction::new(domains, initial_domains));
+        // Publish the original Accepted decision before the initial projection.
+        // A conflict is a preparation failure and cannot retract that decision.
+        record.initial_creation = Some(InitialCreation::AwaitingInstallation { transaction });
         self.loaded(task, result, Arc::new(Vec::new()), capacity, step)?;
-        let initial = self
-            .tasks
-            .get_mut(&task)
-            .expect("original Task")
-            .initial_creation
-            .take()
-            .expect("original initial journal");
-        let InitialCreation::Projecting { mut transaction } = initial else {
+        let record = self.tasks.get_mut(&task).expect("original loading Task");
+        let Some(InitialCreation::AwaitingInstallation { mut transaction }) =
+            record.initial_creation.take()
+        else {
             return Err(CoreError::IllegalFact);
         };
-        let initial = if self.tasks[&task].phase == CreationPhase::Accepted {
-            InitialCreation::Projecting { transaction }
-        } else {
-            transaction.rollback(DomainConflict::NotMonotonic);
-            InitialCreation::RollingBack {
-                transaction,
-                finish: InitialFinish::AlreadyDecided,
+        if !record.accepted() {
+            self.task_domains.insert(task, transaction.rollback());
+            self.finish_initial_creation(task, step)?;
+            return Ok(());
+        }
+        let (progressions, refusal) = match transaction.project() {
+            Ok(()) => {
+                let progressions = transaction.progressions();
+                record.initial_creation =
+                    Some(InitialCreation::AwaitingInstallation { transaction });
+                (progressions, None)
+            }
+            Err(conflict) => {
+                self.task_domains.insert(task, transaction.rollback());
+                record.initial_creation = Some(InitialCreation::AwaitingPreparationFailure);
+                (Arc::new(Vec::new()), Some(conflict))
             }
         };
-        self.continue_initial_creation(task, initial, step);
-        Ok(())
-    }
-
-    fn continue_initial_creation(
-        &mut self,
-        task: TaskIdentity,
-        initial: InitialCreation,
-        step: &mut ParticipationStep,
-    ) {
-        self.tasks
-            .get_mut(&task)
-            .expect("original initial Task row")
-            .initial_creation = Some(initial);
-        self.runnable_task_domains.insert(task);
         step.effects
-            .push(ParticipationEffect::ContinueTaskDomain { task });
+            .push(ParticipationEffect::InitialPreparationReady {
+                task,
+                progressions,
+                refusal,
+            });
+        Ok(())
     }
 
     pub(super) fn installed_task(
@@ -141,24 +110,25 @@ impl LiveParticipationCore {
             .initial_creation
             .take()
             .ok_or(CoreError::IllegalFact)?;
-        let InitialCreation::AwaitingInstallation { mut transaction } = initial else {
+        let InitialCreation::AwaitingInstallation { transaction } = initial else {
             record.initial_creation = Some(initial);
             return Err(CoreError::IllegalFact);
         };
-        if !transaction.begin_completion(initial_queued) {
+        if !transaction.can_commit(&initial_queued) {
             record.initial_creation = Some(InitialCreation::AwaitingInstallation { transaction });
             return Err(CoreError::IllegalFact);
         }
         // The execution sampler is enabled only after capturing the initial
         // queue set. An already delivered periodic sample is therefore newer.
         record.pending_split_progress.get_or_insert(split_progress);
-        self.continue_initial_creation(task, InitialCreation::Completing { transaction }, step);
-        Ok(())
+        let (domains, receipts, _) = transaction.commit(initial_queued);
+        self.task_domains.insert(task, domains);
+        record.initial_domain_receipts = Arc::new(receipts);
+        self.publish_installation(task, step)?;
+        self.finish_initial_creation(task, step)
     }
 
-    /// Failure without Installed cannot strand an already Accepted journal.
-    /// Only the original preparation's physical exit enables this rollback;
-    /// a terminal proposal alone is not the host application's completion.
+    /// Only actual preparation exit permits discarding an uninstalled projection.
     pub(super) fn resume_initial_after_preparation_exit(
         &mut self,
         task: TaskIdentity,
@@ -171,186 +141,21 @@ impl LiveParticipationCore {
         let Some(initial) = record.initial_creation.take() else {
             return Ok(());
         };
-        match initial {
-            InitialCreation::AwaitingInstallation { mut transaction } => {
-                transaction.rollback(DomainConflict::NotMonotonic);
-                self.continue_initial_creation(
-                    task,
-                    InitialCreation::RollingBack {
-                        transaction,
-                        finish: InitialFinish::AlreadyDecided,
-                    },
-                    step,
-                );
-            }
-            InitialCreation::AwaitingPreparationFailure => {
-                step.effects
-                    .push(ParticipationEffect::WakeTaskDomains { task });
-                self.retire_if_ready(task, step)?;
-            }
-            initial => record.initial_creation = Some(initial),
+        if let InitialCreation::AwaitingInstallation { transaction } = initial {
+            self.task_domains.insert(task, transaction.rollback());
         }
-        Ok(())
+        self.finish_initial_creation(task, step)
     }
 
-    pub(super) fn advance_initial_creation(
+    fn finish_initial_creation(
         &mut self,
         task: TaskIdentity,
-        _capacity: &mut impl AdmissionPort,
         step: &mut ParticipationStep,
     ) -> Result<(), CoreError> {
-        use TaskDomainTransactionProgress as P;
-        self.flush(task, step)?;
-        let initial = self
-            .tasks
-            .get_mut(&task)
-            .ok_or(CoreError::UnknownTask)?
-            .initial_creation
-            .take()
-            .ok_or(CoreError::IllegalFact)?;
-        self.runnable_task_domains.remove(&task);
-        match initial {
-            InitialCreation::Projecting { mut transaction } => match transaction.advance() {
-                P::Pending => self.continue_initial_creation(
-                    task,
-                    InitialCreation::Projecting { transaction },
-                    step,
-                ),
-                P::Ready => {
-                    let progressions = transaction.progressions();
-                    let record = self.tasks.get_mut(&task).expect("original Accepted Task");
-                    record.initial_creation =
-                        Some(InitialCreation::AwaitingInstallation { transaction });
-                    step.effects
-                        .push(ParticipationEffect::InitialPreparationReady {
-                            task,
-                            progressions,
-                            refusal: None,
-                        });
-                }
-                P::RolledBack(conflict) => {
-                    let (domains, receipts, _) = transaction.into_result();
-                    self.continue_initial_creation(
-                        task,
-                        InitialCreation::DisposingReceipts {
-                            domains,
-                            receipts,
-                            finish: InitialFinish::RejectPreparation(conflict),
-                        },
-                        step,
-                    );
-                }
-                P::Complete => return Err(CoreError::IllegalFact),
-            },
-            InitialCreation::Completing { mut transaction } => match transaction.advance() {
-                P::Pending => self.continue_initial_creation(
-                    task,
-                    InitialCreation::Completing { transaction },
-                    step,
-                ),
-                P::Complete => {
-                    let (domains, receipts, _) = transaction.into_result();
-                    self.continue_initial_creation(
-                        task,
-                        InitialCreation::DisposingReceipts {
-                            domains,
-                            receipts,
-                            finish: InitialFinish::Install,
-                        },
-                        step,
-                    );
-                }
-                P::Ready | P::RolledBack(_) => return Err(CoreError::IllegalFact),
-            },
-            InitialCreation::RollingBack {
-                mut transaction,
-                finish,
-            } => match transaction.advance() {
-                P::Pending => self.continue_initial_creation(
-                    task,
-                    InitialCreation::RollingBack {
-                        transaction,
-                        finish,
-                    },
-                    step,
-                ),
-                P::RolledBack(_) => {
-                    let (domains, receipts, _) = transaction.into_result();
-                    self.continue_initial_creation(
-                        task,
-                        InitialCreation::DisposingReceipts {
-                            domains,
-                            receipts,
-                            finish,
-                        },
-                        step,
-                    );
-                }
-                P::Ready | P::Complete => return Err(CoreError::IllegalFact),
-            },
-            InitialCreation::DisposingReceipts {
-                domains,
-                mut receipts,
-                finish,
-            } => {
-                if matches!(finish, InitialFinish::Install) {
-                    // Move the actual original receipt vector; do not clone
-                    // an arbitrary member set in this bounded Core step.
-                    self.tasks
-                        .get_mut(&task)
-                        .expect("original installed Task")
-                        .initial_domain_receipts = Arc::new(receipts);
-                    self.task_domains.insert(task, domains);
-                    self.publish_installation(task, step)?;
-                    step.effects
-                        .push(ParticipationEffect::WakeTaskDomains { task });
-                    self.retire_if_ready(task, step)?;
-                    return Ok(());
-                }
-                // Each receipt contains only neutral IDs/scalars and primitive
-                // member Vecs. Dispose at most one original entry this turn.
-                if receipts.pop().is_some() {
-                    self.continue_initial_creation(
-                        task,
-                        InitialCreation::DisposingReceipts {
-                            domains,
-                            receipts,
-                            finish,
-                        },
-                        step,
-                    );
-                } else {
-                    self.task_domains.insert(task, domains);
-                    match finish {
-                        InitialFinish::Install => self.publish_installation(task, step)?,
-                        InitialFinish::RejectPreparation(conflict) => {
-                            let record = self.tasks.get_mut(&task).expect("original Accepted Task");
-                            record.initial_creation =
-                                Some(InitialCreation::AwaitingPreparationFailure);
-                            step.effects
-                                .push(ParticipationEffect::InitialPreparationReady {
-                                    task,
-                                    progressions: Arc::new(Vec::new()),
-                                    refusal: Some(conflict),
-                                });
-                        }
-                        InitialFinish::AlreadyDecided => {}
-                    }
-                    step.effects
-                        .push(ParticipationEffect::WakeTaskDomains { task });
-                    self.retire_if_ready(task, step)?;
-                }
-            }
-            initial @ (InitialCreation::AwaitingInstallation { .. }
-            | InitialCreation::AwaitingPreparationFailure) => {
-                self.tasks
-                    .get_mut(&task)
-                    .expect("original Task")
-                    .initial_creation = Some(initial);
-                return Err(CoreError::IllegalFact);
-            }
-        }
-        Ok(())
+        self.refresh_task_domain_waiter(task);
+        step.effects
+            .push(ParticipationEffect::WakeTaskDomains { task });
+        self.retire_if_ready(task, step)
     }
 
     pub(super) fn validate_installation(
@@ -374,8 +179,7 @@ impl LiveParticipationCore {
         Ok(())
     }
 
-    /// InstalledTask already established this positive fact before its bounded
-    /// journal completion. A later close cannot erase that real observation.
+    /// A later close cannot erase an observed installation.
     pub(super) fn publish_installation(
         &mut self,
         task: TaskIdentity,

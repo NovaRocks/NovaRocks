@@ -126,7 +126,7 @@ fn proof_requires_original_decoded_receipt_not_just_matching_end_bytes() {
 }
 #[test]
 fn each_common_protocol_gate_blocks_ready_until_its_original_fact_arrives() {
-    for (finished, sealed, establish, pending_failure) in [
+    for (finished, sealed, headers_ready, pending_failure) in [
         (false, true, true, false),
         (true, false, true, false),
         (true, true, false, false),
@@ -140,7 +140,7 @@ fn each_common_protocol_gate_blocks_ready_until_its_original_fact_arrives() {
                     activation(1),
                     finished,
                     sealed,
-                    establish,
+                    headers_ready,
                     Some(end(0, 27)),
                     pending_failure,
                     false

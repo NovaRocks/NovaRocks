@@ -40,7 +40,6 @@ use crate::task_execution::host::{
         abort::{AbortIngressRetirement, AbortIngressRetirementProgress, AttemptAbortIngress},
         control::{ControlBinding, ControlPositions, ControlReaderObligation, SourcePublishedSlot},
         facts::{AttemptFactBank, role_for},
-        requests::AttemptRequests,
         root_control::RootControlRequests,
     },
     startup::{AttemptStartupSource, StartupInput},
@@ -67,7 +66,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptRequestToken,
+    AttemptActionId,
     logical_port::{
         AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt, LogicalToAttemptBody,
     },
@@ -76,7 +75,7 @@ use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{StageId, TaskId};
 use std::{
     collections::{BTreeMap, VecDeque},
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     sync::Weak,
 };
 
@@ -192,7 +191,6 @@ pub(crate) struct AttemptCase {
     pub(crate) activation: AttemptActivationIdentity,
     pub(crate) script: AttemptScript,
     pub(crate) registration: ActorRegistration,
-    endpoints: Arc<AttemptPortEndpoints>,
     exit: Arc<HostExit>,
     // Weak input-bank projection avoids retaining the logical application.
     _signal: Arc<ScriptSignal>,
@@ -204,16 +202,13 @@ impl AttemptCase {
         self.script.0.lock().unwrap().closing = true;
         self.exit.request_close().unwrap();
     }
-    pub(crate) fn occupied(&self) -> (bool, bool) {
+    pub(crate) fn occupied(&self) -> bool {
         let inputs = self.script.0.lock().unwrap().fact_inputs.clone();
-        (
-            !self.endpoints.requests.is_empty(),
-            inputs.into_iter().any(|id| {
-                self.runtime
-                    .input_custody(self.logical.actor(), id)
-                    .is_ok_and(|original| original.is_some())
-            }),
-        )
+        inputs.into_iter().any(|id| {
+            self.runtime
+                .input_custody(self.logical.actor(), id)
+                .is_ok_and(|original| original.is_some())
+        })
     }
     pub(crate) fn exited(&self) -> bool {
         *self.exit.observe_actual_exit().borrow()
@@ -344,60 +339,18 @@ fn script_protocol(
     use novarocks_attempt::port_output::AttemptToLogicalBody as O;
     use novarocks_coordination_types::logical_port::AttemptTerminal as T;
     let body = match &message.body {
-        AttemptToLogicalBody::AuthorizationRequest { token, request } => {
-            use novarocks_attempt::port_output::AttemptAuthorization as A;
-            use novarocks_coordination_types::logical_port::AttemptAuthorization as N;
-            let request = match request {
-                N::BeginAdmission(r) => A::BeginAdmission(*r),
-                N::SettleAdmission {
-                    issue,
-                    participation,
-                    operation_id,
-                    outcome,
-                    receipt,
-                    prior_transport_unknown,
-                } => A::SettleAdmission {
-                    issue: *issue,
-                    participation: *participation,
-                    operation_id: *operation_id,
-                    outcome: *outcome,
-                    receipt: *receipt,
-                    prior_transport_unknown: *prior_transport_unknown,
-                },
-                N::Establish {
-                    participation,
-                    operation_id,
-                    ..
-                } => A::Establish {
-                    participation: *participation,
-                    operation_id: *operation_id,
-                },
-                N::ReauthorizeEstablish {
-                    participation,
-                    operation_id,
-                } => A::ReauthorizeEstablish {
-                    participation: *participation,
-                    operation_id: *operation_id,
-                },
-            };
-            O::AuthorizationRequest {
-                token: *token,
-                request,
-            }
-        }
-        AttemptToLogicalBody::EstablishSettlement {
-            token,
-            authorization,
+        AttemptToLogicalBody::HeaderDispatch {
+            send,
             participation,
             operation_id,
             settlement,
-        } => O::EstablishSettlement {
-            token: *token,
-            authorization: *authorization,
+        } => O::HeaderDispatch {
+            send: *send,
             participation: *participation,
             operation_id: *operation_id,
             settlement: *settlement,
         },
+        AttemptToLogicalBody::DiagnosticsPublished => O::DiagnosticsPublished,
         AttemptToLogicalBody::ConvergenceProgress {
             local_exited,
             closure,
@@ -555,7 +508,7 @@ impl AttemptBackend {
         // observation credit positions are backing storage, not extra Core
         // mailbox roles. Causal replies follow canonical AP Port Lifecycle.
         let mut mailbox = [0; 4];
-        mailbox[InputClass::Lifecycle.index()] = 2 + 2 * CAUSAL_INPUT_POSITIONS;
+        mailbox[InputClass::Lifecycle.index()] = 2 + CAUSAL_INPUT_POSITIONS;
         mailbox[InputClass::Control.index()] = participations
             .len()
             .checked_add(3)
@@ -664,7 +617,7 @@ impl AttemptBackend {
                     ReservationResources::new(
                         ResourceVector::default(),
                         OwnedSlotNeed {
-                            inputs: 2 * CAUSAL_INPUT_POSITIONS,
+                            inputs: CAUSAL_INPUT_POSITIONS,
                             work_headers: 1,
                             ..Default::default()
                         },
@@ -693,7 +646,7 @@ impl AttemptBackend {
             .map(|(source, roles)| (result_author, source, roles))
             .unwrap()
         };
-        let mut purposes: ConstructionOriginal<[Purpose; 2]> =
+        let mut purposes: ConstructionOriginal<[Purpose; 1]> =
             ConstructionOriginal::new(std::array::from_fn(|_| {
                 Purpose::new(
                     CausalInputObligation::reserve_admitted(
@@ -719,13 +672,7 @@ impl AttemptBackend {
             OrderedObservationHost::new(observation_source).with_read_progress(progress_roles),
         );
         funding.bind_observation_exit(ordered.backing_exit().unwrap());
-        let requests = AttemptRequests::new(
-            activation,
-            registration.clone(),
-            logical.clone(),
-            NonZeroUsize::new(2).unwrap(),
-            wake.clone(),
-        );
+
         let facts = {
             let author = input_loan
                 .ap_author_from_link(&loan)
@@ -768,7 +715,6 @@ impl AttemptBackend {
             registration.clone(),
             activation,
             startup,
-            requests.clone(),
             facts.clone(),
             control,
             abort.clone(),
@@ -816,7 +762,7 @@ impl AttemptBackend {
             purposes: purposes.take(),
             pending: None,
             fact_loan: None,
-            requests,
+
             facts,
             reader: reader.take(),
             abort,
@@ -834,7 +780,7 @@ impl AttemptBackend {
             reader_closed: false,
             abort_closed: false,
             dirty,
-            remaining: 7,
+            remaining: 6,
             rescan: false,
         };
         let exit = host
@@ -843,13 +789,12 @@ impl AttemptBackend {
                 registration: registration.clone(),
                 kind: CoordinatorActorKind::Test,
                 config,
-                policy: CoordinatorLanePolicy::attempt(1),
+                policy: CoordinatorLanePolicy::attempt(),
                 source: Box::new(source),
                 executor: Arc::new(RejectExecutor),
                 transport: None,
                 ordered_observations: Some(ordered.take()),
                 startup: None,
-                capacity: None,
                 membership: None,
 
                 local_exit: None,
@@ -871,7 +816,6 @@ impl AttemptBackend {
             activation,
             script,
             registration,
-            endpoints,
             exit: Arc::new(exit),
             _signal: signal,
             runtime,
@@ -962,7 +906,7 @@ struct Purpose {
     header: Option<WorkRetirementObserver>,
     readiness: Option<HeaderReadyRegistration>,
     join: Option<tokio::task::JoinHandle<CausalInputObligation<CoordinatorActor>>>,
-    request: Option<AttemptRequestToken>,
+
     report_consumed: bool,
 }
 impl Purpose {
@@ -974,7 +918,7 @@ impl Purpose {
             header: None,
             readiness: None,
             join: None,
-            request: None,
+
             report_consumed: false,
         }
     }
@@ -1014,10 +958,10 @@ struct ScriptSource {
     trigger: Option<StandingInputObligation<CoordinatorActor>>,
     trigger_input: Option<InputId>,
     trigger_indexed: bool,
-    purposes: [Purpose; 2],
+    purposes: [Purpose; 1],
     pending: Option<usize>,
     fact_loan: Option<FactPublisher>,
-    requests: Arc<AttemptRequests>,
+
     facts: Arc<AttemptFactBank>,
     reader: ControlReaderObligation,
     abort: Arc<AttemptAbortIngress>,
@@ -1039,18 +983,7 @@ struct ScriptSource {
     rescan: bool,
 }
 fn role_index(message: &AttemptToLogical) -> usize {
-    use crate::task_execution::host::port::facts::FactRole;
-    match role_for(&message.body) {
-        FactRole::Lifecycle => 0,
-        FactRole::Authorization => 1,
-    }
-}
-fn request_token(message: &AttemptToLogical) -> Option<AttemptRequestToken> {
-    match message.body {
-        AttemptToLogicalBody::AuthorizationRequest { token, .. }
-        | AttemptToLogicalBody::EstablishSettlement { token, .. } => Some(token),
-        _ => None,
-    }
+    role_for(&message.body).index()
 }
 fn spawn_job(
     job: PreparedEffectJob,
@@ -1087,37 +1020,9 @@ impl ScriptSource {
             task::{Context, Poll},
         };
         let mut progressed = false;
-        if self
-            .runtime
-            .snapshot(self.registration.actor())
-            .unwrap()
-            .failed
-        {
-            let proof = self.runtime.failure_proof_for(&self.registration).unwrap();
-            if let Some(original) = self
-                .requests
-                .take_one_after_attempt_failure(&proof)
-                .unwrap()
-            {
-                let purpose = self
-                    .purposes
-                    .iter_mut()
-                    .find(|p| p.request == Some(original.token))
-                    .expect("same original request purpose");
-                purpose.request = None;
-                purpose.join = Some(spawn_job(original.job, self.wake.clone()));
-                progressed = true;
-            }
-        }
+
         let purpose = &mut self.purposes[index];
-        if let Some(token) = purpose.request {
-            let job = self.requests.take_replied(token).map(|same| same.job);
-            if let Some(job) = job {
-                purpose.request = None;
-                purpose.join = Some(spawn_job(job, self.wake.clone()));
-                progressed = true;
-            }
-        }
+
         if let Some(join) = purpose.join.as_mut()
             && let Poll::Ready(returned) =
                 std::pin::Pin::new(join).poll(&mut Context::from_waker(&self.wake))
@@ -1126,7 +1031,7 @@ impl ScriptSource {
             purpose.join = None;
             progressed = true;
         }
-        if purpose.join.is_none() && purpose.request.is_none() && purpose.custody.is_some() {
+        if purpose.join.is_none() && purpose.custody.is_some() {
             let position = purpose
                 .position
                 .as_mut()
@@ -1245,9 +1150,7 @@ impl EffectSource for ScriptSource {
         if self.purposes[index].running() {
             return None;
         }
-        if request_token(message).is_some() && !self.requests.has_capacity() {
-            return None;
-        }
+
         let role = role_for(&message.body);
         let publish: FactPublisher = if self
             .runtime
@@ -1325,15 +1228,7 @@ impl EffectSource for ScriptSource {
             purpose.readiness.replace(readiness).is_none(),
             "one original job header registration"
         );
-        let request = request_token(&message);
-        // The exact rich original and exit authority enter their real table
-        // BEFORE this same AP ticket publishes its request to the LP.
-        if let Some(token) = request {
-            self.requests.insert(&message, job).unwrap();
-            purpose.request = Some(token);
-        } else {
-            purpose.join = Some(spawn_job(job, self.wake.clone()));
-        }
+        purpose.join = Some(spawn_job(job, self.wake.clone()));
         let publish = self.fact_loan.take().unwrap();
         let input = publish(runtime, ticket, message.clone());
         if matches!(
@@ -1364,7 +1259,7 @@ impl EffectSource for ScriptSource {
         }
         if !inputs.is_empty() {
             if self.remaining == 0 {
-                self.remaining = 7;
+                self.remaining = 6;
             } else {
                 self.rescan = true;
             }
@@ -1385,7 +1280,7 @@ impl EffectSource for ScriptSource {
             // without going through AttemptWake. Its real first close owes
             // one finite pass in this already-running Host visit.
             if self.remaining == 0 {
-                self.remaining = 7;
+                self.remaining = 6;
             } else {
                 self.rescan = true;
             }
@@ -1492,7 +1387,7 @@ impl ScriptSource {
         if budget != 0 && (self.dirty.swap(false, Ordering::AcqRel) || header_units != 0) {
             self.reader.begin_pass();
             if self.remaining == 0 {
-                self.remaining = 7;
+                self.remaining = 6;
             } else {
                 self.rescan = true;
             }
@@ -1501,7 +1396,7 @@ impl ScriptSource {
         let units = header_units + row_units;
         for _ in 0..row_units {
             let stage = self.cursor;
-            self.cursor = (self.cursor + 1) % 7;
+            self.cursor = (self.cursor + 1) % 6;
             self.remaining -= 1;
             match stage {
                 0 => {
@@ -1534,10 +1429,10 @@ impl ScriptSource {
                     progressed |= p.progressed;
                     more |= p.more;
                 }
-                4..=5 => {
+                4 => {
                     progressed |= self.retire_purpose(stage - 4);
                 }
-                6 => {
+                5 => {
                     let quiescent = {
                         let state = self.script.0.lock().unwrap();
                         state.queue.is_empty()
@@ -1551,7 +1446,7 @@ impl ScriptSource {
                         // Keep it open until this actual producer-exit transition.
                         assert!(self.abort_retirement.is_none());
                         self.abort_retirement = Some(self.abort.retirement());
-                        self.requests.close_admission();
+
                         progressed = true;
                     }
                     if self.producer_exited && self.purposes.iter().all(|p| !p.running()) {
@@ -1684,7 +1579,7 @@ impl ScriptSource {
         // partial reader/bank pass, never merely because a source is busy.
         self.rescan |= more || progressed;
         if self.remaining == 0 && self.rescan && !retired {
-            self.remaining = 7;
+            self.remaining = 6;
             self.rescan = false;
         }
         SourceProgress {

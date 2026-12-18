@@ -28,7 +28,6 @@ pub(super) fn verification_world(
     payload: VerificationPayload,
 ) -> (Fixture, InternalPort) {
     let mut f = Fixture::with_start(verification_start());
-    f.budget = 3;
     f.begin();
     let status = TaskStatus::try_new(
         root(1),

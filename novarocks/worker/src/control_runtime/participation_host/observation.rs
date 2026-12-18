@@ -25,20 +25,15 @@ use novarocks_control_runtime::{
     reply_notification::{ReplyNotification, ReplyNotificationError},
 };
 use novarocks_control_runtime_core::identity::ScopedWorkRef;
-use novarocks_execution_types::{ParticipationRef, TaskConvergenceReceipt, TaskConvergenceVersion};
+use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
     observation::{
         CoveredObservationBookmark, CoveredObservationFact, CoveredSubscriptionError,
-        ObservationProgress, ObservationSource, SelectedCoveredObservation, SubscriptionId,
+        ObservationSource, SelectedCoveredObservation, SubscriptionId,
     },
-    participation::{ParticipationEffect, ParticipationReplyBody},
+    participation::ParticipationEffect,
 };
-use std::{
-    collections::BTreeMap,
-    num::{NonZeroU64, NonZeroUsize},
-    ops::Bound::{Excluded, Included, Unbounded},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 /// Pure projection supplied by application composition. It owns no I/O or
 /// captured state and is shared with the actual transport encoder.
@@ -58,8 +53,6 @@ pub(crate) enum ParticipationObservationError {
     WrongRequest,
     Source(CoveredSubscriptionError),
     Notification(ReplyNotificationError),
-    InvalidConvergenceVersion,
-    IllegalQuiesceCount { observed: u64, accepted: u64 },
     MissingProjection,
     Projection(ObservationProjectionError),
 }
@@ -91,15 +84,6 @@ impl std::fmt::Display for ParticipationObservationError {
                     "Participation observation notification failed: {error:?}"
                 )
             }
-            Self::InvalidConvergenceVersion => {
-                f.write_str("Participation observation convergence version is invalid")
-            }
-            Self::IllegalQuiesceCount { observed, accepted } => {
-                write!(
-                    f,
-                    "Illegal fact: the Quiesce accepted count {accepted} is below the {observed} committed Task statuses"
-                )
-            }
             Self::MissingProjection => {
                 f.write_str("Participation observation projection is missing")
             }
@@ -123,8 +107,6 @@ impl std::error::Error for ParticipationObservationError {
                 | ReplyNotificationError::Failed,
             )
             | Self::WrongRequest
-            | Self::InvalidConvergenceVersion
-            | Self::IllegalQuiesceCount { .. }
             | Self::MissingProjection => None,
         }
     }
@@ -134,18 +116,10 @@ impl std::error::Error for ParticipationObservationError {
 /// unsubscribe and actual external/notification capture retirement.
 #[derive(Debug)]
 pub(crate) struct ObservationSubscription {
-    id: SubscriptionId,
+    pub(super) id: SubscriptionId,
+    pub(super) generation: u64,
     work: ScopedWorkRef,
     owner: Arc<()>,
-}
-struct WakeSweep {
-    after: Option<SubscriptionId>,
-    last: Option<SubscriptionId>,
-}
-#[must_use = "Notify these same original R owners before completing publication"]
-pub(crate) struct ObservationWakeBatch {
-    pub requests: Vec<ScopedWorkRef>,
-    pub progress: ObservationProgress,
 }
 
 pub(crate) struct ParticipationObservation {
@@ -155,8 +129,7 @@ pub(crate) struct ParticipationObservation {
     registration: ActorRegistration,
     requests: BTreeMap<SubscriptionId, ScopedWorkRef>,
     last_subscription: u64,
-    publication: Option<WakeSweep>,
-    fanout_complete: bool,
+    publication: Option<ScopedWorkRef>,
 }
 impl ParticipationObservation {
     pub(crate) fn new(
@@ -176,11 +149,10 @@ impl ParticipationObservation {
             requests: BTreeMap::new(),
             last_subscription: 0,
             publication: None,
-            fanout_complete: true,
         })
     }
     pub(super) fn publication_pending(&self) -> bool {
-        self.publication.is_some() || !self.fanout_complete
+        self.publication.is_some()
     }
     pub(crate) fn subscriptions(&self) -> usize {
         self.requests.len()
@@ -227,6 +199,7 @@ impl ParticipationObservation {
         );
         Ok(ObservationSubscription {
             id,
+            generation,
             work: key,
             owner: self.owner.clone(),
         })
@@ -246,16 +219,6 @@ impl ParticipationObservation {
             Err(ParticipationObservationError::WrongRequest)
         }
     }
-    pub(crate) fn continue_subscribe(
-        &mut self,
-        subscription: &ObservationSubscription,
-        budget: usize,
-    ) -> Result<ObservationProgress, ParticipationObservationError> {
-        self.validate(subscription)?;
-        self.source
-            .continue_subscribe(subscription.id, budget)
-            .map_err(ParticipationObservationError::Source)
-    }
     /// A refusal leaves the effect's original neutral fact with its actual
     /// caller; no shadow pending-fact queue is installed in this leaf.
     pub(crate) fn publish(
@@ -263,12 +226,6 @@ impl ParticipationObservation {
         fact: CoveredObservationFact,
         bytes: usize,
     ) -> Result<u64, (ParticipationObservationError, CoveredObservationFact)> {
-        if self.publication.is_some() {
-            return Err((
-                ParticipationObservationError::Source(CoveredSubscriptionError::PublicationPending),
-                fact,
-            ));
-        }
         let previous = self.source.revision();
         let revision = match self.source.publish(fact.clone(), bytes) {
             Ok(revision) => revision,
@@ -277,77 +234,14 @@ impl ParticipationObservation {
         if revision <= previous {
             return Ok(revision);
         }
-        self.publication = Some(WakeSweep {
-            after: None,
-            last: self.requests.last_key_value().map(|(id, _)| *id),
-        });
-        self.fanout_complete = false;
+        self.publication = self.current_owner();
         Ok(revision)
     }
-    /// Pure fanout is bounded independently of notification metadata. Keep
-    /// the next actual publication with its original host effect until both
-    /// this fanout and the original R wake targets have been handed over.
-    pub(crate) fn continue_publication(&mut self, budget: usize) -> ObservationProgress {
-        let progress = self.source.continue_publication(budget);
-        self.fanout_complete = progress.complete;
-        ObservationProgress {
-            work: progress.work,
-            complete: progress.complete && self.publication.is_none(),
-        }
+    pub(super) fn current_owner(&self) -> Option<ScopedWorkRef> {
+        self.requests
+            .get(&SubscriptionId(self.last_subscription))
+            .copied()
     }
-    /// IDs are only metadata. The caller looks up each exact R custody and
-    /// calls its existing ReplyNotification::published, without foreign code.
-    /// The frozen last ID prevents new subscriber churn from extending a turn.
-    pub(crate) fn take_notification_targets(&mut self, budget: usize) -> ObservationWakeBatch {
-        let mut requests = Vec::new();
-        if !self.fanout_complete {
-            return ObservationWakeBatch {
-                requests,
-                progress: ObservationProgress {
-                    work: 0,
-                    complete: false,
-                },
-            };
-        }
-        let Some(sweep) = self.publication.as_mut() else {
-            return ObservationWakeBatch {
-                requests,
-                progress: ObservationProgress {
-                    work: 0,
-                    complete: true,
-                },
-            };
-        };
-        let mut work = 0;
-        while work < budget {
-            let Some(last) = sweep.last else {
-                break;
-            };
-            let low = sweep.after.map_or(Unbounded, Excluded);
-            let Some((id, key)) = self.requests.range((low, Included(last))).next() else {
-                break;
-            };
-            sweep.after = Some(*id);
-            requests.push(*key);
-            work += 1;
-        }
-        let more = sweep.last.is_some_and(|last| {
-            let low = sweep.after.map_or(Unbounded, Excluded);
-            self.requests.range((low, Included(last))).next().is_some()
-        });
-        if !more {
-            self.publication = None;
-        }
-        ObservationWakeBatch {
-            requests,
-            progress: ObservationProgress {
-                work,
-                complete: !more,
-            },
-        }
-    }
-    /// Clear and recheck under the same Participation owner before parking. A prior
-    /// physical wake may still arrive; it does not acknowledge any frame.
     pub(crate) fn select_next(
         &mut self,
         subscription: &ObservationSubscription,
@@ -409,26 +303,9 @@ impl ParticipationObservation {
     ) -> Result<(), ParticipationObservationError> {
         self.validate(subscription)?;
         self.source.unsubscribe(subscription.id);
+        self.requests.remove(&subscription.id);
         Ok(())
     }
-    pub(crate) fn continue_unsubscribe(
-        &mut self,
-        subscription: &ObservationSubscription,
-        budget: usize,
-    ) -> Result<ObservationProgress, ParticipationObservationError> {
-        self.validate(subscription)?;
-        let progress = self
-            .source
-            .continue_unsubscribe(subscription.id, budget)
-            .map_err(ParticipationObservationError::Source)?;
-        if progress.complete {
-            self.requests.remove(&subscription.id);
-        }
-        Ok(progress)
-    }
-    /// Mechanical projection from already decided pure Task effects only.
-    /// Participation convergence needs its own actual Core receipt; Quiesce comes
-    /// from the actual typed reply body below, not a guessed Participation state.
     pub(crate) fn effect_fact(
         effect: &ParticipationEffect,
     ) -> Result<Option<CoveredObservationFact>, ParticipationObservationError> {
@@ -437,32 +314,11 @@ impl ParticipationObservation {
             | ParticipationEffect::PublishMetrics { snapshot, .. } => {
                 Some(CoveredObservationFact::Status(snapshot.clone()))
             }
-            ParticipationEffect::PublishParticipationConvergence { receipt, .. } => {
-                Some(CoveredObservationFact::ParticipationConvergence(*receipt))
+            ParticipationEffect::PublishFinalCounters(counters) => {
+                Some(CoveredObservationFact::FinalCounters(*counters))
             }
-            ParticipationEffect::PublishTaskConvergence {
-                task,
-                snapshot,
-                first_actual_stop: true,
-                ..
-            } => Some(CoveredObservationFact::TaskConvergence(
-                TaskConvergenceReceipt::actual_stopped(
-                    *task,
-                    TaskConvergenceVersion::new(snapshot.version())
-                        .map_err(|_| ParticipationObservationError::InvalidConvergenceVersion)?,
-                    snapshot.final_counters().unwrap_or_default(),
-                ),
-            )),
             _ => None,
         })
-    }
-    pub(crate) fn reply_fact(body: &ParticipationReplyBody) -> Option<CoveredObservationFact> {
-        match body {
-            ParticipationReplyBody::Quiesce { receipt, .. } => {
-                Some(CoveredObservationFact::Quiesce(receipt.clone()))
-            }
-            _ => None,
-        }
     }
 }
 
@@ -490,34 +346,6 @@ impl super::ParticipationHostRecord {
         self.resources.observation_projection = Some(projection);
         Ok(())
     }
-    pub(super) fn observation_status_tasks(&self) -> Result<u64, ParticipationObservationError> {
-        self.resources
-            .observation
-            .as_ref()
-            .map(|observation| observation.source.status_tasks())
-            .ok_or(ParticipationObservationError::MissingProjection)
-    }
-
-    pub(super) fn commit_quiesce_fence(
-        &mut self,
-        fact: CoveredObservationFact,
-        bytes: usize,
-    ) -> Result<NonZeroU64, ParticipationObservationError> {
-        let observation = self
-            .resources
-            .observation
-            .as_mut()
-            .ok_or(ParticipationObservationError::MissingProjection)?;
-        observation
-            .publish(fact, bytes)
-            .map_err(|(error, _)| error)?;
-        observation
-            .source
-            .quiesce_fence()
-            .ok_or(ParticipationObservationError::Source(
-                CoveredSubscriptionError::SourceRegression,
-            ))
-    }
 
     pub(super) fn observation_effect_fact(
         &self,
@@ -526,7 +354,7 @@ impl super::ParticipationHostRecord {
         use crate::control_runtime::actors::WorkerAction;
         let fact = match effect {
             WorkerAction::Participation(effect) => ParticipationObservation::effect_fact(effect)?,
-            WorkerAction::Reply(reply) => ParticipationObservation::reply_fact(&reply.body),
+
             _ => None,
         };
         let Some(fact) = fact else {
@@ -618,14 +446,12 @@ impl super::ParticipationHostRecord {
 
     pub(super) fn advance_observation_publication(
         &mut self,
-        budget: usize,
+        _budget: usize,
     ) -> Result<bool, ParticipationObservationError> {
         let Some(source) = self.resources.observation.as_mut() else {
             return Ok(false);
         };
-        let progress = source.continue_publication(budget);
-        let wakes = source.take_notification_targets(budget);
-        for work in wakes.requests {
+        if let Some(work) = source.publication.take() {
             // Unsubscribe can retire a target after the publication's frozen
             // frontier. No later numeric Work can replace that original R.
             if let Some(original) = self.resources.requests.get_mut(&work) {
@@ -635,7 +461,7 @@ impl super::ParticipationHostRecord {
                 original.observation_published();
             }
         }
-        Ok(!progress.complete || !wakes.progress.complete)
+        Ok(false)
     }
 }
 
@@ -659,18 +485,10 @@ impl super::ParticipationHostRecord {
         if !self.resources.control_admission_closed || !self.resources.requests.is_empty() {
             return ObservationTeardownProgress::Blocked;
         }
-        if let Some(source) = self.resources.observation.as_mut() {
-            if source.publication_pending() || source.subscriptions() != 0 {
-                return ObservationTeardownProgress::Blocked;
-            }
-            let drained = source.source.drain_unsubscribed(budget);
-            if !drained.complete {
-                return if drained.work != 0 {
-                    ObservationTeardownProgress::MoreReady
-                } else {
-                    ObservationTeardownProgress::Blocked
-                };
-            }
+        if let Some(source) = self.resources.observation.as_mut()
+            && (source.publication_pending() || source.subscriptions() != 0)
+        {
+            return ObservationTeardownProgress::Blocked;
         }
         // These are original sealed neutral read observations, not rich Task
         // owners. Retire one indexed snapshot per charged metadata unit.

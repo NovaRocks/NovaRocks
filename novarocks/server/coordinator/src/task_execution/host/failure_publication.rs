@@ -74,10 +74,6 @@ pub(crate) struct FailureContext {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the prepaid refusal retains its original rejected fact inline without another allocation or disposal leg"
-)]
 pub(crate) enum FailurePublicationError {
     Runtime(ActorTurnError),
     Port(super::port::facts::FactPublishRefusal),

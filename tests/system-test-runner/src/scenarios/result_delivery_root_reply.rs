@@ -37,7 +37,6 @@ use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::identity::TaskIdentity;
 use novarocks_observation_markers::ObservationAction;
 use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::budget::TransportBudget;
 use novarocks_rpc_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde::Deserialize;
@@ -55,7 +54,7 @@ const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
 const METRIC_CAP: usize = 1024 * 1024;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const ESTABLISH: &str = novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+const HEADER_APPLIED: &str = novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED;
 const PREPARED_ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 // Observation storage bound only; this does not change TaskGraph or admission caps.
 const MARKERS_PER_BACKEND: usize = 8;
@@ -900,7 +899,7 @@ fn appended_markers(before: &[String], after: &[String]) -> Result<Vec<Vec<Strin
             );
             let mut markers = Vec::with_capacity(MARKERS_PER_BACKEND);
             for line in delta.lines().filter(|l| {
-                l.contains(CREATE) || l.contains(ESTABLISH) || l.contains(PREPARED_ROOT)
+                l.contains(CREATE) || l.contains(HEADER_APPLIED) || l.contains(PREPARED_ROOT)
             }) {
                 ensure!(
                     markers.len() < MARKERS_PER_BACKEND && line.len() <= 384,
@@ -1010,7 +1009,7 @@ fn independent_target(
         .flat_map(|(be, lines)| {
             lines
                 .iter()
-                .filter(|line| line.contains(ESTABLISH))
+                .filter(|line| line.contains(HEADER_APPLIED))
                 .map(move |line| (be, line))
         })
         .collect();
@@ -1038,8 +1037,8 @@ fn independent_target(
         seen_participations[be] = true;
         let fields: Vec<_> = line.split(' ').collect();
         ensure!(
-            fields.len() == 4 && fields[0] == ESTABLISH && fields[1] == expected,
-            "participation establish execution differs from SQL task execution"
+            fields.len() == 4 && fields[0] == HEADER_APPLIED && fields[1] == expected,
+            "participation header execution differs from SQL task execution"
         );
         let coordinator_text = fields[2]
             .strip_prefix("coordinator=")
@@ -1048,7 +1047,7 @@ fn independent_target(
         ensure!(
             observed_coordinator.to_string() == coordinator_text
                 && fields[3] == format!("backend={}", processes[be]),
-            "participation establish has noncanonical coordinator or different backend UUID"
+            "participation header has noncanonical coordinator or different backend UUID"
         );
         if let Some(coordinator) = coordinator {
             ensure!(
@@ -1159,30 +1158,38 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
     let [coordinator] = coordinators.as_slice() else {
         anyhow::bail!("effective coordinator config is not unique");
     };
-    let key = "novarocks.runtime.task-operation-queue-residence-ms";
+    let key = "query.remote-task.max-error-duration";
     let row = crate::scenario::effective_property(coordinator, key)?;
-    let millis = crate::scenario::effective_unsigned(coordinator, key)?;
-    let source = match row["origin"].as_str() {
+    ensure!(
+        row["value"]["state"] == "effective",
+        "missing effective {key}"
+    );
+    let text = row["value"]["text"]
+        .as_str()
+        .context("missing duration text")?;
+    let (millis, source) = match row["origin"].as_str() {
         Some("default") => {
             ensure!(
-                u128::from(millis)
-                    == TransportBudget::DEFAULT
-                        .coordinator_queue_residence()
-                        .as_millis(),
-                "effective FE RPC queue grace differs from the Transport budget default"
+                text == "1m",
+                "unexpected FE remote operation default {text}"
             );
-            "server-serde-default"
+            (60_000_u64, "server-default")
         }
-        Some("explicit") => "effective-explicit-config",
-        _ => anyhow::bail!("invalid effective FE RPC queue grace origin"),
+        Some("explicit") => (
+            text.strip_suffix("ms")
+                .context("expected effective duration in milliseconds")?
+                .parse::<u64>()?,
+            "effective-explicit-config",
+        ),
+        _ => anyhow::bail!("invalid effective {key} origin"),
     };
     ensure!(
         millis >= 5000,
-        "effective FE RPC queue grace cannot cover original five-second capture"
+        "effective FE remote operation timeout cannot cover original five-second capture"
     );
     evidence["effective_launch"] = actual;
     evidence["effective_capture_grace"] =
-        json!({"queue_residence_millis":millis,"source":source,"capture_millis":5000});
+        json!({"remote_task_max_error_millis":millis,"source":source,"capture_millis":5000});
     Ok(())
 }
 
@@ -1247,7 +1254,7 @@ mod root_reply_predicate_tests {
         for be in 0..3 {
             if !after[be].is_empty() {
                 after[be].push_str(&format!(
-                    "{ESTABLISH} execution_id=-7:23:2 coordinator=01900000-0000-7000-8000-000000000004 backend={}\n",
+                    "{HEADER_APPLIED} execution_id=-7:23:2 coordinator=01900000-0000-7000-8000-000000000004 backend={}\n",
                     processes[be]
                 ));
             }
@@ -1344,7 +1351,7 @@ mod root_reply_predicate_tests {
     #[test]
     fn backend_and_occupied_census_mismatches_fail_identity_oracle() {
         let (before, after, processes) = identity_oracle_fixture(false);
-        for prefix in [CREATE, PREPARED_ROOT, ESTABLISH] {
+        for prefix in [CREATE, PREPARED_ROOT, HEADER_APPLIED] {
             let changed = replace_marker(
                 &after,
                 prefix,
@@ -1362,7 +1369,7 @@ mod root_reply_predicate_tests {
             let mut changed = after.clone();
             let participation_marker = changed[2]
                 .lines()
-                .find(|line| line.starts_with(ESTABLISH))
+                .find(|line| line.starts_with(HEADER_APPLIED))
                 .expect("participation marker")
                 .to_owned();
             match mode {
@@ -1374,7 +1381,7 @@ mod root_reply_predicate_tests {
                         + "\n"),
                 ),
                 3 => changed[2] = changed[2].replace("8000-000000000004", "8000-000000000005"),
-                _ => changed = replace_marker(&after, ESTABLISH, "-7:23:2", "-7:24:2"),
+                _ => changed = replace_marker(&after, HEADER_APPLIED, "-7:23:2", "-7:24:2"),
             }
             assert!(independent_target(&before, &changed, 1, &processes).is_err());
         }
@@ -1382,7 +1389,7 @@ mod root_reply_predicate_tests {
     #[test]
     fn marker_slots_line_bound_and_full_newline_fail_closed() {
         let (before, after, processes) = identity_oracle_fixture(false);
-        for prefix in [CREATE, ESTABLISH, PREPARED_ROOT] {
+        for prefix in [CREATE, HEADER_APPLIED, PREPARED_ROOT] {
             let mut overflow = after.clone();
             overflow[0] = (0..=MARKERS_PER_BACKEND)
                 .map(|_| format!("{prefix} invalid\n"))

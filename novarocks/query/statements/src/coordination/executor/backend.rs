@@ -99,16 +99,19 @@ impl FutureCauses {
         assert!(slot.is_none(), "one cause for each original future phase");
         *slot = Some(payload);
     }
-    fn failed(&self) -> bool {
-        self.primary
+    fn cleanup_failed(&self) -> bool {
+        self.cleanup
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
-            || self
-                .cleanup
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some()
+    }
+    fn failed(&self) -> bool {
+        let primary = self
+            .primary
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        primary || self.cleanup_failed()
     }
 }
 
@@ -1381,8 +1384,10 @@ impl OriginalTailSlot {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn failed(&self) -> bool {
-        let state = self.lock();
-        self.causes.failed() || state.join_failure.is_some()
+        // A health check can race the original consumer's return. Never
+        // hold the state lock while checking a panic payload, or vice versa.
+        let join_failed = self.lock().join_failure.is_some();
+        join_failed || self.causes.failed()
     }
 }
 
@@ -1452,14 +1457,10 @@ impl OriginalTailWorkObligation {
                         state.ack_result = Some(result);
                     })
                     .await;
-                    let mut state = slot.lock();
                     let _ = outcome;
-                    state.cleanup_returned = slot
-                        .causes
-                        .cleanup
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_none();
+                    let cleanup_returned = !slot.causes.cleanup_failed();
+                    let mut state = slot.lock();
+                    state.cleanup_returned = cleanup_returned;
                     state.phase = TailPhase::Returned;
                 }
                 OriginalTailInput::Consumer(input) => {
@@ -1478,7 +1479,6 @@ impl OriginalTailWorkObligation {
                         Err(payload) => {
                             slot.causes.retain(payload, false);
                             outcome = Some(Err(consumer_panic()));
-                            slot.lock().cleanup_returned = true;
                         }
                         Ok(future) => {
                             let result = poll_original(future, &slot.causes, |result| {
@@ -1490,18 +1490,14 @@ impl OriginalTailWorkObligation {
                             if result.is_err() {
                                 outcome = Some(Err(consumer_panic()));
                             }
-                            slot.lock().cleanup_returned = slot
-                                .causes
-                                .cleanup
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .is_none();
                         }
                     }
+                    let cleanup_returned = !slot.causes.cleanup_failed();
                     let outcome = outcome
                         .expect("the original consumer factory/poll returns or reports panic");
                     {
                         let mut state = slot.lock();
+                        state.cleanup_returned = cleanup_returned;
                         state.consumer_result = Some(outcome.clone());
                         state.phase = TailPhase::Returned;
                     }

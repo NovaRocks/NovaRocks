@@ -58,8 +58,6 @@ pub struct WorkerMetricsRegistry {
     runtime_control: runtime_control::RuntimeControlMetrics,
     execution_quiescence_gauges: IntGaugeVec,
     execution_quiescence_snapshot_available: IntGauge,
-    admission_gauges: IntGaugeVec,
-    admission_snapshot_available: IntGauge,
     protocol_retention_gauges: IntGaugeVec,
     protocol_retention_available: IntGaugeVec,
     inbound_retention: Option<Arc<novarocks_worker::TaskInboundCapabilities>>,
@@ -1123,24 +1121,6 @@ impl WorkerMetricsRegistry {
         registry
             .register(Box::new(protocol_retention_available.clone()))
             .map_err(|error| format!("register protocol retention availability: {error}"))?;
-        let admission_gauges = IntGaugeVec::new(
-            Opts::new(
-                "novarocks_worker_admission",
-                "Original committed Issued/Redeemed grants not yet terminal (logical_live_grants). This metadata count grants no capacity and proves no physical exit.",
-            ), &[
-                "resource",
-            ],
-        ).map_err(|error| format!("construct original admission metrics: {error}"))?;
-        registry
-            .register(Box::new(admission_gauges.clone()))
-            .map_err(|error| format!("register original admission metrics: {error}"))?;
-        let admission_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_worker_admission_snapshot_available",
-            "Whether all original admission fields were available without blocking. Busy, poisoned or unrepresentable observations omit the whole family; no stale or default zero grant count is substituted.",
-        )).map_err(|error| format!("construct original admission availability: {error}"))?;
-        registry
-            .register(Box::new(admission_snapshot_available.clone()))
-            .map_err(|error| format!("register original admission availability: {error}"))?;
         let preparation_gauges = IntGaugeVec::new(
             Opts::new("novarocks_task_preparation", "Actual preparation charges and independently sampled original physical fair-queue occupancy. Charges include retained/exiting holders; queue/worker counts do not prove whole exit."),
             &["resource", "dimension"],
@@ -1217,8 +1197,6 @@ impl WorkerMetricsRegistry {
             control_plane_snapshot_available,
             execution_quiescence_gauges,
             execution_quiescence_snapshot_available,
-            admission_gauges,
-            admission_snapshot_available,
             protocol_retention_gauges,
             protocol_retention_available,
             inbound_retention: None,
@@ -1437,25 +1415,6 @@ impl WorkerMetricsRegistry {
                     .set(i64::try_from(used).expect("checked execution quiescence metric"));
             }
         }
-        let admission = self
-            .worker_node
-            .as_ref()
-            .and_then(|owner| owner.try_admission_snapshot())
-            .and_then(|sample| {
-                Some([(
-                    "logical_live_grants",
-                    i64::try_from(sample.logical_live_grants).ok()?,
-                )])
-            });
-        self.admission_snapshot_available
-            .set(i64::from(admission.is_some()));
-        if let Some(rows) = admission {
-            for (resource, value) in rows {
-                self.admission_gauges
-                    .with_label_values(&[resource])
-                    .set(value);
-            }
-        }
         // Reset before sampling so partial/unknown owners cannot leave stale
         // labels behind. These observations never invoke Core or advance time.
         self.protocol_retention_gauges.reset();
@@ -1464,7 +1423,7 @@ impl WorkerMetricsRegistry {
             .as_ref()
             .and_then(|owner| owner.try_protocol_retention_snapshot())
             .and_then(protocol_retention_values);
-        for owner in ["participation", "ticket", "control"] {
+        for owner in ["participation", "control"] {
             self.protocol_retention_available
                 .with_label_values(&[owner])
                 .set(i64::from(protocol.is_some()));
@@ -1581,9 +1540,6 @@ impl WorkerMetricsRegistry {
         if preparation.is_none() {
             families.retain(|family| family.get_name() != "novarocks_task_preparation");
         }
-        if admission.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_worker_admission");
-        }
         Ok(families)
     }
 }
@@ -1602,26 +1558,6 @@ fn protocol_retention_values(
             "participation",
             "failed_custodians",
             snapshot.participations.failed_custodians,
-        ),
-        (
-            "ticket",
-            "ticket_records",
-            snapshot.admission.ticket_records,
-        ),
-        (
-            "ticket",
-            "acquisition_decisions",
-            snapshot.admission.acquisition_decisions,
-        ),
-        (
-            "ticket",
-            "replay_decisions",
-            snapshot.admission.replay_decisions,
-        ),
-        (
-            "ticket",
-            "expiry_entries",
-            snapshot.admission.expiry_entries,
         ),
         (
             "control",
@@ -1648,11 +1584,6 @@ fn protocol_retention_values(
             snapshot.participations.metadata_bytes_estimate,
         ),
         (
-            "ticket",
-            "metadata_bytes_estimate",
-            snapshot.admission.metadata_bytes_estimate,
-        ),
-        (
             "control",
             "metadata_bytes_estimate",
             snapshot.control.metadata_bytes_estimate,
@@ -1671,7 +1602,7 @@ fn protocol_retention_values(
         }
     }
     // Explicitly unknown: these structural estimates are not complete heaps.
-    for owner in ["participation", "ticket", "control"] {
+    for owner in ["participation", "control"] {
         rows.push((owner, "indirect_backing_bytes_available", 0));
     }
     Some(rows)

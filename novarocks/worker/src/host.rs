@@ -31,7 +31,7 @@ use novarocks_execution_types::task_execution::status::{
 
 use novarocks_execution_types::failure::FailureProjection;
 
-use crate::RuntimeFilterReleaseObservation;
+use crate::RuntimeFilterSealObservation;
 use crate::TaskStatusReporter;
 use crate::root_result_channel::RootResultChannel;
 
@@ -759,27 +759,27 @@ impl fmt::Debug for FrozenCodecContent {
     }
 }
 
-/// The frozen terminal evidence one participation release sealed.
+/// An immutable diagnostic snapshot of this participation's runtime filters.
 ///
 /// Worker retains only plain immutable codec facts after the host has exited.
 /// The producing role-local adapter validates the exact domain and decodes the
-/// original bytes for the matching release acknowledgement.
+/// original bytes for a matching final participation read.
 #[derive(Clone)]
-pub struct ReleasedParticipationEvidence {
+pub struct FinalParticipationEvidence {
     runtime_filter: Option<FrozenCodecContent>,
-    runtime_filter_observation: RuntimeFilterReleaseObservation,
+    runtime_filter_observation: RuntimeFilterSealObservation,
 }
 
-impl Default for ReleasedParticipationEvidence {
+impl Default for FinalParticipationEvidence {
     fn default() -> Self {
         Self::none()
     }
 }
 
-impl fmt::Debug for ReleasedParticipationEvidence {
+impl fmt::Debug for FinalParticipationEvidence {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("ReleasedParticipationEvidence")
+            .debug_struct("FinalParticipationEvidence")
             .field(
                 "runtime_filter_fingerprint",
                 &self
@@ -802,12 +802,12 @@ impl fmt::Debug for ReleasedParticipationEvidence {
     }
 }
 
-impl ReleasedParticipationEvidence {
+impl FinalParticipationEvidence {
     /// Evidence from a tear-down that found no participant to seal.
     pub const fn none() -> Self {
         Self {
             runtime_filter: None,
-            runtime_filter_observation: RuntimeFilterReleaseObservation::Absent,
+            runtime_filter_observation: RuntimeFilterSealObservation::Absent,
         }
     }
 
@@ -818,12 +818,12 @@ impl ReleasedParticipationEvidence {
     /// one another.
     pub fn with_runtime_filter(
         runtime_filter: FrozenCodecContent,
-        runtime_filter_observation: RuntimeFilterReleaseObservation,
+        runtime_filter_observation: RuntimeFilterSealObservation,
     ) -> Self {
         assert!(
             !matches!(
                 runtime_filter_observation,
-                RuntimeFilterReleaseObservation::Absent
+                RuntimeFilterSealObservation::Absent
             ),
             "present runtime-filter evidence must not be classified absent"
         );
@@ -837,7 +837,7 @@ impl ReleasedParticipationEvidence {
         self.runtime_filter.as_ref()
     }
 
-    pub const fn runtime_filter_observation(&self) -> RuntimeFilterReleaseObservation {
+    pub const fn runtime_filter_observation(&self) -> RuntimeFilterSealObservation {
         self.runtime_filter_observation
     }
 }
@@ -859,7 +859,7 @@ pub trait ParticipationHost: Send + Sync {
     /// local task is a terminal record and nothing further will be observed --
     /// so the seal happens here and its result is handed back rather than left
     /// inside the host for a later reader to go looking for.
-    fn release(&self, participation: ParticipationRef) -> ReleasedParticipationEvidence;
+    fn release(&self, participation: ParticipationRef) -> FinalParticipationEvidence;
 
     /// Applies a shared-domain advance the owner already classified as
     /// applicable.
@@ -905,7 +905,13 @@ pub trait ParticipationHostInstance: Send + Sync {
         control: &dyn ParticipationMaterializationControl,
     ) -> Result<(), HostRejection>;
 
-    fn release(&self) -> ReleasedParticipationEvidence;
+    /// Run on a host worker after the last possible RF producer stops.
+    /// Hosts without an RF participant publish an explicit absence.
+    fn seal_runtime_filter_evidence(&self) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
+    }
+
+    fn release(&self) -> FinalParticipationEvidence;
 
     fn advance_shared_domain(
         &self,
@@ -925,12 +931,6 @@ pub trait RunnableTask: fmt::Debug + Send + Sync {
     fn commit_creation(&self);
 
     fn cancel(&self, reason: CancelReason);
-
-    /// Stop normally after the participation admission fence while retaining
-    /// already published root results and write evidence until release.
-    fn quiesce(&self) {
-        self.cancel(CancelReason::UpstreamNoLongerNeeded);
-    }
 
     fn abort(&self, cause: AbortCause);
 }

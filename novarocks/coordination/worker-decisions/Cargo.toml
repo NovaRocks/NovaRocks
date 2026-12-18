@@ -12,7 +12,6 @@ doctest = false
 
 [dependencies]
 novarocks-cluster-types.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-execution-types.workspace = true
 
 [package.metadata.novarocks.test]

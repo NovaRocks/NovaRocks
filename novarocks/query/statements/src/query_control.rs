@@ -38,6 +38,7 @@ pub use client_lifecycle::{
     StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
 };
 pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
+pub use novarocks_coordination_types::CounterObservation;
 
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
 use crate::session_control::{

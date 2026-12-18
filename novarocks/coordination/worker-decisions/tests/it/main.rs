@@ -20,3 +20,6 @@ mod control;
 mod fixtures;
 mod observation;
 mod preparation;
+
+mod participation_liveness;
+mod task_statistics;
