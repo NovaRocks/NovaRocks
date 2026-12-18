@@ -34,7 +34,7 @@ under the License.
 | `novarocks.properties` | NovaRocks 专有设置 | 用 `novarocks.internal-communication.control-port` 区分同机的 BE 实例 |
 | `catalog/lake.properties` | 一个名为 lake 的 Catalog | [连接 REST 或 HMS](../connectors/iceberg/catalog.md) |
 | `novarocks/catalog-extensions/lake.properties` | 同名 Catalog 的专有扩展 | 例如 HMS 仓库设置 |
-| `secrets.toml`、`log.properties` | 凭据引用来源与日志设置 | [本机配置](../getting-started/README.md#2-创建两个角色目录)、[日志位置](../../../guides/deployment/README.md#数据目录与日志) |
+| `secrets.toml`、`log.properties` | 凭据引用来源与日志设置 | [本机配置](../getting-started/README.md#2-创建两个角色目录)、[日志位置](../administration/launcher.md#数据目录与日志) |
 
 改动静态配置后，按[部署步骤](../deployment/README.md)逐个预检和重启。预检报告会列出配置来源和拒绝原因。它不会替你验证每个对象存储路径都可访问。
 

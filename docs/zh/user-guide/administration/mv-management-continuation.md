@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # 物化视图刷新、启动与升级
 
 由外部调度器按依赖顺序提交全限定 `REFRESH MATERIALIZED VIEW`，如先刷新上游 U，再刷新读取 U 的 D。
@@ -62,7 +81,7 @@ novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms=600000
 `last_completed_timestamp_seconds`（同一前缀）。部分完成也会更新时间，需结合
 `running`、`catalogs_processed`、`catalog_retries_total`、`skipped_views_total` 与逐目录日志判断。
 `index_entries` 只统计当前准入分区中的候选数。再用 EXPLAIN 核对实际改写目标，确认查询开启改写、
-候选在前 16 个名字内，且发布可用。见 [改写候选对账](../../adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
+候选在前 16 个名字内，且发布可用。见 [改写候选对账](../../../adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
 
 ## 旧对象与名字重用
 
@@ -70,7 +89,7 @@ novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms=600000
 Iceberg REST 按名执行 DROP。已经发出但首次迟到的 DROP 可能删除之后创建的同名对象。
 需要保留后继对象时，先取得原请求实际收束的证据，再重用公开名字。
 
-- [ADR-0333 刷新核验与条件发布](../../adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
-- [湖上对象与条件发布](../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
-- [FE/BE 分布式部署](distributed.md)
+- [ADR-0333 刷新核验与条件发布](../../../adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
+- [湖上对象与条件发布](../../../adr/ADR-0282-materialized-view-mutations-use-lake-evidence.md)
+- [FE/BE 分布式部署](../configuration/roles.md)
 - [可替换 FE 与 drain](disposable-frontend.md)

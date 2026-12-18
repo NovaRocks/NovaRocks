@@ -33,6 +33,10 @@ under the License.
 
 想用真实数据比较执行计划，可以在本机[手动部署 1 FE 和 3 BE，运行 SSB SF1](../../guides/deployment/manual-ssb.md)。这项实验需要额外准备数据湖服务和 SSB 数据。
 
+## 运行与保护集群
+
+[集群运维与故障定位](administration/README.md) · [客户端身份、授权与 TLS](security/README.md) · [排空和升级](administration/lifecycle.md)
+
 ## 接入数据湖
 
 从[第一张 Iceberg 表](getting-started/first-iceberg-table.md)开始，或按已有环境选择[数据源](connectors/README.md)和[文件存储](storage/README.md)。
@@ -49,4 +53,4 @@ NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Co
 | 怎样查询旧版本或查看数据文件？ | [时间旅行](connectors/iceberg/time-travel.md) · [元数据表](connectors/iceberg/metadata-tables.md) |
 | Catalog 怎么连，凭据放在哪里？ | [Iceberg REST](../../guides/deployment/catalogs.md#iceberg-rest-和独立凭据服务) · [Hive Metastore](../../guides/deployment/catalogs.md#iceberg-hms) · [Paimon 当前限制](connectors/paimon.md) |
 | 参数在哪个文件配置，适用于哪个角色？ | [文件和 Session](configuration/README.md) · [部署矩阵](../../guides/deployment/config-support.md) · [属性索引](configuration/session.md) |
-| 连接和认证失败时查哪里？ | [客户端身份与主监听](../../guides/deployment/distributed.md#客户端身份与主监听) · [内部通信](../../guides/deployment/internal-communication.md) · [常见问题](../../guides/deployment/distributed.md#常见问题) |
+| 连接和认证失败时查哪里？ | [客户端身份与主监听](security/README.md#客户端身份与主监听) · [内部通信](security/internal-communication.md) · [常见问题](administration/cluster.md#常见问题) |

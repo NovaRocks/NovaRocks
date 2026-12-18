@@ -67,7 +67,7 @@ curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "$FE/v1/info"
 "$L" start --etc-dir "$RUN/be1"
 ```
 
-如需前台运行，分别在两个继承相同密钥的终端用 `"$L" run --etc-dir "$RUN/fe"` 和 `"$L" run --etc-dir "$RUN/be1"` 替换两次 `start`，顺序不变。后台日志在 `$RUN/data/<角色>/var/log/`，见[进程与日志管理](../../../guides/deployment/README.md#管理进程)。
+如需前台运行，分别在两个继承相同密钥的终端用 `"$L" run --etc-dir "$RUN/fe"` 和 `"$L" run --etc-dir "$RUN/be1"` 替换两次 `start`，顺序不变。后台日志在 `$RUN/data/<角色>/var/log/`，见[进程与日志管理](../administration/launcher.md#管理进程)。
 
 等几秒，检查成员。
 
@@ -121,9 +121,13 @@ SELECT node_id, coordinator, state FROM system.runtime.nodes ORDER BY node_id;
 同一平台可以分发同一份归档。分别在 FE 主机和三台 BE 主机解包，部署各自的角色目录。以下以可信内网为例。
 
 1. FE 主机用 `10.0.0.10`，BE 主机依次用 `10.0.0.11` 至 `10.0.0.13`。每台的 `node.bind-ip` 填本机监听 IP，`node.internal-address` 填同伴可达的本机 IP 或 DNS 名。数据根改为本机可写绝对路径，例如 `/var/lib/novarocks`。
-2. 各 BE 将 `discovery.uri` 改为 FE 主监听地址。明文内网示例为 `http://10.0.0.10:18040`。FE 不依靠这一键发现自己。逐机安装同一环境名、共享密钥及一致的[内部信任与 TLS 配置](../../../guides/deployment/internal-communication.md)。启用 HTTPS 时同步更换协议、端口、证书和客户端信任。
-3. 允许客户端和 BE 访问 FE 主监听，允许 FE 和 BE 按需访问各 BE 的 Control、Data 和管理端口，核对 BE 间数据交换的双向可达性。管理和内部端口只向必要的网络开放。跨机暴露 SQL 前先配置[客户端认证](../../../guides/deployment/distributed.md#客户端身份与主监听)。
+2. 各 BE 将 `discovery.uri` 改为 FE 主监听地址。明文内网示例为 `http://10.0.0.10:18040`。FE 不依靠这一键发现自己。逐机安装同一环境名、共享密钥及一致的[内部信任与 TLS 配置](../security/internal-communication.md)。启用 HTTPS 时同步更换协议、端口、证书和客户端信任。
+3. 允许客户端和 BE 访问 FE 主监听，允许 FE 和 BE 按需访问各 BE 的 Control、Data 和管理端口，核对 BE 间数据交换的双向可达性。管理和内部端口只向必要的网络开放。跨机暴露 SQL 前先配置[客户端认证](../security/README.md#客户端身份与主监听)。
 4. 在各主机用实际目录重新预检，按上述顺序启动。将检查命令的回环地址换成实际入口。逐行核实节点，再访问真实表确认所有参与角色能访问存储。
+
+## 连接或节点异常
+
+[检查成员和读表](../administration/cluster.md)时，先核对[请求身份](../security/README.md)。只有部分 BE 合格时，按[节点缺席演练](../administration/README.md#演练一个计算节点缺席)区分进程存活、集群就绪和成员资格。[角色配置详解](../configuration/roles.md)列出不同主机的参数示例。
 
 ## 正常停机
 
@@ -136,4 +140,4 @@ for role in be1 be2 be3; do
 done
 ```
 
-`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。工作目录由读者保留，便于检查日志或继续接入数据湖。详见[排空顺序与期限](../../../guides/deployment/distributed.md#启停顺序)。
+`stop` 等待实例退出。用 `"$L" status --etc-dir "$RUN/fe"` 复核，已停时输出 `Not running`，退出码为 3。工作目录由读者保留，便于检查日志或继续接入数据湖。详见[排空顺序与期限](../administration/lifecycle.md#启停顺序)。

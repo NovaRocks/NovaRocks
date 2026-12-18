@@ -160,7 +160,7 @@ upgrading. Both roles reject these keys. Existing SQLite files remain untouched.
 Configure RPC trust with the same
 `node.environment` and a securely provisioned
 `internal-communication.shared-secret` for all roles in a deployment.
-[Catalog deployment](docs/guides/deployment/catalogs.md) · [RPC trust](docs/guides/deployment/internal-communication.md)
+[Catalog deployment](docs/guides/deployment/catalogs.md) · [RPC trust](docs/zh/user-guide/security/internal-communication.md)
 
 ## Run
 
@@ -177,7 +177,7 @@ bin/launcher status --etc-dir /etc/trino
 ```
 
 Use `--print-config --format json` with `run` to inspect a directory before launch.
-The [deployment guide](docs/guides/deployment/README.md) covers packaging,
+The [deployment guide](docs/zh/user-guide/deployment/README.md) covers packaging,
 background management and both log destinations.
 
 Both example directories include a `lake` catalog. First
@@ -215,7 +215,7 @@ Connect with the Trino CLI:
 trino --server http://127.0.0.1:8081 --user root
 ```
 
-Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/deployment/distributed.md#客户端身份与主监听) before allowing remote access.
+Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/zh/user-guide/security/README.md#客户端身份与主监听) before allowing remote access.
 `query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
 可以用 `SET SESSION query_max_run_time = '60s'` 设置查询的最长运行时间。

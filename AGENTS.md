@@ -958,7 +958,7 @@ The winning `coordinator` property selects the role. The launcher chooses one
 data directory from `--data-dir`, the literal `node.data-dir`, or the installation.
 Configuration preview uses the same preparation.
 Freeze winning source locations and authenticate public references field by field. See [ADR-0282](docs/adr/ADR-0282-role-local-trino-properties-preparation.md)
-and [role deployment](docs/guides/deployment/standalone.md).
+and [role deployment](docs/zh/user-guide/getting-started/local-testing.md).
 
 ### 7.2 Common settings
 
@@ -967,10 +967,10 @@ and [role deployment](docs/guides/deployment/standalone.md).
   and installation ID belong to public HTTP and process launch observations.
   `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
-  [RPC trust](docs/guides/deployment/internal-communication.md) and ADR-0110.
+  [RPC trust](docs/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
-  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/deployment/distributed.md#本地终止期限)
-  和[分离工作排查](docs/guides/deployment/metrics-migration.md#查询停止后仍在运行的工作)。
+  各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/zh/user-guide/administration/resources.md#本地终止期限)
+  和[分离工作排查](docs/zh/user-guide/administration/metrics-migration.md#查询停止后仍在运行的工作)。
 - Primary HTTP and HTTPS listeners serve FE SQL, health and management. Port 0 requests OS allocation. Worker RPC uses fixed ports. See ADR-0334.
 - `novarocks.runtime.*`, `novarocks.cluster.*` and `novarocks.server.*` select
   registered typed settings. `app_config/role_settings.rs` supplies the role,

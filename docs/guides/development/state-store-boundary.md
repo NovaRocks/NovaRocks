@@ -7,7 +7,7 @@ Iceberg REST 测试夹具独立使用的 JDBC SQLite 不受影响。
 ## 升级和排错
 
 - 升级前从两类角色配置移除 `novarocks.state-store.*` 与 `novarocks.application.state-store-policy.*`。
-  预览和启动均对旧键报告 `UnknownKey`。见[部署指南](../deployment/README.md)。
+  预览和启动均对旧键报告 `UnknownKey`。见[部署指南](../../zh/user-guide/administration/launcher.md)。
 - 生产目录在每个角色单独配置。开发模式的动态目录和本地视图随 FE 重启消失。
   重建同名目录会获得新来源身份。连接同一仓库后可重新读取原湖上对象。
 - 开发目录 CREATE 报装载失败时，先检查定义是否已发布。定义已存在和实例就绪是两个独立事实。

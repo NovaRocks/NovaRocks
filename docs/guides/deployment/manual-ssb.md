@@ -24,8 +24,8 @@ under the License.
 Docker Desktop 运行 MinIO、Iceberg REST 和 Spark。需要复现 Linux 容器布局时，按[附录](#linux-容器部署)替换编译和启动步骤。
 
 这是本地调试环境。FE 主 HTTP 端口同时提供 SQL、管理查询和 worker 公告，使用自报身份并仅绑定回环地址。
-不要再设置 `novarocks.local-client.port` 或 `novarocks.local-client.user`。跨主机部署见[分布式部署](distributed.md)
-和[内部通信](internal-communication.md)。
+不要再设置 `novarocks.local-client.port` 或 `novarocks.local-client.user`。跨主机部署见[分布式部署](../../zh/user-guide/configuration/roles.md)
+和[内部通信](../../zh/user-guide/security/internal-communication.md)。
 
 ## 1. 编译并准备客户端
 

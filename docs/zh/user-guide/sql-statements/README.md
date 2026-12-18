@@ -116,7 +116,7 @@ SET TIME ZONE 'UTC';
 | CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。ALTER 的重命名、属性设置受定义和 Catalog 限制，不提供通用 ALTER MATERIALIZED VIEW EXECUTE。 |
 | COMMENT ON | 可对 TABLE、COLUMN 和 MATERIALIZED VIEW 注释，如 `COMMENT ON TABLE lake.demo_shop.sales IS 'demo'`。不支持普通 VIEW。 |
 | CREATE CATALOG、DROP CATALOG | [开发构建动态目录](../../../guides/deployment/catalogs.md#开发动态目录)专用。发布构建部署角色文件。DROP CATALOG 不支持 CASCADE。 |
-| CALL | 只调用已注册的过程。例如 `CALL system.runtime.kill_query('查询ID')` 会中止目标，请限于自己有权停止的查询。部分维护任务有特定入口，见[物化视图运维](../../../guides/deployment/mv-management-continuation.md)。 |
+| CALL | 只调用已注册的过程。例如 `CALL system.runtime.kill_query('查询ID')` 会中止目标，请限于自己有权停止的查询。部分维护任务有特定入口，见[物化视图运维](../administration/mv-management-continuation.md)。 |
 | DROP TABLE、DROP SCHEMA | 先删除依赖视图和本次创建的表，再删除空 Schema。不要对共享命名空间用 CASCADE。 |
 
 ## 清理示例

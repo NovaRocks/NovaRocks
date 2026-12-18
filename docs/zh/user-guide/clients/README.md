@@ -21,7 +21,7 @@ under the License.
 
 [用户手册](../README.md) · [先启动本地服务](../getting-started/README.md)
 
-以下示例连接 FE 主监听 `127.0.0.1:18040`，使用本机 HTTP 自报用户 `root`。BE 端口不能提交 SQL。远程连接先核对[身份和 TLS 设置](../../../guides/deployment/distributed.md#客户端身份与主监听)。
+以下示例连接 FE 主监听 `127.0.0.1:18040`，使用本机 HTTP 自报用户 `root`。BE 端口不能提交 SQL。远程连接先核对[身份和 TLS 设置](../security/README.md#客户端身份与主监听)。
 
 ## Trino CLI 484
 

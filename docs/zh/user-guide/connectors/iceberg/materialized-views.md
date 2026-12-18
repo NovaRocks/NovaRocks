@@ -47,7 +47,7 @@ CREATE 建立公开定义和私有存储。REFRESH 在同一结果提交保存�
 
 成功的 REFRESH 返回一行 `rows BIGINT` 和相同的 `updateCount`。全量刷新返回写入行数，增量按实际插入和删除计数。分区替换按旧切片实际可见的移除行数加新切片写入行数计。这与发布后结果表的总行数分别记录。会话设置 `ice_rest.incremental_refresh_enabled = false` 可要求全量覆盖。
 由外部按依赖顺序显式刷新。下游读取上游已有且可服务的发布。使用 `EXPLAIN REFRESH` 判断计划和恢复资格。
-重启和升级参见[物化视图刷新、启动与升级](../../../../guides/deployment/mv-management-continuation.md)。
+重启和升级参见[物化视图刷新、启动与升级](../../administration/mv-management-continuation.md)。
 
 ## 点名读取与查询改写
 
@@ -77,7 +77,7 @@ GROUP BY region;
 
 NovaRocks 在结果表快照上发布标准 `refresh-state`，在公开 View 上写入显式宽限与过时策略。实现相同记录约定的外部读者可使用这些事实读取 NovaRocks 的发布。NovaRocks 读取外来 MV 的查询入口由后续版本提供。创建、刷新、修改和删除 NovaRocks MV 均通过 NovaRocks 执行。
 
-新版采用新的私有文档格式。升级前暂停旧版 MV 的创建、刷新与修改，等在途语句退出，再用旧版本删除此前创建的全部 MV。清理经核实的旧私有表后部署新版，按保存的定义重建和刷新。[部署顺序](../../../../guides/deployment/mv-management-continuation.md#旧对象与名字重用)
+新版采用新的私有文档格式。升级前暂停旧版 MV 的创建、刷新与修改，等在途语句退出，再用旧版本删除此前创建的全部 MV。清理经核实的旧私有表后部署新版，按保存的定义重建和刷新。[部署顺序](../../administration/mv-management-continuation.md#旧对象与名字重用)
 
 ## 日期时间函数语义切换与回退
 

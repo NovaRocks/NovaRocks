@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # 部署指标迁移
 
 每个 `/metrics` 抓取目标公布一个 `novarocks_node_info` gauge，值为 1，`role` 为 `coordinator` 或 `worker`。Prometheus 可使用部署自带的目标标签，也可以用 `job,instance` 关联这个本地角色样本。例如，下式保留两个角色各自从进程观察到的出站 RPC 流数量，并在结果中附上部署角色。
@@ -189,14 +208,14 @@ sum by (job, instance, kind, reason) (
 min_over_time(novarocks_detached_work_current[5m]) > 0
 ```
 
-窗口可按抓取间隔和[本地终止期限](distributed.md#本地终止期限)调整。累计量增加而在途量回零，说明期间有分离，之后已观察到退出。持续非零也可能由不同工作接续造成。用日志核对具体工作，留意进程重启会重置读数。
+窗口可按抓取间隔和[本地终止期限](resources.md#本地终止期限)调整。累计量增加而在途量回零，说明期间有分离，之后已观察到退出。持续非零也可能由不同工作接续造成。用日志核对具体工作，留意进程重启会重置读数。
 
 ### 按查询定位
 
-1. 在受影响实例的[应用日志](README.md#数据目录与日志)查 WARN `NOVAROCKS_DETACHED_WORK`。记录 `query_id`、`kind`、`reason`、`waited_ms` 和 `effects`。查询 ID 只进日志，不作 Prometheus 标签。分布式计算可在 FE 的 `Client statement logical execution reservation` 记录中，从 `client_query_id` 找到对应的执行 `query_id`，再查各 BE。一次语句可能涉及多段执行。
+1. 在受影响实例的[应用日志](launcher.md#数据目录与日志)查 WARN `NOVAROCKS_DETACHED_WORK`。记录 `query_id`、`kind`、`reason`、`waited_ms` 和 `effects`。查询 ID 只进日志，不作 Prometheus 标签。分布式计算可在 FE 的 `Client statement logical execution reservation` 记录中，从 `client_query_id` 找到对应的执行 `query_id`，再查各 BE。一次语句可能涉及多段执行。
 2. 同一进程内按 ID、种类和时间查 INFO `NOVAROCKS_DETACHED_WORK_EXITED` 及 `outcome`。该记录表示本地工作已确认退出，不改变语句终态。若出现 `NOVAROCKS_PROCESS_STOP`，另按 `category`、`component`、`detail` 排查共享故障。
 3. 写入先查 FE 的 `effects`。查询历史中的终态与错误不能代替外部效果取证。已确认提交和 `CommitUnknown` 均禁止盲目重试。先核对实际表头、快照或文件删除结果。部分已确认删除可与后续批次结果未知并存。BE 的 `effects=none` 不代表 FE 未提交。
-4. 在途量不回落时对照 worker 的 `novarocks_memory_pool_accounted_bytes` 和 `novarocks_memory_pool_residual_bytes`。仍被工作引用的内存归原查询，最后一个 Scope 持有者退出后，剩余分配才转入 residual。二者不能相加。若工作和资源持续积累并影响服务，保存日志与指标，按[启停顺序](distributed.md#启停顺序)在维护窗口重启受影响进程。
+4. 在途量不回落时对照 worker 的 `novarocks_memory_pool_accounted_bytes` 和 `novarocks_memory_pool_residual_bytes`。仍被工作引用的内存归原查询，最后一个 Scope 持有者退出后，剩余分配才转入 residual。二者不能相加。若工作和资源持续积累并影响服务，保存日志与指标，按[启停顺序](lifecycle.md#启停顺序)在维护窗口重启受影响进程。
 5. 在途量为零但查询无进展时，确认是否已进入终止阶段，再检查结果背压、准入队列、执行资源占用和共享线程栈。单次同步阻塞可能连计时调度都无法执行，零值不能单独证实或排除它。
 
 后台实例可以用下面的命令从日志筛选本次分离与迟到退出。将路径和 ID 换成目标角色实际使用的值。
@@ -207,7 +226,7 @@ grep -F 'NOVAROCKS_DETACHED_WORK' /path/to/server.log | grep -F 'query_id=<id> '
 
 ## Worker 文件缓存指标
 
-关闭时启用状态、C 和 W 均为零，L 和超额指标缺席。启用时逐出立即减少 W，仍被读者持有的副本在最后一个引用释放时才退还分配。构造中的副本也可能计入 L。标记分配沿用 512 B 边界，跨线程释放可能产生短暂负值。各项采样时刻可不同，不能把 W 与 L 相加或将 L 当作 RSS。请按 Worker 对照[容量配置](distributed.md#worker-文件缓存)和节点池容量。
+关闭时启用状态、C 和 W 均为零，L 和超额指标缺席。启用时逐出立即减少 W，仍被读者持有的副本在最后一个引用释放时才退还分配。构造中的副本也可能计入 L。标记分配沿用 512 B 边界，跨线程释放可能产生短暂负值。各项采样时刻可不同，不能把 W 与 L 相加或将 L 当作 RSS。请按 Worker 对照[容量配置](resources.md#worker-文件缓存)和节点池容量。
 
 ## 发送与发布观测
 
@@ -224,7 +243,7 @@ DML 的 `family`、`disposition`、`finalization` 不变。明确拒绝和调用
 
 `GET /novarocks/v1/catalogs/activity` 保持原鉴权，响应 `schema_version` 从 1 升为 2。根汇总、catalog 和 generation 的阶段值 `pre_dispatch`、`dispatch` 分别改为 `publication_preparation`、`publication_execution`。后者含本地步骤，可与证据阶段重叠。catalog 与 generation 事件 `pre_dispatch_cancelled`、`pre_dispatch_timed_out` 改为 `publication_preparation_cancelled`、`publication_preparation_timed_out`。无观察来源仍返回空观察。集群资源保留 schema 6。表维护状态 `PRE_DISPATCH_FAILED` 改为 `PRE_EFFECT_FAILED`，`CANCELLED_BEFORE_DISPATCH` 改为 `LOCALLY_CANCELLED`，SQL 诊断保持原分类。
 
-整组同版更新或使用隔离的蓝绿环境。仅保留 `novarocks.runtime.task-dispatch-control-permits`。删除普通发送许可、队列及参与票据监控，按[参与创建、断流和关闭](distributed.md#参与创建断流和关闭)核对新时限。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
+整组同版更新或使用隔离的蓝绿环境。仅保留 `novarocks.runtime.task-dispatch-control-permits`。删除普通发送许可、队列及参与票据监控，按[参与创建、断流和关闭](queries.md#参与创建断流和关闭)核对新时限。Iceberg 数据变更证据只读写 V4，`publication.phase` 的 `dispatched` 改为 `with_facts`，`marker_only` 不变。冻结事实不能证明请求已发。未结操作由原版本的原进程处理，不能转交另一版本重新解释。回退时同步恢复程序、场景、监控和读取器，保留原操作证据，不重写湖上 marker。
 
 ## 内存记录分区
 

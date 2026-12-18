@@ -17,33 +17,17 @@ specific language governing permissions and limitations
 under the License.
 -->
 
-# 部署 NovaRocks
+# 用 launcher 管理独立进程
 
-生产部署由一个 coordinator 和一个或多个 worker 组成。coordinator 接收 Trino HTTP 请求并协调查询，worker 执行 fragment。每个实例使用同一发布版本的二进制和独立配置目录。
-
-- [从源码部署独立进程和容器](../../zh/user-guide/deployment/README.md)
-- [分布式部署及节点诊断](distributed.md)
-- [从源码手动部署 1 FE 和 3 BE，运行 SSB SF1](manual-ssb.md)
-- [all-in-one 本地部署](standalone.md)
-- [内部通信、JWT 与 TLS](internal-communication.md)
-- [角色本地 Catalog 部署](catalogs.md)
-- [可重建 coordinator 状态](disposable-frontend.md)
-- [物化视图刷新、启动与升级](mv-management-continuation.md)
-- [部署配置支持矩阵](config-support.md)
-- [本地终止期限](distributed.md#本地终止期限)与[分离工作排查](metrics-migration.md#查询停止后仍在运行的工作)
+[集群运维](README.md) · [角色配置](../configuration/roles.md)
 
 ## 安装和启动
 
-从仓库构建并生成可移位的归档。解包后 `bin/launcher` 指向同目录的 `novarocks`，两者接受相同命令。
-
-```bash
-cargo build --release -p novarocks-server
-tools/package-server.sh --binary target/release/novarocks --output novarocks-server.tar.gz
-```
+按[部署教程](../deployment/README.md)构建和解包。以下命令在安装根执行，`bin/launcher` 和同目录的 `novarocks` 接受相同命令。
 
 指定 `--etc-dir` 选择配置目录，缺省使用安装根下的 `etc`。目录中的 `coordinator=true` 选择 coordinator，省略时也取 true。worker 必须写 `coordinator=false` 并用 `discovery.uri` 指定一个或多个 coordinator 的主 HTTP(S) 公告入口。worker 使用缺省 Data 和 Control 端口 9080、9081 时，若无需专有配置，可以省去 `novarocks.properties`。
 
-从 [coordinator 示例](../../../novarocks-coordinator.example) 和 [worker 示例](../../../novarocks-worker.example) 复制目录。先注入目录引用的环境值，再预览，确认 `schema_version: 2`、`outcome: prepared` 和 `roles[].role`。
+从 [coordinator 示例](../../../../novarocks-coordinator.example) 和 [worker 示例](../../../../novarocks-worker.example) 复制目录。先注入目录引用的环境值，再预览，确认 `schema_version: 2`、`outcome: prepared` 和 `roles[].role`。
 
 ```bash
 bin/launcher run --etc-dir /etc/trino --print-config --format json
@@ -90,13 +74,13 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 各角色安装自己的 `catalog/*.properties` 和适用的 `novarocks/catalog-extensions/`。启用 Iceberg vended 凭据时，实际执行的 worker 使用其本地 catalog 身份取得所需凭据。通过 `novarocks.catalog.skip-catalogs` 保留原目录中跳过的 catalog。动态内存 catalog 适用于开发构建。
 
-主 HTTP 端口由 `http-server.http.port` 配置，可读 `/v1/info` 和健康探针。coordinator 同一主入口提供 SQL。详见[客户端身份与主监听](distributed.md#客户端身份与主监听)。放置就绪使用 `/cluster-readyz`。指标和产品专有管理读取按各自策略携带 `X-Trino-User`。
+主 HTTP 端口由 `http-server.http.port` 配置，可读 `/v1/info` 和健康探针。coordinator 同一主入口提供 SQL。详见[客户端身份与主监听](../security/README.md#客户端身份与主监听)。放置就绪使用 `/cluster-readyz`。指标和产品专有管理读取按各自策略携带 `X-Trino-User`。
 
 ## 从 Trino 484 迁移
 
 将手写目录或 Helm chart 1.45.0 渲染的 coordinator 和 worker ConfigMap 按角色保存，把需要保留的公共 catalog 文件复制到各自的 `catalog/`。保留原目录或渲染件，以便核对改动。运行 `bin/launcher run --etc-dir DIR --print-config --format json`，依照 `required_changes` 的路径和键调整文件。
 
-对缺省 chart，两种角色都移除 `node.properties` 中的 `plugin.dir`。coordinator 保留 `config.properties` 中的 `query.max-memory`，移除显式的 `query.max-memory-per-node`。worker 移除 `query.max-memory`。集群上限、压力策略和采样缺口见[分布式部署](distributed.md#集群查询内存)。补充共享秘密和实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
+对缺省 chart，两种角色都移除 `node.properties` 中的 `plugin.dir`。coordinator 保留 `config.properties` 中的 `query.max-memory`，移除显式的 `query.max-memory-per-node`。worker 移除 `query.max-memory`。集群上限、压力策略和采样缺口见[分布式部署](resources.md#集群查询内存)。补充共享秘密和实际 catalog 凭据。将保留的 TPC-H、TPC-DS 示例 catalog 加到 `novarocks.catalog.skip-catalogs`。NovaRocks 会校验目录中的有效属性，`jvm.config` 留给原版 Trino 使用。
 
 将环境覆盖与必改键分开记录。环境覆盖包括安装标识、数据目录、角色监听和发现入口。在同机运行多个 worker 时，按实际地址冲突给各实例配置不同的 Data、Control 和 HTTP 监听。预检再次通过后观察各角色的 READY、`/v1/info` 和 `system.runtime.nodes`，并执行一次实际数据读取。
 
@@ -106,7 +90,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 用 `bin/launcher run --etc-dir DIR --print-config` 核对当前目录。Worker 使用 `discovery.uri`
 指定 coordinator 的 HTTP(S) 公告入口。对 NovaRocks 未声明的角色键，按诊断中的文件和行号
-核对[角色配置](distributed.md#验证角色配置)和[配置支持矩阵](config-support.md)。
+核对[角色配置](../configuration/roles.md#验证角色配置)和[配置支持矩阵](../../../guides/deployment/config-support.md)。
 
 | 管理入口 | 读取内容 |
 |---|---|
@@ -117,7 +101,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 coordinator 默认允许 `global` 组同时运行 1000 条语句，另有 5000 条可排队。两项只在
 `config.properties` 设置。集群管理 schema 7 使用 `workload.governance.queued_queries`
-观察实际排队。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
+观察实际排队。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](queries.md#单次执行与重提)。
 
 catalog 活动响应使用 schema 2。Exchange 发送指标和 DML 发布阶段同步改名，四个 Task 许可配置键保持不变。未结的 Iceberg 数据变更留在原进程核验，V4 证据不跨版本移交。详见[发送与发布观测](metrics-migration.md#发送与发布观测)。
 

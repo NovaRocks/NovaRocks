@@ -37,7 +37,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 | `REWRITE DATA FILES BY SORT ORDER` | ❌ | |
 | 自动 maintenance 调度器 | ❌ | |
 
-语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../../../../guides/deployment/distributed.md#本地终止期限)限制。
+语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../../administration/resources.md#本地终止期限)限制。
 未退出的工作仍由原执行来源或回收器持有。快照过期的物理回收与元数据提交各自取证。
 
 ## 执行边界
@@ -180,7 +180,7 @@ S3 兼容存储递归列举，本地文件系统和 HDFS 逐层列举。后端�
 已交接的删除仍可能等待网络准入或签名，之后仍可完成。若首批已确认，次批在交接后尚无回执，保留首批确认的文件数、
 字节数与删除事实，同时标明次批结果未知。迟到回执不改写原终态。
 
-重新提交前先看[原查询的分离日志](../../../../guides/deployment/metrics-migration.md#按查询定位)，核对实际删除结果。
+重新提交前先看[原查询的分离日志](../../administration/metrics-migration.md#按查询定位)，核对实际删除结果。
 重新执行时从新的表元数据和列举重新判断。详见 [ADR-0340](../../../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 ## 旧 `CALL`、提交与其它清理

@@ -234,14 +234,14 @@ Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物�
 受终止期限约束。正常分页背压和单纯等待远端事实不计入本地清理。
 BE 的 `local_activity.rs` 只调整本地观察与排空集合，退出未决不触发提前退休。
 Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒，不能重复启动该阶段。
-执行与内存责任持续到真实退出，见[分离工作排查](../deployment/metrics-migration.md#按查询定位)。
+执行与内存责任持续到真实退出，见[分离工作排查](../../zh/user-guide/administration/metrics-migration.md#按查询定位)。
 
 ## 构造、关闭与验证
 
 Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
-关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../deployment/distributed.md#启停顺序)。
+关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../../zh/user-guide/administration/lifecycle.md#启停顺序)。
 all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner

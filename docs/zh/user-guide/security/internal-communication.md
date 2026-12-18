@@ -19,9 +19,11 @@ under the License.
 
 # 内部通信、JWT 与可选 TLS
 
+[身份与安全](README.md) · [发现与管理 worker](../administration/cluster.md#发现与管理-worker)
+
 本指南说明 NovaRocks 内部通信的认证和传输配置。它适用于所有 deployable `fe` 与 `be`
 进程，以及 all-in-one 中的两份正常 role config。设计裁决见
-[ADR-0110](../../adr/ADR-0110-native-trust-authenticated-plaintext-and-optional-tls.md)。
+[ADR-0110](../../../adr/ADR-0110-native-trust-authenticated-plaintext-and-optional-tls.md)。
 
 ## 内部通信的必需配置
 
@@ -132,7 +134,7 @@ client certificate；每条新连接验证 server certificate，每个 RPC 仍�
 
 ## Worker 公告入口和 HTTPS 信任
 
-可信内网的 `h2c` 部署可用 `discovery.uri=http://fe.native.example:8040` 直达主监听。RPC 使用 `automatic` 或 `pem` 时，每个入口都须为 HTTPS。比如使用 `discovery.uri=https://coordinator-gateway.example/analytics` 时，代理把 `/analytics/novarocks/v1/announce` 转发到 FE 主 HTTP 的 `/novarocks/v1/announce`。透传 `X-NovaRocks-Internal-Bearer` 和正文。代理附加转发头时，FE 可设置 `http-server.process-forwarded=IGNORE`，可信边缘同时代理 SQL 时参阅[转发条件](distributed.md#证书公告和转发)选择 ACCEPT。该策略作用于整个主监听。
+可信内网的 `h2c` 部署可用 `discovery.uri=http://fe.native.example:8040` 直达主监听。RPC 使用 `automatic` 或 `pem` 时，每个入口都须为 HTTPS。比如使用 `discovery.uri=https://coordinator-gateway.example/analytics` 时，代理把 `/analytics/novarocks/v1/announce` 转发到 FE 主 HTTP 的 `/novarocks/v1/announce`。透传 `X-NovaRocks-Internal-Bearer` 和正文。代理附加转发头时，FE 可设置 `http-server.process-forwarded=IGNORE`，可信边缘同时代理 SQL 时参阅[转发条件](README.md#证书公告和转发)选择 ACCEPT。该策略作用于整个主监听。
 
 开启内部自动 HTTPS 后，worker 使用同部署的自动信任根验证 FE。其他 HTTPS 公告使用平台信任根并校验入口主机名。为私有代理 CA 配置 worker 进程的 `SSL_CERT_FILE` 或 `SSL_CERT_DIR`，两个变量同时设置时取并集。选定显式来源后，加载器报告错误、DER 导入被拒或根集合为空均使受影响的 HTTPS 客户端准备失败。平台来源有部分错误时记录诊断并保留有效根。公告不跟随重定向，且忽略环境代理。
 
@@ -169,4 +171,4 @@ secret/certificate hot reload、old/new secret overlap、rolling upgrade 或 per
 | 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | 想立即拒绝已移除/泄露的节点 | Backend drain/终止只改变 future admission。轮换 deployment secret 并 homogeneous restart 才是当前完整 transport-trust revoke。 |
 
-内部 JWT 和 TLS 作用于 gRPC。FE SQL 采用主监听的客户端认证配置。见[分布式部署](distributed.md)。
+内部 JWT 和 TLS 作用于 gRPC。FE SQL 采用主监听的客户端认证配置。见[分布式部署](../configuration/roles.md)。

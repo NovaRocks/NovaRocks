@@ -55,14 +55,14 @@ ORDER BY region
 | 本机试用 | `all-in-one` 在同一进程里启动一个 FE 和一个 BE | 两个角色仍各用一份配置。只适用于本地测试。 |
 | 分布式部署 | 一个独立 FE 和一个或多个独立 BE | 每个实例有独立的节点身份和数据目录。节点可分布在多台主机上。 |
 
-BE 通过 `discovery.uri` 向 FE 公告自己的控制地址，FE 再核实该进程的身份和能力。新增 BE 后，用[节点清单](../../../guides/deployment/distributed.md#发现与管理-worker)检查它是否已具备接收新任务的资格。
+BE 通过 `discovery.uri` 向 FE 公告自己的控制地址，FE 再核实该进程的身份和能力。新增 BE 后，用[节点清单](../administration/cluster.md#发现与管理-worker)检查它是否已具备接收新任务的资格。
 
 ## 为什么能连接却读不到表
 
 可以按顺序缩小问题范围。
 
 1. **客户端能否访问 FE？** 用 `SELECT 1` 检查 SQL 入口和最小查询。它不读取 `orders` 的文件。
-2. **预期的 BE 是否都能工作？** FE 就绪且有一个合格的 BE 时，`/cluster-readyz` 就可以返回成功。若部署了三个 BE，仍需[逐个核对节点](../../../guides/deployment/distributed.md#验证集群)。
+2. **预期的 BE 是否都能工作？** FE 就绪且有一个合格的 BE 时，`/cluster-readyz` 就可以返回成功。若部署了三个 BE，仍需[逐个核对节点](../administration/cluster.md#验证集群)。
 3. **各角色能否找到 `lake`？** FE 和参与该查询的 BE 分别安装 [Catalog 配置](../../../guides/deployment/catalogs.md)。先核对名字、定义及元数据服务地址。
 4. **能否读取文件？** 能列出表名只说明元数据可见。检查执行查询的 BE 能否访问对象存储，尤其要核对容器内地址和该角色使用的凭据。
 
