@@ -203,7 +203,6 @@ enum ProgramReason {
     LocalProgramUnreachableNode = 244,
     LocalProgramTooDeep = 245,
     LocalProgramExpandedLimit = 246,
-    LocalProgramDuplicateNode = 247,
     LocalProgramInvalidExpression = 248,
     LocalProgramInvalidNodeShape = 249,
     LocalProgramLayoutMismatch = 250,
@@ -245,9 +244,7 @@ enum ProgramReason {
     ProvenanceMissingCostOwner = 350,
     ProvenanceIndirectCostOwner = 351,
     ProvenanceCostMetricMismatch = 352,
-    CompiledOriginsInvalidLocalIdentity = 360,
     CompiledOriginsSourceMismatch = 361,
-    ProviderLinkLegacyScan = 370,
     ProviderLinkMissingWriterRecipe = 371,
     ProviderLinkUnexpectedWriterRecipe = 372,
     ProviderLinkColumnCount = 373,
@@ -388,10 +385,6 @@ impl FailureProjection for LocalProgramError {
                 ProgramReason::LocalProgramExpandedLimit as u16,
                 ResourceDimension::Items,
                 crate::MAX_PROGRAM_EXPANDED_OCCURRENCES,
-            ),
-            Self::DuplicateNode => fact(
-                FailureClass::Invariant,
-                ProgramReason::LocalProgramDuplicateNode as u16,
             ),
             Self::InvalidExpression => fact(
                 FailureClass::Invariant,
@@ -593,10 +586,6 @@ impl FailureProjection for CompiledOriginsError {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Provenance(source) => source.failure_fact(),
-            Self::InvalidLocalIdentity => fact(
-                FailureClass::Invariant,
-                ProgramReason::CompiledOriginsInvalidLocalIdentity as u16,
-            ),
             Self::SourceMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::CompiledOriginsSourceMismatch as u16,
@@ -610,10 +599,6 @@ impl FailureProjection for ProviderLinkError {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
-            Self::LegacyScan(_) => fact(
-                FailureClass::Invariant,
-                ProgramReason::ProviderLinkLegacyScan as u16,
-            ),
             Self::MissingWriterRecipe(_) => fact(
                 FailureClass::Invariant,
                 ProgramReason::ProviderLinkMissingWriterRecipe as u16,

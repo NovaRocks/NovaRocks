@@ -2276,7 +2276,7 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         wrong_arity["error"]["errorLocation"].is_object(),
         "prepared arity diagnostic lost its source"
     );
-    let pages = actor.execute("SELECT CAST(1 AS LARGEINT) AS wide_value")?;
+    let pages = actor.execute("SELECT CAST(1 AS mystery) AS wide_value")?;
     let error = require_error(terminal(&pages)?, (58, "TYPE_MISMATCH", "USER_ERROR"))?;
     let details = actor.bind_query_details(pages.first().context("missing original POST")?)?;
     let detail = require_detail_error(&details, &error)?;
@@ -2310,15 +2310,15 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         error["error"]["message"]
             .as_str()
             .context("missing refusal message")?
-            .contains("Unknown type: largeint"),
-        "retired type error omitted the original type name"
+            .contains("Unknown type: mystery"),
+        "unknown type error omitted the original type name"
     );
     ensure!(
         error["error"]["errorLocation"]["lineNumber"] == 1
             && error["error"]["errorLocation"]["columnNumber"] == 18,
-        "retired type error omitted the original declaration location"
+        "unknown type error omitted the original declaration location"
     );
-    context.action("verified public Host, self-reported user, malformed Host and anonymous HEAD refusals, unsupported feature errors and the LARGEINT type declaration diagnostic");
+    context.action("verified public Host, self-reported user, malformed Host and anonymous HEAD refusals, unsupported feature errors and the unknown type diagnostic");
 
     temporal_result_capabilities(actor)?;
     context.action("verified independently negotiated temporal metadata, signed interval keys, and terminal legacy MAP collision refusal");

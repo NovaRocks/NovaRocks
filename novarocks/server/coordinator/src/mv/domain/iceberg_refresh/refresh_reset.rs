@@ -79,9 +79,9 @@ pub(super) async fn reset_to_current_view(
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
     let identity = novarocks_catalog_types::naming::TableIdentity::new(
-        &target.catalog,
-        &target.namespace,
-        &target.table,
+        public.identity.instance_id.as_str(),
+        &public.identity.namespace,
+        &public.identity.view,
     );
     let query = read_stored_mv_query(sql, &identity)
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
@@ -99,7 +99,8 @@ pub(super) async fn reset_to_current_view(
         Some(&current.versions.binding_document),
         context,
     )
-    .await?;
+    .await
+    .map_err(|error| stored_analysis_failure(error, &identity, sql))?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()

@@ -424,7 +424,7 @@ mod signed_input_type_tests {
     }
     #[test]
     fn rewrite_signer_preserves_complete_request_types_and_original_role_tokens() {
-        let data = field("v", ValueLogicalType::LargeInt, false);
+        let data = field("v", ValueLogicalType::Physical, false);
         let identity = field("id", ValueLogicalType::Uuid, true);
         let requests = [
             ConnectorWriteInputRequest::Data {
@@ -532,7 +532,7 @@ mod signed_input_type_tests {
     #[test]
     fn rewrite_signer_preserves_first_original_stop_without_callback_tail() {
         let request = ConnectorWriteInputRequest::Data {
-            fields: vec![field("v", ValueLogicalType::LargeInt, false)],
+            fields: vec![field("v", ValueLogicalType::Physical, false)],
         };
         let stopped = Scope::new(true);
         assert!(matches!(

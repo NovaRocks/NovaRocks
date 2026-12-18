@@ -745,7 +745,7 @@ impl AggregateTopNProducerStream {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroU32;
     use std::sync::{Arc, Mutex};
@@ -1450,6 +1450,37 @@ mod tests {
             .unwrap(),
         }
     }
+    pub(crate) fn recording_topn_factory(
+        host: &execution::OrderedTopNAllocationHost,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> (
+        AggregateTopNProducerSessionFactory,
+        impl Fn() -> (usize, usize) + use<>,
+    ) {
+        let state = Arc::new(RecordingState::with_open_actions([]));
+        let factory = try_from_fixture(
+            &[fixture_spec(31)],
+            recording_session(state.clone()),
+            1,
+            host,
+            control,
+        )
+        .unwrap();
+        (factory, move || {
+            let events = state.events();
+            (
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Submit { .. }))
+                    .count(),
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Close { .. }))
+                    .count(),
+            )
+        })
+    }
+
     fn owned_host() -> (
         Arc<crate::runtime::layout_probe::LayoutProbe>,
         execution::OrderedTopNAllocationHost,

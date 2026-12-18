@@ -3090,3 +3090,265 @@ impl WorkerNodeHost {
             })
     }
 }
+
+/// The Worker alone holds the original attempt addresses and proposal ports.
+mod process_memory {
+    use super::{WorkerNodeHost, WorkerServingState};
+    use crate::{
+        ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome,
+        ProcessMemoryProtection, ProcessMemoryTarget,
+        control_runtime::service::ParticipationHostAddress, task_port::TaskRuntimePort,
+    };
+    use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution::runtime::task::ExecutionFailure;
+    use novarocks_execution_types::QueryId;
+    use novarocks_memory::{ExternalRef, LocalMemoryManager};
+    use std::{cmp::Reverse, sync::Arc};
+
+    /// The directory returns attempts in ordinal order. Keep the first
+    /// eligible original address per query, even if more attempts are live.
+    fn select<A>(
+        process: WorkerProcessId,
+        balances: Vec<(ExternalRef, i64, u64)>,
+        mut visit: impl FnMut(QueryId) -> Vec<(A, ProcessMemoryAttempt)>,
+    ) -> (ProcessMemoryProtection, Option<A>) {
+        let mut report = ProcessMemoryProtection::skipped(ProcessMemoryOutcome::NoTarget);
+        let mut winner = None;
+        let mut best = None;
+        for (id, accounted_bytes, outstanding_growth_bytes) in balances {
+            let Some(estimated_bytes) = u64::try_from(accounted_bytes)
+                .ok()
+                .and_then(|q| q.checked_sub(outstanding_growth_bytes))
+                .filter(|&n| n > 0)
+            else {
+                continue;
+            };
+            let query = QueryId::new(id.high() as i64, id.low() as i64);
+            let rank = (estimated_bytes, Reverse(query));
+            let mut attempts = Vec::new();
+            for (address, mut attempt) in visit(query) {
+                attempt.target = attempt.target.filter(|target| {
+                    target.participation == attempt.participation
+                        && target.participation.worker_process_id() == process
+                        && target.participation.query_execution_id().query_id() == query
+                        && target
+                            .task
+                            .verify_participation(target.participation)
+                            .is_ok()
+                });
+                if let Some(target) = attempt.target
+                    && best.is_none_or(|previous| rank > previous)
+                {
+                    best = Some(rank);
+                    report.selected = Some(target);
+                    winner = Some(address);
+                }
+                attempts.push(attempt);
+            }
+            report.candidates.push(ProcessMemoryCandidate {
+                query,
+                accounted_bytes,
+                outstanding_growth_bytes,
+                estimated_bytes,
+                attempts,
+            });
+        }
+        (report, winner)
+    }
+
+    fn active_port(
+        process: WorkerProcessId,
+        address: &ParticipationHostAddress,
+        expected: Option<ProcessMemoryTarget>,
+    ) -> Option<(ProcessMemoryTarget, Arc<TaskRuntimePort>)> {
+        let participation = address.participation();
+        if participation.worker_process_id() != process {
+            return None;
+        }
+        let ports = address.lock()?.process_memory_ports(expected);
+        // Neither a directory guard nor a Participation guard reaches a
+        // Task publication, the source handoff, or a possible last drop.
+        ports.into_iter().find_map(|(target, weak)| {
+            if target.participation != participation {
+                return None;
+            }
+            let port = weak.upgrade()?;
+            if port.identity() != target.task {
+                return None;
+            }
+            port.process_memory_phase()?;
+            Some((target, port))
+        })
+    }
+
+    impl WorkerNodeHost {
+        pub(in crate::control_runtime) fn protect_process_memory(
+            &self,
+            process: WorkerProcessId,
+            memory: &LocalMemoryManager,
+            limit_bytes: u64,
+            resident_after_purge_bytes: u64,
+            still_open: impl FnOnce() -> bool,
+        ) -> ProcessMemoryProtection {
+            use ProcessMemoryOutcome::*;
+            if self.serving.snapshot() != WorkerServingState::Running {
+                return ProcessMemoryProtection::skipped(Stopping);
+            }
+            let Some(cause) =
+                ExecutionFailure::process_memory_limit(limit_bytes, resident_after_purge_bytes)
+            else {
+                return ProcessMemoryProtection::skipped(BelowLimit);
+            };
+            let Some(balances) = memory.query_growth_balances() else {
+                return ProcessMemoryProtection::skipped(BalancesUnavailable);
+            };
+            let (mut report, winner) = select(process, balances, |query| {
+                self.directory
+                    .query_addresses(query)
+                    .into_iter()
+                    .map(|address| {
+                        let participation = address.participation();
+                        let target = active_port(process, &address, None).map(|(target, _)| target);
+                        (
+                            address,
+                            ProcessMemoryAttempt {
+                                participation,
+                                target,
+                            },
+                        )
+                    })
+                    .collect()
+            });
+            let Some(address) = winner else { return report };
+            // Never resolve an old numeric identity through the directory
+            // again. A retired address or changed payload ends this round.
+            let Some((_, port)) = active_port(process, &address, report.selected) else {
+                report.outcome = Stale;
+                return report;
+            };
+            match port.submit_process_memory(cause, || {
+                still_open() && self.serving.snapshot() == WorkerServingState::Running
+            }) {
+                Ok(receipt) => {
+                    report.outcome = Submitted;
+                    report.submission = Some(receipt);
+                }
+                Err(outcome) => report.outcome = outcome,
+            }
+            report
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
+        use novarocks_execution_types::{
+            AttemptId, ParticipationRef, QueryExecutionId, StageId, TaskId, TaskIdentity,
+        };
+        use novarocks_worker_decisions::creation::PayloadId;
+
+        fn attempt(process: WorkerProcessId, query: QueryId, n: u64) -> ProcessMemoryAttempt {
+            let execution = QueryExecutionId::new(query, AttemptId::new(n).unwrap()).unwrap();
+            let participation = ParticipationRef::new(execution, coordinator_process_id(), process);
+            ProcessMemoryAttempt {
+                participation,
+                target: Some(ProcessMemoryTarget {
+                    participation,
+                    task: TaskIdentity::new(
+                        execution,
+                        StageId::new(1).unwrap(),
+                        TaskId::new(1).unwrap(),
+                        process,
+                    ),
+                    payload: PayloadId(n),
+                }),
+            }
+        }
+
+        #[test]
+        fn process_memory_ranks_posted_minus_pending_once_per_query_on_each_round() {
+            let process = worker_process_id();
+            const G: i64 = 1 << 30;
+            let balances = vec![
+                (ExternalRef::new(1, 7), 4 * G, (3 * G) as u64),
+                (ExternalRef::new(2, 7), 7 * G / 2, 0),
+                (ExternalRef::new(3, 7), 2 * G, 0),
+                (ExternalRef::new(4, 7), 8 * G, 0),
+                (ExternalRef::new(5, 7), 1, 2),
+                (ExternalRef::new(6, 7), -1, 0),
+                (ExternalRef::new(7, 7), 2, 2),
+            ];
+            let q2 = QueryId::new(2, 7);
+            let first = attempt(process, q2, 1);
+            let second = attempt(process, q2, 2);
+            // At the next permitted round the original account can still
+            // hold all 3.5 GiB. Recheck each attempt without crediting a stop.
+            for (live, expected) in [(2, (2, 1)), (1, (2, 2)), (0, (3, 1))] {
+                let mut visits = Vec::new();
+                let (report, address) = select(process, balances.clone(), |query| {
+                    visits.push(query.high());
+                    let key = query.high();
+                    if query == q2 {
+                        return vec![
+                            (
+                                (key, 1),
+                                ProcessMemoryAttempt {
+                                    target: first.target.filter(|_| live == 2),
+                                    ..first
+                                },
+                            ),
+                            (
+                                (key, 2),
+                                ProcessMemoryAttempt {
+                                    target: second.target.filter(|_| live > 0),
+                                    ..second
+                                },
+                            ),
+                        ];
+                    }
+                    let mut one = attempt(process, query, 1);
+                    if key == 4 {
+                        one.target = None;
+                    }
+                    vec![((key, 1), one)]
+                });
+                assert_eq!(visits, [1, 2, 3, 4]);
+                assert_eq!(address, Some(expected));
+                assert_eq!(report.candidates.len(), 4);
+                assert_eq!(report.candidates[1].attempts.len(), 2);
+                assert_eq!(report.candidates[1].estimated_bytes, (7 * G / 2) as u64);
+                if live > 0 {
+                    assert_eq!(
+                        report.selected,
+                        if live == 2 {
+                            first.target
+                        } else {
+                            second.target
+                        }
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn process_memory_tie_uses_both_query_halves_and_rejects_replacement_processes() {
+            let process = worker_process_id();
+            let balances = vec![
+                (ExternalRef::new(1, 3), 5, 0),
+                (ExternalRef::new(u64::MAX, 4), 5, 0),
+                (ExternalRef::new(u64::MAX, 3), 7, 2),
+            ];
+            let (report, address) = select(process, balances.clone(), |q| {
+                vec![(q, attempt(process, q, 1))]
+            });
+            assert_eq!(address, Some(QueryId::new(-1, 3)));
+            assert_eq!(report.selected.unwrap().task.worker_process_id(), process);
+            let replacement = worker_process_id();
+            let (report, address) =
+                select(process, balances, |q| vec![(q, attempt(replacement, q, 1))]);
+            assert!(address.is_none() && report.selected.is_none() && report.submission.is_none());
+            assert_eq!(report.outcome, ProcessMemoryOutcome::NoTarget);
+        }
+    }
+}

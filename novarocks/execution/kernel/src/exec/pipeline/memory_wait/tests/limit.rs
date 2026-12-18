@@ -132,3 +132,153 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
     drop(driver);
     runtime.shutdown_driver_execution().unwrap();
 }
+
+use super::parking::{KEY, MIB, PressureTask};
+use crate::exec::pipeline::{
+    driver::BEFORE_MEMORY_UNBIND,
+    global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
+};
+use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
+use std::sync::Mutex;
+
+const PENDING: usize = 384 * 1024;
+struct PendingBlock {
+    ptr: std::ptr::NonNull<u8>,
+    allocator: AttributingAllocator<System>,
+}
+
+// SAFETY: the fixture transfers sole ownership and returns each allocation
+// to System once after both drivers have stopped.
+unsafe impl Send for PendingBlock {}
+
+impl PendingBlock {
+    const LAYOUT: Layout = Layout::new::<[u8; PENDING - 8]>();
+}
+
+impl Drop for PendingBlock {
+    fn drop(&mut self) {
+        // SAFETY: the identical nonempty layout includes the original eight-byte tail in the allocator.
+        unsafe { self.allocator.dealloc(self.ptr.as_ptr(), Self::LAYOUT) }
+    }
+}
+
+struct PendingSource(Arc<Mutex<Vec<PendingBlock>>>);
+
+impl OperatorLifecycle for PendingSource {
+    fn name(&self) -> &str {
+        "UNPUBLISHED_TASK_ALLOCATION"
+    }
+}
+
+impl SourceKernel for PendingSource {
+    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        // SAFETY: PendingBlock keeps the sole live allocation through stop.
+        let allocator = AttributingAllocator::new(System);
+        let ptr = unsafe { allocator.alloc(PendingBlock::LAYOUT) };
+        self.0.lock().unwrap().push(PendingBlock {
+            ptr: std::ptr::NonNull::new(ptr).unwrap(),
+            allocator,
+        });
+        Ok(StepResult::new(None, NextStep::Runnable, 0))
+    }
+}
+
+#[test]
+fn final_unbind_delivers_the_query_limit_and_wakes_a_parked_sibling_without_refund() {
+    use super::fixtures::{EVENT_TIMEOUT, wait_until};
+    use std::sync::mpsc;
+
+    let fixture = PressureTask::new(8 * MIB);
+    let query = fixture.task.query();
+    let pool = query.pool();
+    let initial = 15 * MIB / 2;
+    pool.publish_capacity_bytes(initial);
+    let mut held = fixture.task.growth();
+    held.set_bytes(initial).unwrap();
+    let version = pool.decrease_version();
+    let blocks = Arc::new(Mutex::new(Vec::new()));
+    let driver = |id| {
+        PipelineDriver::new(
+            id,
+            vec![
+                Box::new(Source::new(PendingSource(blocks.clone()))),
+                crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+            ],
+            None,
+            Vec::new(),
+            fixture.state.clone(),
+            Some(KEY),
+        )
+    };
+    let first = driver(1);
+    let mut last = driver(2);
+    let schedule = first.schedule_state();
+    let completion = DriverGroupCompletion::new(1, fixture.state.error_state());
+    let executor = GlobalDriverExecutor::new(1);
+    let (open, opened) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let task = fixture.task.clone();
+    let last_thread = std::thread::spawn(move || {
+        BEFORE_MEMORY_UNBIND.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                assert_eq!(task.pending_task_bytes(), PENDING as i64);
+                task.check_limit().unwrap();
+                open.send(()).unwrap();
+                resume.recv_timeout(EVENT_TIMEOUT).unwrap();
+            }));
+        });
+        last.process(TURN)
+    });
+    opened.recv_timeout(EVENT_TIMEOUT).unwrap();
+    assert_eq!(query.accounted_bytes(), initial as i64);
+    assert!(executor.submit(vec![DriverRunner::new(
+        first,
+        completion.clone(),
+        fixture.context(),
+        TURN,
+    )]));
+    wait_until(|| schedule.is_in_blocked());
+    let allocated = initial + PENDING as u64;
+    assert_eq!(query.accounted_bytes(), allocated as i64);
+    assert!(fixture.task.check_limit().is_ok());
+    assert!(pool.is_full());
+    release.send(()).unwrap();
+    let DriverState::Failed(failure) = last_thread.join().unwrap() else {
+        panic!("the unbinding driver must deliver the new limit failure");
+    };
+    let expected = novarocks_memory::ExceededMemoryLimit {
+        limit_bytes: 8 * MIB,
+        allocated_bytes: allocated as i64,
+        delta_bytes: PENDING as u64,
+    };
+    assert_eq!(fixture.task.check_limit(), Err(expected));
+    assert_eq!(
+        failure.failure_fact(),
+        novarocks_memory_failure::ExceededMemoryLimitFailure(expected).failure_fact(),
+    );
+    assert_eq!(
+        LocalMemoryLimitFacts::from_failure(failure.failure_fact(), failure.safe_detail().as_str()),
+        Some(LocalMemoryLimitFacts {
+            limit_bytes: 8 * MIB,
+            allocated_bytes: allocated as i64,
+            delta_bytes: PENDING as u64,
+        })
+    );
+    wait_until(|| completion.stopped_fact().is_some());
+    assert!(!schedule.is_in_blocked());
+    let sibling = completion.stopped_fact().unwrap().conclusion().unwrap_err();
+    assert!(sibling.same_occurrence(&failure));
+    assert!(fixture.runtime.node_memory().waits().is_empty());
+    assert_eq!(pool.decrease_version(), version);
+    assert_eq!(
+        pool.accounted_bytes(),
+        (initial + 2 * PENDING as u64) as i64
+    );
+    executor.shutdown().unwrap();
+    let mut blocks = blocks.lock().unwrap();
+    assert_eq!(blocks.len(), 2);
+    blocks.clear();
+    drop(held);
+    assert_eq!(pool.accounted_bytes(), 0);
+    fixture.runtime.shutdown_driver_execution().unwrap();
+}

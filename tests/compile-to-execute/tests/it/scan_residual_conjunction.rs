@@ -51,7 +51,7 @@ fn scan_ordered_required_compiler_conjunction_preserves_true_only_null_and_bound
     for program in programs.values() {
         for node in program.graph().nodes() {
             if matches!(node.kind(), ProgramNodeKind::Scan { .. }) {
-                scans.push((program.clone(), node.local_id().unwrap()));
+                scans.push((program.clone(), node.local_id()));
             }
         }
     }
@@ -132,7 +132,7 @@ fn prepared_scan() -> (
             if let ProgramNodeKind::Scan { residuals, .. } = node.kind() {
                 assert_eq!(residuals.len(), count);
                 assert!(result.is_none());
-                result = Some((program.clone(), node.local_id().unwrap()));
+                result = Some((program.clone(), node.local_id()));
             }
         }
     }
@@ -341,17 +341,10 @@ fn scan_and_filter(
             match node.kind() {
                 ProgramNodeKind::Scan { residuals, .. } => {
                     assert_eq!(residuals.len(), expected_scan_residuals);
-                    assert!(
-                        scan.replace((program.clone(), node.local_id().unwrap()))
-                            .is_none()
-                    );
+                    assert!(scan.replace((program.clone(), node.local_id())).is_none());
                 }
                 ProgramNodeKind::Filter { .. } => {
-                    assert!(
-                        filter
-                            .replace((program.clone(), node.local_id().unwrap()))
-                            .is_none()
-                    );
+                    assert!(filter.replace((program.clone(), node.local_id())).is_none());
                 }
                 _ => {}
             }

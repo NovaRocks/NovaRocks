@@ -129,11 +129,13 @@ pub use catalog_manager_config::{CatalogManagerConfig, DEFAULT_MAX_RETAINED_CATA
 pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
 pub use control_runtime::lifecycle_read::TaskReadError;
 pub use control_runtime::node_api::{
-    WorkerCancelOutcome, WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery,
-    WorkerCreateReply, WorkerIngressBacking, WorkerIngressResponsibility, WorkerMonotonicInstant,
-    WorkerParticipationDelivery, WorkerParticipationReplyBody, WorkerRequestError,
-    WorkerRequestRefusal, WorkerRequestResult, WorkerRootDelivery, WorkerRootRead,
-    WorkerRootReadError, WorkerRootReadErrorKind, WorkerTaskControl, WorkerTaskDelivery,
+    ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
+    ProcessMemorySubmission, ProcessMemoryTarget, WorkerCancelOutcome, WorkerControlDelivery,
+    WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply, WorkerIngressBacking,
+    WorkerIngressResponsibility, WorkerMonotonicInstant, WorkerParticipationDelivery,
+    WorkerParticipationReplyBody, WorkerRequestError, WorkerRequestRefusal, WorkerRequestResult,
+    WorkerRootDelivery, WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind,
+    WorkerTaskControl, WorkerTaskDelivery,
 };
 pub use control_runtime::node_bootstrap::{
     NODE_CONTROL_STEP_BUDGET, NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig,

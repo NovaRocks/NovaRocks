@@ -26,7 +26,7 @@ use crate::exec::operators::setop::union_all_shared::UnionAllSharedState;
 use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline};
 use crate::exec::pipeline::{
     input::{RawInput, derived_raw_input},
-    shape::{ReceiverPreparation, ReceiverSlot},
+    shape::{ReceiverPreparation, ReceiverSlot, SourceDrain},
     step::InputResult,
 };
 use crate::runtime::observable::ObserverSubscription;
@@ -139,6 +139,7 @@ enum FinishService {
 }
 
 struct FinishSweep {
+    draining: bool,
     generation: u64,
     remaining: usize,
     earliest_deadline: Option<DriverBlockDeadline>,
@@ -382,18 +383,49 @@ impl LogicalFinish {
         }
     }
 
+    /// Only an already held writer input, receiver continuation, or the
+    /// original input's End may cross a closed intake boundary. The core
+    /// checks exact summary coverage on its usual finalization path.
+    fn can_drain_service(&self, service: FinishService) -> ExecutionResult<bool> {
+        Ok(match service {
+            FinishService::Writer => {
+                self.writer_pending.is_some()
+                    || self.writer.is_complete()
+                    || matches!(
+                        self.writer_state.observe_input_drain(),
+                        SourceDrain::Finished
+                    )
+            }
+            FinishService::Summary(kind) => matches!(
+                self.summaries
+                    .get(kind)
+                    .ok_or(ConstructionFailure::MissingOwner)?
+                    .input
+                    .source_drain()?,
+                SourceDrain::Ready
+            ),
+            FinishService::Core => true,
+        })
+    }
+
     fn select_service(
         &mut self,
         ctx: &mut DriverStep<'_>,
         generation: u64,
     ) -> ExecutionResult<NextStep> {
         let limit = ctx.pages().rows();
-        let mut sweep = self.sweep.take().unwrap_or(FinishSweep {
-            generation,
-            remaining: self.services.len(),
-            earliest_deadline: None,
-            changed_by_control: false,
-        });
+        let draining = ctx.drains_source();
+        let mut sweep = self
+            .sweep
+            .take()
+            .filter(|sweep| sweep.draining == draining)
+            .unwrap_or(FinishSweep {
+                draining,
+                generation,
+                remaining: self.services.len(),
+                earliest_deadline: None,
+                changed_by_control: false,
+            });
         while sweep.remaining != 0 {
             if ctx.step_work().take(limit, 1) == 0 {
                 self.sweep = Some(sweep);
@@ -403,7 +435,7 @@ impl LogicalFinish {
             let index = self.cursor;
             let (ready, deadline) = self.service_readiness(self.services[index]);
             self.cursor = (index + 1) % self.services.len();
-            if ready {
+            if ready && (!draining || self.can_drain_service(self.services[index])?) {
                 self.selected = Some(index);
                 return Ok(NextStep::Runnable);
             }
@@ -418,7 +450,9 @@ impl LogicalFinish {
         };
         // Complete stale sweeps so a hot input cannot continually restart a
         // one-row page before the other services get checked.
-        if sweep.changed_by_control || wait.is_ready() {
+        // While draining, the frontier owns the wait. Saving it as the
+        // regular next action could hide already queued data on resumption.
+        if draining || sweep.changed_by_control || wait.is_ready() {
             return Ok(NextStep::Runnable);
         }
         self.waiting = Some(wait.clone());
@@ -426,6 +460,35 @@ impl LogicalFinish {
     }
 }
 impl SourceKernel for LogicalFinish {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        let observed_generation = self.observable.generation();
+        let mut deadline = None;
+        for &service in &self.services {
+            let (ready, until) = self.service_readiness(service);
+            if ready && self.can_drain_service(service)? {
+                // Before both input roles end, the core can only consume
+                // retained work. Once both end it can emit Root records.
+                return Ok(if self.writer_end && self.remaining_summaries == 0 {
+                    SourceDrain::Ready
+                } else {
+                    SourceDrain::Settle
+                });
+            }
+            deadline = earlier_deadline(deadline, until);
+        }
+        Ok(SourceDrain::Wait {
+            fact: WaitFact {
+                reason: WaitReason::Input,
+                observable: self.observable.clone(),
+                observed_generation,
+                deadline,
+            },
+            retained_work: self.writer_pending.is_some()
+                || self.receiver.is_occupied()
+                || matches!(self.core_next, NextStep::Wait(_)),
+        })
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.observable.clone())
     }
@@ -447,6 +510,14 @@ impl SourceKernel for LogicalFinish {
         let generation = self.observable.generation();
         if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
             return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
+        // A normal visit may have been selected just before a page boundary.
+        // Selection alone did not transfer custody of a DATA item.
+        if ctx.drains_source()
+            && let Some(index) = self.selected
+            && !self.can_drain_service(self.services[index])?
+        {
+            self.selected = None;
         }
         if self.selected.is_none() {
             let next = self.select_service(ctx, generation)?;

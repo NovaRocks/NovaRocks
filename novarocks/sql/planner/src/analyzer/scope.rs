@@ -482,11 +482,8 @@ impl AnalyzerScope {
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
         self.check_table_changes_name_collision(qualifier, name, span)?;
-        let (id, value) = self
-            .resolve_value_type(qualifier, name)
-            .map_err(|message| AnalyzeError::unknown_column(message, span))?;
-        self.check_read_column(id, &[], span)?;
-        Ok((id, value))
+        self.resolve_value_type(qualifier, name)
+            .map_err(|message| AnalyzeError::unknown_column(message, span))
     }
 
     /// A table_changes relation permits same-name result occurrences. Bind the
@@ -535,34 +532,6 @@ impl AnalyzerScope {
         {
             return Err(AnalyzeError::ambiguous_name(
                 format!("Column '{name}' is ambiguous"),
-                span,
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn check_read_column(
-        &self,
-        id: ColumnId,
-        requested_path: &[&novarocks_sql_parser::ast::Ident],
-        span: Span,
-    ) -> Result<(), AnalyzeError> {
-        let factory = self.factory.borrow();
-        if let Some((table, retired)) = factory.retired_read_fields(id).iter().find(|(_, field)| {
-            field
-                .field_path
-                .iter()
-                .skip(1)
-                .zip(requested_path)
-                .all(|(field, requested)| field.eq_ignore_ascii_case(&requested.value))
-        }) {
-            return Err(AnalyzeError::unsupported_expression(
-                format!(
-                    "Field {} (ID {}) uses retired SQL type {} in table {table}; migrate the field to a supported type",
-                    retired.field_path.join("."),
-                    retired.field_id,
-                    retired.sql_type,
-                ),
                 span,
             ));
         }

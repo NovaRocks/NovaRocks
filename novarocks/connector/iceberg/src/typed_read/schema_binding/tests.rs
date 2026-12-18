@@ -961,39 +961,18 @@ fn scalar_integer_initial_defaults_and_missing_nulls_have_exact_domains() {
 #[test]
 fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
     use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
-    use arrow::array::{BinaryArray, FixedSizeBinaryArray};
+    use arrow::array::BinaryArray;
 
-    for domain in [
-        NominalSourceDomain::LargeInt,
-        NominalSourceDomain::Hll,
-        NominalSourceDomain::Bitmap,
-    ] {
-        let (primitive, carrier, input): (_, _, ArrayRef) = match domain {
-            NominalSourceDomain::LargeInt => {
-                let first = i128::MIN.to_be_bytes();
-                let last = i128::MAX.to_be_bytes();
-                (
-                    PrimitiveType::Fixed(16),
-                    DataType::FixedSizeBinary(16),
-                    Arc::new(
-                        FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-                            [Some(first.as_slice()), None, Some(last.as_slice())].into_iter(),
-                            16,
-                        )
-                        .unwrap(),
-                    ),
-                )
-            }
-            _ => (
-                PrimitiveType::Binary,
-                DataType::Binary,
-                Arc::new(BinaryArray::from(vec![
-                    Some(b"first".as_slice()),
-                    None,
-                    Some(b"last".as_slice()),
-                ])),
-            ),
-        };
+    for domain in [NominalSourceDomain::Hll, NominalSourceDomain::Bitmap] {
+        let (primitive, carrier, input): (_, _, ArrayRef) = (
+            PrimitiveType::Binary,
+            DataType::Binary,
+            Arc::new(BinaryArray::from(vec![
+                Some(b"first".as_slice()),
+                None,
+                Some(b"last".as_slice()),
+            ])),
+        );
         let schema = IcebergSchema::builder()
             .with_fields(vec![Arc::new(NestedField::optional(
                 17,
@@ -1068,9 +1047,8 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
 }
 
 #[test]
-fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
+fn fixed_defaults_keep_original_refusal_and_missing_nulls() {
     use crate::iceberg::spec::PrimitiveLiteral;
-    use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
     use arrow::array::FixedSizeBinaryArray;
     for default in [Some(i128::MIN.to_be_bytes()), None] {
         let mut field = NestedField::optional(23, "n", Type::Primitive(PrimitiveType::Fixed(16)));
@@ -1083,26 +1061,6 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
             .build()
             .unwrap();
         let columns = [handle(&schema, 23)];
-        let mut request = |_: std::alloc::Layout| Ok(());
-        let mut work = |_: usize| Ok(());
-        let mut creation =
-            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-                &mut request,
-                &mut work,
-            );
-        let value = crate::schema_mapping::typed_value::from_declaration(
-            schema.as_struct().fields()[0].field_type.as_ref(),
-            true,
-            Some(NominalSourceDomain::LargeInt.logical_type()),
-            None,
-            &mut creation,
-        )
-        .unwrap();
-        assert_eq!(
-            value.binding.logical_type(),
-            novarocks_scalar_types::ValueLogicalType::LargeInt
-        );
         let empty = Arc::new(ArrowSchema::empty());
         let binding = bind_scan_columns(empty_binding_request(&schema, &empty, &columns)).unwrap();
         assert!(
@@ -1118,23 +1076,13 @@ fn nominal_largeint_defaults_keep_original_refusal_and_missing_nulls() {
         )
         .unwrap();
         let facts = IcebergSplitFacts {
-            path: "memory://nominal-default",
+            path: "memory://fixed-default",
             file_first_row_id: None,
             data_sequence_number: None,
         };
         let result = binding.materialize(&batch, None, &facts);
         if default.is_some() {
-            let plain_columns = [handle(&schema, 23)];
-            let plain_binding = bind_scan_columns(empty_binding_request(
-                &schema,
-                &batch.schema(),
-                &plain_columns,
-            ))
-            .unwrap();
-            let original = plain_binding.materialize(&batch, None, &facts).unwrap_err();
             let declared = result.unwrap_err();
-            assert_eq!(declared.kind(), original.kind());
-            assert_eq!(declared.message(), original.message());
             assert_eq!(
                 declared.message(),
                 "iceberg initial default: unsupported initial-default for column n: arrow type FixedSizeBinary(16) cannot carry an iceberg default"

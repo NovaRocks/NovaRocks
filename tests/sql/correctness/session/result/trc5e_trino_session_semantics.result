@@ -1,4 +1,9 @@
--- query 10
+-- query 8
+-- types	integer
+_col0
+1
+
+-- query 12
 -- types	integer
 result
 17

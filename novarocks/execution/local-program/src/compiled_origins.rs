@@ -22,7 +22,7 @@
 
 use crate::{
     DiagnosticSourceNodeId, LocalOperatorProvenance, LocalProgramGraph, MAX_PROFILE_REFERENCES,
-    ProgramNodeId, ProgramProvenance, ProvenanceError,
+    ProgramProvenance, ProvenanceError,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -33,7 +33,6 @@ use std::{collections::BTreeSet, fmt};
 pub enum CompiledOriginsError {
     Control(CompileControlError),
     Provenance(ProvenanceError),
-    InvalidLocalIdentity,
     SourceMismatch,
 }
 impl From<CompileControlError> for CompiledOriginsError {
@@ -54,9 +53,6 @@ impl fmt::Display for CompiledOriginsError {
         match self {
             Self::Control(error) => error.fmt(f),
             Self::Provenance(error) => error.fmt(f),
-            Self::InvalidLocalIdentity => {
-                f.write_str("compiled graph has an invalid local node identity")
-            }
             Self::SourceMismatch => {
                 f.write_str("operator sources differ from the actual lowered nodes")
             }
@@ -68,7 +64,7 @@ impl std::error::Error for CompiledOriginsError {
         match self {
             Self::Control(error) => Some(error),
             Self::Provenance(error) => Some(error),
-            Self::InvalidLocalIdentity | Self::SourceMismatch => None,
+            Self::SourceMismatch => None,
         }
     }
 }
@@ -99,12 +95,7 @@ fn compile_origins_core(
 ) -> Result<ProgramProvenance, CompiledOriginsError> {
     let mut count = 0usize;
     // Preflight all source lengths before allocating per-node sets.
-    for (index, node) in graph.nodes().iter().enumerate() {
-        let same = node.local_id() == Some(ProgramNodeId::new(index));
-        work.step()?;
-        if !same {
-            return Err(CompiledOriginsError::InvalidLocalIdentity);
-        }
+    for node in graph.nodes() {
         let next = count.checked_add(node.physical_sources().len());
         work.step()?;
         count = next
@@ -175,7 +166,7 @@ mod tests {
     use crate::{
         BindingRequirements, CompileProfile, KernelAbiVersion, LocalOperatorId,
         LocalOperatorOrigin, MetricAggregation, OperatorMetricAggregation, ProgramNode,
-        ProgramNodeKind, StaticLayout, StaticValues, SyntheticOperatorReason,
+        ProgramNodeId, ProgramNodeKind, StaticLayout, StaticValues, SyntheticOperatorReason,
     };
     use arrow_array::{Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Schema};
@@ -204,7 +195,7 @@ mod tests {
             Ok(())
         }
     }
-    fn graph(sources: Vec<Vec<DiagnosticSourceNodeId>>, legacy: bool) -> LocalProgramGraph {
+    fn graph(sources: Vec<Vec<DiagnosticSourceNodeId>>) -> LocalProgramGraph {
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
         let layout = StaticLayout::try_new(schema.clone(), Arc::from([SlotId::new(1)])).unwrap();
         let values = StaticValues::try_new(
@@ -226,11 +217,12 @@ mod tests {
                     scope: crate::LimitScope::WholeInput,
                 }
             };
-            nodes.push(if legacy {
-                ProgramNode::new(index as i32, kind, layout.clone())
-            } else {
-                ProgramNode::new_local(ProgramNodeId::new(index), sources, kind, layout.clone())
-            });
+            nodes.push(ProgramNode::new_local(
+                ProgramNodeId::new(index),
+                sources,
+                kind,
+                layout.clone(),
+            ));
         }
         let root = ProgramNodeId::new(nodes.len() - 1);
         LocalProgramGraph::try_new(
@@ -280,13 +272,10 @@ mod tests {
     #[test]
     fn exact_actual_node_union_preserves_sparse_sources_and_original_normalization() {
         let allowed = allowed(&[0, u32::MAX]);
-        let source = graph(
-            vec![
-                vec![DiagnosticSourceNodeId::new(u32::MAX)],
-                vec![DiagnosticSourceNodeId::new(0)],
-            ],
-            false,
-        );
+        let source = graph(vec![
+            vec![DiagnosticSourceNodeId::new(u32::MAX)],
+            vec![DiagnosticSourceNodeId::new(0)],
+        ]);
         let receipt = compile_origins(
             &source,
             vec![operator(&[1, 0], &[u32::MAX, 0])],
@@ -308,7 +297,7 @@ mod tests {
         );
         assert_eq!(receipt.cost_owners().count(), 1);
         // A count-identical graph with different sources cannot reuse this claim.
-        let foreign = graph(vec![vec![DiagnosticSourceNodeId::new(0)]], false);
+        let foreign = graph(vec![vec![DiagnosticSourceNodeId::new(0)]]);
         assert_eq!(
             compile_origins(
                 &foreign,
@@ -322,17 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_identity_disallowed_and_duplicate_actual_sources_fail_closed() {
-        assert_eq!(
-            compile_origins(
-                &graph(vec![vec![]], true),
-                vec![operator(&[0], &[0])],
-                &allowed(&[0]),
-                &Control::default()
-            )
-            .unwrap_err(),
-            CompiledOriginsError::InvalidLocalIdentity
-        );
+    fn disallowed_and_duplicate_actual_sources_fail_closed() {
         for (sources, expected) in [
             (
                 vec![DiagnosticSourceNodeId::new(9)],
@@ -345,7 +324,7 @@ mod tests {
         ] {
             assert_eq!(
                 compile_origins(
-                    &graph(vec![sources], false),
+                    &graph(vec![sources]),
                     vec![operator(&[0], &[0])],
                     &allowed(&[0]),
                     &Control::default()
@@ -358,7 +337,7 @@ mod tests {
 
     #[test]
     fn sole_provenance_author_keeps_coverage_duplicate_and_cost_owner_rules() {
-        let source = graph(vec![vec![DiagnosticSourceNodeId::new(0)]], false);
+        let source = graph(vec![vec![DiagnosticSourceNodeId::new(0)]]);
         let base = operator(&[0], &[0]);
         assert_eq!(
             compile_origins(
@@ -377,13 +356,10 @@ mod tests {
                 .unwrap_err(),
             CompiledOriginsError::Provenance(ProvenanceError::MissingCostOwner)
         );
-        let wider = graph(
-            vec![
-                vec![DiagnosticSourceNodeId::new(0)],
-                vec![DiagnosticSourceNodeId::new(0)],
-            ],
-            false,
-        );
+        let wider = graph(vec![
+            vec![DiagnosticSourceNodeId::new(0)],
+            vec![DiagnosticSourceNodeId::new(0)],
+        ]);
         assert_eq!(
             compile_origins(
                 &wider,
@@ -398,7 +374,7 @@ mod tests {
 
     #[test]
     fn synthetic_empty_lowered_nodes_keep_original_permission_without_new_authority() {
-        let source = graph(vec![vec![DiagnosticSourceNodeId::new(0)]], false);
+        let source = graph(vec![vec![DiagnosticSourceNodeId::new(0)]]);
         let mut synthetic = operator(&[], &[]);
         synthetic.id = LocalOperatorId::new(u32::MAX);
         synthetic.cost_owner = synthetic.id;
@@ -424,15 +400,12 @@ mod tests {
     #[test]
     fn actual_source_walk_and_delegate_keep_entry_quantum_tail_three_causes() {
         let ids = (0..320u32).collect::<Vec<_>>();
-        let source = graph(
-            vec![
-                ids.iter()
-                    .copied()
-                    .map(DiagnosticSourceNodeId::new)
-                    .collect(),
-            ],
-            false,
-        );
+        let source = graph(vec![
+            ids.iter()
+                .copied()
+                .map(DiagnosticSourceNodeId::new)
+                .collect(),
+        ]);
         let claim = operator(&[0], &ids);
         let allowed = allowed(&ids);
         let baseline = Control::default();
@@ -482,13 +455,10 @@ mod tests {
 
     #[test]
     fn actual_graph_reference_budget_is_checked_before_source_indexing() {
-        let source = graph(
-            vec![vec![
-                DiagnosticSourceNodeId::new(0);
-                MAX_PROFILE_REFERENCES + 1
-            ]],
-            false,
-        );
+        let source = graph(vec![vec![
+            DiagnosticSourceNodeId::new(0);
+            MAX_PROFILE_REFERENCES + 1
+        ]]);
         assert_eq!(
             compile_origins(
                 &source,

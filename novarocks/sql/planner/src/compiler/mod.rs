@@ -3128,6 +3128,38 @@ mod tests {
         )
     }
 
+    #[test]
+    fn unknown_cast_target_preserves_its_span_and_respects_cancellation() {
+        let sql = "SELECT CAST(1 AS mystery)";
+        let analyze = |control| {
+            let mut input = request(control);
+            input.statement = SqlStatementInput::parsed_query(mv_analysis_query(sql));
+            SqlCompiler::analyze(input)
+        };
+        let Err(SqlCompileError::Analyze(error)) = analyze(SqlCompileControl::unbounded()) else {
+            panic!("expected an unknown type");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::analyze_error::AnalyzeErrorKind::TypeMismatch
+        );
+        assert_eq!(error.message(), "Unknown type: mystery");
+        let start = sql.find("mystery").unwrap();
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(
+                start,
+                start + "mystery".len()
+            ))
+        );
+        let cancellation = Arc::new(Cancellation::default());
+        cancellation.request();
+        assert!(matches!(
+            analyze(control(None, &cancellation)),
+            Err(SqlCompileError::Cancelled)
+        ));
+    }
+
     fn analyze_then_optimize(
         request: SqlAnalyzeRequest<'_>,
     ) -> Result<SqlCompileOutput, SqlCompileError> {
@@ -4419,6 +4451,3 @@ mod binding_value_type_source_properties {
         }
     }
 }
-
-#[cfg(test)]
-mod largeint_conversion_tests;

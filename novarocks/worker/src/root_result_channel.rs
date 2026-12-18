@@ -1074,6 +1074,11 @@ impl RootPhysicalExitObservation {
 }
 
 pub struct RootResultChannel {
+    #[cfg(novarocks_dev_controls)]
+    progress: OnceLock<(
+        Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
+        std::time::Instant,
+    )>,
     spec: RootResultWriteSpec,
     budget: Arc<ResultRetainedBudget>,
     limits: WorkerResultRetainedLimits,
@@ -1082,6 +1087,33 @@ pub struct RootResultChannel {
     _budget_wake: ObserverSubscription,
 }
 impl RootResultChannel {
+    #[cfg(novarocks_dev_controls)]
+    pub fn observe_queue(
+        &self,
+        observer: Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>,
+        origin: std::time::Instant,
+    ) {
+        self.progress
+            .set((observer, origin))
+            .expect("original Root progress observation");
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn record_progress(&self, event: &str, sequence: u64, accepted: u64, at: std::time::Instant) {
+        let Some((observer, origin)) = self.progress.get() else {
+            return;
+        };
+        if !observer.is_active() {
+            return;
+        }
+        let task = self.spec.task;
+        let execution = task.query_execution_id();
+        let q = execution.query_id();
+        observer.observe(&format!("{} execution_id={}:{}:{} backend={} stage={} task={} event={event} sequence={sequence} accepted_consumed={accepted} at_ns={}",
+            novarocks_observation_markers::ROOT_QUEUE_PROGRESS,
+            q.high(),q.low(),execution.attempt_id().get(),task.worker_process_id(),task.stage_id().get(),task.task_id().get(),at.saturating_duration_since(*origin).as_nanos()));
+    }
+
     // One installed producer bridge and one scoped host observer. Driver
     // readiness lives in the separate RootInputAuthority registry.
     const WRITABLE_CALLBACK_CAPACITY: usize = ROOT_WRITABLE_ENTRIES;
@@ -1330,6 +1362,8 @@ impl RootResultChannel {
                         &physical,
                     ))));
             let channel = Arc::new(Self {
+                #[cfg(novarocks_dev_controls)]
+                progress: OnceLock::new(),
                 state: Mutex::new(ChannelState {
                     lifetime: RootResultLifetime::new(spec.task),
                     stream,
@@ -1702,6 +1736,11 @@ impl RootResultChannel {
         )
         .map_err(RootChannelError::Record)?;
         state.payloads.push_back(data);
+        #[cfg(novarocks_dev_controls)]
+        let position = (
+            std::time::Instant::now(),
+            state.stream.snapshot().consumed_through,
+        );
         if let Some(terminal) = terminal {
             state
                 .lifetime
@@ -1710,6 +1749,13 @@ impl RootResultChannel {
         }
         drop(state);
         self.physical.wake();
+        #[cfg(novarocks_dev_controls)]
+        self.record_progress(
+            "published",
+            published.data_sequence.unwrap(),
+            position.1,
+            position.0,
+        );
         Ok(())
     }
     pub fn publish_end(&self) -> Result<(), RootChannelError> {
@@ -2025,6 +2071,8 @@ impl RootResultChannel {
         read: &RootResultRead,
         guard: &RootDeliveryOwner,
     ) -> Result<RootResultReply, RootChannelError> {
+        #[cfg(novarocks_dev_controls)]
+        let progress;
         let (reply, acknowledged_end, retired) = {
             let mut state = self.state.lock().unwrap();
             if !state.participation_owned {
@@ -2037,6 +2085,10 @@ impl RootResultChannel {
                 ));
             }
             let (accepted, retired) = state.acknowledge_and_retire(read.consumed())?;
+            #[cfg(novarocks_dev_controls)]
+            {
+                progress = (std::time::Instant::now(), accepted);
+            }
             let acknowledged_end = state
                 .lifetime
                 .end()
@@ -2097,6 +2149,15 @@ impl RootResultChannel {
         if let Some(fact) = acknowledged_end {
             guard.note_end_acknowledged(fact);
         }
+        #[cfg(novarocks_dev_controls)]
+        for data in retired.iter().flatten() {
+            let event = if read.wanted().is_some() {
+                "fetch_ack"
+            } else {
+                "ack_only"
+            };
+            self.record_progress(event, data.sequence().get(), progress.1, progress.0);
+        }
         drop(retired);
         self.physical.writable.notify_observers();
         reply
@@ -2107,9 +2168,12 @@ impl RootResultChannel {
     /// channel lock, before the admitted read offers a new payload.
     fn apply_consumed(
         &self,
-        consumed: u64,
+        read: &RootResultRead,
         guard: &RootDeliveryOwner,
     ) -> Result<u64, RootChannelError> {
+        let consumed = read.consumed();
+        #[cfg(novarocks_dev_controls)]
+        let progress;
         let (accepted, acknowledged_end, retired) = {
             let mut state = self.state.lock().unwrap();
             if !state.participation_owned {
@@ -2119,6 +2183,10 @@ impl RootResultChannel {
                 return Err(RootChannelError::Closed);
             }
             let (accepted, retired) = state.acknowledge_and_retire(consumed)?;
+            #[cfg(novarocks_dev_controls)]
+            {
+                progress = (std::time::Instant::now(), accepted);
+            }
             let acknowledged_end = state
                 .lifetime
                 .end()
@@ -2128,6 +2196,15 @@ impl RootResultChannel {
         };
         if let Some(fact) = acknowledged_end {
             guard.note_end_acknowledged(fact);
+        }
+        #[cfg(novarocks_dev_controls)]
+        for data in retired.iter().flatten() {
+            let event = if read.wanted().is_some() {
+                "fetch_ack"
+            } else {
+                "ack_only"
+            };
+            self.record_progress(event, data.sequence().get(), progress.1, progress.0);
         }
         drop(retired);
         self.physical.writable.notify_observers();
@@ -2287,8 +2364,7 @@ impl RootChannelRead {
     /// This neither offers a payload nor creates another read holder. A repeat
     /// by `read()` is idempotent; seal winning this cut refuses the late ACK.
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
-        self.channel
-            .apply_consumed(self.request.consumed(), &self.guard)
+        self.channel.apply_consumed(&self.request, &self.guard)
     }
     /// Snapshot the actual applied ACK frontier of this original admission.
     /// In particular, metadata admission losing to seal can return a closed marker
@@ -3514,6 +3590,43 @@ mod tests {
         drop(reply);
         assert_eq!(budget.retained_bytes_for_test(), 1024 * 1024);
         assert!(channel.physical_idle());
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn root_queue_observes_data_and_actual_removal_once_on_both_ack_routes() {
+        #[derive(Debug, Default)]
+        struct Observer(Mutex<Vec<String>>);
+        impl novarocks_execution::runtime::exchange::TestEventObserver for Observer {
+            fn is_active(&self) -> bool {
+                true
+            }
+            fn observe(&self, event: &str) {
+                self.0.lock().unwrap().push(event.to_owned());
+            }
+        }
+        for wanted in [None, Some(2)] {
+            let (channel, _budget) = channel_with_one_segment_budget();
+            let observer = Arc::new(Observer::default());
+            channel.observe_queue(observer.clone(), std::time::Instant::now());
+            publish(&channel, b"a", false);
+            drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
+            let ack = read(&channel, wanted, 1);
+            let admitted = channel.begin_read(&ack).unwrap();
+            assert_eq!(admitted.apply_consumed().unwrap(), 1);
+            drop(admitted.read().await.unwrap());
+            drop(channel.read(&ack).await.unwrap());
+            let log = observer.0.lock().unwrap();
+            assert_eq!(log.len(), 2);
+            assert!(log[0].contains("event=published sequence=1 accepted_consumed=0"));
+            let route = if wanted.is_some() {
+                "fetch_ack"
+            } else {
+                "ack_only"
+            };
+            assert!(log[1].contains(&format!("event={route} sequence=1 accepted_consumed=1")));
+            assert_eq!(channel.snapshot().data_positions, 0);
+        }
     }
 
     #[tokio::test]

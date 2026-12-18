@@ -92,6 +92,53 @@ impl UnitReceiverOwner {
     }
 }
 
+#[cfg(novarocks_dev_controls)]
+pub(in crate::runtime) struct ExchangeProgress {
+    observer: Arc<dyn TestEventObserver>,
+    pub(in crate::runtime) origin: Instant,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl ExchangeProgress {
+    pub(in crate::runtime) fn record(
+        &self,
+        event: &str,
+        stream: ExchangeStreamIdentity,
+        sequence: ExchangeUnitSequence,
+        details: impl FnOnce() -> String,
+    ) {
+        emit_unit(self.observer.as_ref(), event, stream, sequence, details);
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+fn emit_unit(
+    observer: &dyn TestEventObserver,
+    event: &str,
+    stream: ExchangeStreamIdentity,
+    sequence: ExchangeUnitSequence,
+    details: impl FnOnce() -> String,
+) {
+    let destination = stream.destination();
+    let execution = destination.query_execution_id();
+    emit_exchange_snapshot_marker(Some(observer), || {
+        format!(
+            "event={event} execution_id={}:{}:{} sequence={} source_task_key={} sender_ordinal={} destination_task_key={} destination_stage={} destination_task={} node_id={}{}",
+            execution.query_id().high(),
+            execution.query_id().low(),
+            execution.attempt_id().get(),
+            sequence.get(),
+            stream.source().task_key(),
+            stream.source().sender_ordinal(),
+            stream.destination_task_key(),
+            destination.stage_id().get(),
+            destination.task_id().get(),
+            stream.destination_node().get(),
+            details(),
+        )
+    });
+}
+
 impl Receiver {
     #[cfg(novarocks_dev_controls)]
     fn observe_unit(
@@ -109,24 +156,9 @@ impl Receiver {
             .expect("exchange receiver lock")
             .test_observer
             .clone();
-        let destination = stream.destination();
-        let execution = destination.query_execution_id();
-        emit_exchange_snapshot_marker(observer.as_deref(), || {
-            format!(
-                "event={event} execution_id={}:{}:{} sequence={} source_task_key={} sender_ordinal={} destination_task_key={} destination_stage={} destination_task={} node_id={}{}",
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                sequence.get(),
-                stream.source().task_key(),
-                stream.source().sender_ordinal(),
-                stream.destination_task_key(),
-                destination.stage_id().get(),
-                destination.task_id().get(),
-                stream.destination_node().get(),
-                details(),
-            )
-        });
+        if let Some(observer) = observer {
+            emit_unit(observer.as_ref(), event, stream, sequence, details);
+        }
     }
 
     pub(super) fn unit_owner(&self) -> Option<UnitReceiverOwner> {
@@ -311,6 +343,19 @@ impl ExecutionExchangeRegistry {
         } else {
             install()
         }?;
+        #[cfg(novarocks_dev_controls)]
+        let slots = {
+            let mut slots = slots;
+            let state = receiver.mu.lock().expect("exchange receiver");
+            if let (Some(observer), Some(origin)) = (&state.test_observer, state.observation_origin)
+            {
+                slots.progress = Some(Arc::new(ExchangeProgress {
+                    observer: observer.clone(),
+                    origin,
+                }));
+            }
+            slots
+        };
         let measurement = control
             .execution_measurements()
             .and_then(|task| task.receiver_measurement(key.node_id));

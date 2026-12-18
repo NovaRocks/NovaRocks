@@ -3210,3 +3210,56 @@ fn received_rows(fixture: &UnitFixture) -> i64 {
     assert_eq!(counter.name().as_str(), "receivedRows");
     counter.value()
 }
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn exchange_progress_stamps_real_credit_and_first_custody_once() {
+    use novarocks_observation_markers::{EXCHANGE_CREDIT_ADVANCED, EXCHANGE_UNIT_APPLIED};
+    #[derive(Debug, Default)]
+    struct Capture(Mutex<Vec<String>>);
+    impl super::TestEventObserver for Capture {
+        fn is_active(&self) -> bool {
+            true
+        }
+        fn observe(&self, message: &str) {
+            self.0.lock().unwrap().push(message.into());
+        }
+    }
+    let chunk = exchange_test_zero_column_chunk(3);
+    let (registry, key) = UnitFixture::register_queue(
+        plain_declaration(chunk.chunk_schema()),
+        1,
+        crate::runtime::task::exchange::test_receiver_creation_factory(),
+    );
+    let observer = Arc::new(Capture::default());
+    let origin = std::time::Instant::now();
+    registry
+        .close_observer(key)
+        .unwrap()
+        .install_test_observer(origin, observer.clone())
+        .unwrap();
+    let f = UnitFixture::bind_registered(registry, key, 1);
+    let payload = online_unit(&[chunk], true).unwrap();
+    let first = f.frame(0, 1, payload.clone(), false);
+    let mark = origin.elapsed().as_nanos();
+    f.register(&first);
+    f.register(&first);
+    f.receive(first).unwrap();
+    f.receive(f.frame(0, 1, payload, false)).unwrap();
+    let events = observer.0.lock().unwrap();
+    let mut last = mark;
+    for event in [EXCHANGE_CREDIT_ADVANCED, EXCHANGE_UNIT_APPLIED] {
+        let mut matches = events.iter().filter(|line| line.contains(event));
+        let line = matches.next().expect("slot transition");
+        assert!(matches.next().is_none());
+        assert!(line.contains("sequence=1 ") && line.contains("sender_ordinal=0 "));
+        let at = line
+            .split_ascii_whitespace()
+            .find_map(|field| field.strip_prefix("at_ns="))
+            .unwrap()
+            .parse::<u128>()
+            .unwrap();
+        assert!(at >= last && at <= origin.elapsed().as_nanos());
+        last = at;
+    }
+}

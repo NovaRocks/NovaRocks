@@ -10267,7 +10267,7 @@ mod tests {
                 parent: path(&["renamed"]),
                 column: ConnectorColumnDefinition {
                     name: "renamed_state".into(),
-                    data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::LargeInt)),
+                    data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Bitmap)),
                     nullable: true,
                     default: None,
                 },

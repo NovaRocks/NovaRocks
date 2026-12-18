@@ -101,7 +101,6 @@ pub(crate) struct ConfigPair {
     pub(crate) be_http: Option<ReservedTcpPort>,
     pub(crate) be_grpc: Option<ReservedTcpPort>,
     pub(crate) be_control_grpc: Option<ReservedTcpPort>,
-    pub(crate) lifecycle_fault_dir: PathBuf,
 }
 
 impl ConfigPair {
@@ -117,8 +116,6 @@ impl ConfigPair {
         let be_control_grpc_port = be_control_grpc.port();
         let output = runtime.path().canonicalize().unwrap();
         let log = format!("log.path={}/logs/server.log\n", output.display());
-        let lifecycle_fault_dir = output.join("query-lifecycle-faults");
-        std::fs::create_dir_all(&lifecycle_fault_dir).expect("create lifecycle fault directory");
 
         let fe_config = write_config(runtime.path(), "fe", true, fe_http_port, 0, None, &log, "");
         let be_config = write_config(
@@ -143,7 +140,6 @@ impl ConfigPair {
             be_http: Some(be_http),
             be_grpc: Some(be_grpc),
             be_control_grpc: Some(be_control_grpc),
-            lifecycle_fault_dir,
         }
     }
 
@@ -163,20 +159,13 @@ impl ConfigPair {
     }
 }
 
-pub(crate) fn spawn_novarocks(
-    role: &str,
-    config_path: &Path,
-    debug_env: &[(&str, &Path)],
-) -> ManagedProcess {
+pub(crate) fn spawn_novarocks(role: &str, config_path: &Path) -> ManagedProcess {
     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
     command
         .arg("run")
         .arg("--etc-dir")
         .arg(config_path)
         .env("NO_PROXY", "127.0.0.1,localhost");
-    for (name, value) in debug_env {
-        command.env(name, value);
-    }
     let role = match role {
         "fe" => "coordinator",
         "be" => "worker",

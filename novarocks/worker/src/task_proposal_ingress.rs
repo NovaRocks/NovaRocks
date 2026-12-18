@@ -453,6 +453,10 @@ impl TaskProposalIngress {
             }),
         }
     }
+    pub(crate) fn accepting_sources(&self) -> bool {
+        let state = self.state.lock().expect("task proposal handoff lock");
+        !state.failed && !state.source_closed
+    }
     pub(crate) fn submit(
         &self,
         proposal: TaskConclusionProposal<ExecutionFailure>,
@@ -2157,6 +2161,7 @@ mod tests {
         drop_handoff(f.ingress.submit(failure(&f, &drops)));
         for _ in 0..20 {
             let handoff = f.ingress.submit(failure(&f, &drops));
+            assert!(handoff.transferred && handoff.error.is_none());
             assert!(matches!(
                 handoff.discarded,
                 Some(DiscardedProposal::Unadmitted { .. })

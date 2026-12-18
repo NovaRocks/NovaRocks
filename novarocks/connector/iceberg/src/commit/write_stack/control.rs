@@ -4124,14 +4124,17 @@ mod statistics_contract_tests {
                 Type::Primitive(PrimitiveType::Binary),
             )),
         ]);
-        let properties = [(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]
+        let properties = [(
+            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
+            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
+        )]
         .into();
         let arrow = crate::scalar_integer_domain::sql_schema(&iceberg, &properties).unwrap();
         use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
         for (ordinal, logical) in [
             ValueLogicalType::Hll,
             ValueLogicalType::Bitmap,
-            ValueLogicalType::LargeInt,
+            ValueLogicalType::Physical,
             ValueLogicalType::Physical,
         ]
         .into_iter()

@@ -43,7 +43,87 @@ fn limit_fact(
         committed,
     })
 }
-use super::{LocalMemoryConsumer, LocalMemoryConsumerBytes, StageId};
+use super::{LocalMemoryConsumer, LocalMemoryConsumerBytes, ProcessMemoryLimitFacts, StageId};
+
+#[test]
+fn process_memory_is_independent_of_query_requests_and_consumer_details() {
+    let process = ResourceFacts {
+        constraint_scope: Some(ResourceScope::Process),
+        dimension: ResourceDimension::Bytes,
+        limit: Some(1024),
+        live: Some(1024),
+        request_scope: None,
+        requested: None,
+        required_growth: None,
+        committed: None,
+    };
+    let local = FailureFact::new(
+        FailureClass::Resource,
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+    );
+    for live in [1024, 1025] {
+        let fact = local.with_resource(ResourceFacts {
+            live: Some(live),
+            ..process
+        });
+        assert_eq!(
+            ProcessMemoryLimitFacts::from_failure(fact, "Worker protection"),
+            Some(ProcessMemoryLimitFacts {
+                limit_bytes: 1024,
+                resident_after_purge_bytes: live,
+            }),
+        );
+        assert!(ProcessMemoryLimitFacts::from_failure(fact, super::PREFIX).is_none());
+        assert!(LocalMemoryLimitFacts::from_failure(fact, super::PREFIX).is_none());
+    }
+    for invalid in [
+        ResourceFacts {
+            limit: None,
+            ..process
+        },
+        ResourceFacts {
+            live: None,
+            ..process
+        },
+        ResourceFacts {
+            live: Some(1023),
+            ..process
+        },
+        ResourceFacts {
+            dimension: ResourceDimension::Items,
+            ..process
+        },
+        ResourceFacts {
+            constraint_scope: Some(ResourceScope::Query),
+            ..process
+        },
+        ResourceFacts {
+            request_scope: Some(ResourceScope::Request),
+            ..process
+        },
+        ResourceFacts {
+            requested: Some(1),
+            ..process
+        },
+        ResourceFacts {
+            required_growth: Some(1),
+            ..process
+        },
+        ResourceFacts {
+            committed: Some(0),
+            ..process
+        },
+    ] {
+        assert!(ProcessMemoryLimitFacts::from_failure(local.with_resource(invalid), "").is_none());
+    }
+    let query = limit_fact(512, None, Some(800), false);
+    let conflicting = query.with_resource(ResourceFacts {
+        live: Some(1024),
+        ..query.resource().unwrap()
+    });
+    assert!(LocalMemoryLimitFacts::from_failure(conflicting, super::PREFIX).is_none());
+}
+
 #[test]
 fn bounded_consumer_details_keep_original_ids_and_names() {
     let consumers = [

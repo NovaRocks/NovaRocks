@@ -76,8 +76,7 @@ fn fixture(sql: &str) -> Fixture {
                             && matches!(node.kind(), ProgramNodeKind::Filter { .. })
                     })
                     .unwrap()
-                    .local_id()
-                    .unwrap();
+                    .local_id();
                 let ProgramNodeKind::Filter {
                     predicates: local, ..
                 } = program.graph().nodes()[node.index()].kind()

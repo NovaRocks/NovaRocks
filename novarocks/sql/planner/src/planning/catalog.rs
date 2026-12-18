@@ -395,7 +395,7 @@ pub fn materialize_connector_read_table(
         &facts.schema,
         &facts.planning_facts,
     );
-    let mut source = SqlScanSource::new(
+    let source = SqlScanSource::new(
         facts.binding,
         SqlTableIdentity {
             catalog: facts.catalog.clone(),
@@ -405,12 +405,6 @@ pub fn materialize_connector_read_table(
         scan_kind,
     )
     .with_ukfk_facts(ukfk_facts);
-    source.retired_read_fields = facts
-        .planning_facts
-        .column_facts()
-        .iter()
-        .flat_map(|fact| fact.retired_read_fields().iter().cloned())
-        .collect();
     let planner = TableDef {
         name: facts.table.clone(),
         columns: facts.columns,

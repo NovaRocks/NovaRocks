@@ -297,8 +297,8 @@ use novarocks_connector_types::{
     IcebergSourceTypeNode,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorCleanupOperationId, ConnectorCodecError,
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+    CatalogHandle, CatalogProperties, ConnectorCleanupOperationId, ConnectorControlRuntimeId,
+    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
     ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceDuration,
     ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorNamespaceIdentity,
     ConnectorPinnedFileSet, ConnectorPredicateDisposition, ConnectorProviderBinding,

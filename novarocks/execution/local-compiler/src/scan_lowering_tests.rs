@@ -1023,7 +1023,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     let graph = program.graph();
     assert_eq!(graph.nodes().len(), 1);
     let node = &graph.nodes()[0];
-    assert!(node.legacy_node_id().is_none());
+    assert_eq!(node.local_id(), ProgramNodeId::new(0));
     let ProgramNodeKind::Scan {
         source,
         runtime_filters,
@@ -1037,15 +1037,14 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     assert!(limit.is_none());
     // The complete-input provider seal, with canonical private bytes and the
     // borrowed public facts of the checked package.
-    let recipe = source.compiled().expect("compiled provider seal");
     let original = &fixture.package.scans()[&SCAN];
-    assert_eq!(recipe.frozen().public_facts(), original.public_facts());
+    assert_eq!(source.frozen().public_facts(), original.public_facts());
     assert_eq!(
-        recipe.frozen().scan().assignments(),
+        source.frozen().scan().assignments(),
         original.scan().assignments()
     );
     assert_eq!(
-        recipe
+        source
             .frozen()
             .scan()
             .recipe()
@@ -1057,7 +1056,7 @@ fn residual_scan_compiles_to_the_provider_layout_seal_address_and_residual_root(
     );
     // Execution projection stays metadata-free; source facts remain on its
     // original provider recipe owner, independently of layout semantics.
-    let source_facts = recipe
+    let source_facts = source
         .frozen()
         .public_facts()
         .source_schema_facts()
@@ -1252,7 +1251,17 @@ fn primitive_exact_provider_guarantee_preserves_its_validated_recipe() {
     else {
         panic!("Scan");
     };
-    assert!(source.compiled().is_some());
+    assert_eq!(
+        source
+            .frozen()
+            .scan()
+            .recipe()
+            .relation()
+            .table()
+            .payload()
+            .as_ref(),
+        b"validated"
+    );
     assert_eq!(residuals.len(), 1);
     assert_eq!(program.scan_inputs().len(), 1);
 }

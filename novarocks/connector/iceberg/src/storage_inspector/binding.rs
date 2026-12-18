@@ -40,9 +40,7 @@ use crate::iceberg::spec::{
 };
 use crate::metadata::TableMetadataProjection;
 use crate::scalar_integer_domain::ScalarIntegerDomain;
-use crate::schema_mapping::nominal_declaration::{
-    NominalSourceDomain, TableNominalDocument, is_retired_read_field,
-};
+use crate::schema_mapping::nominal_declaration::{NominalSourceDomain, TableNominalDocument};
 use crate::schema_mapping::{ReadNameMapping, encode_name_mapping, parse_name_mapping};
 use crate::source_type::project_source_type;
 
@@ -389,14 +387,14 @@ fn read_declarations<'a>(
             None => 0,
             Some(NominalSourceDomain::Hll) => 1,
             Some(NominalSourceDomain::Bitmap) => 2,
-            Some(NominalSourceDomain::LargeInt) => 3,
         });
         fact.u32(match declarations.integers.get(id) {
             None => 0,
             Some(ScalarIntegerDomain::Int8) => 1,
             Some(ScalarIntegerDomain::Int16) => 2,
         });
-        fact.boolean(is_retired_read_field(*id, &declarations.nominals));
+        // Preserve the v1 flag for every valid field. Domain tag 3 stays reserved.
+        fact.boolean(false);
         write_typed_default(
             &mut fact,
             &field.field_type,

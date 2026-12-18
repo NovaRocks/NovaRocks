@@ -157,7 +157,7 @@ pub fn prepare_trino_create_catalog(
         "CREATE CATALOG AUTHORIZATION",
     )?;
     let assignments = statement_property_assignments(&statement.properties, control)?;
-    let evaluated = evaluate_properties(
+    let evaluated = evaluate_ddl_properties(
         DdlPropertyScope::Catalog,
         DdlPropertyEvaluationMode::Create,
         source,
@@ -165,7 +165,6 @@ pub fn prepare_trino_create_catalog(
         &assignments,
         port,
         control,
-        PropertyNameChecks::CatalogUsing,
     )?;
     let properties = catalog_strings(evaluated, control)?;
     let name = copy_string(&statement.catalog_name.value, control)?;
@@ -177,7 +176,7 @@ pub fn prepare_trino_create_catalog(
             "CREATE CATALOG USING requires an undelimited connector name",
         ));
     }
-    let connector_name = Some(copy_string(&statement.connector_name.value, control)?);
+    let connector_name = copy_string(&statement.connector_name.value, control)?;
     // COMMENT is a syntax fact. The catalog creation owner consumes no comment.
     Ok(novarocks_sql::semantic::command::CatalogCreateCommand {
         if_not_exists: statement.not_exists,
@@ -297,11 +296,6 @@ pub fn evaluate_ddl_properties(
     )
 }
 
-enum PropertyNameChecks<'a> {
-    Existing(&'a mut dyn DdlPropertyNamePolicy),
-    CatalogUsing,
-}
-
 /// Evaluate in original assignment order. Only a missing declaration invokes
 /// the name policy, at that assignment, before the original typed Unknown error.
 /// Known names, duplicate known names and dynamic Catalog keys bypass it.
@@ -314,28 +308,6 @@ pub fn evaluate_ddl_properties_with_name_policy(
     port: &mut dyn DdlPropertyConstantPort,
     control: &dyn PureCompileControl,
     policy: &mut dyn DdlPropertyNamePolicy,
-) -> Result<EvaluatedDdlProperties, QueryServiceError> {
-    evaluate_properties(
-        scope,
-        mode,
-        source,
-        declarations,
-        assignments,
-        port,
-        control,
-        PropertyNameChecks::Existing(policy),
-    )
-}
-
-fn evaluate_properties(
-    scope: DdlPropertyScope,
-    mode: DdlPropertyEvaluationMode,
-    source: &str,
-    declarations: &[DdlPropertyDeclaration],
-    assignments: &[DdlPropertyAssignment<'_>],
-    port: &mut dyn DdlPropertyConstantPort,
-    control: &dyn PureCompileControl,
-    mut name_checks: PropertyNameChecks<'_>,
 ) -> Result<EvaluatedDdlProperties, QueryServiceError> {
     checkpoint(control, 0)?;
     let catalog = scope == DdlPropertyScope::Catalog;
@@ -361,16 +333,6 @@ fn evaluate_properties(
     for assignment in assignments {
         checkpoint(control, 1)?;
         observe_bytes(assignment.name, control)?;
-        if matches!(name_checks, PropertyNameChecks::CatalogUsing)
-            && assignment.name.eq_ignore_ascii_case("type")
-        {
-            return Err(invalid(
-                DdlPropertyScope::Catalog,
-                source,
-                assignment.name_span,
-                "Catalog property 'type' cannot override the USING connector",
-            ));
-        }
         let name = if catalog {
             assignment.name.to_owned()
         } else {
@@ -386,9 +348,7 @@ fn evaluate_properties(
                     .position(|declaration| declaration.name() == name)
                     .map_or_else(
                         || {
-                            if let PropertyNameChecks::Existing(policy) = &mut name_checks {
-                                policy.check_unknown_property(&name)?;
-                            }
+                            policy.check_unknown_property(&name)?;
                             Err(invalid(
                                 scope,
                                 source,

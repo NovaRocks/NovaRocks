@@ -36,32 +36,28 @@ fn prepares_both_roles_from_one_set_of_catalog_definitions() {
         "iceberg.catalog.type=REST\n",
         "iceberg.rest-catalog.uri=${ENV:ENDPOINT}\n",
     );
-    write(dir, "catalog/a.properties", rest);
-    write(dir, "catalog/b.properties", rest);
+    write(dir, "role/catalog/a.properties", rest);
+    write(dir, "role/catalog/b.properties", rest);
     write(
         dir,
-        "novarocks/catalog/lake.properties",
+        "role/novarocks/catalog/lake.properties",
         "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=${ENV:PAUSED}\n",
     );
-    let config = CatalogDeploymentConfig::default();
-    let mut lookups = Vec::new();
-    let fe = config
-        .prepare_with_env(
-            ClusterRole::Coordinator,
-            &dir.join("fe.toml"),
-            None,
-            |key| {
-                lookups.push(key.to_owned());
-                Some("https://rest.example".into())
-            },
-        )
-        .unwrap();
-    assert_eq!(lookups, ["ENDPOINT"]);
-    let be = config
-        .prepare_with_env(ClusterRole::Worker, &dir.join("be.toml"), None, |_| {
-            panic!("data-only BE opened a REST or paused Paimon input")
-        })
-        .unwrap();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let lookups = std::rc::Rc::clone(&calls);
+    let mut coordinator = role_directory(dir, ClusterRole::Coordinator, "", true, move |key| {
+        assert_eq!(key, "ENDPOINT");
+        lookups.set(lookups.get() + 1);
+        Some("https://rest.example".into())
+    })
+    .unwrap();
+    let fe = prepare_role_catalogs(&mut coordinator).unwrap();
+    assert_eq!(calls.get(), 1);
+    let mut worker = role_directory(dir, ClusterRole::Worker, "", true, |_| {
+        panic!("data-only BE opened a REST or paused Paimon input")
+    })
+    .unwrap();
+    let be = prepare_role_catalogs(&mut worker).unwrap();
     assert_eq!(fe.mode(), CatalogManagementMode::Static);
     let snapshot = fe.static_desired_state_snapshot().unwrap().unwrap();
     let public = snapshot.catalog_properties().unwrap();
@@ -98,15 +94,14 @@ fn rejects_iceberg_in_the_novarocks_catalog_directory() {
     let dir = root.path();
     write(
         dir,
-        "novarocks/catalog/a.properties",
+        "role/novarocks/catalog/a.properties",
         "connector.name=iceberg\niceberg.catalog.type=REST\niceberg.rest-catalog.uri=http://rest:8181\n",
     );
-    let error = CatalogDeploymentConfig::default()
-        .prepare_with_env(ClusterRole::Coordinator, &dir.join("fe.toml"), None, |_| {
-            panic!("literal configuration must not look up environment")
-        })
-        .err()
-        .unwrap();
+    let mut directory = role_directory(dir, ClusterRole::Coordinator, "", true, |_| {
+        panic!("literal configuration must not look up environment")
+    })
+    .unwrap();
+    let error = prepare_role_catalogs(&mut directory).err().unwrap();
     let error = format!("{error:#}");
     assert!(error.contains("a.properties"));
     assert!(error.contains("require a Trino-format definition"));
@@ -120,15 +115,14 @@ fn rejects_absent_and_hadoop_catalog_types_in_trino_definitions() {
         let dir = root.path();
         write(
             dir,
-            "catalog/a.properties",
+            "role/catalog/a.properties",
             &format!("connector.name=iceberg\n{kind}"),
         );
-        let error = CatalogDeploymentConfig::default()
-            .prepare_with_env(ClusterRole::Coordinator, &dir.join("fe.toml"), None, |_| {
-                panic!("invalid configuration must not look up environment")
-            })
-            .err()
-            .unwrap();
+        let mut directory = role_directory(dir, ClusterRole::Coordinator, "", true, |_| {
+            panic!("invalid configuration must not look up environment")
+        })
+        .unwrap();
+        let error = prepare_role_catalogs(&mut directory).err().unwrap();
         let error = format!("{error:#}");
         assert!(error.contains("iceberg.catalog.type"));
         assert!(error.contains("REST or HIVE_METASTORE"));
@@ -142,17 +136,14 @@ fn public_paimon_files_are_rejected() {
     let dir = root.path();
     write(
         dir,
-        "catalog/lake.properties",
+        "role/catalog/lake.properties",
         "connector.name=paimon\npaimon.catalog.type=filesystem\nwarehouse=file:///warehouse\n",
     );
-    let failure = CatalogDeploymentConfig::default()
-        .prepare_with_env(ClusterRole::Coordinator, &dir.join("fe.toml"), None, |_| {
-            None
-        })
-        .err()
-        .unwrap();
+    let mut directory = role_directory(dir, ClusterRole::Coordinator, "", true, missing).unwrap();
+    let failure = prepare_role_catalogs(&mut directory).err().unwrap();
     assert!(format!("{failure:#}").contains("Paimon requires a NovaRocks catalog file"));
 }
+
 fn role_directory(
     root: &Path,
     role: ClusterRole,
@@ -500,7 +491,10 @@ fn role_directory_opens_memory_store_only_for_dynamic_coordinator_and_resolves_w
         assert_eq!(prepare_role_catalogs(&mut role).unwrap().mode(), expected);
     }
 
+    let file = "catalog.management=dynamic\ncatalog.store=file\n";
     for (role, config, development_controls) in [
+        (ClusterRole::Coordinator, file, true),
+        (ClusterRole::Worker, file, true),
         (ClusterRole::Coordinator, "catalog.store=memory\n", true),
         (ClusterRole::Coordinator, dynamic, true),
         (ClusterRole::Worker, memory, true),

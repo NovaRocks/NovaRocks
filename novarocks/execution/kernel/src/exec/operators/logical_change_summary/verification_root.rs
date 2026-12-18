@@ -89,6 +89,13 @@ impl OperatorLifecycle for VerificationSummarySource {
 }
 
 impl SourceKernel for VerificationSummarySource {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        self.input
+            .as_ref()
+            .ok_or(ConstructionFailure::MissingOwner)?
+            .source_drain()
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.input.as_ref().map(SourceBoundSummaryInput::observable)
     }
@@ -131,6 +138,58 @@ mod tests {
     use super::*;
     use crate::exec::operators::logical_change_summary::tests::{IngressFixture, creator};
     use crate::runtime::runtime_state::RuntimeState;
+
+    #[test]
+    fn verification_drain_observes_end_without_claiming_fresh_data_or_skipping_coverage() {
+        use crate::exec::pipeline::driver_step::DriverTurn;
+        let kind = SummaryKind::DeleteVerification;
+        for complete in [true, false] {
+            let runtime = IngressFixture::task_state(&RuntimeState::default());
+            let ingress = IngressFixture::new_kind(1, &runtime, kind);
+            let mut source = VerificationSummarySourceFactory::new(ingress.input()).create(1, 0);
+            source.set_construction_factory(creator(&runtime));
+            source.prepare().unwrap();
+            if complete {
+                ingress.send_value(0, 1, Some(SummaryValue::zero(kind)), false);
+                assert!(matches!(
+                    source.source_drain().unwrap(),
+                    Some(SourceDrain::Intake)
+                ));
+                let accepted = source.drive_for_test(&runtime).unwrap();
+                assert!(accepted.output.is_none());
+                assert!(matches!(accepted.next, NextStep::Runnable));
+            }
+            let Some(SourceDrain::Wait { fact, .. }) = source.source_drain().unwrap() else {
+                panic!("only the original End can finish verification");
+            };
+            assert!(!fact.is_ready());
+            ingress.send_value(0, if complete { 2 } else { 1 }, None, true);
+            assert!(fact.is_ready());
+            assert!(matches!(
+                source.source_drain().unwrap(),
+                Some(SourceDrain::Ready)
+            ));
+            let control = runtime.error_state();
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+            let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+            let mut ctx =
+                DriverStep::new(&control, &mut work, &mut conversions).with_source_drain(true);
+            let result = source.drive(&mut ctx);
+            if complete {
+                let result = result.unwrap();
+                assert_eq!(result.output.unwrap().len(), 1);
+                assert!(matches!(result.next, NextStep::Finished));
+                assert!(source.drive_for_test(&runtime).unwrap().output.is_none());
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("incomplete source coverage")
+                );
+            }
+        }
+    }
 
     #[test]
     fn read_only_root_waits_for_exact_summary_sources_and_their_normal_eof() {

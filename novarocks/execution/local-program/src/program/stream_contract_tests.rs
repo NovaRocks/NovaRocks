@@ -162,15 +162,17 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
         &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
     )];
     let nodes = vec![
-        ProgramNode::new(
-            0,
+        ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
             ProgramNodeKind::Values {
                 values: values(&input_layout, vec![Arc::new(Int64Array::from(vec![7]))]),
             },
             input_layout,
         ),
-        ProgramNode::new(
-            1,
+        ProgramNode::new_local(
+            ProgramNodeId::new(1),
+            vec![],
             ProgramNodeKind::ChangeEventExpand {
                 input: ProgramNodeId::new(0),
                 events: vec![ChangeEventSpec {
@@ -357,9 +359,24 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
         },
     };
     let mut nodes = vec![
-        ProgramNode::new(0, exchange(), writer_layout.clone()),
-        ProgramNode::new(1, summary_kind, summary_layout.clone()),
-        ProgramNode::new(2, make_finish(0), root_layout.clone()),
+        ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
+            exchange(),
+            writer_layout.clone(),
+        ),
+        ProgramNode::new_local(
+            ProgramNodeId::new(1),
+            vec![],
+            summary_kind,
+            summary_layout.clone(),
+        ),
+        ProgramNode::new_local(
+            ProgramNodeId::new(2),
+            vec![],
+            make_finish(0),
+            root_layout.clone(),
+        ),
     ];
     let mut requirements = vec![
         BindingRequirement::ExchangeInput {
@@ -399,7 +416,12 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
         });
     }
     let root = if matches!(shape, SummaryInput::SharedByTwoFinishes) {
-        nodes.push(ProgramNode::new(3, exchange(), writer_layout.clone()));
+        nodes.push(ProgramNode::new_local(
+            ProgramNodeId::new(3),
+            vec![],
+            exchange(),
+            writer_layout.clone(),
+        ));
         requirements.push(BindingRequirement::ExchangeInput {
             order: crate::ExchangeInputOrder::Unordered,
             node: ProgramNodeId::new(3),
@@ -407,13 +429,19 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
             role: ProgramOutputRole::WriterResults,
             delivery: ExchangeDeliveryRequirement::MustDrain,
         });
-        nodes.push(ProgramNode::new(4, make_finish(3), root_layout.clone()));
+        nodes.push(ProgramNode::new_local(
+            ProgramNodeId::new(4),
+            vec![],
+            make_finish(3),
+            root_layout.clone(),
+        ));
         requirements.push(BindingRequirement::TableFinish {
             node: ProgramNodeId::new(4),
             layout: root_layout.clone(),
         });
-        nodes.push(ProgramNode::new(
-            5,
+        nodes.push(ProgramNode::new_local(
+            ProgramNodeId::new(5),
+            vec![],
             ProgramNodeKind::UnionAll {
                 inputs: vec![ProgramNodeId::new(2), ProgramNodeId::new(4)],
             },

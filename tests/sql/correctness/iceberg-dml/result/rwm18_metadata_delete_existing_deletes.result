@@ -8,52 +8,57 @@ true
 covered_positions
 1
 
--- query 9
+-- query 7
+-- types	bigint
+remaining_rows
+2
+
+-- query 10
 -- types	varchar	bigint	bigint	bigint
 operation	physical_rows	removed_positions	removed_dvs
 delete	2	1	0
 
--- query 10
+-- query 11
 -- types	bigint
 delete_files
 0
 
--- query 11
+-- query 12
 -- types	bigint
 id
 3
 
--- query 16
+-- query 17
 -- types	boolean
 added_positions
 true
 
--- query 17
+-- query 18
 -- types	bigint
 covered_positions
 1
 
--- query 20
+-- query 21
 -- types	varchar	bigint	bigint	bigint
 operation	physical_rows	removed_positions	removed_dvs
 delete	2	1	1
 
--- query 21
+-- query 22
 -- types	bigint
 delete_files
 0
 
--- query 22
+-- query 23
 -- types	bigint
 id
 3
 
--- query 27
+-- query 28
 -- types	varchar	bigint	boolean	boolean
 operation	physical_rows	removed_data_files	no_new_delete_files
 delete	1	true	true
 
--- query 28
+-- query 29
 -- types	bigint
 id
 2

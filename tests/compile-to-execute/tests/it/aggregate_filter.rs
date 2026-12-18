@@ -403,7 +403,7 @@ fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() 
     for (call, physical) in calls.iter().enumerate() {
         assert_eq!(physical.binding.phase, AggregatePhase::Single);
         let site = ProgramCallSite::Aggregate {
-            node: local.local_id().unwrap(),
+            node: local.local_id(),
             call: u32::try_from(call).unwrap(),
         };
         let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
@@ -507,7 +507,7 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     );
 
     let handle = |program: &LocalProgram, node: &PhysicalNode| {
-        let node = local_aggregate(program, node).local_id().unwrap();
+        let node = local_aggregate(program, node).local_id();
         let Some(ProgramStateTemplate::Aggregate { kernel, .. }) =
             program.state_template(ProgramCallSite::Aggregate { node, call: 0 })
         else {
@@ -640,7 +640,7 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             };
             assert_eq!(call.binding.phase, AggregatePhase::Single, "{sql}");
             let program = &programs[&fragment.id()];
-            let node = local_aggregate(program, node).local_id().unwrap();
+            let node = local_aggregate(program, node).local_id();
             let Some(ProgramStateTemplate::Aggregate { kernel, .. }) =
                 program.state_template(ProgramCallSite::Aggregate { node, call: 0 })
             else {

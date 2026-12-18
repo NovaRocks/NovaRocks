@@ -244,7 +244,7 @@ fn create_command(name: &str) -> CatalogCreateCommand {
     CatalogCreateCommand {
         instance_id: catalog(name),
         display_name: name.to_string(),
-        connector_name: Some("iceberg".to_string()),
+        connector_name: "iceberg".to_string(),
         properties: vec![
             ("iceberg.catalog.type".into(), "rest".into()),
             ("uri".into(), "http://127.0.0.1:1".into()),

@@ -139,11 +139,18 @@ fn row_projection(
 
 impl SourceFixture {
     fn new(self_join: bool) -> Arc<Self> {
+        Self::with_definition(self_join, None)
+    }
+
+    fn with_definition(self_join: bool, stored_sql: Option<&str>) -> Arc<Self> {
         let mut fixture = KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(11),
         );
         let target_names = row_projection(&mut fixture, self_join);
+        if let Some(sql) = stored_sql {
+            fixture.definition.query.effective_sql = sql.into();
+        }
         let projection = fixture.build().unwrap();
         let catalog = CatalogHandle::new(
             ConnectorInstanceId::parse("ice").unwrap(),
@@ -171,6 +178,11 @@ impl SourceFixture {
             snapshot: 18,
             initial_schema: InitialSourceSchema::Original,
         });
+        // Invalid stored SQL must reach the real refresh reader without
+        // running fixture-time analysis or changing the published document.
+        if stored_sql.is_some() {
+            return source;
+        }
         let facts = source.bind_original_projection();
         let source_mut = Arc::get_mut(&mut source).unwrap();
         source_mut.current = observed_current_keyed(&facts, source_mut.catalog.clone());
@@ -1742,6 +1754,51 @@ async fn original_explain_union_occurrences_prepare_once_across_a_and_b_without_
 async fn original_explain_self_join_binds_one_window_for_both_occurrences() {
     explain_counted(true).await;
 }
+#[tokio::test(flavor = "current_thread")]
+async fn explain_reports_public_view_for_catalog_and_full_analysis_failures() {
+    for (expr, reason) in [
+        ("mystery '1'", "mystery"),
+        ("CAST(NULL AS DECIMAL(39,0))", "DECIMAL precision"),
+    ] {
+        let sql = format!("SELECT {expr} AS v FROM ice.sales.orders");
+        let source = SourceFixture::with_definition(false, Some(&sql));
+        assert_eq!(source.view_name(), "v_mv");
+        assert_eq!(
+            source.projection.source_revision().target.table.as_ref(),
+            "mv"
+        );
+        let mut fixture = Fixture::with_source_explain(
+            Some(novarocks_sql::compiler::ExplainLevel::Costs),
+            Some(source.clone()),
+        )
+        .await;
+        let rows = match fixture.business().await {
+            Ok(StatementActionValue::Local(rows)) => rows,
+            Err(error) => panic!("expected an invalid definition: {error:?}"),
+            _ => panic!("expected local EXPLAIN rows"),
+        };
+        let mut cursor = rows.into_cursor();
+        let mut output = [0; 4096];
+        let rendered = cursor.step(&mut output).unwrap();
+        assert!(rendered.completed_rows >= 2);
+        let mut bytes = &output[..];
+        let mut row = || {
+            let len = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            let values: Vec<String> = serde_json::from_slice(&bytes[4..4 + len]).unwrap();
+            bytes = &bytes[4 + len..];
+            values
+        };
+        assert_eq!(row(), ["MV refresh: InvalidDefinition"]);
+        let diagnostic = row().remove(0);
+        assert!(diagnostic.contains("ice.sales.v_mv"), "{diagnostic}");
+        assert!(diagnostic.contains(reason), "{diagnostic}");
+        assert!(diagnostic.contains(" at 1:"), "{diagnostic}");
+        assert_eq!(source.preparations.load(Ordering::SeqCst), 0);
+        drop(cursor);
+        fixture.close(false).await;
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn original_explain_classifies_initial_definition_drift_without_preparing_frozen_to() {
     for (drift, expected) in [

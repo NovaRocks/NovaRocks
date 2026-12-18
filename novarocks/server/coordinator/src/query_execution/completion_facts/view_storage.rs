@@ -16,21 +16,23 @@ use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed, CatalogRelationOutcome,
-    SqlCapturedCatalogPreparation, SqlCompileError, quoted_metadata_catalogs,
+    CatalogQualifications, CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed,
+    CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
+    quoted_metadata_catalogs,
 };
 
 use crate::catalog_application::query_catalog::relation::ConnectorQueryViewMaterialization;
 use crate::catalog_application::query_materializer::CatalogServiceMaterializer;
 use crate::mv::domain::{
     analysis_adapter::analyze_mv_select_with_captured_catalog,
-    refresh::definition::read_stored_mv_query,
+    refresh::definition::{is_definition_failure, read_stored_mv_query, stored_analysis_error},
     view_read::{
         MvHistoricalRead, QualifiedMvStorageRead, observe_mv_storage_candidate_in_query,
         provider_error,
     },
 };
 use crate::query_execution::planning::sql_compile_control_from_connector_request;
+use novarocks_sql::planning::catalog::SqlViewDefinition;
 
 use super::CoordinatorCatalogFacts;
 
@@ -51,6 +53,49 @@ enum ViewStorageUse<'a> {
     Inventory,
     Historical(MvHistoricalRead),
     Rewrite(&'a RewriteHit, &'a HashSet<TableIdentity>),
+}
+
+fn definition_failure(definition: &SqlViewDefinition, error: SqlCompileError) -> SqlCompileError {
+    match error {
+        SqlCompileError::Analyze(cause) if is_definition_failure(&cause) => {
+            SqlCompileError::Analyze(stored_analysis_error(
+                &definition.identity,
+                &definition.raw_sql,
+                cause,
+            ))
+        }
+        other => other,
+    }
+}
+
+/// Both named reads and indexed candidates must qualify the original stored query.
+pub(crate) fn prepare_storage_definition(
+    definition: &SqlViewDefinition,
+    control: &SqlCompileControl,
+    observe: impl FnOnce(
+        &[novarocks_connector_types::ConnectorInstanceId],
+    ) -> Result<CatalogQualifications, SqlCompileError>,
+) -> Result<
+    (
+        novarocks_sql_parser::ast::Query,
+        SqlCapturedCatalogPreparation,
+    ),
+    SqlCompileError,
+> {
+    let query = read_stored_mv_query(&definition.raw_sql, &definition.identity)?;
+    let catalog = Some(definition.default_catalog.as_ref());
+    let database = definition.default_database.as_ref();
+    let names = quoted_metadata_catalogs(&query, catalog, database, control)
+        .map_err(|error| definition_failure(definition, error))?;
+    let preparation = SqlCapturedCatalogPreparation::try_new_with_qualifications(
+        query.clone(),
+        catalog,
+        database,
+        control.clone(),
+        observe(&names)?,
+    )
+    .map_err(|error| definition_failure(definition, error))?;
+    Ok((query, preparation))
 }
 
 impl CoordinatorCatalogFacts {
@@ -393,7 +438,6 @@ impl CoordinatorCatalogFacts {
         }
         let children = candidate.historical_children()?;
 
-        let query = read_stored_mv_query(&definition.raw_sql, &definition.identity)?;
         let catalog = Some(definition.default_catalog.as_ref());
         let database = definition.default_database.as_ref();
         let control = self
@@ -402,18 +446,12 @@ impl CoordinatorCatalogFacts {
             .as_ref()
             .map(|input| input.control.clone())
             .unwrap_or_else(|| sql_compile_control_from_connector_request(context));
-        let qualification_names = quoted_metadata_catalogs(&query, catalog, database, &control)?;
-        let qualifications = self.scope.bindings.observe_catalog_qualifications(
-            &qualification_names,
-            self.owners.catalog_application.as_deref(),
-        )?;
-        let mut preparation = SqlCapturedCatalogPreparation::try_new_with_qualifications(
-            query.clone(),
-            catalog,
-            database,
-            control.clone(),
-            qualifications,
-        )?;
+        let (query, mut preparation) = prepare_storage_definition(definition, &control, |names| {
+            self.scope
+                .bindings
+                .observe_catalog_qualifications(names, self.owners.catalog_application.as_deref())
+        })?;
+        let in_definition = |error| definition_failure(definition, error);
         let mut definition_relations = Vec::new();
         let mut seen = HashSet::new();
         while !preparation.needs().is_empty() {
@@ -482,9 +520,11 @@ impl CoordinatorCatalogFacts {
                 }
                 return Ok(None);
             }
-            preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
+            preparation = preparation
+                .continue_catalog(facts.into_boxed_slice())
+                .map_err(in_definition)?;
         }
-        let captured = preparation.capture(&[])?;
+        let captured = preparation.capture(&[]).map_err(in_definition)?;
         let analysis = match analyze_mv_select_with_captured_catalog(
             catalog,
             &captured,
@@ -512,7 +552,7 @@ impl CoordinatorCatalogFacts {
                 )?;
                 return Ok(None);
             }
-            result => result?,
+            result => result.map_err(in_definition)?,
         };
         let sql = analysis.refresh_input.create_persistence_facts()?;
         drop(analysis);

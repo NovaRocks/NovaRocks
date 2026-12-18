@@ -212,7 +212,8 @@ fn aggregate_value_failure<E: Into<ExecutionFailure>>(cause: ValueFailure<E>) ->
     }
 }
 
-use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
+use crate::exec::pipeline::{driver_step::GrowthWait, step::WaitFact};
+use crate::runtime::tracked_state_allocator::{StateBlockGrowth, TrackedStateAllocator};
 
 /// One call's exact prepared handle and the roots that feed it: the logical
 /// arguments of an update phase, or the one state input of a merge phase.
@@ -687,6 +688,8 @@ impl CompiledAggregateProcessorFactory {
             instances: None,
             key_table: None,
             states: None,
+            state_host: None,
+            pending: None,
             groups: 0,
             emission: None,
             failed,
@@ -715,12 +718,38 @@ struct CompiledAggregateProcessor {
     key_table: Option<KeyIndex>,
     /// One column per call, created on first use.
     states: Option<Vec<AggregateStateColumn>>,
-    /// Groups created so far; every state column holds exactly this many.
+    state_host: Option<Arc<TrackedStateAllocator>>,
+    pending: Option<PendingAggregate>,
+    /// Assigned groups. Columns may lag this count only during state growth.
     groups: usize,
     emission: Option<AggregateOutputCursor>,
     /// The first failure owns its original typed category and diagnostic.
     failed: Option<ExecutionFailure>,
     topn: Option<CompiledAggregateTopN>,
+}
+
+/// Evaluations and assigned group IDs stay with their original sources until
+/// every call has consumed this input. No borrowed frame crosses a wait.
+struct AggregateInput {
+    values: Vec<ArrayRef>,
+    bindings: Vec<FunctionValueType>,
+    mapping: Vec<usize>,
+    chunk: Chunk,
+    owner: Box<dyn InputConstructionOwner>,
+}
+
+#[derive(Default)]
+struct StateGrowthCursor {
+    column: usize,
+    block: Option<StateBlockGrowth>,
+    wait: Option<GrowthWait>,
+}
+
+#[derive(Default)]
+struct PendingAggregate {
+    /// None resumes the one finish operation, including the empty global group.
+    input: Option<AggregateInput>,
+    growth: StateGrowthCursor,
 }
 
 struct AggregateOutputCursor {
@@ -738,7 +767,9 @@ impl CompiledAggregateProcessor {
     /// Dropping the actual owners destroys initialized states before their
     /// allocator returns backing; a status change alone cannot release them.
     fn release_owned(&mut self) {
+        self.pending = None;
         self.states = None;
+        self.state_host = None;
         self.key_table = None;
         self.instances = None;
         self.topn = None;
@@ -812,7 +843,7 @@ impl CompiledAggregateProcessor {
                 owner.as_ref(),
             )?);
         }
-        let allocator: Arc<dyn AggregateStateAllocator> = host;
+        let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
         let mut states = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             let stride = call.handle.state_layout().pad_to_align().size().max(1);
@@ -829,18 +860,42 @@ impl CompiledAggregateProcessor {
             )?);
         }
         self.states = Some(states);
+        self.state_host = Some(host);
         Ok(())
     }
 
-    /// Initialize the state of every group created since the last batch.
-    fn grow_states(&mut self) -> ExecutionResult<()> {
+    /// Column lengths are the initialized prefixes. Only a block boundary
+    /// can yield, before allocating or initializing its first state.
+    fn grow_states(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        cursor: &mut StateGrowthCursor,
+    ) -> ExecutionResult<Option<WaitFact>> {
         let states = self.states.as_mut().expect("states were created");
-        for column in states.iter_mut() {
+        let host = self.state_host.as_ref().expect("installed state allocator");
+        while let Some(column) = states.get_mut(cursor.column) {
             while column.len() < self.groups {
-                column.push(&self.control)?;
+                if cursor.block.is_none()
+                    && let Some(layout) = column.next_block_layout()
+                {
+                    cursor.block = host.prepare_state_block(layout)?;
+                }
+                if let Some(block) = &cursor.block {
+                    if let Some(wait) = ctx.wait_for_growth(&mut cursor.wait, &block.balance)? {
+                        return Ok(Some(wait));
+                    }
+                    cursor
+                        .block
+                        .take()
+                        .expect("posted block")
+                        .initialize(column, &self.control)?;
+                } else {
+                    column.push(&self.control)?;
+                }
             }
+            cursor.column += 1;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Assign original occurrences through the shared key author. Aggregate
@@ -964,7 +1019,7 @@ impl CompiledAggregateProcessor {
         Ok(mapping)
     }
 
-    fn consume(&mut self, chunk: &Chunk) -> ExecutionResult<()> {
+    fn prepare_input(&mut self, chunk: Chunk) -> ExecutionResult<AggregateInput> {
         let values = if self.direct_intermediate {
             let expected = self
                 .direct_input
@@ -1031,7 +1086,24 @@ impl CompiledAggregateProcessor {
                 owner.as_ref(),
             )
             .map_err(|cause| self.control.project_required_failure(cause))?;
-        self.grow_states()?;
+        Ok(AggregateInput {
+            values,
+            bindings,
+            mapping,
+            chunk,
+            owner,
+        })
+    }
+
+    fn update_calls(&mut self, input: &AggregateInput) -> ExecutionResult<()> {
+        let AggregateInput {
+            chunk,
+            values,
+            bindings,
+            mapping,
+            owner,
+        } = input;
+        let rows = chunk.len();
         let mut scratch = AggregateFilterScratch::default();
         let states = self.states.as_mut().expect("states were created");
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
@@ -1042,7 +1114,7 @@ impl CompiledAggregateProcessor {
                     .and_then(|array| array.as_any().downcast_ref::<BooleanArray>())
                     .ok_or_else(|| group_contract("aggregate FILTER input is not BOOLEAN"))?;
                 let (selection, groups) =
-                    scratch.select(filter, &mapping, owner.as_ref(), &self.control)?;
+                    scratch.select(filter, mapping, owner.as_ref(), &self.control)?;
                 if selection.is_empty() {
                     continue;
                 }
@@ -1100,12 +1172,6 @@ impl CompiledAggregateProcessor {
     /// Every group's keys and call emissions, in group creation order.
     fn build_output(&mut self) -> ExecutionResult<Option<Chunk>> {
         let output_schema = Arc::clone(self.prepared_output()?);
-        self.ensure_state()?;
-        if self.group_roots == 0 && self.groups == 0 {
-            // A group-less aggregate emits its initial state on empty input.
-            self.groups = 1;
-            self.grow_states()?;
-        }
         let groups = self.groups;
         if groups == 0 {
             return Ok(None);
@@ -1148,7 +1214,12 @@ impl CompiledAggregateProcessor {
         // its capacity never becomes part of a late output schema's lifetime.
         let index_allocator = match &self.key_table {
             Some(table) => table.backing_allocator().clone(),
-            None => AggregateAllocator(self.state_allocator()?),
+            None => AggregateAllocator(
+                self.state_host
+                    .as_ref()
+                    .expect("installed state allocator")
+                    .clone(),
+            ),
         };
         let mut indices =
             crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator.clone());
@@ -1283,6 +1354,54 @@ impl OperatorLifecycle for CompiledAggregateProcessor {
     }
 }
 
+impl CompiledAggregateProcessor {
+    fn advance(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        mut pending: PendingAggregate,
+    ) -> ExecutionResult<StepResult> {
+        if let Some(wait) = self.grow_states(ctx, &mut pending.growth)? {
+            self.pending = Some(pending);
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
+        if let Some(input) = pending.input {
+            self.update_calls(&input)?;
+            let rows = input.chunk.len();
+            if let Some(topn) = &mut self.topn {
+                topn.after_successful_input(rows)?;
+            }
+            return Ok(StepResult::new(None, NextStep::NeedInput, rows as u64));
+        }
+        let output = self.build_output()?;
+        if let Some(topn) = &mut self.topn {
+            topn.finish()?;
+        }
+        self.topn = None;
+        self.states = None;
+        self.state_host = None;
+        self.key_table = None;
+        self.instances = None;
+        match output {
+            Some(output) if output.len() > OUTPUT_CHUNK_ROWS => {
+                self.emission = Some(AggregateOutputCursor { output, offset: 0 });
+                Ok(StepResult::new(None, NextStep::Runnable, 0))
+            }
+            output => Ok(StepResult::new(output, NextStep::Finished, 0)),
+        }
+    }
+
+    fn complete_step(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        result: ExecutionResult<StepResult>,
+    ) -> ExecutionResult<StepResult> {
+        if let Err(error) = &result {
+            ctx.report_failure(error.clone());
+        }
+        self.failure_result(result)
+    }
+}
+
 impl InputEncodingPolicy for CompiledAggregateProcessor {}
 impl TransformKernel for CompiledAggregateProcessor {
     fn apply(
@@ -1294,27 +1413,34 @@ impl TransformKernel for CompiledAggregateProcessor {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
-        let result = if let Err(error) = self.prepared_output() {
-            Err(error)
-        } else if chunk.is_empty() {
-            Ok(())
-        } else {
-            self.consume(&chunk).and_then(|()| {
-                self.topn
-                    .as_mut()
-                    .map_or(Ok(()), |topn| topn.after_successful_input(chunk.len()))
-            })
-        };
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        self.failure_result(result)?;
-        Ok(StepResult::new(None, NextStep::NeedInput, rows))
+        let result = (|| {
+            self.prepared_output()?;
+            if self.pending.is_some() {
+                return Err(group_contract(
+                    "aggregate received another input during state growth",
+                ));
+            }
+            if chunk.is_empty() {
+                return Ok(StepResult::new(None, NextStep::NeedInput, 0));
+            }
+            let input = self.prepare_input(chunk)?;
+            self.advance(
+                ctx,
+                PendingAggregate {
+                    input: Some(input),
+                    ..Default::default()
+                },
+            )
+        })();
+        self.complete_step(ctx, result)
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
+        }
+        if let Some(pending) = self.pending.take() {
+            let result = self.advance(ctx, pending);
+            return self.complete_step(ctx, result);
         }
         let Some(cursor) = self.emission.as_ref() else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
@@ -1354,27 +1480,18 @@ impl TransformKernel for CompiledAggregateProcessor {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
-        let result = self.build_output().and_then(|output| {
-            if let Some(topn) = &mut self.topn {
-                topn.finish()?;
+        let result = (|| {
+            if self.pending.is_some() {
+                return Err(group_contract("aggregate finish overtook state growth"));
             }
-            Ok(output)
-        });
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        let output = self.failure_result(result)?;
-        self.topn = None;
-        self.states = None;
-        self.key_table = None;
-        self.instances = None;
-        match output {
-            Some(output) if output.len() > OUTPUT_CHUNK_ROWS => {
-                self.emission = Some(AggregateOutputCursor { output, offset: 0 });
-                Ok(StepResult::new(None, NextStep::Runnable, 0))
+            self.prepared_output()?;
+            self.ensure_state()?;
+            if self.group_roots == 0 && self.groups == 0 {
+                self.groups = 1;
             }
-            output => Ok(StepResult::new(output, NextStep::Finished, 0)),
-        }
+            self.advance(ctx, PendingAggregate::default())
+        })();
+        self.complete_step(ctx, result)
     }
 }
 

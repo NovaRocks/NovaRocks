@@ -111,3 +111,50 @@ fn missing_stored_definition_column_keeps_stale_view_error_identity() {
             .contains("Column 'region' cannot be resolved.")
     );
 }
+
+#[test]
+fn current_binding_retains_public_definition_and_inner_position() {
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
+    use novarocks_sql::compiler::SqlCapturedCatalogPreparation;
+
+    let mut fixture = KeyedProjectionFixture::new(
+        novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(11),
+    );
+    let sql = "SELECT mystery '1' AS v FROM ice.sales.orders";
+    fixture.definition.query.effective_sql = sql.into();
+    let projection = fixture.build().unwrap();
+    let current = observed_current_keyed(
+        &projection,
+        CatalogHandle::new(
+            ConnectorInstanceId::parse("ice").unwrap(),
+            CatalogVersion::from_bytes([1; 32]),
+        ),
+    );
+    let view = super::stored_mv_identity(&projection);
+    let query = super::read_stored_mv_query(sql, &view).unwrap();
+    let error = SqlCapturedCatalogPreparation::try_new(
+        query,
+        Some("ice"),
+        "sales",
+        SqlCompileControl::unbounded(),
+    )
+    .err()
+    .expect("unknown typed literal during catalog discovery");
+    let failure = super::stored_analysis_failure(error.into(), &view, sql);
+    let stale = super::current_binding(&current, &Err(failure)).unwrap_err();
+    let error = stale.0.analyze_error().unwrap();
+    assert_eq!(error.kind(), AnalyzeErrorKind::ViewIsStale);
+    assert_eq!(error.stored_definition().unwrap().name(), "ice.sales.v_mv");
+    assert_eq!(error.stored_view_definition_source(), Some(sql));
+    assert!(error.to_user_error(None).location().is_none());
+    let cause = std::error::Error::source(error)
+        .unwrap()
+        .downcast_ref::<AnalyzeError>()
+        .unwrap();
+    let original = cause.to_user_error(Some(sql));
+    let location = original.location().unwrap();
+    assert_eq!((location.line(), location.column()), (1, 8));
+    assert!(stale.to_string().contains(original.message()));
+}

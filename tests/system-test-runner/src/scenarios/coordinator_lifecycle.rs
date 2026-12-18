@@ -241,7 +241,7 @@ impl Scenario for StaticFileDisposableCarrier {
             ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
             (reserved_catalog.as_str(), 12, "ALREADY_EXISTS"),
             (
-                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
+                "CREATE CATALOG cfg3c_static_admission USING iceberg WITH (warehouse = DEFAULT)",
                 124,
                 "INVALID_CATALOG_PROPERTY",
             ),

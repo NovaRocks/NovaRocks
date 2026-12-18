@@ -933,6 +933,33 @@ impl WorkerApplicationHost {
             .unwrap_or(Ok(None))
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub fn memory_notification_for_test(
+        &self,
+    ) -> Option<novarocks_execution::runtime::node_memory::PoolMemoryWait> {
+        self.execution_runtime.node_memory().watch_pool_decrease()
+    }
+
+    /// Reuse the original Worker owner. The role only initiates a round.
+    pub fn memory_task_control(&self) -> WorkerTaskControl {
+        self.worker_node.task_control()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub fn memory_test_observation(
+        &self,
+    ) -> (
+        std::time::Instant,
+        Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
+    ) {
+        (
+            self.execution_runtime.node_memory().observation_origin(),
+            self.test_session
+                .as_ref()
+                .and_then(|session| session.observation.clone()),
+        )
+    }
+
     pub fn local_activity(&self) -> novarocks_worker::WorkerLocalActivity {
         self.worker_node.local_activity()
     }

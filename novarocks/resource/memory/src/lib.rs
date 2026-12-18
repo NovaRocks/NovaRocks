@@ -32,6 +32,7 @@ pub mod error;
 pub mod ids;
 pub mod lane;
 pub mod observe;
+pub mod pressure;
 pub mod protection;
 mod query_pool;
 mod sync;

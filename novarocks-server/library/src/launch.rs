@@ -172,11 +172,6 @@ pub fn parse_launch_args(args: &[String]) -> Result<Option<LaunchArgs>, String> 
             "--jvm-dir" | "--jvm-config" | "--launcher-config" => {
                 return Err(format!("{key} is not supported by the native launcher"));
             }
-            "standalone" | "--role" | "--fe-etc-dir" | "--be-etc-dir" => {
-                return Err(format!(
-                    "{key} was retired; use run --etc-dir DIRECTORY or all-in-one --coordinator-etc-dir DIRECTORY --worker-etc-dir DIRECTORY"
-                ));
-            }
             key if key.starts_with("-D") => {
                 return Err("-D only supports node.id=ID".into());
             }
@@ -694,4 +689,4 @@ fn endpoints_overlap(first: &BindEndpoint, second: &BindEndpoint) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1199,21 +1199,6 @@ fn stateless_level_satisfies(available: ImvStatelessLevel, required: ImvStateles
     available >= required
 }
 
-/// Consume this SQL invocation's returned outcome as a single `Result`, so
-/// `@imv_stateless_rebuild` call sites can use `?`.
-fn execute_required_query(
-    session: &mut crate::session::TrinoCaseSession,
-    query_timeout: u64,
-    sql: &str,
-) -> Result<crate::types::QueryExecution, String> {
-    let outcome = session.execute_query(query_timeout, sql, None);
-    let (ok, execution, msg) = outcome.summary();
-    if !ok {
-        return Err(format!("query failed: {sql}\n{msg}"));
-    }
-    execution.ok_or_else(|| format!("query returned no result: {sql}"))
-}
-
 /// Parse the `AvailableLevel` value out of the first row/column of the
 /// `CALL <catalog>.system.novarocks_imv_stateless_rebuild(...)` result.
 /// Matching is case-insensitive since the value crosses a wire boundary from
@@ -3451,7 +3436,7 @@ fn run_case(
                 .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
                 .observe_detached_work()
         };
-        let audit = ctx.suite_name == "query-lifecycle";
+        let audit = audits_detached_work(&ctx.suite_name);
         let before = audit.then(observe);
         let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
         if let Some(before) = before {
@@ -4135,12 +4120,6 @@ fn run_case_observed(
             .and_then(|controls| controls.step(&ctx.suite_name, &case.case_id, step.query_number));
         let mut structured_lifecycle_observation: Option<LifecycleStatementObservationGuard> = None;
         let query_lifecycle_fault_guard = fault_injection::query_lifecycle_fault_step_guard(
-            &step.meta,
-            Arc::clone(&ctx.cluster_owner),
-            step.query_number,
-            fault_cleanup_errors.clone(),
-        );
-        let cleanup_fault_guard = fault_injection::cleanup_fault_step_guard(
             &step.meta,
             Arc::clone(&ctx.cluster_owner),
             step.query_number,
@@ -5658,25 +5637,15 @@ fn run_case_observed(
             conversion_infrastructure_failed = true;
         }
 
-        for (action, result) in [
-            ("query lifecycle", query_lifecycle_fault_guard.finish()),
-            ("connector cleanup", cleanup_fault_guard.finish()),
-        ] {
-            if let Err(error) = result {
-                case_failed = true;
-                conversion_infrastructure_failed = true;
-                evidence.record_case_cleanup_failure(
-                    Some(step.query_number),
-                    format!("{action} fault cleanup: {error:#}"),
-                );
-                let _ = writeln!(log, "    ❌ {action} fault cleanup: {error:#}");
-                preserve_case_failure_snapshot(
-                    ctx,
-                    &case.case_id,
-                    Some(step.query_number),
-                    &mut log,
-                );
-            }
+        if let Err(error) = query_lifecycle_fault_guard.finish() {
+            case_failed = true;
+            conversion_infrastructure_failed = true;
+            evidence.record_case_cleanup_failure(
+                Some(step.query_number),
+                format!("query lifecycle fault cleanup: {error:#}"),
+            );
+            let _ = writeln!(log, "    ❌ query lifecycle fault cleanup: {error:#}");
+            preserve_case_failure_snapshot(ctx, &case.case_id, Some(step.query_number), &mut log);
         }
 
         if let Some(baseline) = resource_baseline {
@@ -6376,78 +6345,6 @@ fn run_post_step_server_actions(
             log,
         )?;
     }
-    resume_mv_management_after_step(step, session, log)
-}
-
-/// Retire one target's management barrier the way an operator does.
-///
-/// It reads the status this process issues and declares the incarnation that
-/// status names isolated. Nothing is invented: a target with no barrier and no
-/// challenge fails the directive, because a case that resumed nothing proves
-/// nothing.
-fn resume_mv_management_after_step(
-    step: &SqlStep,
-    session: &mut TrinoCaseSession,
-    log: &mut String,
-) -> Result<()> {
-    let Some(resume) = step.meta.mv_resume_management.as_ref() else {
-        return Ok(());
-    };
-    let status_sql = format!(
-        "CALL novarocks_mv_management_status('{}', '{}', '{}')",
-        resume.catalog, resume.database, resume.mv
-    );
-    let _ = writeln!(log, "    @mv_resume_management: {status_sql}");
-    let status = execute_required_query(session, 60, &status_sql)
-        .map_err(|reason| anyhow::anyhow!("@mv_resume_management status failed: {reason}"))?;
-    let property = |name: &str| -> Option<String> {
-        status
-            .rows
-            .iter()
-            .find(|row| row.first().map(String::as_str) == Some(name))
-            .and_then(|row| row.get(1))
-            .filter(|value| !value.is_empty() && value.as_str() != "NULL")
-            .cloned()
-    };
-    let challenge = property("Challenge").ok_or_else(|| {
-        anyhow::anyhow!(
-            "@mv_resume_management found no challenge for {}.{}.{}; management was not closed",
-            resume.catalog,
-            resume.database,
-            resume.mv
-        )
-    })?;
-    let old_incarnation = property("UnsettledEffect1Incarnation").ok_or_else(|| {
-        anyhow::anyhow!(
-            "@mv_resume_management found no unresolved effect for {}.{}.{}; there is no barrier \
-             to retire",
-            resume.catalog,
-            resume.database,
-            resume.mv
-        )
-    })?;
-    let resume_sql = format!(
-        "CALL novarocks_mv_resume_management('{}', '{}', '{}', '{challenge}', \
-         '{old_incarnation}', 'sql-test-runner', \
-         'the runner replaced the declared coordinator process before this statement')",
-        resume.catalog, resume.database, resume.mv
-    );
-    let result = execute_required_query(session, 60, &resume_sql)
-        .map_err(|reason| anyhow::anyhow!("@mv_resume_management declaration failed: {reason}"))?;
-    let settled = result
-        .rows
-        .iter()
-        .find(|row| row.first().map(String::as_str) == Some("SettledEffects"))
-        .and_then(|row| row.get(1))
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or_default();
-    if settled == 0 {
-        bail!("@mv_resume_management settled no effect");
-    }
-    let _ = writeln!(
-        log,
-        "    @mv_resume_management PASS (settled {settled}, old incarnation {old_incarnation})"
-    );
     Ok(())
 }
 
@@ -6673,12 +6570,9 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta.kill_be_after_be_log_contains.is_some()
-        || meta.terminal_snapshot_conflict_be_index.is_some()
         || meta.query_lifecycle_fault.is_some()
         || !meta.query_lifecycle_faults.is_empty()
         || meta.query_lifecycle_structured_assertion.is_some()
-        || meta.kill_query_at_lifecycle_phase.is_some()
-        || meta.kill_be_at_lifecycle_phase.is_some()
         || meta
             .be_log_contains
             .iter()
@@ -7948,18 +7842,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     directive.sample,
                                 ))?;
                             }
-                            if step.meta.cleanup_fault.is_some()
-                                || step.meta.kill_query_at_lifecycle_phase.is_some()
-                                || step.meta.kill_be_at_lifecycle_phase.is_some()
-                            {
-                                bail!(
-                                    "suite {} case {} step {} requests an internal cleanup/FE-phase control with no current product owner",
-                                    suite.name,
-                                    case.case_id,
-                                    step.query_number
-                                );
-                            }
-
                             if let Err(error) =
                                 be_log_directive::validate_mode(&step.meta, selected_cluster_mode)
                             {
@@ -8826,10 +8708,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     fixture_primary
 }
 
+// This audit requires idle processes at entry and tracks cumulative counters
+// through role replacements. Earlier writes can retain unresolved cleanup.
+fn audits_detached_work(suite: &str) -> bool {
+    suite == "query-lifecycle"
+}
+
 /// One actual fixture and launch profile, with only the selected members that
 /// use them. Stable member order also gives batches a deterministic order.
 struct FixtureLaunchBatch {
     variant: RunVariant,
+    audit_detached_work: bool,
     cases: BTreeMap<String, BTreeSet<String>>,
     catalogs: BTreeSet<preconfigured_catalogs::CatalogPurpose>,
 }
@@ -8866,12 +8755,17 @@ fn fixture_launch_batches(
 ) -> Vec<FixtureLaunchBatch> {
     let mut batches: Vec<FixtureLaunchBatch> = Vec::new();
     for (suite, cases) in variants {
+        let audit_detached_work = audits_detached_work(suite);
         for (case, variant) in cases {
-            let batch = if let Some(index) = batches.iter().position(|b| b.variant == *variant) {
+            let batch = if let Some(index) = batches
+                .iter()
+                .position(|b| b.variant == *variant && b.audit_detached_work == audit_detached_work)
+            {
                 &mut batches[index]
             } else {
                 batches.push(FixtureLaunchBatch {
                     variant: variant.clone(),
+                    audit_detached_work,
                     cases: BTreeMap::new(),
                     catalogs: BTreeSet::new(),
                 });
@@ -9769,71 +9663,6 @@ mod tests {
     }
 
     #[test]
-    fn correctness_cli_refuses_retired_measurement_options() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-
-        assert!(!help.contains("--no-auto-bootstrap-benchmark-data"));
-        assert!(!help.contains("--benchmark-scale <BENCHMARK_SCALE>"));
-        assert!(!help.contains("--benchmark-bootstrap-rebuild"));
-        assert!(help.contains("--list-suites"));
-        for option in [
-            "--case-timing-output",
-            "--process-resource-output",
-            "--benchmark-warehouse",
-            "--benchmark-profile-dir",
-            "--benchmark-external-cluster",
-            "--benchmark-skip-init",
-            "--benchmark-skip-cleanup",
-            "--benchmark-cleanup-only",
-            "--benchmark-run-id",
-            "--no-auto-bootstrap-benchmark-data",
-            "--benchmark-scale",
-            "--benchmark-bootstrap-rebuild",
-        ] {
-            let error =
-                crate::Cli::try_parse_from(["novarocks-sql-test", "--suite", "decimal", option])
-                    .expect_err("retired measurement options must fail during argument parsing");
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::UnknownArgument,
-                "{option}"
-            );
-        }
-    }
-
-    #[test]
-    fn retired_physical_wire_candidate_cli_is_rejected() {
-        use clap::Parser;
-        let ordinary = crate::Cli::try_parse_from(["runner", "--suite", "filter"]);
-        assert!(ordinary.is_ok());
-        let error = crate::Cli::try_parse_from([
-            "runner",
-            "--suite",
-            "filter",
-            "--physical-wire-candidate-binary",
-            "/retired",
-            "--cluster-mode",
-            "cross-process",
-            "--mode",
-            "verify",
-        ])
-        .unwrap_err();
-        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn help_includes_cluster_mode_option() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-
-        assert!(help.contains("--cluster-mode <CLUSTER_MODE>"));
-        assert!(help.contains("cross-process"));
-    }
-
-    #[test]
     fn verified_step_cli_is_opt_in_and_requires_a_selector_and_new_output() {
         let parse = |extra: &[&str]| {
             use clap::Parser;
@@ -9900,16 +9729,6 @@ mod tests {
 
         assert!(cli.list_suites);
         assert_eq!(cli.suite, None);
-    }
-
-    #[test]
-    fn help_excludes_retired_wire_selector_option() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-        let retired_option = ["--plan", "wire", "format"].join("-");
-
-        assert!(!help.contains(&retired_option));
     }
 
     #[test]
@@ -9995,52 +9814,6 @@ mod tests {
             ["SET SESSION first = true", "SET SESSION rejected = true"]
         );
         assert!(!events.iter().any(|event| event == "CASE STEP"));
-    }
-
-    #[test]
-    fn cli_rejects_removed_mysql_and_reference_arguments() {
-        for (flag, value) in [
-            ("--mode", "diff"),
-            ("--port", "9030"),
-            ("--mysql", "mysql"),
-            ("--password", "secret"),
-            ("--record-from", "target"),
-            ("--ref-host", "localhost"),
-            ("--ref-port", "9030"),
-            ("--ref-user", "root"),
-            ("--ref-password", "secret"),
-            ("--ref-mysql", "mysql"),
-        ] {
-            assert!(
-                Cli::try_parse_from(["novarocks-sql-test", "--suite", "join", flag, value])
-                    .is_err(),
-                "{flag}"
-            );
-        }
-        let cli = Cli::try_parse_from([
-            "novarocks-sql-test",
-            "--suite",
-            "join",
-            "--trino-port",
-            "8080",
-        ])
-        .unwrap();
-        assert_eq!(cli.trino_port.as_deref(), Some("8080"));
-    }
-
-    #[test]
-    fn cli_rejects_retired_wire_selector_option() {
-        let retired_option = ["--plan", "wire", "format"].join("-");
-        let err = crate::Cli::try_parse_from([
-            "novarocks-sql-test",
-            "--suite",
-            "ssb",
-            retired_option.as_str(),
-            "proto",
-        ])
-        .expect_err("runner must reject the retired wire selector option");
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     #[test]

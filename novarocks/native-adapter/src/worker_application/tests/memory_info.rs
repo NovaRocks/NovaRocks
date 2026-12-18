@@ -308,6 +308,117 @@ async fn while_memory_response_is_blocked(
     }
 }
 
+fn reserve(
+    manager: &novarocks_memory::LocalMemoryManager,
+    id: ExternalRef,
+    bytes: u64,
+) -> novarocks_memory::MemoryGrowth {
+    let query = manager.open_query(id, None).unwrap();
+    let context = query
+        .open_memory_context(
+            &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+            novarocks_memory::MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut growth = context.growth();
+    growth.set_bytes(bytes).unwrap();
+    growth
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Serialize real Worker hosts and listeners through shutdown."
+)]
+async fn real_control_enforces_the_smaller_encoded_budget_and_returns_the_entire_ledger() {
+    let _live_host = LIVE_HOST_TEST.lock().unwrap();
+    let entries = (1..=96)
+        .map(|i| (QueryId::new(i64::MIN + i, i64::MAX - i), 64_i64 << 20))
+        .collect::<Vec<_>>();
+    // Worker process UUIDs have a fixed wire width. Measure the full encoding
+    // before binding each listener, then check it against the live process.
+    let request = |process, size| MemoryInfoRequest::new(process, NonZeroUsize::new(size).unwrap());
+    let encoded = |process| {
+        request(process, 1 << 20)
+            .respond(6 << 30, 6 << 30, 0, entries.iter().copied())
+            .unwrap()
+    };
+    let length = encoded(novarocks_cluster_types::testkit::worker_process_id()).encoded_len();
+    assert!(length > 2048);
+
+    for local_limit in [length - 1, length, length + 1] {
+        let manager = Arc::new(
+            novarocks_memory::LocalMemoryManager::for_worker(6 << 30, 0, 64 << 20).unwrap(),
+        );
+        let port = unused_port();
+        let mut config = worker_config(port, port);
+        config.rpc_ingress.control_response_max_bytes = local_limit;
+        config.local_memory = manager.clone();
+        config.process_memory.memory_pool = Some(manager.clone());
+        let control_port = config.control_grpc_port;
+        let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
+        assert!(host.publish_ready());
+        let process = host.process_descriptor().process_id();
+        let trust = test_backend_rpc_trust();
+        trust
+            .bind_process_identity(RpcProcessIdentity::Coordinator(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            ))
+            .unwrap();
+        let mut control = NovaRocksGrpcClient::with_interceptor(
+            connect_live_channel(control_port).await,
+            trust.client_interceptor(),
+        );
+        let small = request(process, 2048);
+        let initial = control
+            .get_memory_info(small.to_proto())
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(small.decode(initial).unwrap().balances.is_empty());
+        let held = entries
+            .iter()
+            .map(|(id, bytes)| {
+                reserve(
+                    &manager,
+                    ExternalRef::new(id.high() as u64, id.low() as u64),
+                    *bytes as u64,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert!(manager.pool().unwrap().is_full());
+        let full = encoded(process);
+        assert_eq!(full.encoded_len(), length);
+        for caller_limit in [2048, 2048, length - 1, length, length + 1] {
+            let read = request(process, caller_limit);
+            let result = control.get_memory_info(read.to_proto()).await;
+            let allowed = caller_limit.min(local_limit);
+            if allowed < length {
+                let error = result.unwrap_err();
+                assert_eq!(error.code(), tonic::Code::ResourceExhausted);
+                assert!(
+                    error
+                        .message()
+                        .contains(&format!("requires {length} bytes, allowed {allowed} bytes")),
+                    "{error}"
+                );
+            } else {
+                let response = result.unwrap().into_inner();
+                assert_eq!(response, full);
+                let report = read.decode(response).unwrap();
+                assert_eq!(report.process_id, process);
+                assert_eq!(report.capacity_bytes, 6 << 30);
+                assert_eq!(report.accounted_bytes, 6 << 30);
+                assert_eq!(report.residual_bytes, 0);
+                assert_eq!(report.balances, entries.iter().copied().collect());
+            }
+        }
+        drop(held);
+        drop(control);
+        host.shutdown().unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[expect(
     clippy::await_holding_lock,
@@ -318,7 +429,16 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
     let port = unused_port();
     let mut config = worker_config(port, port);
     config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
-    let manager = config.local_memory.clone();
+    let layout =
+        novarocks_memory::protection::WorkerMemoryLayout::new(10 << 30, Some(0), Some(10 << 30))
+            .unwrap();
+    let manager =
+        Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
+    let pressure = crate::worker_metrics::WorkerPressureObservation::new(layout, None);
+    config.local_memory = manager.clone();
+    config.process_memory.memory_pool = Some(manager.clone());
+    config.process_memory.pressure = Some(pressure.clone());
+    let metrics_port = config.primary_http.http_port.unwrap();
     let control_port = config.control_grpc_port;
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap();
     assert!(host.publish_ready());
@@ -385,6 +505,47 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
         );
         drop(denied);
 
+        // These are the same held bytes throughout all four projections.
+        let held = reserve(&manager, ExternalRef::new(11, 13), 19 << 29);
+        let pool = manager.pool().unwrap();
+        for capacity in [10_u64 << 30, 19 << 29, 17 << 29, 0] {
+            pool.publish_capacity_bytes(capacity);
+            let local = manager.pool_snapshot().unwrap();
+            let worker = manager.worker_snapshot().unwrap();
+            assert_eq!(local.capacity_bytes, capacity);
+            assert_eq!(local.accounted_bytes, 19 << 29);
+            assert_eq!(pool.is_full(), capacity <= (19 << 29));
+            assert_eq!(worker.capacity_bytes, local.capacity_bytes);
+            assert_eq!(worker.accounted_bytes, local.accounted_bytes);
+            let response = control
+                .get_memory_info(small.to_proto())
+                .await
+                .unwrap()
+                .into_inner();
+            let report = small.decode(response).unwrap();
+            assert_eq!(report.capacity_bytes, worker.capacity_bytes);
+            assert_eq!(report.accounted_bytes, worker.accounted_bytes);
+            assert_eq!(report.residual_bytes, worker.residual_bytes);
+            assert_eq!(report.balances[&QueryId::new(11, 13)], 19 << 29);
+            let metrics = http_get(metrics_port, "/metrics").unwrap();
+            assert!(metrics.contains(&format!(
+                "novarocks_memory_pool_capacity_bytes {capacity}\n"
+            )));
+            assert!(metrics.contains("novarocks_memory_pool_accounted_bytes 10200547328\n"));
+            assert!(
+                metrics.contains("novarocks_memory_layout_bytes{component=\"pool\"} 10737418240\n")
+            );
+        }
+        drop(held);
+        let empty = control
+            .get_memory_info(small.to_proto())
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(empty.capacity_bytes, Some(0));
+        assert!(empty.balances.is_empty());
+        pool.publish_capacity_bytes(layout.pool_capacity_bytes());
+
         let execution =
             QueryExecutionId::new(QueryId::new(31, 37), AttemptId::new(1).unwrap()).unwrap();
         let participation =
@@ -407,6 +568,60 @@ async fn real_control_reads_allow_lease_receipts_and_installed_root_progress() {
             .unwrap()
             .into_inner();
         let bytes = full.encoded_len();
+        // Publishing diagnostics changes the local count even when delivery
+        // loses the race. The entire core response stays byte-for-byte stable.
+        let sample = novarocks_memory::pressure::PressureSample {
+            allocator: novarocks_memory::observe::AllocatorSample {
+                sampled_at: std::time::SystemTime::now(),
+                stats: Ok(novarocks_memory::observe::JemallocStats {
+                    epoch: 3,
+                    allocated_bytes: Ok(0),
+                    active_bytes: Ok(0),
+                    resident_bytes: Ok(layout.process_bound_bytes()),
+                }),
+            },
+            accounted_bytes: Some(0),
+            residual_bytes: Some(0),
+            outstanding_growth_bytes: Some(0),
+            cache_tagged_bytes: Some(0),
+        };
+        let now = std::time::Instant::now();
+        let decision = novarocks_memory::pressure::decide(
+            layout,
+            layout.pool_capacity_bytes(),
+            layout.pool_capacity_bytes(),
+            None,
+            now,
+            sample.clone(),
+            novarocks_memory::pressure::PurgeOutcome::Succeeded(sample),
+        );
+        pressure.publish(
+            decision,
+            process,
+            Some(novarocks_worker::ProcessMemoryProtection {
+                candidates: vec![],
+                selected: None,
+                outcome: novarocks_worker::ProcessMemoryOutcome::Submitted,
+                submission: Some(novarocks_worker::ProcessMemorySubmission {
+                    at: now,
+                    transferred: false,
+                    discarded: true,
+                    error: false,
+                }),
+            }),
+        );
+        assert!(
+            http_get(metrics_port, "/metrics")
+                .unwrap()
+                .contains("novarocks_memory_process_protection_submissions_total 1\n")
+        );
+        let repeated = control
+            .get_memory_info(large.to_proto())
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(repeated.encoded_len(), bytes);
+        assert_eq!(repeated.encode_to_vec(), full.encode_to_vec());
         let report = large.decode(full).unwrap();
         assert_eq!(
             report.capacity_bytes,

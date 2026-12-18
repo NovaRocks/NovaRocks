@@ -114,14 +114,6 @@ query_timeout_secs = 300
 auto_case_db = true
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.mv_retired_management_calls]
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-env_inputs = []
-query_timeout_secs = 300
-auto_case_db = true
-sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
 [case_conditions.mv_show_create]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -145,13 +137,6 @@ env_inputs = []
 query_timeout_secs = 300
 auto_case_db = true
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
-
-[case_conditions.reject_starrocks_storage_engine]
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-env_inputs = []
-query_timeout_secs = 300
-auto_case_db = true
 
 [case_conditions.system_materialized_views]
 catalogs = ["ice_rest"]
@@ -201,9 +186,6 @@ primary = "catalog.listing"
 
 [case_functions.mv_show_metadata_shape]
 primary = "catalog.listing"
-
-[case_functions.reject_starrocks_storage_engine]
-primary = "mv.admission"
 
 [case_functions.system_materialized_views]
 primary = "catalog.listing"

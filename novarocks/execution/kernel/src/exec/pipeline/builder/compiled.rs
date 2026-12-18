@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pipeline construction for one compiled LocalProgram (local-compiler
-//! output). Expressions are evaluated only through compiled roots; there is no
-//! legacy ExprArena thaw and no legacy node identity. A node family without
-//! a compiled processor is an explicit refusal, never a legacy fallback.
+//! Pipeline construction for one compiled LocalProgram. Expressions are
+//! evaluated through compiled roots. Each processor binds to its graph-local
+//! node ID. Unsupported node families are refused explicitly.
 //!
 //! Reuse boundary: families that evaluate expressions (Project, Filter, Sort
 //! and every row-count TopN phase, Unpivot, ChangeEventExpand, Aggregate,
@@ -559,16 +558,6 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
 )> {
     let graph = program.graph();
-    if graph
-        .nodes()
-        .iter()
-        .any(|node| node.legacy_node_id().is_some())
-    {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            "legacy-lowered nodes cannot enter the compiled pipeline",
-        ));
-    }
     validate_compiled_exchange_bindings(program, &exchange_bindings)?;
     validate_compiled_scan_bindings(program, &scan_bindings)?;
     writer_bindings.validate(program)?;
@@ -866,20 +855,11 @@ fn build_recursive_node(
             Ok(build)
         }
         ProgramNodeKind::Scan {
-            source,
             runtime_filters,
             residuals,
             limit,
+            ..
         } => {
-            if source.compiled().is_none() {
-                return Err(program_failure(
-                    FragmentBindingErrorKind::InvalidAssignment,
-                    format!(
-                        "scan at local node {} carries no compiled provider read",
-                        id.index()
-                    ),
-                ));
-            }
             let ordered_binding = runtime_filters.iter().find(|binding| {
                 matches!(
                     binding.consumer.contract(),

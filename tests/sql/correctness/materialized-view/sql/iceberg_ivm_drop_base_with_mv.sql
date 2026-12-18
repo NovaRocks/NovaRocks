@@ -58,7 +58,7 @@ SELECT id, region, amount FROM missing_inline;
 
 -- query 7
 -- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
--- @expect_error=[sql.analyze.view_is_stale] catalog relation 'orders' is missing: unknown table: drop_missing_${uuid0}.orders
+-- @expect_error=[sql.analyze.view_is_stale] Failed analyzing stored view 'ice_rest.drop_missing_${uuid0}.missing_fail': sql.analyze.unknown_table at 1:32: catalog relation 'orders' is missing: unknown table: drop_missing_${uuid0}.orders
 REFRESH MATERIALIZED VIEW missing_fail;
 
 -- query 8
@@ -161,7 +161,7 @@ SELECT id, region, amount FROM columns_inline;
 
 -- query 23
 -- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
--- @expect_error=[sql.analyze.view_is_stale] Column 'region' cannot be resolved.
+-- @expect_error=[sql.analyze.view_is_stale] Failed analyzing stored view 'ice_rest.drop_columns_${uuid0}.columns_fail': sql.analyze.unknown_column at 1:12: Column 'region' cannot be resolved.
 REFRESH MATERIALIZED VIEW columns_fail;
 
 -- query 24

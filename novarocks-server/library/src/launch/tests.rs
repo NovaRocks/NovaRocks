@@ -57,6 +57,23 @@ fn write_config(
     .unwrap();
 }
 
+pub(crate) fn worker_for_shutdown(path: &Path) -> RoleConfig {
+    let listeners: Vec<_> = (0..3)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let port = |index: usize| listeners[index].local_addr().unwrap().port();
+    write_config(
+        path,
+        false,
+        "127.0.0.1",
+        (port(0), port(1), port(2)),
+        "",
+        "",
+    );
+    drop(listeners);
+    single(ClusterRole::Worker, path).unwrap()
+}
+
 fn parse(args: &[&str]) -> Result<Option<LaunchArgs>, String> {
     parse_launch_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
 }
@@ -180,33 +197,6 @@ fn query_history_properties_use_trino_bounds_and_duration_rounding() {
 }
 
 #[test]
-fn old_query_history_sidecar_properties_explicitly_require_migration() {
-    let fixture = tempfile::tempdir().unwrap();
-    for namespace in ["coordinator-workload", "frontend-workload"] {
-        for setting in ["max-bytes", "max-age-ms"] {
-            let key = format!("novarocks.runtime.{namespace}.query-history.{setting}");
-            write_config(
-                fixture.path(),
-                true,
-                "127.0.0.1",
-                (19081, 18041, 19082),
-                "",
-                &format!("{key}=123\n"),
-            );
-            let error = launch_error(single(ClusterRole::Coordinator, fixture.path()));
-            for field in [
-                key.as_str(),
-                "query.max-history",
-                "query.min-expire-age",
-                "config.properties",
-            ] {
-                assert!(error.contains(field), "Missing {field} in {error}");
-            }
-        }
-    }
-}
-
-#[test]
 fn exact_cli_shapes_are_enforced() {
     assert!(parse(&["run", "--etc-dir", "fe"]).is_ok());
     let parsed = parse(&["--etc-dir=dispatch", "-D", "node.id=local_1", "run"])
@@ -226,7 +216,6 @@ fn exact_cli_shapes_are_enforced() {
     );
     for invalid in [
         vec![],
-        vec!["standalone", "--role", "fe"],
         vec!["all-in-one", "--etc-dir", "one"],
         vec!["all-in-one", "--coordinator-etc-dir", "fe"],
         vec!["run", "--port", "9030"],
@@ -392,37 +381,6 @@ fn worker_ports_default_independently_and_allow_distinct_nat_ports() {
     )
     .unwrap();
     assert!(launch_error(single(ClusterRole::Worker, root)).contains("RPC port must be nonzero"));
-}
-
-#[test]
-fn retired_membership_settings_explain_migration_with_or_without_discovery() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path();
-    write_config(root, false, "127.0.0.1", (19081, 18041, 19082), "", "");
-    let config_path = root.join("config.properties");
-    let original = fs::read_to_string(&config_path).unwrap();
-    for discovery in [DEFAULT_DISCOVERY, ""] {
-        fs::write(&config_path, original.replace(DEFAULT_DISCOVERY, discovery)).unwrap();
-        for key in [
-            "novarocks.internal-communication.frontend-endpoint",
-            "novarocks.cluster.backend-announce-lease-ttl-ms",
-            "novarocks.cluster.backend-announce-interval-ms",
-            "novarocks.cluster.backend-announce-initial-backoff-ms",
-            "novarocks.cluster.backend-announce-max-backoff-ms",
-        ] {
-            fs::write(
-                root.join("novarocks.properties"),
-                format!("{key}=value-canary\n"),
-            )
-            .unwrap();
-            let diagnostic = launch_error(single(ClusterRole::Worker, root));
-            assert!(
-                diagnostic.contains(key) && diagnostic.contains("Remove this key"),
-                "{diagnostic}"
-            );
-            assert!(!diagnostic.contains("value-canary"), "{diagnostic}");
-        }
-    }
 }
 
 #[test]
@@ -664,30 +622,6 @@ fn worker_rejects_overcommitted_or_empty_memory_layouts() {
         let message = launch_error(single(ClusterRole::Worker, fixture.path()));
         assert!(
             message.contains("cannot be larger than the available memory"),
-            "{message}"
-        );
-    }
-}
-
-#[test]
-fn worker_directory_rejects_retired_memory_keys() {
-    let fixture = tempfile::tempdir().unwrap();
-    for key in [
-        "novarocks.runtime.memory.capacity-bytes",
-        "novarocks.runtime.memory.control-bytes",
-        "novarocks.runtime.memory.query-max-memory-per-node-bytes",
-    ] {
-        write_config(
-            fixture.path(),
-            false,
-            "127.0.0.1",
-            (19081, 18041, 19082),
-            "",
-            &format!("{key}=100\n"),
-        );
-        let message = launch_error(single(ClusterRole::Worker, fixture.path()));
-        assert!(
-            message.contains("Unknown") && message.contains(key),
             "{message}"
         );
     }

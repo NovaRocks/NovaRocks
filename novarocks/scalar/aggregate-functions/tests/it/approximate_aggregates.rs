@@ -156,11 +156,7 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-pub(super) fn evaluate(
-    name: &str,
-    values: &[ArrayRef],
-    selected_rows: &[usize],
-) -> Result<ArrayRef, KernelFailure> {
+fn prepare_handle(name: &str, values: &[ArrayRef]) -> novarocks_functions::PreparedAggregateHandle {
     let catalog = builtin_engine_function_catalog();
     let arguments = values
         .iter()
@@ -214,6 +210,40 @@ pub(super) fn evaluate(
     let PreparedPureKernel::Aggregate(handle) = prepared.prepared() else {
         panic!("selected aggregate");
     };
+    handle.clone()
+}
+
+#[test]
+fn aggregate_column_requests_exact_backing_only_at_block_boundaries() {
+    let handle = prepare_handle("approx_distinct", &[Arc::new(Int64Array::from(vec![1]))]);
+    let layout = handle.state_layout();
+    let mut states = AggregateStateColumn::try_new(
+        handle,
+        Arc::new(UnaccountedAggregateStateAllocator),
+        NonZeroUsize::new(2).unwrap(),
+    )
+    .unwrap();
+    let expected =
+        std::alloc::Layout::from_size_align(2 * layout.pad_to_align().size(), layout.align())
+            .unwrap();
+    assert!(expected.size() > 0);
+    assert_eq!(states.next_block_layout(), Some(expected));
+    assert_eq!(states.push(&Control).unwrap(), 0);
+    assert_eq!(states.next_block_layout(), None);
+    assert_eq!(states.push(&Control).unwrap(), 1);
+    assert_eq!(states.backing_bytes(), expected.size());
+    assert_eq!(states.next_block_layout(), Some(expected));
+    assert_eq!(states.push(&Control).unwrap(), 2);
+    assert_eq!(states.backing_bytes(), 2 * expected.size());
+    assert_eq!(states.next_block_layout(), None);
+}
+
+pub(super) fn evaluate(
+    name: &str,
+    values: &[ArrayRef],
+    selected_rows: &[usize],
+) -> Result<ArrayRef, KernelFailure> {
+    let handle = prepare_handle(name, values);
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
         Arc::new(UnaccountedAggregateStateAllocator),

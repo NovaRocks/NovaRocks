@@ -18,7 +18,7 @@
 use super::fixtures::TURN;
 use crate::exec::chunk::{Chunk, ChunkSchema};
 use crate::exec::operators::{
-    LocalExchangeSourceFactory,
+    LocalExchangeSourceFactory, UnionAllSharedState, UnionAllSourceFactory,
     local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
 };
 use crate::exec::pipeline::{
@@ -32,9 +32,7 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::{
     execution_runtime::{ExecutionRuntime, component_worker_runtime, test_execution_function_set},
-    node_memory::{
-        MemoryPressure, MemoryWaitOwner, MemoryWaitPhase, PoolNotificationPump, ReleaseDependency,
-    },
+    node_memory::{MemoryWaitOwner, MemoryWaitPhase, PoolNotificationPump, ReleaseDependency},
     observable::Observable,
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
@@ -56,7 +54,7 @@ struct RetainedBlock(NonNull<u8>);
 unsafe impl Send for RetainedBlock {}
 
 impl RetainedBlock {
-    const LAYOUT: Layout = Layout::new::<[u8; 1024]>();
+    const LAYOUT: Layout = Layout::new::<[u8; 1 << 20]>();
 
     fn allocate() -> Self {
         let allocator = AttributingAllocator::new(System);
@@ -98,7 +96,7 @@ impl StepOperator for RetainingSink {
     fn try_push(&mut self, _ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         if let Some(credit) = self.credit.as_ref() {
             if self.rows.load(Ordering::Relaxed) != 0 {
-                // Open the drain gate on the second offer, with that raw
+                // Reach the pool limit on the second offer, with that raw
                 // input already on its original edge and still unaccepted.
                 self.block.get_or_insert_with(RetainedBlock::allocate);
                 let observed_generation = credit.event.generation();
@@ -149,6 +147,7 @@ pub(super) fn chunk(value: i32) -> Chunk {
 struct ExchangeFixture {
     runtime: Arc<ExecutionRuntime>,
     owner: MemoryWaitOwner,
+    pool: Arc<novarocks_memory::MemoryPool>,
     capacity: u64,
     _notification: PoolNotificationPump,
     exchange: Arc<LocalExchanger>,
@@ -159,6 +158,14 @@ struct ExchangeFixture {
 fn attributed_exchange_driver(
     query_id: QueryId,
     credit: Option<Arc<SinkCredit>>,
+) -> ExchangeFixture {
+    attributed_driver(query_id, credit, None)
+}
+
+fn attributed_driver(
+    query_id: QueryId,
+    credit: Option<Arc<SinkCredit>>,
+    union: Option<UnionAllSharedState>,
 ) -> ExchangeFixture {
     let (runtime, manager, notification) = component_worker_runtime(test_execution_function_set());
     let query = manager
@@ -191,24 +198,26 @@ fn attributed_exchange_driver(
     exchange.accept(chunk(1)).unwrap();
     let rows = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
-        LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
+        match union {
+            Some(shared) => {
+                shared.bind_runtime(&state).unwrap();
+                UnionAllSourceFactory::new(shared, 1).create(1, 0)
+            }
+            None => LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
+        },
         Box::new(RetainingSink {
             block: None,
             rows: rows.clone(),
             credit,
         }),
     ];
-    let node = runtime.node_memory();
-    node.observe_pressure(MemoryPressure {
-        revision: 1,
-        target_bytes: capacity,
-        over_target: true,
-    });
-    node.set_enforcement(true);
+    let pool = manager.pool_handle().unwrap();
+    pool.publish_capacity_bytes(1 << 20);
     let driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
     ExchangeFixture {
         runtime,
         owner,
+        pool,
         capacity,
         _notification: notification,
         exchange,
@@ -224,6 +233,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         let ExchangeFixture {
             runtime,
             owner,
+            pool,
             capacity,
             _notification,
             exchange,
@@ -240,7 +250,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         assert_eq!(rows.load(Ordering::Relaxed), 1);
         let (frontier, generation, _) = driver.blocked_observable_snapshot().unwrap();
         assert!(node.waits().iter().any(|wait| wait.owner == owner
-            && matches!(wait.phase, MemoryWaitPhase::Gate { net_growth_bytes, .. } if net_growth_bytes > 0)));
+            && matches!(wait.phase, MemoryWaitPhase::Intake { net_growth_bytes, .. } if net_growth_bytes > 0)));
         if close {
             assert!(exchange.finish_producer());
             assert_ne!(frontier.generation(), generation);
@@ -261,11 +271,8 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
                 before
             );
             assert_eq!(rows.load(Ordering::Relaxed), 1);
-            node.observe_pressure(MemoryPressure {
-                revision: 2,
-                target_bytes: capacity,
-                over_target: false,
-            });
+            pool.publish_capacity_bytes(capacity);
+            _notification.dispatch();
             assert_ne!(frontier.generation(), generation);
             assert!(exchange.finish_producer());
             assert_eq!(driver.process(TURN), DriverState::Finished);
@@ -285,6 +292,7 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     let ExchangeFixture {
         runtime,
         owner,
+        pool,
         capacity,
         _notification,
         exchange,
@@ -307,11 +315,11 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     }));
 
     let (frontier, original, _) = driver.blocked_observable_snapshot().unwrap();
-    let balance = node.watch_gate_release();
+    let balance = node.watch_pool_decrease().unwrap();
     credit.writable.store(true, Ordering::Release);
     credit.event.notify_observers();
     assert_ne!(frontier.generation(), original);
-    assert!(!balance.is_ready());
+    assert!(!balance.notification().is_ready());
     assert_eq!(
         driver.process(TURN),
         DriverState::Blocked(BlockedReason::Memory)
@@ -320,14 +328,59 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     assert_eq!(exchange.partition_buffered_chunks(0), Some((1, 1)));
     assert_eq!(exchange.stats_snapshot().partitions[0].popped_chunks, 2);
 
-    node.observe_pressure(MemoryPressure {
-        revision: 2,
-        target_bytes: capacity,
-        over_target: false,
-    });
+    pool.publish_capacity_bytes(capacity);
+    _notification.dispatch();
+    assert!(balance.notification().is_ready());
     assert!(exchange.finish_producer());
     assert_eq!(driver.process(TURN), DriverState::Finished);
     assert_eq!(rows.load(Ordering::Relaxed), 3);
     assert!(node.waits().is_empty());
     runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn union_tail_and_eof_drain_once_without_a_pool_refund() {
+    for close_before_pull in [false, true] {
+        let shared = UnionAllSharedState::new_with_limits(1, 1, 1024, 1024);
+        let mut fixture = attributed_driver(QueryId::new(17, 17), None, Some(shared.clone()));
+        shared.push_chunk(chunk(1)).unwrap();
+        if close_before_pull {
+            shared.producer_finished();
+        } else {
+            assert_eq!(
+                fixture.driver.process(TURN),
+                DriverState::Blocked(BlockedReason::Memory)
+            );
+            assert_eq!(fixture.rows.load(Ordering::Relaxed), 1);
+            assert!(fixture.pool.is_full());
+            let (frontier, generation, _) = fixture.driver.blocked_observable_snapshot().unwrap();
+            shared.producer_finished();
+            assert_ne!(frontier.generation(), generation);
+            assert!(fixture.pool.is_full());
+        }
+        assert_eq!(fixture.driver.process(TURN), DriverState::Finished);
+        assert_eq!(fixture.rows.load(Ordering::Relaxed), 1);
+        assert!(fixture.runtime.node_memory().waits().is_empty());
+        fixture.runtime.shutdown_driver_execution().unwrap();
+    }
+}
+
+#[test]
+fn union_does_not_take_the_next_batch_under_pressure() {
+    let shared = UnionAllSharedState::new_with_limits(1, 1, 1024, 1024);
+    let mut fixture = attributed_driver(QueryId::new(17, 18), None, Some(shared.clone()));
+    shared.push_chunk(chunk(1)).unwrap();
+    shared.push_chunk(chunk(2)).unwrap();
+    shared.producer_finished();
+    assert_eq!(
+        fixture.driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
+    assert_eq!(fixture.rows.load(Ordering::Relaxed), 1);
+    assert!(!shared.normal_input_exhausted());
+    fixture.pool.publish_capacity_bytes(fixture.capacity);
+    fixture._notification.dispatch();
+    assert_eq!(fixture.driver.process(TURN), DriverState::Finished);
+    assert_eq!(fixture.rows.load(Ordering::Relaxed), 2);
+    fixture.runtime.shutdown_driver_execution().unwrap();
 }

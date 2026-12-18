@@ -2027,7 +2027,10 @@ mod tests {
             ])
             .build()
             .unwrap();
-        let properties = [(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]
+        let properties = [(
+            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
+            r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"}]}"#.into(),
+        )]
         .into();
         let execution = execution_fixture(&schema, properties);
         let requirements =
@@ -2042,7 +2045,7 @@ mod tests {
             vec![
                 ValueLogicalType::Hll,
                 ValueLogicalType::Bitmap,
-                ValueLogicalType::LargeInt,
+                ValueLogicalType::Physical,
                 ValueLogicalType::Physical,
                 ValueLogicalType::Physical
             ]
@@ -2055,7 +2058,7 @@ mod tests {
             vec![
                 DataType::Binary,
                 DataType::Binary,
-                DataType::FixedSizeBinary(16),
+                DataType::BinaryView,
                 DataType::BinaryView,
                 DataType::BinaryView
             ]

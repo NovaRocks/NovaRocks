@@ -596,14 +596,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Selects directories from which Trino loads plugin code" => "Use the providers registered by NovaRocks";
     Sidecar, "novarocks.catalog.skip-catalogs", Both, Supported(Text), Fixed("[]"),
         "Literal catalog names skipped by NovaRocks";
-    Sidecar, "novarocks.cluster.backend-announce-initial-backoff-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
-    Sidecar, "novarocks.cluster.backend-announce-interval-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
-    Sidecar, "novarocks.cluster.backend-announce-lease-ttl-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
-    Sidecar, "novarocks.cluster.backend-announce-max-backoff-ms", Both, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired announcement setting" => "Remove this key; worker announcements use a fixed 5-second cadence and coordinators retain registrations for 30 seconds";
     Sidecar, "novarocks.cluster.heartbeat-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.cluster.heartbeat-timeout-retries", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -616,8 +608,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "RPC bind address";
     Sidecar, "novarocks.internal-communication.control-port", Be, Supported(Text), Fixed("9081"),
         "Worker RPC Control listen port, default 9081";
-    Sidecar, "novarocks.internal-communication.frontend-endpoint", Both, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired coordinator RPC endpoint" => "Remove this key and set discovery.uri in the worker config.properties to the coordinator's primary HTTP(S) endpoint";
     Sidecar, "novarocks.internal-communication.port", Be, Supported(Text), Fixed("9080"),
         "Worker RPC Data listen port, default 9080";
     Sidecar, "novarocks.internal-communication.tls.certificate-chain-path", Be, Supported(Text), Unavailable,
@@ -648,16 +638,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Authorize an exact whole-value reference for a published field";
     Sidecar, "novarocks.runtime.cache.page-cache-capacity", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Exact file range cache capacity in bytes (default 0, disabled)";
-    Sidecar, "novarocks.runtime.cache.page-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
-        "Retired worker file cache setting" => "Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled";
-    Sidecar, "novarocks.runtime.cache.page-cache-evict-probability", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
-        "Retired worker file cache setting" => "Remove this setting. Exact file ranges use byte-weighted LRU eviction";
-    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
-        "Retired worker file cache setting" => "Remove this setting. Parquet metadata is reused only within a scan";
-    Sidecar, "novarocks.runtime.cache.parquet-meta-cache-ttl-seconds", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
-        "Retired worker file cache setting" => "Remove this setting. Scan-local Parquet metadata has no shared TTL";
-    Sidecar, "novarocks.runtime.cache.parquet-page-cache-enable", Be, Policy::Unsupported(Impact::ResourceProtection), Unavailable,
-        "Retired worker file cache setting" => "Remove this switch and set novarocks.runtime.cache.page-cache-capacity in bytes, or use 0 to keep caching disabled";
     Sidecar, "novarocks.runtime.catalog-bind-failed-retention-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-bind-max-failed", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -690,116 +670,24 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.data-runtime-worker-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.exchange-floating-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
-    Sidecar, "novarocks.runtime.exchange-instance-floor-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
-    Sidecar, "novarocks.runtime.exchange-instance-max-slots", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
-    Sidecar, "novarocks.runtime.exchange-io-max-inflight-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired process-wide exchange in-flight byte limit" => "The process-wide exchange in-flight byte limit is retired. Use sink.max-buffer-size in config.properties for the per-output send buffer threshold.";
-    Sidecar, "novarocks.runtime.exchange-max-transmit-batched-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange batch size setting" => "The Task output policy sets batch size. Use driver.max-page-partitioning-buffer-size in config.properties to configure the partitioning buffer budget.";
-    Sidecar, "novarocks.runtime.exchange-stream-window", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired exchange slot setting" => "Retired exchange slot setting. Use exchange.max-buffer-size in config.properties.";
     Sidecar, "novarocks.runtime.exchange-transport-timeout-ms", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.execution-services.sink-io-max-blocking-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.execution-services.sink-io-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.capacity-wait-timeout-ms", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.capacity-wait-timeout-ms", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.client-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.client-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.concurrency-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key and set query.max-concurrent-queries in config.properties to override the default of 1000.";
-    Sidecar, "novarocks.runtime.frontend-workload.concurrency-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key and set query.max-concurrent-queries in config.properties to override the default of 1000.";
-    Sidecar, "novarocks.runtime.coordinator-workload.control-inflight-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.control-inflight-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.control-ready-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.control-ready-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.internal-result-all-objects-bytes", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.internal-result-positions", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.internal-result-positions", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.joint-progress-turn-budget", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.joint-progress-turn-budget", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.coordinator-workload.logical-replacement-reservation-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.frontend-workload.logical-replacement-reservation-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
     Sidecar, "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.coordinator-workload.obligation-records-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.obligation-records-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.old-attempts-limit", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-limit", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.coordinator-workload.old-attempts-per-work", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.frontend-workload.old-attempts-per-work", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-age-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
-    Sidecar, "novarocks.runtime.coordinator-workload.query-history.max-bytes", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
-    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-age-ms", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
-    Sidecar, "novarocks.runtime.frontend-workload.query-history.max-bytes", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired history policy" => "Delete this key and configure query.max-history and query.min-expire-age in config.properties; the former policy has no exact conversion";
-    Sidecar, "novarocks.runtime.coordinator-workload.restarts-per-work", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.frontend-workload.restarts-per-work", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired automatic restart policy" => "Remove this key. Failed statements are no longer restarted automatically.";
-    Sidecar, "novarocks.runtime.coordinator-workload.retired-backing-recheck-ms", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.retired-backing-recheck-ms", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.scope-records-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.scope-records-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.unknown-creates-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.frontend-workload.unknown-creates-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. There is no replacement.";
-    Sidecar, "novarocks.runtime.coordinator-workload.waiting-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. Use query.max-queued-queries in config.properties for queued statements only. The previous count has no exact conversion.";
-    Sidecar, "novarocks.runtime.frontend-workload.waiting-limit", Fe, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired workload setting" => "Remove this key. Use query.max-queued-queries in config.properties for queued statements only. The previous count has no exact conversion.";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-request-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-response-max-bytes", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.control-running", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
-    Sidecar, "novarocks.runtime.internal-communication-ingress.control-waiting", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
     Sidecar, "novarocks.runtime.internal-communication-ingress.control-worker-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.internal-communication-ingress.max-blocking-threads", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -892,12 +780,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.task-dispatch-update-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-max-active-tasks-per-backend", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired Task count limit" => "Remove this key";
-    Sidecar, "novarocks.runtime.task-max-active-tasks-per-worker", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired Task count limit" => "Remove this key";
-    Sidecar, "novarocks.runtime.task-max-tasks-per-participation", Fe, Policy::Unsupported(Impact::Result), Unavailable,
-        "Retired Task count limit" => "Remove this key";
     Sidecar, "novarocks.runtime.task-operation-batch-target-encoded-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.task-operation-create-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -908,12 +790,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.task-preparation-max-bytes", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
-    Sidecar, "novarocks.runtime.task-preparation-max-tasks", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
-    Sidecar, "novarocks.runtime.task-preparation-max-tasks-per-participation", Be, Policy::Unsupported(Impact::Performance), Unavailable,
-        "Retired Worker admission setting" => "Remove this key. Worker control requests and Task acceptance no longer use position or byte limits.";
     Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.task-query-worker-max-queued-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -985,57 +861,6 @@ impl DeclarationRegistry {
             DiagnosticKind::UnknownKey
         })
     }
-}
-
-/// Deployment property spellings retired when the launcher adopted coordinator / worker.
-pub(super) const RETIRED_ROLE_KEYS: &[(&str, &str)] = &[
-    (
-        "novarocks.runtime.frontend-workload.logical-participation-admission-issue-capacity",
-        "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.logical-participation-establish-capacity",
-        "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.logical-remote-cleanup-timeout-ms",
-        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
-    ),
-    (
-        "novarocks.runtime.frontend-workload.logical-rows-delivery-capacity",
-        "novarocks.runtime.coordinator-workload.logical-rows-delivery-capacity",
-    ),
-    (
-        "novarocks.runtime.task-backend-max-queued-bytes",
-        "novarocks.runtime.task-worker-max-queued-bytes",
-    ),
-    (
-        "novarocks.runtime.task-backend-max-queued-operations",
-        "novarocks.runtime.task-worker-max-queued-operations",
-    ),
-    (
-        "novarocks.runtime.task-query-backend-max-queued-bytes",
-        "novarocks.runtime.task-query-worker-max-queued-bytes",
-    ),
-    (
-        "novarocks.runtime.task-query-backend-max-queued-operations",
-        "novarocks.runtime.task-query-worker-max-queued-operations",
-    ),
-    (
-        "novarocks.server.frontend-cleanup-timeout-ms",
-        "novarocks.server.coordinator-cleanup-timeout-ms",
-    ),
-    (
-        "novarocks.server.frontend-drain-timeout-ms",
-        "novarocks.server.coordinator-drain-timeout-ms",
-    ),
-];
-
-pub(super) fn retired_role_key(key: &str) -> Option<&'static str> {
-    RETIRED_ROLE_KEYS
-        .binary_search_by_key(&key, |(retired, _)| retired)
-        .ok()
-        .map(|index| RETIRED_ROLE_KEYS[index].1)
 }
 
 #[cfg(test)]
@@ -1126,17 +951,5 @@ mod binding_tests {
                 Ok(Some(binding)) if binding.kind == KeyKind::Canonical
             ));
         }
-    }
-
-    #[test]
-    fn retired_role_literal_keys_do_not_shadow_their_replacements() {
-        for &(retired, replacement) in RETIRED_ROLE_KEYS {
-            assert_eq!(retired_role_key(retired), Some(replacement));
-            assert_eq!(retired_role_key(replacement), None);
-        }
-        assert_eq!(
-            retired_role_key("novarocks.runtime.frontend-workload.concurrency-limit"),
-            None,
-        );
     }
 }

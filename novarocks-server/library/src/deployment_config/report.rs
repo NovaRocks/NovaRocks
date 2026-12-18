@@ -137,11 +137,7 @@ impl fmt::Display for Diagnostic {
         }
         write!(formatter, ": {:?}", self.kind)?;
         if let Some(basis) = self.basis {
-            if self.kind == DiagnosticKind::DefunctKey && basis.starts_with("novarocks.") {
-                write!(formatter, " (Use {basis})")?;
-            } else {
-                write!(formatter, " ({basis})")?;
-            }
+            write!(formatter, " ({basis})")?;
         }
         if self.defaulted_coordinator {
             write!(formatter, "; {}", super::DEFAULT_COORDINATOR_HINT)?;

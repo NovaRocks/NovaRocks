@@ -4152,6 +4152,226 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
     }
 }
 #[test]
+fn logical_finish_drain_preserves_selected_but_unaccepted_inputs() {
+    use crate::exec::operators::{
+        logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
+    };
+    use crate::exec::pipeline::{
+        driver_step::{DriverTurn, WorkPages},
+        shape::SourceDrain,
+    };
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_result_types::{LogicalChangeCounts, PerKind};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let state = IngressFixture::task_state(&RuntimeState::default());
+    let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+    let ingress = IngressFixture::new(1, &state);
+    let factory = factory(1).with_logical_input(
+        writers.clone(),
+        PerKind {
+            write_counts: Some(ingress.input()),
+            delete_verification: None,
+        },
+    );
+    let mut source = factory.create(1, 0);
+    prepare_logical_finish(source.as_mut(), &state);
+    writers
+        .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
+        .unwrap();
+    ingress.send(
+        0,
+        1,
+        Some(LogicalChangeCounts::try_new(2, 3, 4).unwrap()),
+        false,
+    );
+    let queued = || {
+        ingress
+            .registry
+            .snapshot_receiver_state(ingress.key)
+            .unwrap()
+            .queued_units
+    };
+    let control = state.error_state();
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut work = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let mut step = |source: &mut dyn Operator, draining| {
+        let mut ctx =
+            DriverStep::new(&control, &mut work, &mut conversions).with_source_drain(draining);
+        let result = source.drive(&mut ctx).unwrap();
+        assert!(ctx.step_work().visits() <= 1);
+        result
+    };
+    // A one-row selection sweep crosses a page with Summary selected,
+    // but neither the Unit nor the writer batch has been accepted.
+    for _ in 0..2 {
+        assert!(step(source.as_mut(), false).output.is_none());
+    }
+    let mut parked = false;
+    for _ in 0..32 {
+        match source.source_drain().unwrap() {
+            Some(SourceDrain::Wait { fact, .. }) => {
+                assert!(!fact.is_ready());
+                assert!(Arc::ptr_eq(
+                    &fact.observable,
+                    &source.control_observable().unwrap()
+                ));
+                parked = true;
+                break;
+            }
+            Some(SourceDrain::Settle) => assert!(step(source.as_mut(), true).output.is_none()),
+            other => panic!("unexpected drain with queued data: {other:?}"),
+        }
+    }
+    assert!(parked);
+    assert!(!writers.need_input());
+    assert_eq!(queued(), 1);
+    for _ in 0..32 {
+        if writers.need_input() && queued() == 0 {
+            break;
+        }
+        assert!(step(source.as_mut(), false).output.is_none());
+    }
+    assert!(writers.need_input());
+    assert_eq!(queued(), 0);
+    source.cancel();
+    source.close().unwrap();
+}
+
+#[test]
+fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_ends() {
+    use crate::exec::operators::{
+        logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
+    };
+    use crate::exec::pipeline::{
+        driver::{DriverState, PipelineDriver},
+        operator::BlockedReason,
+        step::InputResult,
+    };
+    use crate::runtime::execution_runtime::{
+        component_worker_runtime, test_execution_function_set,
+    };
+    use novarocks_result_types::{LogicalChangeCounts, PerKind};
+
+    const FULL: u64 = novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64;
+    const TURN: Duration = Duration::from_secs(1);
+    struct PressureSink {
+        writers: UnionAllSharedState,
+        growth: novarocks_memory::MemoryGrowth,
+        outputs: Arc<AtomicUsize>,
+    }
+    impl OperatorLifecycle for PressureSink {
+        fn name(&self) -> &str {
+            "LOGICAL_FINISH_PRESSURE_SINK"
+        }
+    }
+    impl StepOperator for PressureSink {
+        fn initial_step(&self) -> NextStep {
+            NextStep::NeedInput
+        }
+        fn poll_control(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
+            // Post growth in the original Task's active step immediately
+            // after the writer batch has left the one-row queue.
+            if self.growth.remaining_bytes() == 0 && self.writers.need_input() {
+                if !ctx.take_control_visit() {
+                    return Ok(ControlStep::PagePending);
+                }
+                self.growth.set_bytes(FULL).unwrap();
+            }
+            Ok(ControlStep::Active)
+        }
+        fn try_push(&mut self, _: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+            assert_eq!(input.rows(), 1);
+            assert_eq!(finish_columns(input.original_for_test()).2.value(0), 9);
+            assert_eq!(self.growth.remaining_bytes(), FULL);
+            self.outputs.fetch_add(1, Ordering::Relaxed);
+            InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
+        }
+        fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            Ok(StepResult::new(None, NextStep::Finished, 0))
+        }
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+            Ok(())
+        }
+    }
+
+    for writer_first in [true, false] {
+        let (runtime, manager, _notification) =
+            component_worker_runtime(test_execution_function_set());
+        let pool = manager.pool().unwrap();
+        pool.publish_capacity_bytes(FULL);
+        let base =
+            RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime.clone()));
+        let state = Arc::new(
+            Arc::into_inner(IngressFixture::task_state(&base))
+                .unwrap()
+                .with_test_query_memory(),
+        );
+        let memory = state.query_memory().unwrap().memory_context().clone();
+        assert!(std::ptr::eq(memory.query().pool(), pool));
+        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        writers
+            .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
+            .unwrap();
+        let ingress = IngressFixture::new(1, &state);
+        let factory = factory(1).with_logical_input(
+            writers.clone(),
+            PerKind {
+                write_counts: Some(ingress.input()),
+                delete_verification: None,
+            },
+        );
+        let mut source = factory.create(1, 0);
+        prepare_logical_finish(source.as_mut(), &state);
+        ingress.send(
+            0,
+            1,
+            Some(LogicalChangeCounts::try_new(2, 3, 4).unwrap()),
+            false,
+        );
+        let outputs = Arc::new(AtomicUsize::new(0));
+        let sink = PressureSink {
+            writers: writers.clone(),
+            growth: memory.growth(),
+            outputs: outputs.clone(),
+        };
+        let mut driver =
+            PipelineDriver::new(0, vec![source, Box::new(sink)], None, vec![], state, None);
+        for end_writer in [writer_first, !writer_first] {
+            assert_eq!(
+                driver.process(TURN),
+                DriverState::Blocked(BlockedReason::Memory)
+            );
+            assert!(memory.is_task_restricted());
+            assert!(writers.need_input());
+            assert_eq!(
+                ingress
+                    .registry
+                    .snapshot_receiver_state(ingress.key)
+                    .unwrap()
+                    .queued_units,
+                0
+            );
+            assert_eq!(outputs.load(Ordering::Relaxed), 0);
+            let (observable, generation, _) = driver.blocked_observable_snapshot().unwrap();
+            if end_writer {
+                writers.producer_finished();
+            } else {
+                ingress.send(0, 2, None, true);
+            }
+            assert_ne!(observable.generation(), generation);
+        }
+        assert_eq!(driver.process(TURN), DriverState::Finished);
+        assert_eq!(outputs.load(Ordering::Relaxed), 1);
+        runtime.shutdown_driver_execution().unwrap();
+    }
+}
+
+#[test]
 fn logical_change_summary_finish_drains_writers_before_summary_end() {
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,

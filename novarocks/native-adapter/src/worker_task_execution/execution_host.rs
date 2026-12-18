@@ -1210,6 +1210,25 @@ impl RpcTaskExecutionHost {
                     ))
                 })?
         {
+            if let Some(channel) = &root_channel
+                && let Some(progress) = observations
+                    .observation_for(
+                        novarocks_observation_markers::ObservationAction::RootAcknowledgement
+                            .as_str(),
+                        execution,
+                    )
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+            {
+                channel.observe_queue(
+                    progress,
+                    self.execution_runtime.node_memory().observation_origin(),
+                );
+            }
             let receiver = novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(self.execution_runtime.clone()).with_test_observer(observer.clone());
             context = context
                 .with_exchange_test_observer(Some(observer))
@@ -6362,6 +6381,7 @@ pub(crate) mod tests {
         removed: AtomicUsize,
         cancelled: AtomicUsize,
         expected_schema: Mutex<Option<novarocks_execution::exec::chunk::ChunkSchemaRef>>,
+        task_scope: Option<Mutex<Option<novarocks_memory::MemoryTrackingContext>>>,
     }
 
     impl novarocks_execution::runtime::task::io::ExchangeReceiverPort for RetirementPort {
@@ -6416,6 +6436,9 @@ pub(crate) mod tests {
             memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
             order: novarocks_execution_types::ExchangeInputOrder,
         ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
+            if let Some(scope) = &self.task_scope {
+                *scope.lock().unwrap() = Some(memory.memory_context().clone());
+            }
             self.inner
                 .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
         }
@@ -6890,6 +6913,7 @@ pub(crate) mod tests {
         let port = Arc::new(RetirementPort {
             inner: Arc::new(novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(rpc_host.execution_runtime.clone())),
             removed: AtomicUsize::new(0), cancelled: AtomicUsize::new(0), expected_schema: Mutex::new(None),
+            task_scope: None,
         });
         rpc_host.exchange_receiver_port = port.clone();
         let host = Arc::new(CountingHost::from_rpc_host(rpc_host));

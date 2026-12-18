@@ -233,7 +233,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
                 if let ProgramNodeKind::Project { exprs, .. } = node.kind() {
                     for &site in exprs {
                         assert!(selected.is_none());
-                        selected = Some((program.clone(), node.local_id().unwrap(), site));
+                        selected = Some((program.clone(), node.local_id(), site));
                     }
                 }
             }
@@ -244,8 +244,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
                     if let ProgramNodeKind::Values { values } = node.kind() {
                         for cell in values.dynamic_cells() {
                             assert!(selected.is_none());
-                            selected =
-                                Some((program.clone(), node.local_id().unwrap(), cell.definition));
+                            selected = Some((program.clone(), node.local_id(), cell.definition));
                         }
                     }
                 }

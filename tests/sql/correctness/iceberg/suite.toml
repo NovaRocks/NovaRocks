@@ -78,14 +78,6 @@ catalogs = ["ice_rest"]
 [case_conditions.iceberg_snapshot_summary_totals]
 catalogs = ["ice_rest"]
 
-[case_conditions.iceberg_spark_procedures_basic]
-catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "Historical procedure-routing isolation predates BE logging. Its original catalog DDL was retired. Concurrent execution of this replacement fixture has not been established." }
-
-[case_conditions.iceberg_spark_procedures_errors]
-catalogs = ["ice_rest"]
-sequential_reason = { kind = "cluster", detail = "Historical procedure-error isolation predates BE logging. Its original catalog DDL was retired. Concurrent v2 DML and procedure-rejection coverage remains unverified." }
-
 [case_conditions.iceberg_time_travel_select]
 catalogs = ["ice_rest"]
 
@@ -187,12 +179,6 @@ primary = "iceberg.refs"
 
 [case_functions.iceberg_scan_pruning_correctness]
 primary = "iceberg.pruning"
-
-[case_functions.iceberg_spark_procedures_basic]
-primary = "table-maintenance"
-
-[case_functions.iceberg_spark_procedures_errors]
-primary = "table-maintenance"
 
 [case_functions.iceberg_time_travel_select]
 primary = "iceberg.refs"

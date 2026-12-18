@@ -439,9 +439,9 @@ fn scalar_result_lowering_preserves_one_empty_row_sparse_sources_and_full_owner(
     let graph = program.graph();
     assert_eq!(graph.nodes().len(), 4);
     assert_eq!(graph.root(), ProgramNodeId::new(3));
-    for (node, physical) in graph.nodes().iter().zip([u32::MAX, 0, 41, 7]) {
+    for (index, (node, physical)) in graph.nodes().iter().zip([u32::MAX, 0, 41, 7]).enumerate() {
         assert_eq!(node.physical_sources()[0].get(), physical);
-        assert!(node.legacy_node_id().is_none());
+        assert_eq!(node.local_id(), ProgramNodeId::new(index));
     }
     let ProgramNodeKind::Values { values } = graph.nodes()[0].kind() else {
         panic!("actual Values")

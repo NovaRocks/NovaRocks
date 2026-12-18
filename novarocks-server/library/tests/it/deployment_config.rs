@@ -242,89 +242,189 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 }
 
 #[test]
-fn coordinator_rejects_both_spellings_of_retired_automatic_restart_settings() {
-    let fixture = Directory::role("fe");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(&sidecar).unwrap();
-    for prefix in ["coordinator-workload", "frontend-workload"] {
-        for suffix in [
-            "restarts-per-work",
-            "old-attempts-per-work",
-            "old-attempts-limit",
-            "logical-replacement-reservation-ms",
+fn unknown_role_properties_keep_their_source_without_resolving_references() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let sidecar = fixture.path().join("novarocks.properties");
+        let initial = fs::read_to_string(&sidecar).unwrap();
+        for (key, kind) in [
+            ("novarocks.runtime.unknown", DiagnosticKind::UnknownKey),
+            (
+                "novarocks.public-source.unknown",
+                DiagnosticKind::InvalidPublicSource,
+            ),
         ] {
-            let key = format!("novarocks.runtime.{prefix}.{suffix}");
-            fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
-            let refusal = fixture.refuses(
-                "fe",
-                DiagnosticKind::Unsupported(Impact::Result),
-                Some(&key),
+            fixture.write(
+                "novarocks.properties",
+                format!("{initial}{key}=${{ENV:UNRESOLVED_PRIVATE_VALUE}}\n"),
             );
-            assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-            assert_eq!(refusal.source.line, Some(original.lines().count() + 1));
-            assert!(
-                refusal.to_string().contains(
-                    "Remove this key. Failed statements are no longer restarted automatically."
-                ),
-                "{refusal}"
-            );
+            for preview in [true, false] {
+                let error = fixture.prepare_launch(preview).err().expect("unknown key");
+                let diagnostic = error
+                    .downcast_ref::<Diagnostic>()
+                    .expect("typed diagnostic");
+                assert_eq!(diagnostic.kind, kind, "{error:#}");
+                assert_eq!(diagnostic.source.key.as_deref(), Some(key));
+                assert_eq!(diagnostic.source.path, sidecar.canonicalize().unwrap());
+                assert_eq!(diagnostic.source.line, Some(initial.lines().count() + 1));
+                assert!(!format!("{error:#}").contains("UNRESOLVED_PRIVATE_VALUE"));
+                assert!(!fixture.path().join("data").exists());
+            }
         }
     }
-    fixture.write("novarocks.properties", original);
-    assert!(matches!(
-        fixture.prepare("fe").unwrap(),
-        ResolvedServerLaunch::Fe(_)
-    ));
 }
 
 #[test]
-fn worker_retired_exchange_keys_report_their_replacements() {
+fn coordinator_prepares_heartbeat_and_queue_settings() {
+    let fixture = Directory::role("fe");
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.cluster.heartbeat-interval-ms=2000\n",
+            "novarocks.cluster.heartbeat-timeout-retries=5\n",
+            "novarocks.runtime.task-worker-max-queued-bytes=268435456\n",
+        ),
+    );
+    let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
+        panic!("Expected coordinator role configuration");
+    };
+    assert_eq!(fe.config.cluster.heartbeat_interval_ms(), 2000);
+    assert_eq!(fe.config.cluster.heartbeat_timeout_retries(), 5);
+    assert_eq!(
+        fe.config.runtime.task_backend_max_queued_bytes,
+        256 * 1024 * 1024
+    );
+}
+
+#[test]
+fn worker_prepares_compute_and_scan_settings() {
     let fixture = Directory::role("be");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(sidecar).unwrap();
-    for (suffix, replacement) in [
-        ("instance-floor-slots", "exchange.max-buffer-size"),
-        ("instance-max-slots", "exchange.max-buffer-size"),
-        ("floating-slots", "exchange.max-buffer-size"),
-        ("stream-window", "exchange.max-buffer-size"),
-        ("io-max-inflight-bytes", "sink.max-buffer-size"),
+    let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &default.config.runtime;
+    assert_eq!(runtime.data_runtime_worker_threads, 0);
+    assert_eq!(runtime.data_runtime_max_blocking_threads, 64);
+    assert_eq!(runtime.scan_io_worker_threads, 0);
+    assert_eq!(runtime.scan_io_max_blocking_threads, 16);
+    assert_eq!(runtime.scan_range_process_window, 16);
+    assert_eq!(runtime.scan_range_source_window, 4);
+    assert_eq!(runtime.scan_range_queue_capacity, 128);
+    assert_eq!(runtime.prefetch_input_bytes_per_stream, 64 * 1024 * 1024);
+    assert_eq!(runtime.prefetch_max_candidates, 4);
+    assert_eq!(runtime.prefetch_pause_release_ms, 500);
+    assert_eq!(runtime.prefetch_rearm_ms, 500);
+    assert_eq!(runtime.prefetch_progress_bucket_ms, 100);
+
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.internal-communication.control-port=19082\n",
+            "novarocks.runtime.data-runtime-worker-threads=6\n",
+            "novarocks.runtime.data-runtime-max-blocking-threads=99\n",
+            "novarocks.runtime.scan-io-worker-threads=3\n",
+            "novarocks.runtime.scan-io-max-blocking-threads=12\n",
+            "novarocks.runtime.scan-range-process-window=10\n",
+            "novarocks.runtime.scan-range-source-window=2\n",
+            "novarocks.runtime.scan-range-queue-capacity=32\n",
+            "novarocks.runtime.prefetch-input-bytes-per-stream=1048576\n",
+            "novarocks.runtime.prefetch-max-candidates=2\n",
+            "novarocks.runtime.prefetch-pause-release-ms=200\n",
+            "novarocks.runtime.prefetch-rearm-ms=300\n",
+            "novarocks.runtime.prefetch-progress-bucket-ms=100\n",
+            "novarocks.runtime.root-result-producer-threads=3\n",
+            "novarocks.runtime.root-result-producer-positions=128\n",
+            "novarocks.runtime.root-result-producer-stack-bytes=2097152\n",
+        ),
+    );
+    let ResolvedServerLaunch::Be(worker) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &worker.config.runtime;
+    assert_eq!(runtime.data_runtime_worker_threads, 6);
+    assert_eq!(runtime.data_runtime_max_blocking_threads, 99);
+    assert_eq!(runtime.actual_scan_io_threads(), 3);
+    assert_eq!(runtime.scan_io_max_blocking_threads, 12);
+    assert_eq!(runtime.scan_range_process_window, 10);
+    assert_eq!(runtime.scan_range_source_window, 2);
+    assert_eq!(runtime.scan_range_queue_capacity, 32);
+    assert_eq!(runtime.prefetch_input_bytes_per_stream, 1_048_576);
+    assert_eq!(runtime.prefetch_max_candidates, 2);
+    assert_eq!(runtime.prefetch_pause_release_ms, 200);
+    assert_eq!(runtime.prefetch_rearm_ms, 300);
+    assert_eq!(runtime.prefetch_progress_bucket_ms, 100);
+    assert_eq!(runtime.root_result_producer_threads, 3);
+    assert_eq!(runtime.root_result_producer_positions, 128);
+    assert_eq!(runtime.root_result_producer_stack_bytes, 2_097_152);
+}
+
+#[test]
+fn worker_prepares_exchange_and_ingress_limits() {
+    let fixture = Directory::role("be");
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.internal-communication.control-port=19082\n",
+            "novarocks.runtime.exchange-transport-timeout-ms=71\n",
+            "novarocks.runtime.operator-buffer-chunks=3\n",
+            "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
+            "novarocks.runtime.internal-communication-ingress.max-blocking-threads=16\n",
+            "novarocks.runtime.internal-communication-ingress.ordinary-running=12\n",
+            "novarocks.runtime.internal-communication-ingress.ordinary-waiting=0\n",
+            "novarocks.runtime.internal-communication-ingress.control-worker-threads=6\n",
+            "novarocks.runtime.internal-communication-ingress.control-request-max-bytes=524288\n",
+        ),
+    );
+    let ResolvedServerLaunch::Be(worker) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &worker.config.runtime;
+    assert_eq!(runtime.operator_buffer_chunks, 3);
+    assert_eq!(
+        runtime.exchange_flow_limits().unwrap().transport_timeout(),
+        std::time::Duration::from_millis(71)
+    );
+    let ingress = &runtime.native_ingress;
+    assert_eq!(ingress.worker_threads, 12);
+    assert_eq!(ingress.max_blocking_threads, 16);
+    assert_eq!(ingress.ordinary_running, 12);
+    assert_eq!(ingress.ordinary_waiting, 0);
+    assert_eq!(ingress.control_worker_threads, 6);
+    assert_eq!(ingress.control_request_max_bytes, 512 * 1024);
+}
+
+#[test]
+fn role_preflight_validates_rpc_timeouts_and_ingress_capacity() {
+    for (role, setting, field) in [
         (
-            "max-transmit-batched-bytes",
-            "driver.max-page-partitioning-buffer-size",
+            "fe",
+            "query-control-task-update-rpc-timeout-ms=0",
+            "query_control_task_update_rpc_timeout_ms",
+        ),
+        (
+            "be",
+            "exchange-transport-timeout-ms=0",
+            "exchange_transport_timeout_ms",
+        ),
+        (
+            "be",
+            "internal-communication-ingress.ordinary-running=65",
+            "ordinary_running",
         ),
     ] {
-        let key = format!("novarocks.runtime.exchange-{suffix}");
-        fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
-        let refusal = fixture.refuses(
-            "be",
-            DiagnosticKind::Unsupported(Impact::Performance),
-            Some(&key),
+        let fixture = Directory::role(role);
+        let initial = fs::read_to_string(fixture.path().join("novarocks.properties")).unwrap();
+        fixture.write(
+            "novarocks.properties",
+            format!("{initial}novarocks.runtime.{setting}\n"),
         );
-        assert!(refusal.to_string().contains(replacement), "{refusal}");
+        let error = fixture
+            .prepare(role)
+            .err()
+            .expect("invalid runtime settings");
+        assert!(format!("{error:#}").contains(field), "{error:#}");
+        assert!(!fixture.path().join("data").exists());
     }
-}
-
-#[test]
-fn worker_refuses_the_retired_batch_size_with_an_explicit_partitioning_budget() {
-    let fixture = Directory::role("be");
-    fixture.config("be", "driver.max-page-partitioning-buffer-size=1B\n");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(&sidecar).unwrap();
-    let key = "novarocks.runtime.exchange-max-transmit-batched-bytes";
-    fixture.write("novarocks.properties", format!("{original}{key}=1024\n"));
-    let refusal = fixture.refuses(
-        "be",
-        DiagnosticKind::Unsupported(Impact::Performance),
-        Some(key),
-    );
-    assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-    assert_eq!(refusal.source.line, Some(2));
-    let message = refusal.to_string();
-    assert!(message.contains("Task output policy"), "{message}");
-    assert!(
-        message.contains("driver.max-page-partitioning-buffer-size in config.properties"),
-        "{message}"
-    );
 }
 
 #[test]
@@ -460,7 +560,7 @@ fn role_secrets_replace_the_builtin_namespace() {
 }
 
 #[test]
-fn coordinator_prepares_shared_query_settings_and_rejects_retired_inputs() {
+fn coordinator_prepares_shared_query_settings() {
     let fixture = Directory::role("fe");
     fixture.config(
         "fe",
@@ -489,18 +589,6 @@ fn coordinator_prepares_shared_query_settings_and_rejects_retired_inputs() {
         fixture.config("fe", &format!("{key}={value}\n"));
         fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
     }
-    fixture.config("fe", "");
-    for key in [
-        "novarocks.local-client.port",
-        "novarocks.local-client.user",
-        "novarocks.local-client.default-time-zone",
-    ] {
-        fixture.write("novarocks.properties", format!("{key}=unused\n"));
-        fixture.refuses("fe", DiagnosticKind::UnknownKey, Some(key));
-    }
-    let retired = "novarocks.public-source.novarocks.local-client.port";
-    fixture.write("novarocks.properties", format!("{retired}=unused\n"));
-    fixture.refuses("fe", DiagnosticKind::InvalidPublicSource, Some(retired));
 }
 
 #[test]
@@ -708,82 +796,24 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
 }
 
 #[test]
-fn retired_state_store_keys_are_unknown_during_preview_and_startup() {
-    for role in ["fe", "be"] {
-        let fixture = Directory::role(role);
-        let sidecar = fixture.path().join("novarocks.properties");
-        let initial = fs::read_to_string(sidecar).unwrap();
-        for key in [
-            "novarocks.application.state-store-policy.max-attempts",
-            "novarocks.application.state-store-policy.operation-timeout-ms",
-            "novarocks.state-store.cluster-id",
-            "novarocks.state-store.limits.max-key-bytes",
-            "novarocks.state-store.limits.max-page-size",
-            "novarocks.state-store.limits.max-transaction-bytes",
-            "novarocks.state-store.limits.max-transaction-operations",
-            "novarocks.state-store.limits.max-value-bytes",
-            "novarocks.state-store.limits.transaction-timeout-ms",
-            "novarocks.state-store.path",
-        ] {
-            fixture.write("novarocks.properties", format!("{initial}{key}=1\n"));
-            for preview in [true, false] {
-                let error = fixture.prepare_launch(preview).err().expect("retired key");
-                let diagnostic = error
-                    .downcast_ref::<Diagnostic>()
-                    .expect("typed diagnostic");
-                assert_eq!(diagnostic.kind, DiagnosticKind::UnknownKey, "{error:#}");
-                assert_eq!(diagnostic.source.key.as_deref(), Some(key));
-                assert!(!fixture.path().join("data").exists());
-            }
-        }
-    }
-}
-
-#[test]
-fn roles_prepare_without_state_store_defaults_or_database_access() {
+fn roles_prepare_without_creating_data_directories() {
     for role in ["fe", "be"] {
         let fixture = Directory::role(role);
         for preview in [true, false] {
             fixture.prepare_launch(preview).unwrap();
             assert!(!fixture.path().join("data").exists());
         }
-        let legacy = fixture.write("data/novarocks/coordinator-state.sqlite", "untouched");
-        for preview in [true, false] {
-            fixture.prepare_launch(preview).unwrap();
-            assert_eq!(fs::read_to_string(&legacy).unwrap(), "untouched");
-        }
     }
 }
 
 #[test]
-fn worker_range_cache_requires_integer_bytes_and_rejects_retired_controls() {
+fn worker_range_cache_requires_integer_bytes_and_worker_binding() {
     const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
     const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
     let fixture = Directory::role("be");
     for invalid in ["-1", "1.5", "64MB", "18446744073709551616"] {
         fixture.write("novarocks.properties", format!("{PORT}{KEY}={invalid}\n"));
         fixture.refuses("be", DiagnosticKind::InvalidValue, Some(KEY));
-    }
-    for (name, value, action) in [
-        ("page-cache-enable", "false", "page-cache-capacity"),
-        ("parquet-page-cache-enable", "false", "page-cache-capacity"),
-        ("page-cache-evict-probability", "100", "LRU"),
-        ("parquet-meta-cache-enable", "false", "metadata"),
-        ("parquet-meta-cache-ttl-seconds", "60", "TTL"),
-    ] {
-        let retired = format!("novarocks.runtime.cache.{name}");
-        for setting in ["", "novarocks.runtime.cache.page-cache-capacity=67108864\n"] {
-            fixture.write(
-                "novarocks.properties",
-                format!("{PORT}{setting}{retired}={value}\n"),
-            );
-            let error = fixture.refuses(
-                "be",
-                DiagnosticKind::Unsupported(Impact::ResourceProtection),
-                Some(&retired),
-            );
-            assert!(error.to_string().contains(action), "{error}");
-        }
     }
     let fe = Directory::role("fe");
     fe.write("novarocks.properties", format!("{KEY}=1\n"));

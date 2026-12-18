@@ -215,7 +215,7 @@ fn lower_core_with_creation<H>(
     }
     let layout = typed_layout.finish_with_creation(slots, work, creation)?;
     work.flush()?;
-    let source = ProgramScanSource::from(recipe);
+    let source = ProgramScanSource::new(recipe);
     let relation = source.relation_header().clone();
     work.step()?;
     Ok(LoweredScan {

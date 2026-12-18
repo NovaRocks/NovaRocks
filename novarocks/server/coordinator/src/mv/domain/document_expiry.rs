@@ -60,12 +60,8 @@ pub(crate) fn decode_call(call: &PreparedMaintenanceCall) -> Result<Option<Expir
         }
     }
     let text = |name: &str| -> Result<&str, String> {
-        let Some(literal) = arguments.get(name).and_then(|value| value.literal()) else {
-            return Err(format!(
-                "MV document expiry {name} must be a string literal"
-            ));
-        };
-        let LiteralKind::String(value) = &literal.kind else {
+        let Some(LiteralKind::String(value)) = arguments.get(name).map(|literal| &literal.kind)
+        else {
             return Err(format!(
                 "MV document expiry {name} must be a string literal"
             ));
@@ -85,14 +81,11 @@ pub(crate) fn decode_call(call: &PreparedMaintenanceCall) -> Result<Option<Expir
     if namespace.is_empty() || mv.is_empty() || namespace.trim() != *namespace || mv.trim() != *mv {
         return Err("MV document expiry table must be exactly namespace.mv".into());
     }
-    let Some(literal) = arguments.get("keep_last").and_then(|value| value.literal()) else {
-        return Err("MV document expiry keep_last must be a positive integer literal".into());
-    };
-    let LiteralKind::Long {
+    let Some(LiteralKind::Long {
         spelling: number,
         parsed_value,
         ..
-    } = &literal.kind
+    }) = arguments.get("keep_last").map(|literal| &literal.kind)
     else {
         return Err("MV document expiry keep_last must be a positive integer literal".into());
     };
@@ -229,7 +222,7 @@ mod tests {
     fn trino_document_expiry_keeps_the_authored_integer_spelling() {
         use novarocks_sql_parser::{ast::TrinoStatement, parser};
 
-        let legacy = call(
+        let decimal = call(
             "CALL ice.system.novarocks_mv_document_expiry(\"table\" => 'sales.mv', keep_last => 2, token => 'once')",
         );
         for (spelling, admitted) in [("2", true), ("0b10", false)] {
@@ -240,7 +233,7 @@ mod tests {
                 panic!("expected CALL");
             };
             let call = PreparedMaintenanceCall::from_trino(&parsed).unwrap();
-            let literal = call.arguments[1].value.literal().unwrap();
+            let literal = &call.arguments[1].value;
             let LiteralKind::Long {
                 spelling: authored,
                 parsed_value,
@@ -253,7 +246,7 @@ mod tests {
             assert_eq!(&sql[literal.span.start()..literal.span.end()], spelling);
             let decoded = decode_call(&call);
             if admitted {
-                assert_eq!(decoded.unwrap(), decode_call(&legacy).unwrap());
+                assert_eq!(decoded.unwrap(), decode_call(&decimal).unwrap());
             } else {
                 assert_eq!(
                     decoded.unwrap_err(),

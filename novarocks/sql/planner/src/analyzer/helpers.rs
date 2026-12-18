@@ -592,7 +592,6 @@ fn format_type_display(data_type: &ast::TypeName, style: u8) -> String {
                 "tinyint" => "TINYINT".into(),
                 "smallint" => "SMALLINT".into(),
                 "bigint" => "BIGINT".into(),
-                "largeint" => "LARGEINT".into(),
                 "int" | "integer" => "INT".into(),
                 "string" => "VARCHAR(65533)".into(),
                 "binary" | "varbinary" => "VARBINARY".into(),
@@ -1682,7 +1681,7 @@ mod tests {
             .into_iter()
             .map(|ty| build::cast(build::null(), ty))
             .collect::<Vec<_>>();
-        for type_name in ["LARGEINT", "\"DATE\""] {
+        for type_name in ["mystery", "\"DATE\""] {
             expressions.push(ast::Expr::Literal(ast::Literal {
                 kind: ast::LiteralKind::Generic(ast::GenericLiteral {
                     type_name: type_name.into(),

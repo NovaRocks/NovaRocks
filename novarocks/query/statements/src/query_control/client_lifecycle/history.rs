@@ -364,3 +364,20 @@ impl RecentClientQueries {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_public_copy_is_final_even_when_a_same_code_replay_arrives() {
+        // Model the private OnceLock state after try_reserve_exact failed.
+        let slot = FailureMessage {
+            tracker: Default::default(),
+            text: std::sync::OnceLock::from(None),
+        };
+        slot.retain("Query exceeded per-node memory limit");
+        assert!(matches!(slot.text.get(), Some(None)));
+        assert_eq!(slot.tracker.status().requested_bytes, 0);
+    }
+}

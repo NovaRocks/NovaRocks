@@ -1904,23 +1904,7 @@ mod call_routing_tests {
     }
 
     #[test]
-    fn retired_management_calls_and_development_calls_resolve_independently() {
-        for procedure in [
-            "novarocks_mv_management_status",
-            "novarocks_mv_resume_management",
-            "novarocks_mv_set_owner",
-        ] {
-            let name = name(&format!("CALL {procedure}()"));
-            assert!(!MvCommandExecutor::owns_typed_call(&name));
-            assert_eq!(
-                procedure_not_registered(&name)
-                    .user_error()
-                    .unwrap()
-                    .code()
-                    .as_str(),
-                "sql.admit.procedure_not_found"
-            );
-        }
+    fn development_calls_resolve_only_with_development_controls() {
         for procedure in [
             "novarocks_mv_document_expiry",
             "novarocks_imv_stateless_rebuild",
@@ -1935,29 +1919,16 @@ mod call_routing_tests {
     }
 
     #[test]
-    fn retired_and_unregistered_calls_have_the_same_typed_error() {
-        for procedure in [
-            "rewrite_data_files",
-            "rewrite_position_delete_files",
-            "rewrite_manifests",
-            "expire_snapshots",
-            "remove_orphan_files",
-            "rollback_to_snapshot",
-            "arbitrary_unknown_procedure",
-        ] {
-            let name = name(&format!(
-                "CALL ice.system.{}()",
-                procedure.to_ascii_uppercase()
-            ));
-            assert!(!MvCommandExecutor::owns_typed_call(&name));
-            let error = procedure_not_registered(&name);
-            let user_error = error.user_error().expect("typed user error");
-            assert_eq!(user_error.code().as_str(), "sql.admit.procedure_not_found");
-            assert_eq!(
-                user_error.message(),
-                format!("Procedure not registered: system.{procedure}")
-            );
-        }
+    fn unknown_procedure_reports_its_normalized_name() {
+        let name = name("CALL ice.system.UNKNOWN_PROC()");
+        assert!(!MvCommandExecutor::owns_typed_call(&name));
+        let error = procedure_not_registered(&name);
+        let user_error = error.user_error().expect("typed user error");
+        assert_eq!(user_error.code().as_str(), "sql.admit.procedure_not_found");
+        assert_eq!(
+            user_error.message(),
+            "Procedure not registered: system.unknown_proc"
+        );
     }
 }
 

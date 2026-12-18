@@ -32,7 +32,7 @@ use crate::runtime::task::ExecutionResult;
 
 use crate::exec::pipeline::operator::Operator;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::exec::pipeline::shape::{Source, SourceKernel, SourceRead, SourceStart};
+use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel, SourceRead, SourceStart};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
 
 use super::union_all_shared::UnionAllSharedState;
@@ -104,6 +104,16 @@ impl OperatorLifecycle for UnionAllSourceOperator {
 }
 
 impl SourceKernel for UnionAllSourceOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        Ok(self.state.observe_input_drain())
+    }
+
+    // A nested writer can be draining before its first regular empty poll.
+    // ChildStep forwards this same signal to the combined finish observable.
+    fn control_observable(&self) -> Option<std::sync::Arc<crate::runtime::observable::Observable>> {
+        self.active.then(|| self.state.observable())
+    }
+
     fn start(&self) -> SourceStart {
         if self.active {
             SourceStart::Ready
@@ -113,8 +123,18 @@ impl SourceKernel for UnionAllSourceOperator {
     }
     fn poll_output(
         &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<StepResult> {
+        // A LogicalFinish child is advanced through its usual poll after
+        // EOF observation. Recheck without popping even if DATA is queued.
+        if ctx.drains_source() {
+            let next = match self.state.observe_input_drain() {
+                SourceDrain::Finished => NextStep::Finished,
+                SourceDrain::Wait { fact, .. } => NextStep::Wait(fact),
+                _ => NextStep::Runnable,
+            };
+            return Ok(StepResult::new(None, next, 0));
+        }
         let observable = self.state.observable();
         let observed_generation = observable.generation();
         let (output, next) = match self.state.next_chunk() {

@@ -22,38 +22,113 @@ use std::sync::atomic::AtomicBool;
 const MIB: u64 = 1024 * 1024;
 
 #[test]
-fn pressure_alone_keeps_gate_open_and_release_is_published_after_state() {
-    let node = Arc::new(NodeMemory::new());
-    let wait = node.watch_gate_release();
-    node.observe_pressure(MemoryPressure {
-        revision: 1,
-        target_bytes: 128 * MIB,
-        over_target: true,
-    });
-    assert!(!node.gate().blocks_intake());
-    assert!(!wait.is_ready());
+fn expansion_notifies_waiters_only_after_the_new_effective_capacity_is_visible() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
 
-    node.set_enforcement(true);
-    assert!(node.gate().blocks_intake());
+    let node = NodeMemory::new();
+    let manager = LocalMemoryManager::for_worker(4 * MIB, 0, 4 * MIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut posted = task.growth();
+    posted.set_bytes(2 * MIB).unwrap();
+    pool.publish_capacity_bytes(MIB);
+    let registration = node.watch_task(&task);
+    let wait = registration.notification();
+    let buffer = node.watch_pool_decrease().unwrap();
+    let shared = buffer.notification();
     let published = Arc::new(AtomicBool::new(false));
     let _subscription = wait.observable.subscribe(Arc::new({
-        let node = node.clone();
+        let pool = pool.clone();
         let published = published.clone();
-        move || published.store(!node.gate().blocks_intake(), Ordering::Release)
+        move || {
+            published.store(
+                pool.capacity_bytes() == 2 * MIB + 1 && !pool.is_full(),
+                Ordering::Release,
+            )
+        }
     }));
-    node.observe_pressure(MemoryPressure {
-        revision: 2,
-        target_bytes: 128 * MIB,
-        over_target: false,
-    });
+    pool.publish_capacity_bytes(2 * MIB);
+    pump.dispatch();
+    assert!(task.is_task_restricted());
+    assert!(!wait.is_ready());
+    assert!(!shared.is_ready());
+    assert!(!published.load(Ordering::Acquire));
+    pool.publish_capacity_bytes(2 * MIB + 1);
+    pump.dispatch();
     assert!(published.load(Ordering::Acquire));
-    let release = node.watch_gate_release();
-    node.observe_pressure(MemoryPressure {
-        revision: 2,
-        target_bytes: 128 * MIB,
-        over_target: false,
+    assert!(wait.is_ready());
+    assert!(shared.is_ready());
+    assert_eq!(pool.accounted_bytes(), 2 * MIB as i64);
+    let next = registration.notification();
+    assert!(!next.is_ready());
+    pool.publish_capacity_bytes(0);
+    pump.dispatch();
+    assert!(!next.is_ready());
+    assert!(task.is_task_restricted());
+}
+
+#[test]
+fn repeated_small_refunds_advance_accounting_without_rescheduling_full_pool_waiters() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    use std::sync::atomic::AtomicUsize;
+    const GIB: u64 = 1024 * MIB;
+    let manager = LocalMemoryManager::for_worker(10 * GIB, 0, 10 * GIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let node = NodeMemory::new();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let open = |id| {
+        manager
+            .open_query(ExternalRef::new(8, id), None)
+            .unwrap()
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let a = open(1);
+    let b = open(2);
+    let mut first = a.growth();
+    let mut second = b.growth();
+    first.set_bytes(6 * GIB).unwrap();
+    second.set_bytes(6 * GIB).unwrap();
+    assert_eq!(pool.accounted_bytes(), 12 * GIB as i64);
+    let first_wait = node.watch_task(&a);
+    let second_wait = node.watch_task(&b);
+    let shared = node.watch_pool_decrease().unwrap();
+    let callbacks = Arc::new(AtomicUsize::new(0));
+    let watches = [
+        first_wait.notification(),
+        second_wait.notification(),
+        shared.notification(),
+    ];
+    let _subscriptions = watches.each_ref().map(|watch| {
+        let count = callbacks.clone();
+        watch.observable.subscribe(Arc::new(move || {
+            count.fetch_add(1, Ordering::AcqRel);
+        }))
     });
-    assert!(!release.is_ready());
+    for target in [6 * GIB - 65536, 6 * GIB - 131072, 6 * GIB - 196608, 4 * GIB] {
+        let before = pool.decrease_version();
+        first.set_bytes(target).unwrap();
+        assert!(pool.decrease_version() > before);
+        pump.dispatch();
+        assert!(pool.is_full());
+        assert_eq!(callbacks.load(Ordering::Acquire), 0);
+        assert!(watches.iter().all(|watch| !watch.is_ready()));
+    }
+    assert_eq!(pool.accounted_bytes(), 10 * GIB as i64);
+    first.set_bytes(4 * GIB - 1).unwrap();
+    pump.dispatch();
+    assert!(watches.iter().all(MemoryNotification::is_ready));
+    assert_eq!(callbacks.load(Ordering::Acquire), 3);
 }
 
 #[test]

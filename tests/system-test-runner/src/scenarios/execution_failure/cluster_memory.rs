@@ -46,7 +46,18 @@ const ROWS: i64 = 48;
 const DEFAULT_USER: u64 = 20 << 30;
 const DEFAULT_TOTAL: u64 = 40 << 30;
 
+#[path = "pool_arbitration.rs"]
+mod pool_arbitration;
+#[path = "pool_drain.rs"]
+mod pool_drain;
+mod probe;
+#[path = "process_memory.rs"]
+mod process_memory;
+pub(super) use probe::Probe;
+use probe::{Layout, pause_reader};
+
 pub(super) struct ClusterMemory {
+    probe: Option<Probe>,
     pressure: bool,
     catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
@@ -56,6 +67,7 @@ impl ClusterMemory {
     pub(super) fn new(pressure: bool) -> Self {
         Self {
             pressure,
+            probe: None,
             catalogs: Default::default(),
             intent: Default::default(),
         }
@@ -66,7 +78,11 @@ impl Scenario for ClusterMemory {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "query.memory",
-            secondary: if self.pressure {
+            secondary: if self.probe == Some(Probe::Drain) {
+                &["trino.protocol", "exchange.flow"]
+            } else if self.probe.is_some() {
+                &["trino.protocol", "query.recovery"]
+            } else if self.pressure {
                 &["trino.protocol"]
             } else {
                 &["trino.protocol", "sql.session"]
@@ -74,7 +90,9 @@ impl Scenario for ClusterMemory {
         }
     }
     fn name(&self) -> &'static str {
-        if self.pressure {
+        if let Some(probe) = self.probe {
+            probe.name()
+        } else if self.pressure {
             "execution-failure/cluster-memory-pressure"
         } else {
             "execution-failure/cluster-memory-limits"
@@ -84,7 +102,9 @@ impl Scenario for ClusterMemory {
         true
     }
     fn declaration(&self) -> ScenarioDeclaration {
-        let mut declaration = if self.pressure {
+        let mut declaration = if let Some(probe) = self.probe {
+            probe.declaration()
+        } else if self.pressure {
             pressure::declaration()
         } else {
             limits::declaration()
@@ -118,29 +138,45 @@ impl Scenario for ClusterMemory {
             )?;
             be.apply_to_overlay(overlay, target);
             let narrow = self.pressure && index == 0;
+            let layout = if index == 0 {
+                self.probe.map(Probe::layout)
+            } else if self.probe == Some(Probe::Drain) && index == 1 {
+                Some(pool_drain::CORRECTION)
+            } else {
+                None
+            }
+            .unwrap_or(if narrow {
+                Layout(160, 76, 68)
+            } else {
+                Layout(512, 64, 256)
+            });
+            if self.probe == Some(Probe::Drain) {
+                overlay.set(target, RoleFile::Config, "exchange.max-buffer-size", "1MB");
+                overlay.set(target, RoleFile::Config, "sink.max-buffer-size", "1MB");
+            }
             overlay.set(
                 target,
                 RoleFile::Sidecar,
                 "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
-                "4",
+                if self.probe.is_some() { "8" } else { "4" },
             );
             overlay.set(
                 target,
                 RoleFile::Sidecar,
                 "novarocks.runtime.mem-limit",
-                if narrow { "160M" } else { "512M" },
+                format!("{}M", layout.0),
             );
             overlay.set(
                 target,
                 RoleFile::Config,
                 "memory.heap-headroom-per-node",
-                if narrow { "76MB" } else { "64MB" },
+                format!("{}MB", layout.1),
             );
             overlay.set(
                 target,
                 RoleFile::Config,
                 "query.max-memory-per-node",
-                if narrow { "68MB" } else { "256MB" },
+                format!("{}MB", layout.2),
             );
         }
         Ok(launch)
@@ -152,6 +188,14 @@ impl Scenario for ClusterMemory {
         size: usize,
         deadline: Instant,
     ) -> Result<Option<ClusterTestSessionPlan>> {
+        if let Some(probe) = self.probe {
+            return Ok(Some(self.intent.freeze(
+                probe.statements(),
+                &[],
+                size,
+                deadline,
+            )?));
+        }
         let queries = if self.pressure {
             pressure::queries()
         } else {
@@ -204,6 +248,14 @@ impl Scenario for ClusterMemory {
         )?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+        let check = Check {
+            workers,
+            pools,
+            node_limits,
+        };
+        if let Some(probe) = self.probe {
+            return probe.run(&check, &self.intent, context, &mut session);
+        }
         let input = (1..=ROWS)
             .map(|row| format!("({row},{MIB},{})", if row == 1 { 5 } else { 0 }))
             .collect::<Vec<_>>()
@@ -219,11 +271,7 @@ impl Scenario for ClusterMemory {
             )?;
         }
         let baseline = resource_snapshot(context)?;
-        let check = Check {
-            workers,
-            pools,
-            node_limits,
-        };
+
         let result = (|| {
             if self.pressure {
                 check.exercise(
@@ -305,6 +353,13 @@ struct Client {
 
 impl Client {
     fn start(context: &mut ScenarioContext, selected: SelectedStatement) -> Result<Self> {
+        Self::begin(context, selected, None)
+    }
+    fn begin(
+        context: &mut ScenarioContext,
+        selected: SelectedStatement,
+        pause: Option<probe::ReadPause>,
+    ) -> Result<Self> {
         let deadline = context.deadline();
         let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let pending = session.submit(&selected.sql)?;
@@ -319,7 +374,9 @@ impl Client {
         let reader = thread::spawn(move || {
             let mut trace = Value::Null;
             let result = pending
-                .run_observed(deadline, |t| trace = json!(t))
+                .run_with_page_observer(deadline, pause_reader(pause, deadline), |t| {
+                    trace = json!(t)
+                })
                 .map(|(result, _)| result);
             (result, trace)
         });
@@ -461,8 +518,11 @@ fn query_key(query: QueryId) -> Value {
 
 fn rounds(context: &mut ScenarioContext) -> Result<Vec<Value>> {
     let log = context.handle().fe_log_contents()?;
+    observations(&log, CLUSTER_MEMORY_ROUND)
+}
+fn observations(log: &str, marker: &str) -> Result<Vec<Value>> {
     let mut rounds = Vec::new();
-    for line in log.lines().filter(|l| l.contains(CLUSTER_MEMORY_ROUND)) {
+    for line in log.lines().filter(|l| l.contains(marker)) {
         let Some(hex) = line
             .split_ascii_whitespace()
             .find_map(|part| part.strip_prefix("evidence_hex="))
@@ -556,12 +616,7 @@ impl Check {
             if node["usable"] != true {
                 return Ok(false);
             }
-            ensure!(
-                node["capacity"] == self.pools[index],
-                "Worker pool report differs from role projection"
-            );
-            let full = i128::from(node["accounted"].as_i64().context("signed pool usage")?)
-                >= i128::from(self.pools[index]);
+            let full = report_full(node, self.pools[index])?;
             if full != (case == Case::Pressure && index == 0)
                 || (manager && full && node["fresh"] != true)
             {
@@ -607,33 +662,52 @@ impl Check {
         if sample["policy"] != "TotalReservationOnBlockedNodes" || sample["published"] != true {
             return Ok(false);
         }
-        for (i, id) in ids.iter().enumerate() {
-            let key = query_key(*id);
-            let Some(candidate) = sample["candidates"]
-                .as_array()
-                .context("round candidates missing")?
-                .iter()
-                .find(|c| c["id"] == key)
-            else {
+        let limited = matches!(case, Case::User | Case::Total);
+        if limited
+            && (sample["pressure"]["coverage"] != "skipped"
+                || sample["pressure"]["skip_reason"] != "limit_requested")
+        {
+            return Ok(false);
+        }
+        for stage in if limited {
+            &["limit"][..]
+        } else {
+            &["limit", "pressure"][..]
+        } {
+            let traversal = &sample[*stage];
+            if traversal["coverage"] != "complete" {
                 return Ok(false);
-            };
-            let user = if case == Case::User {
-                limits::LIMIT_MB * MIB
-            } else {
-                DEFAULT_USER
-            };
-            let total = if case == Case::Total {
-                limits::LIMIT_MB * MIB
-            } else {
-                DEFAULT_TOTAL
-            };
-            ensure!(
-                candidate["user_limit"] == user
-                    && candidate["total_limit"] == total
-                    && candidate["total"] == totals[i].to_string()
-                    && candidate["blocked"] == blocked[i].to_string(),
-                "effective limits or rankings differ from original round"
-            );
+            }
+            let candidates = traversal["candidates"]
+                .as_array()
+                .context("round candidates missing")?;
+            if candidates.len() != ids.len() {
+                return Ok(false);
+            }
+            for (i, id) in ids.iter().enumerate() {
+                let key = query_key(*id);
+                let Some(candidate) = candidates.iter().find(|c| c["id"] == key) else {
+                    return Ok(false);
+                };
+                let user = if case == Case::User {
+                    limits::LIMIT_MB * MIB
+                } else {
+                    DEFAULT_USER
+                };
+                let total = if case == Case::Total {
+                    limits::LIMIT_MB * MIB
+                } else {
+                    DEFAULT_TOTAL
+                };
+                ensure!(
+                    candidate["trigger"] == (case == Case::Pressure && blocked[i] > 0)
+                        && candidate["user_limit"] == user
+                        && candidate["total_limit"] == total
+                        && candidate["total"] == totals[i].to_string()
+                        && candidate["blocked"] == blocked[i].to_string(),
+                    "effective limits or rankings differ from original round"
+                );
+            }
         }
         Ok(true)
     }
@@ -676,6 +750,13 @@ impl Check {
                 };
                 ensure!(
                     request["id"] == query_key(ids[0])
+                        && request["stage"] == decision
+                        && round[decision]["candidates"]
+                            .as_array()
+                            .is_some_and(|entries| entries
+                                .iter()
+                                .any(|entry| entry["id"] == request["id"]
+                                    && entry["generation"] == request["generation"]))
                         && request["reason"] == reason
                         && request["result"] == "requested"
                         && round["decision"] == decision,
@@ -773,4 +854,33 @@ impl Check {
             write_artifact(context, &format!("memory-{case:?}.json"), &output),
         )
     }
+}
+
+fn report_full(node: &Value, configured: u64) -> Result<bool> {
+    let capacity = node["capacity"]
+        .as_u64()
+        .context("missing effective capacity")?;
+    ensure!(
+        capacity <= configured,
+        "Worker capacity exceeds the configured pool"
+    );
+    Ok(
+        i128::from(node["accounted"].as_i64().context("signed pool usage")?)
+            >= i128::from(capacity),
+    )
+}
+
+#[test]
+fn each_worker_report_uses_its_own_signed_usage_and_effective_capacity() {
+    let gib = 1_u64 << 30;
+    let usage = 19 * gib / 2;
+    let open = json!({"capacity":10*gib,"accounted":usage});
+    let full = json!({"capacity":17*gib/2,"accounted":usage});
+    for (first, second, expected) in [(&open, &full, false), (&full, &open, true)] {
+        assert_eq!(report_full(first, 10 * gib).unwrap(), expected);
+        assert_eq!(report_full(second, 10 * gib).unwrap(), !expected);
+    }
+    assert!(report_full(&json!({"capacity":11*gib,"accounted":usage}), 10 * gib).is_err());
+    assert!(!report_full(&json!({"capacity":0,"accounted":-1}), 10 * gib).unwrap());
+    assert!(report_full(&json!({"capacity":0,"accounted":0}), 10 * gib).unwrap());
 }

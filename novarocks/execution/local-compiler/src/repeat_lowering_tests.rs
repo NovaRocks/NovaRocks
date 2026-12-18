@@ -401,7 +401,7 @@ fn repeat_nullable_replacement_preserves_nested_field_metadata_and_complete_chan
         let actual = program
             .channels()
             .channel_type(ProgramChannelSite::Layout {
-                node: node.local_id().expect("compiled local identity"),
+                node: node.local_id(),
                 role: ProgramChannelLayoutRole::NodeOutput,
                 ordinal: ordinal as u32,
             })
@@ -472,7 +472,7 @@ fn repeat_complete_lowering_preserves_every_occurrence_ordered_bits_headers_and_
         let complete = program
             .channels()
             .channel_type(ProgramChannelSite::Layout {
-                node: node.local_id().expect("compiled local identity"),
+                node: node.local_id(),
                 role: ProgramChannelLayoutRole::NodeOutput,
                 ordinal: ordinal as u32,
             })

@@ -31,7 +31,6 @@ enum ContractReason {
     CodecCategory = 103,
     RecipeBinding = 110,
     RecipeFacts = 111,
-    RecipeSplits = 112,
     // Code 113 was the retired fixed read-recipe column count.
     RecipePayload = 114,
     RecipeBytes = 115,
@@ -83,7 +82,6 @@ impl FailureProjection for ConnectorReadRelationRecipeError {
             Self::Header(source) => return source.failure_fact(),
             Self::BindingMismatch => ContractReason::RecipeBinding,
             Self::PublicFactsMismatch => ContractReason::RecipeFacts,
-            Self::InvalidSplitFacts => ContractReason::RecipeSplits,
             Self::PayloadTooLarge => {
                 return bound(
                     ContractReason::RecipePayload,
