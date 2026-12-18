@@ -27,9 +27,6 @@ use crate::{
 };
 use novarocks_scalar_types::CompileCheckpoints;
 
-#[cfg(test)]
-mod borrowed_properties_tests;
-
 pub(super) type PropertyResourceAdmission<'a> = dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>
@@ -2529,69 +2526,4 @@ pub(crate) fn validate_property_keys_on_port(
 }
 
 #[cfg(test)]
-mod conditional_requirement_tests {
-    use super::*;
-    fn requirement(applies: u32) -> crate::PhysicalProperties {
-        crate::PhysicalProperties {
-            distribution: Distribution::ConditionalKey {
-                applies: ValueId::new(applies),
-                keys: Box::new([ValueId::new(10)]),
-                scheme: crate::HashPartitionScheme {
-                    space: novarocks_scalar_types::PartitionSpaceId::try_new([1; 32]).unwrap(),
-                    count: crate::PartitionCountParameter {
-                        id: novarocks_scalar_types::PartitionCountParameterId::try_new([2; 32])
-                            .unwrap(),
-                        admissible: crate::PartitionCountDomain {
-                            min: 1,
-                            max: 16,
-                            requires_power_of_two: false,
-                        },
-                    },
-                    definition: crate::HashDefinition {
-                        algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1,
-                    },
-                },
-            },
-            row_multiplicity: RowMultiplicity::SingleCopy,
-            ordering: Box::default(),
-        }
-    }
-    #[test]
-    fn applicability_is_part_of_the_exact_requirement() {
-        let expected = requirement(1);
-        assert!(properties_satisfy(&expected, &expected));
-        assert!(!properties_satisfy(&requirement(2), &expected));
-        let mut hash = expected.clone();
-        let Distribution::ConditionalKey { keys, scheme, .. } = hash.distribution else {
-            unreachable!()
-        };
-        hash.distribution = Distribution::Hash { keys, scheme };
-        assert!(!properties_satisfy(&hash, &expected));
-        assert!(!properties_satisfy(&expected, &hash));
-        assert!(!distribution_colocates_by(
-            &expected.distribution,
-            &[ValueId::new(10)]
-        ));
-        let keys = [ValueId::new(10)];
-        assert!(assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(1))
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(2))
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::AllRows
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &hash.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(1))
-        ));
-    }
-}
+mod tests;

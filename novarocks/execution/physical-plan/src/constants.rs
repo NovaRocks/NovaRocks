@@ -844,9 +844,6 @@ fn validate_plan_constants_core(
 }
 
 #[cfg(test)]
-#[path = "constants/request_reference_tests.rs"]
-mod request_reference_tests;
-#[cfg(test)]
 mod tests;
 
 fn visit_window_constant_references_in(

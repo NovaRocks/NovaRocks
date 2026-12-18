@@ -271,33 +271,6 @@ fn aggregate_outputs_reduce_into(
     produced_state == expected_state && expected_keys.iter().all(|key| produced_keys.contains(key))
 }
 
-#[test]
-fn json_group_representative_requires_every_ordered_state_key() {
-    let [first, second, state, wrong_state] = [1, 2, 3, 4].map(ValueId::new);
-    let produced = [first, second, state];
-    assert!(aggregate_outputs_reduce_into(&produced, &produced, true));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[second, first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        true
-    ));
-    assert!(!aggregate_outputs_reduce_into(
-        &produced,
-        &[first, second, wrong_state],
-        true
-    ));
-    assert!(aggregate_outputs_reduce_into(
-        &produced,
-        &[first, state],
-        false
-    ));
-}
-
 // This comparison consumes the original owner's state argument contract;
 // it is separate from each phase's exact local function signature validation.
 #[derive(Debug)]
@@ -1243,5 +1216,4 @@ pub(crate) fn trace_topn_reduction_inputs(
 }
 
 #[cfg(test)]
-#[path = "aggregate_state_argument_tests.rs"]
-mod aggregate_state_argument_tests;
+mod tests;

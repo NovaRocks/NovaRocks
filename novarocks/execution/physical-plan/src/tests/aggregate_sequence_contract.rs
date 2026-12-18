@@ -15,11 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-#[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+//! Validate original aggregate requests and local fragment definitions before connecting stages.
 
-const SEQUENCE: AggregateSequenceId = AggregateSequenceId::new(71);
+use crate::testkit::aggregate::{
+    BindingDrift, SEQUENCE, add_aggregate, add_aggregate_with_grouping, add_provider_scan,
+    aggregate_binding, properties,
+};
+use crate::testkit::plan::{dop, ty, version};
+use crate::testkit::unit_fixture::DefinitionFixture;
+use crate::*;
+use arrow_schema::DataType;
+use novarocks_expression_types::ExprKind;
 
 /// Plans with original call requests publish only on an observed caller
 /// control; this one never refuses.
@@ -42,147 +48,12 @@ fn with_requests(fragment: Fragment) -> Fragment {
 }
 
 fn with_requests_checked(fragment: Fragment) -> Result<Fragment, ValidationErrors> {
-    let fragment =
-        super::original_call_requests::with_original_relational_requests(fragment, &Unbounded);
-    let fragment = super::unit_fixture::with_immutable_relation_claims(fragment);
+    let fragment = crate::tests::original_call_requests::with_original_relational_requests(
+        fragment, &Unbounded,
+    );
+    let fragment = crate::testkit::unit_fixture::with_immutable_relation_claims(fragment);
     crate::validate_fragment_definition(&fragment)?;
     Ok(fragment)
-}
-
-#[derive(Clone, Copy)]
-enum BindingDrift {
-    None,
-    Function,
-    Overload,
-    StateFormat,
-}
-
-fn properties(distribution: Distribution) -> PhysicalProperties {
-    PhysicalProperties {
-        distribution,
-        row_multiplicity: RowMultiplicity::SingleCopy,
-        ordering: Box::default(),
-    }
-}
-
-fn aggregate_binding(phase: AggregatePhase, drift: BindingDrift) -> AggregateBinding {
-    let function_id = match drift {
-        BindingDrift::Function => "builtin/test_count_other/v1",
-        BindingDrift::None | BindingDrift::Overload | BindingDrift::StateFormat => {
-            "builtin/test_count/v1"
-        }
-    };
-    let overload = match drift {
-        BindingDrift::Overload => "i64-state-other",
-        BindingDrift::None | BindingDrift::Function | BindingDrift::StateFormat => "i64-state",
-    };
-    let state_format = match drift {
-        BindingDrift::StateFormat => "test_count/state-v2",
-        BindingDrift::None | BindingDrift::Function | BindingDrift::Overload => {
-            "test_count/state-v1"
-        }
-    };
-    AggregateBinding {
-        function: BoundFunction {
-            legacy_metadata: Some(crate::LegacyBindingMetadata {
-                semantic_parameters: Box::default(),
-                volatility: FunctionVolatility::Immutable,
-                argument_evaluation: FunctionArgumentEvaluation::Eager,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error:
-                    novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated,
-            }),
-            function_id: FunctionId::try_new(function_id).unwrap(),
-            overload: FunctionOverloadId::try_new(overload).unwrap(),
-            kind: FunctionKind::Aggregate,
-            argument_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
-                FunctionArgumentType::Value(ty(DataType::Int64, false)),
-            ])),
-            result_type: ty(DataType::Int64, false),
-        },
-        phase,
-        logical_argument_count: 1,
-        merge_state: Some(crate::AggregateMergeBinding {
-            state_interpretation: None,
-            state_argument_contract:
-                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
-            intermediate_type: ty(DataType::Binary, false),
-            state_format: AggregateStateFormatId::try_new(state_format).unwrap(),
-        }),
-    }
-}
-
-fn add_provider_scan(
-    builder: &mut FragmentBuilder,
-    field_types: &[ValueType],
-    output_properties: PhysicalProperties,
-) -> (NodeId, Vec<ValueId>) {
-    let binding = connector_binding();
-    let scan = builder.reserve_node_id().unwrap();
-    let columns = field_types
-        .iter()
-        .enumerate()
-        .map(|(ordinal, _)| ProviderColumnReference {
-            column_payload: encoded(
-                &binding,
-                ConnectorCodecCategory::ReadColumn,
-                u8::try_from(ordinal + 31).unwrap(),
-            ),
-        })
-        .collect::<Vec<_>>();
-    let values = columns
-        .iter()
-        .zip(field_types)
-        .map(|(column, value_type)| {
-            builder
-                .add_value(
-                    value_type.clone(),
-                    ValueOrigin::ProviderField {
-                        scan_node: scan,
-                        field: column.clone(),
-                    },
-                )
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    let mut relation = metadata_relation(&binding, columns[0].clone());
-    let Relation::Metadata(metadata) = &mut relation else {
-        unreachable!();
-    };
-    metadata.schema = columns
-        .iter()
-        .zip(field_types)
-        .map(|(column, value_type)| RelationField {
-            column: column.clone(),
-            ty: value_type.clone(),
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    metadata.provided_properties = output_properties.clone();
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: scan,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties,
-            output: OutputPort {
-                node: scan,
-                columns: values.clone().into_boxed_slice(),
-            },
-            kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(scan.get()),
-                relation: Box::new(relation),
-                provider_outputs: columns
-                    .into_iter()
-                    .zip(values.iter().copied())
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                residuals: Box::default(),
-            },
-        })
-        .unwrap();
-    (scan, values)
 }
 
 fn add_exchange_source(
@@ -231,141 +102,6 @@ fn add_exchange_source(
         })
         .unwrap();
     (node, imports)
-}
-
-fn add_aggregate(
-    builder: &mut FragmentBuilder,
-    input: NodeId,
-    group_inputs: &[ValueId],
-    argument: ValueId,
-    phase: AggregatePhase,
-    drift: BindingDrift,
-    distinct: bool,
-    call_id: AggregateCallId,
-    input_properties: PhysicalProperties,
-) -> (NodeId, Vec<ValueId>) {
-    add_aggregate_with_grouping(
-        builder,
-        input,
-        group_inputs,
-        argument,
-        phase,
-        drift,
-        distinct,
-        call_id,
-        input_properties,
-        if phase.produces_final_result() {
-            AggregateGrouping::Complete
-        } else {
-            AggregateGrouping::Partial
-        },
-    )
-}
-
-fn add_aggregate_with_grouping(
-    builder: &mut FragmentBuilder,
-    input: NodeId,
-    group_inputs: &[ValueId],
-    argument: ValueId,
-    phase: AggregatePhase,
-    drift: BindingDrift,
-    distinct: bool,
-    call_id: AggregateCallId,
-    input_properties: PhysicalProperties,
-    grouping: AggregateGrouping,
-) -> (NodeId, Vec<ValueId>) {
-    let node = builder.reserve_node_id().unwrap();
-    let group_by = group_inputs
-        .iter()
-        .map(|value| {
-            let expression = builder
-                .define(
-                    node,
-                    builder.value(*value).unwrap().ty.clone(),
-                    ExprKind::input(*value),
-                )
-                .unwrap();
-            let root = builder.root_definition(
-                node,
-                expression,
-                novarocks_scalar_types::EvaluationDemand::Value,
-                crate::RootScope::Port(0),
-            );
-            (root, *value)
-        })
-        .collect::<Vec<_>>();
-    let argument_type = if phase.consumes_logical_arguments() {
-        ty(DataType::Int64, false)
-    } else {
-        ty(DataType::Binary, false)
-    };
-    let argument_expression = builder
-        .define(node, argument_type, ExprKind::input(argument))
-        .unwrap();
-    let argument_expression = builder.root_definition(
-        node,
-        argument_expression,
-        novarocks_scalar_types::EvaluationDemand::Value,
-        crate::RootScope::Port(0),
-    );
-    let binding = aggregate_binding(phase, drift);
-    let output_type = if phase.produces_final_result() {
-        binding.function.result_type.clone()
-    } else {
-        binding
-            .merge_state
-            .as_ref()
-            .unwrap()
-            .intermediate_type
-            .clone()
-    };
-    let output_origin = if phase.produces_final_result() {
-        ValueOrigin::AggregateResult { call: call_id }
-    } else {
-        ValueOrigin::AggregateState {
-            call: call_id,
-            phase,
-        }
-    };
-    let output = builder.add_value(output_type, output_origin).unwrap();
-    let output_distribution = match input_properties.distribution {
-        Distribution::Singleton => Distribution::Singleton,
-        Distribution::Unconstrained
-        | Distribution::RoundRobin
-        | Distribution::Broadcast
-        | Distribution::Hash { .. }
-        | Distribution::ConditionalKey { .. }
-        | Distribution::BucketShuffle { .. } => Distribution::Unconstrained,
-    };
-    let mut columns = group_inputs.to_vec();
-    columns.push(output);
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: node,
-            inputs: Box::from([input]),
-            required_inputs: Box::from([input_properties]),
-            output_properties: properties(output_distribution),
-            output: OutputPort {
-                node,
-                columns: columns.clone().into_boxed_slice(),
-            },
-            kind: NodeKind::Aggregate {
-                group_by: group_by.into_boxed_slice(),
-                calls: Box::from([AggregateCall {
-                    filter_root: None,
-                    id: call_id,
-                    binding,
-                    arguments: Box::from([argument_expression]),
-                    distinct,
-                    order_by: Box::default(),
-                    output,
-                }]),
-                grouping,
-            },
-        })
-        .unwrap();
-    (node, columns)
 }
 
 fn add_edge(
@@ -649,7 +385,7 @@ fn aggregate_sequence_rejects_duplicate_finals() {
                     final_node,
                     state,
                     novarocks_scalar_types::EvaluationDemand::Value,
-                    crate::RootScope::Port(0),
+                    novarocks_expression_types::RootScope::Port(0),
                 )]),
                 distinct: false,
                 order_by: Box::default(),
@@ -856,138 +592,6 @@ fn intermediate_state_chain_reaches_its_partial_and_final() {
     plan.finish_observed(&Unbounded).unwrap();
 }
 
-fn invalid_finalization(
-    phase: AggregatePhase,
-    group_types: &[ValueType],
-    state_type: ValueType,
-    distribution: Distribution,
-    distinct: bool,
-) -> String {
-    let input_properties = properties(distribution);
-    let mut builder = FragmentBuilder::new(FragmentId::new(31));
-    let mut field_types = group_types.to_vec();
-    field_types.push(state_type);
-    let (scan, values) = add_provider_scan(&mut builder, &field_types, input_properties.clone());
-    let group_count = group_types.len();
-    let (aggregate, _) = add_aggregate(
-        &mut builder,
-        scan,
-        &values[..group_count],
-        values[group_count],
-        phase,
-        BindingDrift::None,
-        distinct,
-        AggregateCallId::new(31),
-        input_properties,
-    );
-    builder
-        .finish_fixture_definition(
-            aggregate,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap_err()
-        .to_string()
-}
-
-#[test]
-fn global_single_and_final_require_singleton_input() {
-    assert!(
-        invalid_finalization(
-            AggregatePhase::Single,
-            &[],
-            ty(DataType::Int64, false),
-            Distribution::RoundRobin,
-            false,
-        )
-        .contains("aggregate finalization lacks complete group co-location")
-    );
-    assert!(
-        invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
-            &[],
-            ty(DataType::Binary, false),
-            Distribution::RoundRobin,
-            false,
-        )
-        .contains("aggregate finalization lacks complete group co-location")
-    );
-}
-
-#[test]
-fn grouped_final_rejects_round_robin_input() {
-    assert!(
-        invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
-            &[ty(DataType::Int64, false)],
-            ty(DataType::Binary, false),
-            Distribution::RoundRobin,
-            false,
-        )
-        .contains("aggregate finalization lacks complete group co-location")
-    );
-}
-
-#[test]
-fn state_consuming_phase_rejects_distinct() {
-    assert!(
-        invalid_finalization(
-            AggregatePhase::Final { sequence: SEQUENCE },
-            &[],
-            ty(DataType::Binary, false),
-            Distribution::Singleton,
-            true,
-        )
-        .contains("state-consuming aggregate phase cannot apply DISTINCT again")
-    );
-}
-
-#[test]
-fn aggregate_call_identity_is_unique_across_a_fragment() {
-    let singleton = properties(Distribution::Singleton);
-    let mut builder = FragmentBuilder::new(FragmentId::new(32));
-    let (scan, inputs) = add_provider_scan(
-        &mut builder,
-        &[ty(DataType::Int64, false)],
-        singleton.clone(),
-    );
-    let call = AggregateCallId::new(41);
-    let (first, first_output) = add_aggregate(
-        &mut builder,
-        scan,
-        &[],
-        inputs[0],
-        AggregatePhase::Single,
-        BindingDrift::None,
-        false,
-        call,
-        singleton.clone(),
-    );
-    let (second, _) = add_aggregate(
-        &mut builder,
-        first,
-        &[],
-        *first_output.last().unwrap(),
-        AggregatePhase::Single,
-        BindingDrift::None,
-        false,
-        call,
-        singleton,
-    );
-
-    let error = builder
-        .finish_fixture_definition(
-            second,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("aggregate call identity must be unique within its fragment"));
-}
-
 #[derive(Clone, Copy, Debug)]
 enum GroupedReductionFixture {
     Valid,
@@ -1166,13 +770,13 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
             projection,
             key,
             novarocks_scalar_types::EvaluationDemand::Value,
-            crate::RootScope::Port(0),
+            novarocks_expression_types::RootScope::Port(0),
         );
         let state = b.root_definition(
             projection,
             state,
             novarocks_scalar_types::EvaluationDemand::Value,
-            crate::RootScope::Port(0),
+            novarocks_expression_types::RootScope::Port(0),
         );
         let output_key = if matches!(
             fixture,
@@ -1248,7 +852,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
                 topn,
                 state_expr,
                 novarocks_scalar_types::EvaluationDemand::Value,
-                crate::RootScope::Port(0),
+                novarocks_expression_types::RootScope::Port(0),
             )
         });
     let call = AggregateCall {
@@ -1270,7 +874,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
             topn,
             state_expr,
             novarocks_scalar_types::EvaluationDemand::Value,
-            crate::RootScope::Port(0),
+            novarocks_expression_types::RootScope::Port(0),
         )]);
         Box::from([call, duplicate])
     } else {
@@ -1285,7 +889,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
                     topn,
                     key_expr,
                     novarocks_scalar_types::EvaluationDemand::Value,
-                    crate::RootScope::Port(0),
+                    novarocks_expression_types::RootScope::Port(0),
                 ),
                 values[0],
             )]),
@@ -1302,7 +906,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         topn,
         order,
         novarocks_scalar_types::EvaluationDemand::Value,
-        crate::RootScope::Port(0),
+        novarocks_expression_types::RootScope::Port(0),
     );
     let output_state = if row_budget { values[1] } else { state };
     let ordered_value = if matches!(fixture, GroupedReductionFixture::StateRanking) {
@@ -1357,7 +961,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
             rows,
             order,
             novarocks_scalar_types::EvaluationDemand::Value,
-            crate::RootScope::Port(0),
+            novarocks_expression_types::RootScope::Port(0),
         );
         b.add_top_n(
             rows,
@@ -1397,7 +1001,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
         final_topn,
         order,
         novarocks_scalar_types::EvaluationDemand::Value,
-        crate::RootScope::Port(0),
+        novarocks_expression_types::RootScope::Port(0),
     );
     b.add_top_n(
         final_topn,
@@ -1507,30 +1111,4 @@ fn grouped_topn_rejects_missing_contributions_row_budgets_and_binding_drift() {
 pub(super) fn runtime_filter_grouped_utf8_fragment(nullable: bool) -> Fragment {
     let plan = grouped_reduction_plan(GroupedReductionFixture::Utf8Key(nullable)).unwrap();
     plan.fragments().values().next().unwrap().clone()
-}
-
-#[test]
-fn grouped_state_topn_key_domain_matches_comparison_and_partitioning() {
-    let comparator = OrderedComparisonAlgorithm::ScalarOrderV1;
-    for data_type in [
-        DataType::Boolean,
-        DataType::Int64,
-        DataType::Utf8,
-        DataType::Date32,
-    ] {
-        assert!(grouped_state_topn_key_supported(
-            comparator,
-            &ty(data_type, true)
-        ));
-    }
-    for data_type in [
-        DataType::Float64,
-        DataType::Binary,
-        DataType::FixedSizeBinary(16),
-    ] {
-        assert!(!grouped_state_topn_key_supported(
-            comparator,
-            &ty(data_type, false)
-        ));
-    }
 }

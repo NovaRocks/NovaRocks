@@ -15,52 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+//! Inspect unpublished request tables and replace private fragment or plan parts before extraction.
+
+use crate::testkit::package::{
+    Control, ParameterClaimSpec, assert_no_constant_package_equal, candidate_fixture_unit,
+    frozen_scan, package_admission, package_input, parameter_fragment,
+    parameter_fragment_with_claims, parameter_occurrences_fragment, parameter_unit, public_read,
+};
+use crate::testkit::plan::{
+    connector_binding, dop, encoded, finish_scan_relation, literal_fragment, metadata_relation,
+    single_fragment_runtime_filter_bindings, singleton, ty, version,
+};
+use crate::testkit::unit_fixture::DefinitionFixture;
+use crate::*;
+use arrow_schema::DataType;
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorReadRelationRecipeDraft, ConnectorValueType,
+    FrozenConnectorRead, FrozenConnectorScan, ScanColumnId, StaticScanAssignment, TupleDomain,
+};
+use novarocks_expression_types::{BoundFunction, ExprKind};
+use novarocks_scalar_types::{
+    ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase,
+    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
+    SemanticParameterId, SemanticParameterKey, SemanticParameterRef, SemanticParameterValue,
+    SemanticParameters,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_types::{
-    ConnectorReadRelationRecipeDraft, ConnectorValueType, FrozenConnectorRead, FrozenConnectorScan,
-    ScanColumnId, StaticScanAssignment, TupleDomain,
-};
-use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase, ControlShape,
-    EvaluationDemand, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
-    PureCompileControl, SemanticParameterId, SemanticParameterKey, SemanticParameterRef,
-    SemanticParameterValue, SemanticParameters,
-};
-
-use super::*;
-
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-// The selected test.parameter.zero fixture reads its exact frozen timezone
-// reference and returns its bounded byte length as a non-NULL Int64. These
-// are explicit fixture-owner
-// facts, not effects inferred from a general function's legacy four fields.
-fn parameter_fixture_effects(reference: SemanticParameterRef) -> CallEffects {
-    assert_eq!(reference.expected_key, SemanticParameterKey::TimeZone);
-    CallEffects {
-        value_stability: FunctionVolatility::Stable,
-        own_row_error: FunctionIntrinsicRowError::NoRowError,
-        failure_behavior: FunctionFailureBehavior::Propagate,
-        null_behavior: FunctionNullBehavior::CalledOnNull,
-        argument_control: ArgumentControl::Eager,
-        instance_state: FunctionInstanceState::None,
-        observable_effects: ObservableEffects::NONE,
-        environment: Box::from([reference]),
-        proof_scope: CallProofScope::Unconditional,
-    }
-}
-
-// Each test fragment explicitly declares no derived-domain witnesses.
-// This fixture table does not classify or authorize its provider predicates.
+mod borrowed_constructor;
 fn fixture_pruning_tables(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FrozenFragmentPruning> {
     plan.fragments()
         .keys()
@@ -111,31 +94,9 @@ fn extract(
     )
 }
 
-fn package_input(
-    fragment: Fragment,
-    fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
-) -> FragmentPackageInput {
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), Vec::new(), &Control).unwrap();
-    let parameters = SemanticParameters::default();
-    FragmentPackageInput {
-        constants: fixture_constants.for_fragment(&fragment),
-
-        version: version(),
-        pruning,
-        fragment,
-        cuts: FragmentCuts::default(),
-        result: None,
-        parameters,
-        scans: BTreeMap::new(),
-        writes: BTreeMap::new(),
-        annotations: Box::default(),
-        layouts: Default::default(),
-    }
-}
-
 #[test]
 fn extraction_requires_exact_expression_control_fragment_coverage() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(81),
         FragmentSink::Noop,
@@ -144,7 +105,7 @@ fn extraction_requires_exact_expression_control_fragment_coverage() {
     );
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &constants).unwrap();
     let packages = extract(
         &plan,
         &BTreeMap::new(),
@@ -182,7 +143,7 @@ fn extraction_requires_exact_expression_control_fragment_coverage() {
 
 #[test]
 fn extraction_requires_explicit_pruning_table_for_every_fragment() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(81),
         FragmentSink::Noop,
@@ -191,7 +152,7 @@ fn extraction_requires_explicit_pruning_table_for_every_fragment() {
     );
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     let parameters = SemanticParameters::default();
     let pruning = fixture_pruning_tables(&plan);
     let extract_with = |pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>| {
@@ -227,7 +188,7 @@ fn extraction_requires_explicit_pruning_table_for_every_fragment() {
 
 #[test]
 fn package_and_extraction_reject_pruning_table_fragment_identity_mismatch() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(81),
         FragmentSink::Noop,
@@ -243,7 +204,7 @@ fn package_and_extraction_reject_pruning_table_fragment_identity_mismatch() {
     );
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     // The map key is correct; the table's own exact fragment identity is not.
     assert_eq!(
         extract_fragment_packages(
@@ -265,7 +226,7 @@ fn package_and_extraction_reject_pruning_table_fragment_identity_mismatch() {
 }
 
 fn let_control_fixture(
-    fixture_constants: &mut crate::tests::constant_fixture::ConstantFixture,
+    fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> (Fragment, ExprId, ExprId, ExprId) {
     let mut builder = FragmentBuilder::new(FragmentId::new(83));
     let node = builder.reserve_node_id().unwrap();
@@ -310,13 +271,13 @@ fn let_control_fixture(
         node,
         root,
         novarocks_scalar_types::EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
+        novarocks_expression_types::RootScope::AllPorts,
     );
     let value_field_root_1 = builder.root_definition(
         node,
         left,
         novarocks_scalar_types::EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
+        novarocks_expression_types::RootScope::AllPorts,
     );
     builder
         .insert_node_unchecked(PhysicalNode {
@@ -347,7 +308,7 @@ fn let_control_fixture(
 
 #[test]
 fn package_rechecks_ordered_children_intrinsic_control_and_roots_with_reused_ids() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (original, root, left, right) = let_control_fixture(&mut constants);
     let checked = FragmentPackage::try_new(
         package_input(original.clone(), &mut constants),
@@ -427,7 +388,7 @@ impl PureCompileControl for FailureControl {
 
 #[test]
 fn package_and_extraction_keep_typed_control_failures_before_and_during_validation() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(81),
         FragmentSink::Noop,
@@ -437,7 +398,7 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
     let input = package_input(fragment.clone(), &mut fixture_constants);
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment).unwrap();
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     for failure in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
@@ -486,7 +447,7 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
 
 #[test]
 fn package_control_checks_correspondence_without_claiming_literal_content_identity() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (original, _) = literal_fragment(
         FragmentId::new(84),
         FragmentSink::Noop,
@@ -564,271 +525,8 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
 }
 
 #[test]
-fn package_preserves_actual_case_branch_guards_and_root_occurrences() {
-    use novarocks_scalar_types::GuardKind;
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let mut builder = FragmentBuilder::new(FragmentId::new(83));
-    let node = builder.reserve_node_id().unwrap();
-    let condition = builder
-        .define(
-            node,
-            ty(DataType::Boolean, false),
-            constants.boolean(true, &ty(DataType::Boolean, false)),
-        )
-        .unwrap();
-    let value = builder
-        .define(
-            node,
-            ty(DataType::Int64, false),
-            constants.i64(22, &ty(DataType::Int64, false)),
-        )
-        .unwrap();
-    let case = builder
-        .define(
-            node,
-            ty(DataType::Int64, true),
-            ExprKind::Case {
-                ieee_float_equality: false,
-                operand: None,
-                when_then: Box::from([(condition, value)]),
-                else_expr: None,
-            },
-        )
-        .unwrap();
-    let case_root = builder.root_definition(
-        node,
-        case,
-        EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
-    );
-    let condition_root = builder.root_definition(
-        node,
-        condition,
-        EvaluationDemand::Value,
-        crate::RootScope::AllPorts,
-    );
-    let output = [ty(DataType::Int64, true), ty(DataType::Boolean, false)]
-        .into_iter()
-        .enumerate()
-        .map(|(ordinal, ty)| {
-            builder
-                .add_value(
-                    ty,
-                    ValueOrigin::NodeOutput {
-                        node,
-                        output_ordinal: ordinal as u32,
-                    },
-                )
-                .unwrap()
-        })
-        .collect();
-    builder
-        .add_values(
-            node,
-            Box::from([Box::from([case_root, condition_root])]),
-            output,
-        )
-        .unwrap();
-    let fragment = builder
-        .finish_fixture_definition(
-            node,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    let source = fragment.nodes()[&node]
-        .expressions
-        .as_ref()
-        .unwrap()
-        .clone();
-    let package = FragmentPackage::try_new(
-        package_input(fragment, &mut constants),
-        package_admission(),
-        &Control,
-    )
-    .unwrap();
-    let unit = package.fragment().unit(node).unwrap();
-    assert!(std::ptr::eq(unit, source.as_ref()));
-    let flow = unit.control_flow();
-    assert_eq!(unit.root_use_ids().len(), 2);
-    let owner = unit.root_use_ids()[0];
-    let independent = unit.root_use_ids()[1];
-    let invocation = &flow.uses()[&owner];
-    assert_eq!(invocation.definition, case);
-    assert_eq!(
-        invocation.control,
-        ControlShape::Case {
-            simple: false,
-            arms: 1,
-            has_else: false
-        }
-    );
-    assert_eq!(invocation.arguments.len(), 2);
-    for (use_id, definition, demand, guard) in [
-        (
-            invocation.arguments[0],
-            condition,
-            EvaluationDemand::Value,
-            GuardKind::CaseWhen { arm: 0 },
-        ),
-        (
-            invocation.arguments[1],
-            value,
-            EvaluationDemand::Value,
-            GuardKind::CaseThen { arm: 0 },
-        ),
-    ] {
-        let child = &flow.uses()[&use_id];
-        assert_eq!(child.definition, definition);
-        assert_eq!(child.context.demand, demand);
-        let region = &flow.regions()[&child.context.region];
-        assert_eq!(region.parent, Some(invocation.context.region));
-        assert_eq!(
-            region.guard,
-            Some(novarocks_scalar_types::RegionGuard { owner, kind: guard })
-        );
-    }
-    assert_eq!(flow.uses()[&independent].definition, condition);
-    assert_eq!(
-        flow.uses()[&independent].context.demand,
-        EvaluationDemand::Value
-    );
-    // Each builder-authored root keeps its own unguarded region. The
-    // independent condition is not the CASE's guarded WHEN occurrence.
-    assert_ne!(
-        flow.uses()[&independent].context.region,
-        invocation.context.region
-    );
-    for root in [owner, independent] {
-        let region = &flow.regions()[&flow.uses()[&root].context.region];
-        assert_eq!(region.parent, None);
-        assert_eq!(region.guard, None);
-    }
-    assert_ne!(
-        flow.uses()[&independent].context.region,
-        flow.uses()[&invocation.arguments[0]].context.region
-    );
-    assert_ne!(independent, invocation.arguments[0]);
-}
-
-pub(super) fn frozen_scan(fragment: &Fragment) -> FrozenConnectorRead {
-    let NodeKind::Scan { relation, .. } = &fragment.nodes()[&fragment.root()].kind else {
-        unreachable!()
-    };
-    let read = relation.read();
-    let draft = ConnectorReadRelationRecipeDraft::try_new(
-        read.binding.clone(),
-        read.relation.clone(),
-        relation
-            .schema()
-            .iter()
-            .map(|field| field.column.column_payload.clone())
-            .collect(),
-    )
-    .unwrap();
-    let scan = FrozenConnectorScan::try_new(
-        draft,
-        vec![StaticScanAssignment::new(
-            Arc::from("v"),
-            ConnectorValueType::BigInt,
-        )],
-        TupleDomain::all(),
-        TupleDomain::all(),
-        None,
-        vec![],
-    )
-    .unwrap();
-    public_read(fragment, fragment.root(), scan).unwrap()
-}
-
-fn public_read(
-    fragment: &Fragment,
-    scan_id: NodeId,
-    scan: FrozenConnectorScan,
-) -> Result<FrozenConnectorRead, novarocks_connector_types::ConnectorError> {
-    use novarocks_connector_types::*;
-    let NodeKind::Scan {
-        relation,
-        provider_outputs,
-        ..
-    } = &fragment.nodes()[&scan_id].kind
-    else {
-        unreachable!()
-    };
-    let properties = relation.provided_properties();
-    let distribution = match properties.distribution {
-        Distribution::Unconstrained => ConnectorReadDistribution::Unconstrained,
-        Distribution::Singleton => ConnectorReadDistribution::Singleton,
-        Distribution::RoundRobin => ConnectorReadDistribution::RoundRobin,
-        _ => unreachable!("fixture uses no provider partitioned guarantee"),
-    };
-    let ordering = properties
-        .ordering
-        .iter()
-        .map(|key| {
-            ConnectorReadOrderingKey::new(
-                ScanColumnId::new(
-                    provider_outputs
-                        .iter()
-                        .position(|(_, value)| *value == key.value)
-                        .unwrap(),
-                ),
-                match key.direction {
-                    SortDirection::Ascending => ConnectorReadSortDirection::Ascending,
-                    SortDirection::Descending => ConnectorReadSortDirection::Descending,
-                },
-                match key.null_ordering {
-                    NullOrdering::First => ConnectorReadNullOrdering::First,
-                    NullOrdering::Last => ConnectorReadNullOrdering::Last,
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let (kind, coverage) = match relation.as_ref() {
-        Relation::Data(_) => (None, vec![]),
-        Relation::Metadata(metadata) => (
-            Some(ConnectorReadMetadataKind::try_new(metadata.kind.as_str())?),
-            metadata.coverage_evidence.to_vec(),
-        ),
-    };
-    let facts = ConnectorReadStaticFacts::try_new(
-        relation.read().input_version.clone(),
-        relation.selection_digest(),
-        ConnectorReadProperties::try_new(distribution, ordering)?,
-        ConnectorReadArtifactCoverage::NoArtifactInputs,
-        coverage,
-    )?;
-    let schema = arrow_schema::Schema::new(
-        relation
-            .schema()
-            .iter()
-            .enumerate()
-            .map(|(ordinal, field)| {
-                arrow_schema::Field::new(
-                    format!("v{ordinal}"),
-                    field.ty.data_type().clone(),
-                    field.ty.nullable(),
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    let public = ConnectorReadPublicFacts::try_new(
-        facts,
-        kind,
-        schema,
-        relation
-            .schema()
-            .iter()
-            .map(|field| field.ty.logical_type())
-            .collect(),
-    )?;
-    FrozenConnectorRead::try_new(scan, public)
-}
-
-#[test]
 fn package_extracts_metadata_without_losing_public_scan_facts() {
-    let fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let binding = connector_binding();
     let column = ProviderColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
@@ -844,7 +542,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
         key: "statistics.row_count".into(),
         value: "17".into(),
     });
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     let parameters = SemanticParameters::default();
     let scans = BTreeMap::from([(ProviderReadOccurrenceId::new(0), scan.clone())]);
     let packages = extract(&plan, &scans, &parameters, &BTreeMap::new()).unwrap();
@@ -870,7 +568,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
 
 #[test]
 fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_connector_types::{ConnectorValue, Domain};
     let binding = connector_binding();
     let column = ProviderColumnReference {
@@ -915,7 +613,7 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
     // they establish neither implication nor runtime pruning permission.
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
-    let plan = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let plan = crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     let packages = extract(
         &plan,
         &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
@@ -942,244 +640,8 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
 }
 
 #[test]
-fn package_refuses_missing_or_wrong_scan_node_facts() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let binding = connector_binding();
-    let column = ProviderColumnReference {
-        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
-    };
-    let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
-    let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    assert!(
-        FragmentPackage::try_new(input.clone(), package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("no complete frozen public facts")
-    );
-    input.scans.insert(fragment.root(), frozen_scan(&fragment));
-    FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    input
-        .scans
-        .insert(NodeId::new(u32::MAX), frozen_scan(&fragment));
-    assert!(
-        FragmentPackage::try_new(input, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("missing or non-scan node")
-    );
-}
-
-#[test]
-fn package_refuses_complete_public_source_drift() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_types::*;
-    let binding = connector_binding();
-    let column = ProviderColumnReference {
-        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
-    };
-    let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
-    let original = frozen_scan(&fragment);
-    for mutation in 0..7 {
-        let public = original.public_facts();
-        let source = public.source();
-        let properties = if mutation == 4 {
-            ConnectorReadProperties::try_new(ConnectorReadDistribution::RoundRobin, vec![]).unwrap()
-        } else if mutation == 5 {
-            ConnectorReadProperties::try_new(
-                source.properties().distribution().clone(),
-                vec![ConnectorReadOrderingKey::new(
-                    ScanColumnId::new(0),
-                    ConnectorReadSortDirection::Ascending,
-                    ConnectorReadNullOrdering::First,
-                )],
-            )
-            .unwrap()
-        } else {
-            source.properties().clone()
-        };
-        let source = ConnectorReadStaticFacts::try_new(
-            if mutation == 0 {
-                {
-                    let mut bytes = source.input_version().as_bytes().to_vec();
-                    bytes[0] ^= 1;
-                    ConnectorReadInputVersion::try_new(bytes).unwrap()
-                }
-            } else {
-                source.input_version().clone()
-            },
-            if mutation == 1 {
-                let mut digest = source.selection_digest();
-                digest[0] ^= 1;
-                digest
-            } else {
-                source.selection_digest()
-            },
-            properties,
-            source.artifact_coverage().clone(),
-            if mutation == 3 {
-                let mut bytes = source.coverage_evidence().to_vec();
-                bytes[0] ^= 1;
-                bytes
-            } else {
-                source.coverage_evidence().to_vec()
-            },
-        )
-        .unwrap();
-        let schema = if mutation == 6 {
-            arrow_schema::Schema::new(vec![arrow_schema::Field::new(
-                "v0",
-                DataType::Int64,
-                !public.schema().field(0).is_nullable(),
-            )])
-        } else {
-            public.schema().clone()
-        };
-        let public = ConnectorReadPublicFacts::try_new(
-            source,
-            if mutation == 2 {
-                Some(ConnectorReadMetadataKind::try_new("other").unwrap())
-            } else {
-                public.metadata_kind().cloned()
-            },
-            schema,
-            public.logical_types().to_vec(),
-        )
-        .unwrap();
-        let scan = FrozenConnectorRead::try_new(original.scan().clone(), public).unwrap();
-        let mut input = package_input(fragment.clone(), &mut fixture_constants);
-        input.scans.insert(fragment.root(), scan);
-        assert!(
-            FragmentPackage::try_new(input, package_admission(), &Control).is_err(),
-            "accepted public source drift {mutation}"
-        );
-    }
-}
-
-#[test]
-fn package_refuses_exact_relation_and_batch_contract_drift() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let binding = connector_binding();
-    let column = ProviderColumnReference {
-        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
-    };
-    let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
-    let frozen = frozen_scan(&fragment);
-    let scan = frozen.scan();
-    let recipe = scan.recipe();
-    for mutation in [0, 2] {
-        let mut columns = recipe.columns().to_vec();
-        if mutation == 0 {
-            columns[0] = encoded(&binding, ConnectorCodecCategory::ReadColumn, 8);
-        }
-        let draft = ConnectorReadRelationRecipeDraft::try_new(
-            recipe.binding().clone(),
-            recipe.relation().clone(),
-            columns,
-        )
-        .unwrap();
-        let malformed = FrozenConnectorScan::try_new(
-            draft,
-            if mutation == 2 {
-                vec![StaticScanAssignment::new(
-                    Arc::from("v"),
-                    ConnectorValueType::Varchar,
-                )]
-            } else {
-                scan.assignments().to_vec()
-            },
-            TupleDomain::all(),
-            TupleDomain::all(),
-            None,
-            vec![],
-        )
-        .unwrap();
-        let malformed = public_read(&fragment, fragment.root(), malformed);
-        if mutation == 2 {
-            assert!(malformed.is_err());
-            continue;
-        }
-        let mut input = package_input(fragment.clone(), &mut fixture_constants);
-        input.scans.insert(fragment.root(), malformed.unwrap());
-        assert!(
-            FragmentPackage::try_new(input, package_admission(), &Control).is_err(),
-            "mutation {mutation}"
-        );
-    }
-}
-
-#[test]
-fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let id = FragmentId::new(81);
-    let (fragment, value) =
-        literal_fragment(id, FragmentSink::Result, false, &mut fixture_constants);
-    let field = ResultField {
-        domain: crate::ResultValueDomain::Plain,
-        name: "v".into(),
-        alias: None,
-        value,
-        ty: fragment.values()[&value].ty.clone(),
-    };
-    let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    assert!(FragmentPackage::try_new(input.clone(), package_admission(), &Control).is_err());
-    input.result = Some(ResultPort {
-        fragment: id,
-        output: fragment.nodes()[&fragment.root()].output.clone(),
-        fields: Box::from([field]),
-    });
-    FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    let mut wrong_result = input.clone();
-    wrong_result.result.as_mut().unwrap().fields[0].ty =
-        wrong_result.result.as_ref().unwrap().fields[0]
-            .ty
-            .with_nullable(true)
-            .unwrap();
-    assert!(
-        FragmentPackage::try_new(wrong_result, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("result type differs")
-    );
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Node(FragmentId::new(82), fragment.root()),
-        key: "statistics.row_count".into(),
-        value: "17".into(),
-    }]);
-    assert!(
-        FragmentPackage::try_new(input, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("subject this plan does not have")
-    );
-}
-
-// Compare every owned fact and each original checked backing identity.
-// Equal addresses alone do not establish equality across different pools.
-fn assert_no_constant_package_equal(left: &FragmentPackage, right: &FragmentPackage) {
-    assert_eq!(
-        left.constants().entries().keys().collect::<Vec<_>>(),
-        right.constants().entries().keys().collect::<Vec<_>>()
-    );
-    for (id, pool) in left.constants().entries() {
-        let other = &right.constants().entries()[id];
-        assert_eq!(pool.backing_identity(), other.backing_identity());
-        assert_eq!(pool.value_type(), other.value_type());
-    }
-    assert_eq!(left.version(), right.version());
-    assert_eq!(left.fragment(), right.fragment());
-    assert_eq!(left.calls(), right.calls());
-    assert_eq!(left.pruning(), right.pruning());
-    assert_eq!(left.cuts(), right.cuts());
-    assert_eq!(left.result(), right.result());
-    assert_eq!(left.parameters(), right.parameters());
-    assert_eq!(left.scans(), right.scans());
-    assert_eq!(left.writes(), right.writes());
-    assert_eq!(left.annotations(), right.annotations());
-}
-
-#[test]
 fn remote_plan_statistics_do_not_grow_a_fragment_package() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, _) = literal_fragment(
         FragmentId::new(81),
         FragmentSink::Noop,
@@ -1188,7 +650,8 @@ fn remote_plan_statistics_do_not_grow_a_fragment_package() {
     );
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
-    let before = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let before =
+        crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment).unwrap();
     builder.add_annotation(PlanAnnotation {
@@ -1196,7 +659,8 @@ fn remote_plan_statistics_do_not_grow_a_fragment_package() {
         key: "optimizer.table_statistics".into(),
         value: "remote table statistics".repeat(100).into(),
     });
-    let after = crate::tests::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
+    let after =
+        crate::testkit::constant_fixture::publish_plan(builder, &fixture_constants).unwrap();
     let parameters = SemanticParameters::default();
     let before_packages =
         extract(&before, &BTreeMap::new(), &parameters, &BTreeMap::new()).unwrap();
@@ -1213,8 +677,8 @@ fn remote_plan_statistics_do_not_grow_a_fragment_package() {
 
 #[test]
 fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let (fragment, filter, second) = super::contract_regressions::scan_lineage_filter(
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
+    let (fragment, filter, second) = crate::testkit::runtime_filter::scan_lineage_filter(
         false,
         false,
         false,
@@ -1308,232 +772,6 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     }
 }
 
-#[test]
-fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let plan = super::runtime_filter_binding_contract::numbered_plan();
-    let fragment = plan.fragments()[&FragmentId::new(412)].clone();
-    let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    input.cuts = fragment_cuts(&plan, fragment.id()).unwrap();
-    let mut constant_work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
-            .unwrap();
-    input.constants =
-        crate::project_fragment_constants_observed(plan.constants(), &fragment, &mut constant_work)
-            .unwrap();
-    constant_work.finish().unwrap();
-    let package = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    assert_eq!(
-        package.cuts().runtime_filter_bindings,
-        input.cuts.runtime_filter_bindings
-    );
-    let refusal = |input: FragmentPackageInput| match FragmentPackage::try_new(
-        input,
-        package_admission(),
-        &Control,
-    ) {
-        Err(FragmentPackageError::Structure(errors)) => errors,
-        other => panic!("tampered binding table was not refused: {other:?}"),
-    };
-    let mut swapped = input.clone();
-    swapped.cuts.runtime_filter_bindings.swap(0, 1);
-    let errors = refusal(swapped);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings[0]"
-            && error
-                .message()
-                .starts_with("runtime-filter binding is out of numbering order")),
-        "{errors}"
-    );
-    let mut missing = input;
-    missing.cuts.runtime_filter_bindings = Box::default();
-    let errors = refusal(missing);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings"
-            && error.message() == "local producer 0 of runtime filter 410 has no binding"),
-        "{errors}"
-    );
-}
-
-fn parameter_fragment(reference: novarocks_scalar_types::SemanticParameterRef) -> Fragment {
-    parameter_occurrences_fragment(reference, 1)
-}
-
-// Proposal only: paste into package_contract.rs after reviewing the migration map.
-// This fixed fixture owns exactly test.parameter.zero. It is not a function dispatcher.
-#[derive(Clone, Copy)]
-struct ParameterClaimSpec {
-    reference: SemanticParameterRef,
-    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
-}
-
-fn parameter_occurrences_fragment(reference: SemanticParameterRef, occurrences: u32) -> Fragment {
-    let claims = vec![
-        ParameterClaimSpec {
-            reference,
-            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        };
-        occurrences as usize
-    ];
-    parameter_fragment_with_claims(reference, &claims, true)
-}
-
-fn parameter_fragment_with_claims(
-    definition_reference: SemanticParameterRef,
-    claims: &[ParameterClaimSpec],
-    keep_legacy_metadata: bool,
-) -> Fragment {
-    use novarocks_expression_types::{DefinitionControl, ExpressionCallClaim, RootScope};
-    use novarocks_scalar_types::CompileCheckpoints;
-    assert!(!claims.is_empty());
-    let mut builder = FragmentBuilder::new(FragmentId::new(81));
-    let node = builder.reserve_node_id().unwrap();
-    let value_type = ty(DataType::Int64, false);
-    let legacy_metadata = keep_legacy_metadata.then(|| crate::LegacyBindingMetadata {
-        volatility: FunctionVolatility::Stable,
-        argument_evaluation: FunctionArgumentEvaluation::Eager,
-        failure_behavior: FunctionFailureBehavior::Propagate,
-        intrinsic_row_error: FunctionIntrinsicRowError::NoRowError,
-        semantic_parameters: Box::from([definition_reference]),
-    });
-    let definition = builder
-        .unit(node)
-        .unwrap()
-        .add(
-            None,
-            value_type.clone(),
-            ExprKind::FunctionCall {
-                function: BoundFunction {
-                    function_id: FunctionId::try_new("test.parameter").unwrap(),
-                    overload: FunctionOverloadId::try_new("test.parameter.zero").unwrap(),
-                    kind: FunctionKind::Scalar,
-                    argument_types: novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
-                        Box::default(),
-                    ),
-                    result_type: value_type.clone(),
-                    legacy_metadata,
-                },
-                args: Box::default(),
-            },
-        )
-        .unwrap();
-    builder
-        .unit(node)
-        .unwrap()
-        .definition_control(
-            definition,
-            DefinitionControl {
-                shape: ControlShape::Eager,
-                temporal_sources: None,
-            },
-        )
-        .unwrap();
-    // The original zero-argument request remains authored before sealing.
-    // Keep its original source policy independently of the statement policy.
-    builder
-        .unit(node)
-        .unwrap()
-        .request(
-            definition,
-            novarocks_expression_types::PhysicalCallRequest {
-                json_path: None,
-                arguments: Box::default(),
-                logical_argument_count: 0,
-                expected_result_type: None,
-            },
-        )
-        .unwrap();
-    let mut roots = Vec::new();
-    let mut outputs = Vec::new();
-    for (ordinal, _) in claims.iter().enumerate() {
-        roots.push(
-            builder
-                .unit(node)
-                .unwrap()
-                .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
-                .unwrap(),
-        );
-        outputs.push(
-            builder
-                .add_value(
-                    value_type.clone(),
-                    ValueOrigin::NodeOutput {
-                        node,
-                        output_ordinal: u32::try_from(ordinal).unwrap(),
-                    },
-                )
-                .unwrap(),
-        );
-    }
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: node,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: singleton(),
-            output: OutputPort {
-                node,
-                columns: outputs.into_boxed_slice(),
-            },
-            kind: NodeKind::Values {
-                rows: Box::from([roots.into_boxed_slice()]),
-            },
-        })
-        .unwrap();
-    let ports = builder.node_ports(node).unwrap();
-    let draft = builder.take_unit_builder(node).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let sealed = draft.seal(ports, &mut work).unwrap();
-    assert_eq!(sealed.root_use_ids().len(), claims.len());
-    let authored = sealed
-        .root_use_ids()
-        .iter()
-        .zip(claims)
-        .map(|(&id, spec)| {
-            let invocation = &sealed.uses()[&id];
-            assert_eq!(invocation.definition, definition);
-            assert!(invocation.arguments.is_empty());
-            (
-                id,
-                ExpressionCallClaim {
-                    context: invocation.context,
-                    effects: parameter_fixture_effects(spec.reference),
-                    decimal_overflow_policy: spec.decimal_overflow_policy,
-                    temporal_source: None,
-                },
-            )
-        })
-        .collect();
-    let unit = sealed.finish(authored, &mut work).unwrap();
-    work.finish().unwrap();
-    builder.install_unit(node, Arc::new(unit)).unwrap();
-    builder
-        .finish_definition(
-            node,
-            FragmentSink::Noop,
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap()
-}
-
-fn parameter_unit(fragment: &Fragment) -> &novarocks_expression_types::BoundExprSet {
-    fragment.nodes()[&fragment.root()]
-        .expressions
-        .as_deref()
-        .unwrap()
-}
-
-// For valid claim/type changes, retain the actual previous unit as source custody.
-// UnitParts revalidation remains mandatory; this helper cannot publish a malformed unit.
-struct FixtureUnitSource {
-    _source: Arc<novarocks_expression_types::BoundExprSet>,
-}
-impl novarocks_scalar_types::ValueTypeStorageHold for FixtureUnitSource {}
-
 fn replace_fixture_unit(
     fragment: Fragment,
     node: NodeId,
@@ -1545,46 +783,9 @@ fn replace_fixture_unit(
     Ok(Fragment::from(fragment))
 }
 
-fn candidate_fixture_unit(
-    fragment: &Fragment,
-    node: NodeId,
-    change: impl FnOnce(&mut novarocks_expression_types::UnitParts),
-) -> Result<novarocks_expression_types::BoundExprSet, novarocks_expression_types::UnitError> {
-    use novarocks_expression_types::{BoundExprSet, UnitLimits, UnitParts};
-    use novarocks_scalar_types::{CompileCheckpoints, ValueTypeStorageLifetime};
-    let source = fragment.nodes()[&node]
-        .expressions
-        .as_ref()
-        .unwrap()
-        .clone();
-    let mut parts = UnitParts::new(
-        source.ports().to_vec().into_boxed_slice(),
-        source.definitions().to_vec().into_boxed_slice(),
-        source.roots().to_vec().into_boxed_slice(),
-        source.root_use_ids().to_vec().into_boxed_slice(),
-        source.control_flow().clone(),
-        source.claims().clone(),
-        source.requests().clone(),
-    )
-    .with_storage_lifetime(ValueTypeStorageLifetime::held(Arc::new(
-        FixtureUnitSource { _source: source },
-    )))?;
-    change(&mut parts);
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
-    let unit = BoundExprSet::try_from_parts_in(
-        parts,
-        UnitLimits {
-            expression_semantic_depth: crate::PlanLimits::FROZEN.expression_semantic_depth,
-        },
-        &mut work,
-    )?;
-    work.finish()?;
-    Ok(unit)
-}
-
 #[test]
 fn package_and_observed_plan_require_original_static_requests_and_keep_first_control_cause() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let source = package_window_fragment();
     let definition = *source.call_requests().entries().keys().next().unwrap();
     let mut parts = source.into_parts();
@@ -1667,7 +868,7 @@ fn package_and_observed_plan_require_original_static_requests_and_keep_first_con
 
 #[test]
 fn extraction_requires_frozen_call_table_for_every_fragment_even_without_calls() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     for fragment in [
         literal_fragment(
             FragmentId::new(81),
@@ -1680,7 +881,7 @@ fn extraction_requires_frozen_call_table_for_every_fragment_even_without_calls()
     ] {
         let mut builder = PlanBuilder::new(version());
         builder.add_fragment(fragment.clone()).unwrap();
-        let plan = crate::tests::constant_fixture::publish_plan(builder, &constants).unwrap();
+        let plan = crate::testkit::constant_fixture::publish_plan(builder, &constants).unwrap();
         let packages = extract(
             &plan,
             &BTreeMap::new(),
@@ -1722,7 +923,7 @@ fn extraction_requires_frozen_call_table_for_every_fragment_even_without_calls()
 
 #[test]
 fn package_empty_noncall_table_cannot_substitute_for_an_actual_call_occurrence() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let fragment = package_window_fragment();
     let site = PhysicalCallSite::Window {
         node: fragment.root(),
@@ -1748,7 +949,7 @@ fn package_empty_noncall_table_cannot_substitute_for_an_actual_call_occurrence()
 
 #[test]
 fn package_preserves_same_key_different_lexical_references_for_shared_definition_uses() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let first = SemanticParameterRef {
         id: SemanticParameterId::new(7),
         expected_key: SemanticParameterKey::TimeZone,
@@ -1888,7 +1089,7 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
 
 #[test]
 fn frozen_call_environment_is_the_only_package_dependency_authority() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let legacy = SemanticParameterRef {
         id: SemanticParameterId::new(7),
         expected_key: SemanticParameterKey::TimeZone,
@@ -2075,122 +1276,8 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
 }
 
 #[test]
-fn package_cannot_carry_whole_plan_display_annotations() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(81),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut input = package_input(fragment, &mut fixture_constants);
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Plan,
-        key: "optimizer.table_statistics".into(),
-        value: "peer facts".into(),
-    }]);
-    assert!(FragmentPackage::try_new(input, package_admission(), &Control).is_err());
-}
-
-#[test]
-fn writer_package_requires_the_exact_public_input_recipe() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_types::{
-        ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-        ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
-    };
-    let plan = super::sink_contract::finish_router_writer_plan(
-        super::sink_contract::RouterWriterShape::Valid,
-        &mut fixture_constants,
-    )
-    .unwrap();
-    let fragment = plan.fragments()[&FragmentId::new(722)].clone();
-    let writer_id = fragment.root();
-    let NodeKind::TableWriter { target } = &fragment.nodes()[&writer_id].kind else {
-        unreachable!()
-    };
-    let read_binding = connector_binding();
-    let binding = ConnectorWriteBinding::new(
-        read_binding.descriptor().clone(),
-        read_binding.catalog_handle().clone(),
-    );
-    let fields = target
-        .target_fields
-        .iter()
-        .map(|field| {
-            ConnectorWriteFieldBinding::new(
-                field.token,
-                arrow_schema::Field::new(
-                    field.provider_name.as_ref(),
-                    field.ty.data_type().clone(),
-                    field.ty.nullable(),
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    let write = ConnectorWriteRecipeDraft::try_new(
-        binding.clone(),
-        target.handle.clone(),
-        ConnectorWriteInputShape::Data {
-            fields: fields.clone(),
-        },
-    )
-    .unwrap();
-    let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    input.cuts = fragment_cuts(&plan, fragment.id()).unwrap();
-    assert!(
-        FragmentPackage::try_new(input.clone(), package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("no complete frozen public facts")
-    );
-    input.writes.insert(writer_id, write.clone());
-    FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    let mut wrong_node = input.clone();
-    wrong_node.writes.insert(NodeId::new(u32::MAX), write);
-    assert!(
-        FragmentPackage::try_new(wrong_node, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("missing or non-writer node")
-    );
-    for mutation in 0..3 {
-        let field = &fields[0];
-        let malformed = match mutation {
-            0 => ConnectorWriteFieldBinding::new(
-                ConnectorWriteFieldToken::from_bytes([8; 32]),
-                field.field().clone(),
-            ),
-            1 => ConnectorWriteFieldBinding::new(
-                field.token(),
-                arrow_schema::Field::new("different", DataType::Int64, false),
-            ),
-            _ => ConnectorWriteFieldBinding::new(
-                field.token(),
-                arrow_schema::Field::new("v", DataType::Utf8, false),
-            ),
-        };
-        let write = ConnectorWriteRecipeDraft::try_new(
-            binding.clone(),
-            target.handle.clone(),
-            ConnectorWriteInputShape::Data {
-                fields: vec![malformed],
-            },
-        )
-        .unwrap();
-        input.writes.insert(writer_id, write);
-        assert!(
-            FragmentPackage::try_new(input.clone(), package_admission(), &Control)
-                .unwrap_err()
-                .to_string()
-                .contains("input field occurrence")
-        );
-    }
-}
-
-#[test]
 fn writer_package_separates_declared_value_binding_from_provider_dictionary_facts() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_connector_types::{
         ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteInputShape,
         ConnectorWriteRecipeDraft,
@@ -2208,8 +1295,8 @@ fn writer_package_separates_declared_value_binding_from_provider_dictionary_fact
             .into(),
         )
     };
-    let plan = super::sink_contract::finish_router_writer_plan(
-        super::sink_contract::RouterWriterShape::Valid,
+    let plan = crate::testkit::router_writer::finish_router_writer_plan(
+        crate::testkit::router_writer::RouterWriterShape::Valid,
         &mut fixture_constants,
     )
     .unwrap();
@@ -2290,7 +1377,7 @@ fn writer_package_separates_declared_value_binding_from_provider_dictionary_fact
 #[test]
 fn extraction_preserves_per_occurrence_decimal_policy_and_package_receipt_identity() {
     use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let reference = SemanticParameterRef {
         id: SemanticParameterId::new(7),
         expected_key: SemanticParameterKey::TimeZone,
@@ -2354,114 +1441,6 @@ fn extraction_preserves_per_occurrence_decimal_policy_and_package_receipt_identi
 }
 
 #[test]
-fn parameter_free_actual_definitions_keep_original_control_at_every_package_boundary() {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let mut builder = FragmentBuilder::new(FragmentId::new(92));
-    let node = builder.reserve_node_id().unwrap();
-    let mut row = Vec::new();
-    let mut outputs = Vec::new();
-    for ordinal in 0..320 {
-        let definition = builder
-            .define(
-                node,
-                ty(DataType::Int64, false),
-                fixture_constants.i64(ordinal, &ty(DataType::Int64, false)),
-            )
-            .unwrap();
-        row.push(builder.root_definition(
-            node,
-            definition,
-            EvaluationDemand::Value,
-            crate::RootScope::AllPorts,
-        ));
-        outputs.push(
-            builder
-                .add_value(
-                    ty(DataType::Int64, false),
-                    ValueOrigin::NodeOutput {
-                        node,
-                        output_ordinal: ordinal as u32,
-                    },
-                )
-                .unwrap(),
-        );
-    }
-    builder
-        .add_values(
-            node,
-            Box::from([row.into_boxed_slice()]),
-            outputs.into_boxed_slice(),
-        )
-        .unwrap();
-    let fragment = builder
-        .finish_fixture_definition(
-            node,
-            FragmentSink::Noop,
-            PipelineDopDomain {
-                min: 1,
-                max: 1,
-                requires_power_of_two: false,
-            },
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    let input = package_input(fragment, &mut fixture_constants);
-    assert_eq!(parameter_unit(&input.fragment).definitions().len(), 320);
-    assert!(input.parameters.entries().is_empty());
-    struct Trace {
-        calls: std::sync::Mutex<Vec<u32>>,
-        refusal: Option<(usize, CompileControlError)>,
-    }
-    impl PureCompileControl for Trace {
-        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert!(units <= novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK);
-            let mut calls = self.calls.lock().unwrap();
-            calls.push(units);
-            match self.refusal.clone() {
-                Some((index, error)) if calls.len() == index + 1 => Err(error),
-                _ => Ok(()),
-            }
-        }
-    }
-    let good = Trace {
-        calls: Default::default(),
-        refusal: None,
-    };
-    FragmentPackage::try_new(input.clone(), package_admission(), &good).unwrap();
-    let trace = good.calls.into_inner().unwrap();
-    // The original entry is observed before the constant/resource and call
-    // passes. Those independently observed passes may add earlier callbacks;
-    // their positions are not a contract for the parameter count pass.
-    assert_eq!(trace.first(), Some(&0));
-    // Both actual 320-definition walks remain observed. Node/unit bookkeeping
-    // can move their tails; a complete 256-unit quantum is still bounded and visible.
-    assert!(
-        trace
-            .iter()
-            .filter(|&&units| units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)
-            .count()
-            >= 2
-    );
-    for index in 0..trace.len() {
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = Trace {
-                calls: Default::default(),
-                refusal: Some((index, error.clone())),
-            };
-            assert_eq!(
-                FragmentPackage::try_new(input.clone(), package_admission(), &control).unwrap_err(),
-                FragmentPackageError::Control(error)
-            );
-            assert_eq!(*control.calls.lock().unwrap(), trace[..=index]);
-        }
-    }
-}
-
-#[test]
 fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundary() {
     let fragment = parameter_fragment(SemanticParameterRef {
         id: SemanticParameterId::new(0),
@@ -2494,20 +1473,6 @@ fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundar
     }
 }
 
-// Explicit small-fixture source invoice and independent property projection
-// ceilings. These are test inputs, not a production default or MEM grant.
-fn package_admission() -> crate::FragmentPackageAdmission {
-    crate::FragmentPackageAdmission {
-        plan_limits: crate::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: crate::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 fn package_admissions(
     plan: &crate::PhysicalPlan,
 ) -> std::collections::BTreeMap<crate::FragmentId, crate::FragmentPackageAdmission> {
@@ -2515,71 +1480,6 @@ fn package_admissions(
         .keys()
         .map(|id| (*id, package_admission()))
         .collect()
-}
-
-#[test]
-fn exact_signature_without_legacy_metadata_uses_fresh_frozen_package_authority() {
-    let mut constants = crate::tests::constant_fixture::ConstantFixture::new();
-    let reference = SemanticParameterRef {
-        id: SemanticParameterId::new(7),
-        expected_key: SemanticParameterKey::TimeZone,
-    };
-    let fragment = parameter_fragment_with_claims(
-        reference,
-        &[ParameterClaimSpec {
-            reference,
-            decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        }],
-        false,
-    );
-    let unit = parameter_unit(&fragment);
-    let definition = &unit.definitions()[0];
-    let ExprKind::FunctionCall { function, .. } = &definition.kind else {
-        unreachable!()
-    };
-    assert_eq!(
-        function.require_legacy_metadata(),
-        Err(MissingLegacyBindingMetadata)
-    );
-    assert_eq!(unit.requests().len(), 1);
-    assert_eq!(unit.claims().len(), 1);
-    validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
-    let mut input = package_input(fragment, &mut constants);
-    input.parameters = SemanticParameters::try_new([(
-        reference.id,
-        SemanticParameterValue::TimeZone(
-            novarocks_scalar_types::TimeZoneKey::parse("UTC").unwrap(),
-        ),
-    )])
-    .unwrap();
-    let checked = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    assert_eq!(parameter_unit(checked.fragment()).claims().len(), 1);
-    assert!(checked.calls().entries().is_empty());
-    assert_eq!(checked.parameters().entries().len(), 1);
-    let ExprKind::FunctionCall { function, .. } =
-        &parameter_unit(checked.fragment()).definitions()[0].kind
-    else {
-        unreachable!()
-    };
-    assert!(function.legacy_metadata.is_none());
-    let error = candidate_fixture_unit(&input.fragment, input.fragment.root(), |parts| {
-        parts
-            .claims
-            .values_mut()
-            .next()
-            .unwrap()
-            .effects
-            .own_row_error = FunctionIntrinsicRowError::NotRowEvaluated;
-    })
-    .unwrap_err();
-    assert!(
-        matches!(error, novarocks_expression_types::UnitError::Effects(_)),
-        "{error:?}"
-    );
-}
-
-mod borrowed_constructor_tests {
-    include!("package_contract/borrowed_constructor_tests.rs");
 }
 
 fn package_window_fragment() -> Fragment {
@@ -2651,7 +1551,7 @@ fn package_window_fragment() -> Fragment {
         .with_call_requests_observed(
             vec![(
                 site,
-                crate::PhysicalCallRequest {
+                novarocks_expression_types::PhysicalCallRequest {
                     json_path: None,
                     arguments: Box::default(),
                     logical_argument_count: 0,

@@ -145,6 +145,16 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
     }
 }
 
+// The testkit and the development build must agree on availability.
+#[cfg(any(
+    all(novarocks_dev_controls, not(debug_assertions)),
+    all(not(novarocks_dev_controls), debug_assertions)
+))]
+compile_error!("novarocks_dev_controls must match debug_assertions");
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
+
 #[cfg(test)]
 mod tests;
 
