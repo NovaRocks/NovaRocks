@@ -111,7 +111,8 @@ fn complete_ordered_key_domains_keep_endpoint_nullability_and_global_bindings() 
                         .unwrap();
                     assert_eq!(actual, original.binding_id);
                 }
-                let definition = crate::testkit::units::root_type(&program, consumer.expr_id);
+                let definition =
+                    novarocks_local_compiler::testkit::units::root_type(&program, consumer.expr_id);
                 assert_eq!(
                     definition,
                     &novarocks_functions::FunctionArgumentType::Value(ty)
@@ -337,7 +338,8 @@ fn complete_ordered_foreign_producer_uses_validated_exchange_identity_lineage() 
     let [consumer] = runtime_filters.as_slice() else {
         panic!("one scan endpoint")
     };
-    let definition = crate::testkit::units::root_type(&consumer_program, consumer.expr_id);
+    let definition =
+        novarocks_local_compiler::testkit::units::root_type(&consumer_program, consumer.expr_id);
     assert_eq!(
         definition,
         &novarocks_functions::FunctionArgumentType::Value(nullable_int64(false))
@@ -598,19 +600,21 @@ fn complete_ordered_union_branches_and_local_group_lineage_keep_all_scan_endpoin
             ids.insert(original.binding_id);
             definitions.insert(consumer.expr_id);
             assert!(matches!(
-                crate::testkit::units::kind(&program, consumer.expr_id),
+                novarocks_local_compiler::testkit::units::kind(&program, consumer.expr_id),
                 StaticExprKind::Input
             ));
             assert_eq!(
-                crate::testkit::units::input_ordinal(&program, consumer.expr_id),
+                novarocks_local_compiler::testkit::units::input_ordinal(&program, consumer.expr_id),
                 0
             );
-            let (unit, root) = crate::testkit::units::compiled_root(&program, consumer.expr_id);
+            let (unit, root) =
+                novarocks_local_compiler::testkit::units::compiled_root(&program, consumer.expr_id);
             assert_eq!(
                 unit.scope(root.scope).unwrap().schema().as_ref(),
                 node.output_layout().schema().as_ref()
             );
-            let ty = crate::testkit::units::root_type(&program, consumer.expr_id);
+            let ty =
+                novarocks_local_compiler::testkit::units::root_type(&program, consumer.expr_id);
             let novarocks_functions::FunctionArgumentType::Value(ty) = ty else {
                 panic!("value root")
             };

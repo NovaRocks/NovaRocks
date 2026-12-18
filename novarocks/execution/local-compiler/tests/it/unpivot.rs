@@ -15,15 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression::StaticExprKind;
-use novarocks_expression_types::ExprKind;
-
-use super::*;
-use crate::testkit::units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
+use novarocks_local_compiler::testkit::units::{
+    PureUnitFixture, compiled_root, input_ordinal, kind,
+};
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole, ProgramChannelSite,
     ProgramNodeId, ProgramNodeKind, UnpivotConstant as LocalConstant,
@@ -37,15 +40,12 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
-use std::collections::BTreeSet;
-use std::{
-    collections::BTreeMap,
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
 struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -54,7 +54,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 #[derive(Clone, Copy)]
@@ -138,7 +138,7 @@ fn checked_list_pool(first: i32) -> ConstantPool {
         Arc::new(ty.try_to_field("original-special-list").unwrap()),
         ty,
         data,
-        crate::testkit::options().constants,
+        novarocks_local_compiler::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )
@@ -181,7 +181,7 @@ fn checked_map_pool() -> ConstantPool {
         Arc::new(ty.try_to_field("original-special-map").unwrap()),
         ty,
         array.to_data(),
-        crate::testkit::options().constants,
+        novarocks_local_compiler::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )
@@ -211,28 +211,28 @@ fn fixture(
         empty,
         vec![
             (
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &integer,
                     7,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 integer.clone(),
             ),
             (
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &nullable,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 nullable.clone(),
             ),
             (
-                crate::testkit::constants::utf8(
+                novarocks_local_compiler::testkit::constants::utf8(
                     &mut constants,
                     &FunctionValueType::new(DataType::Utf8, false),
                     "source",
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 FunctionValueType::new(DataType::Utf8, false),
             ),
@@ -335,7 +335,7 @@ fn fixture(
         field,
         scalar_type.clone(),
         data,
-        crate::testkit::options().constants,
+        novarocks_local_compiler::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )?;
@@ -348,11 +348,11 @@ fn fixture(
         ordinal: 2,
     };
     let literal = if matches!(shape, Shape::LiteralSource) {
-        Some(crate::testkit::constants::utf8(
+        Some(novarocks_local_compiler::testkit::constants::utf8(
             &mut constants,
             &FunctionValueType::new(DataType::Utf8, false),
             "authored-literal",
-            crate::testkit::options().constants,
+            novarocks_local_compiler::testkit::options().constants,
         ))
     } else {
         None
@@ -396,7 +396,10 @@ fn fixture(
         let list_pool_id = if index % 2 == 0 {
             let pool = checked_list_pool(index as i32);
             let ExprKind::Constant(reference) =
-                crate::testkit::constants::insert(&mut constants, pool.value(1).unwrap())
+                novarocks_local_compiler::testkit::constants::insert(
+                    &mut constants,
+                    pool.value(1).unwrap(),
+                )
             else {
                 unreachable!()
             };
@@ -527,7 +530,7 @@ fn fixture(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        crate::testkit::ADMISSION,
+        novarocks_local_compiler::testkit::ADMISSION,
         &Control,
     )?;
     Ok(Fixture {
@@ -546,7 +549,12 @@ fn compile(
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
         validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, functions, crate::testkit::options(), control)
+    compile_fragment(
+        validated,
+        functions,
+        novarocks_local_compiler::testkit::options(),
+        control,
+    )
 }
 
 #[test]
@@ -742,7 +750,7 @@ fn unpivot_selected_nested_constant_keeps_original_ordinal_complete_field_and_su
         .unwrap();
     assert!(
         actual
-            .exactly_equals_observed::<crate::unpivot::UnpivotLoweringError>(expected, || Control
+            .exactly_equals_observed::<Box<dyn std::error::Error>>(expected, || Control
                 .checkpoint(CompilePhase::Validate, 0)
                 .map_err(Into::into))
             .unwrap()
@@ -877,7 +885,7 @@ fn unpivot_full_compiler_preserves_each_original_control_prefix_and_ordinary_fai
                 let validated =
                     validate_fragment_providers(source.package.clone(), &providers, &Control)
                         .unwrap();
-                let mut options = crate::testkit::options();
+                let mut options = novarocks_local_compiler::testkit::options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();
                 compile_fragment(validated, &functions, options, control)
             } else {

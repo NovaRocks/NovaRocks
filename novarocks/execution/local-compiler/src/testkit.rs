@@ -60,7 +60,11 @@ pub const ADMISSION: FragmentPackageAdmission = FragmentPackageAdmission {
         max_projection_work: 16 * 1024 * 1024,
     },
 };
+pub mod assert_rows;
 pub mod cells;
 pub mod control;
 pub mod creator;
+pub mod ordering;
 pub mod project;
+pub mod runtime_filter;
+pub mod table_function;

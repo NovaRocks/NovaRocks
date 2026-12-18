@@ -20,65 +20,53 @@
 //! builtin UNNEST resolver and the frozen call effects from a fresh
 //! preparation by its installed owner, as the FE freezes them.
 
-use super::*;
-use arrow_array::{ListArray, types::Int64Type};
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use arrow_array::ListArray;
+use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_expression_types::LegacyBindingMetadata;
-use novarocks_expression_types::{ExprKind, PhysicalCallRequest, RootOrdinal, RootScope};
+use novarocks_expression_types::{
+    ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
+};
 use novarocks_functions::{
-    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
-    FunctionBindingRequest, FunctionKind, FunctionOverloadId, FunctionResultType,
-    PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
+    CallEffectInput, ConstantPool, FunctionArgument, FunctionBindingRequest, FunctionKind,
+    FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
-use novarocks_local_program::{
-    LocalProgram, ProgramCallSite, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
-    ProgramNodeKind, ProgramStateTemplate, TableFunctionOutputSlot,
-};
-use novarocks_physical_plan::StaticFunctionArgument;
+use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Fragment,
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, OutputPort,
     PhysicalCallSite, PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanLimits,
-    PlanVersionId, ResultField, ResultPort, TableFunctionOutput, ValueId, ValueOrigin,
-    passthrough_requirement,
+    PlanVersionId, ResultField, ResultPort, StaticFunctionArgument, TableFunctionOutput, ValueId,
+    ValueOrigin, passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
     RelationEffectContext, SemanticParameters,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-const VALUES: NodeId = NodeId::new(1);
-const TABLE: NodeId = NodeId::new(2);
+pub const VALUES: NodeId = NodeId::new(1);
+pub const TABLE: NodeId = NodeId::new(2);
 /// The fixture relation author assigns one real fragment-local call identity.
-const RELATIONAL_CALL: u32 = 1_000_000;
-const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
+pub const RELATIONAL_CALL: u32 = 1_000_000;
+pub const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
 
-struct Control;
+pub struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
     }
 }
 
-/// The sealed builtin UNNEST owner with its actually installed TableV1 kernel.
-fn unnest_catalog() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::relational(&[("unnest", FunctionKind::Table)])
-}
-
-/// A sealed catalog with no table kernel at all: only RAND is installed.
-fn rand_catalog() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
-}
-
-fn int64(nullable: bool) -> FunctionValueType {
+pub fn int64(nullable: bool) -> FunctionValueType {
     FunctionValueType::new(DataType::Int64, nullable)
 }
 
-fn list_type() -> FunctionValueType {
+pub fn list_type() -> FunctionValueType {
     FunctionValueType::new(
         DataType::List(Arc::new(Field::new("item", DataType::Int64, true))),
         true,
@@ -86,24 +74,24 @@ fn list_type() -> FunctionValueType {
 }
 
 /// One row: its key and one optional array per list column.
-type Row = (i64, [Option<Vec<Option<i64>>>; 2]);
+pub type Row = (i64, [Option<Vec<Option<i64>>>; 2]);
 
 /// One output occurrence of the table function.
 #[derive(Clone, Copy)]
-enum Out {
+pub enum Out {
     Key,
     Result(u32),
 }
 
-struct Shape {
-    lists: usize,
-    left_outer: bool,
-    outputs: Vec<Out>,
+pub struct Shape {
+    pub lists: usize,
+    pub left_outer: bool,
+    pub outputs: Vec<Out>,
     /// A table function with no outer input reads one constant list.
-    standalone: bool,
+    pub standalone: bool,
 }
 impl Shape {
-    fn inner(outputs: Vec<Out>) -> Self {
+    pub fn inner(outputs: Vec<Out>) -> Self {
         Self {
             lists: 1,
             left_outer: false,
@@ -153,14 +141,14 @@ fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
     builder.install_unit(node, Arc::new(unit)).unwrap();
 }
 
-struct Fixture {
-    package: Arc<FragmentPackage>,
-    output: Vec<ValueId>,
+pub struct Fixture {
+    pub package: Arc<FragmentPackage>,
+    pub output: Vec<ValueId>,
 }
 
 /// `Values(k, l0, l1, ...)` and `TableFunction(UNNEST(l0, l1, ...))` with the
 /// shape's outputs, published through a Result sink.
-fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
+pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
     let rows: [Row; 3] = [
         (1, [Some(vec![Some(10), Some(11)]), Some(vec![Some(7)])]),
         (2, [None, Some(vec![])]),
@@ -425,7 +413,7 @@ fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
     let fragment = fragment
         .with_call_requests_observed(entries, &Control)
         .unwrap();
-    let package = package(fragment, constants, &function, &request);
+    let package = package(catalog, fragment, constants, &function, &request);
     Fixture {
         package,
         output: columns,
@@ -433,6 +421,7 @@ fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
 }
 
 fn package(
+    catalog: &PureEngineFunctionCatalog,
     fragment: Fragment,
     constants: ConstantPools,
     function: &BoundTableFunction,
@@ -462,7 +451,7 @@ fn package(
         result_type: FunctionResultType::Relation(function.result_types.clone()),
         aggregate: None,
     });
-    let token = unnest_catalog()
+    let token = catalog
         .prepare_fresh(
             CallEffectInput {
                 context: context.into(),
@@ -546,7 +535,7 @@ fn package(
     )
 }
 
-fn try_compile(
+pub fn try_compile(
     package: Arc<FragmentPackage>,
     catalog: &PureEngineFunctionCatalog,
 ) -> Result<LocalProgram, FragmentCompileError> {
@@ -554,380 +543,4 @@ fn try_compile(
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package, &providers, &Control).unwrap();
     compile_fragment(validated, catalog, crate::testkit::options(), &Control)
-}
-
-fn compile(shape: &Shape) -> (LocalProgram, Fixture) {
-    let catalog = unnest_catalog();
-    let fixture = fixture(shape, &catalog);
-    let program = try_compile(Arc::clone(&fixture.package), &catalog)
-        .unwrap_or_else(|error| panic!("table function fragment compiles: {error}"));
-    (program, fixture)
-}
-
-/// The argument Project and the TableFunction of a compiled fixture.
-struct Lowered<'a> {
-    project: ProgramNodeId,
-    table: ProgramNodeId,
-    project_kind: &'a ProgramNodeKind,
-    table_kind: &'a ProgramNodeKind,
-}
-fn lowered(program: &LocalProgram) -> Lowered<'_> {
-    let nodes = program.graph().nodes();
-    let table = program.graph().root();
-    let ProgramNodeKind::TableFunction { input, .. } = nodes[table.index()].kind() else {
-        panic!("the table function is the root");
-    };
-    Lowered {
-        project: *input,
-        table,
-        project_kind: nodes[input.index()].kind(),
-        table_kind: nodes[table.index()].kind(),
-    }
-}
-
-/// The slot a Project output root reads, when that root is a plain slot read.
-fn root_slot(
-    program: &LocalProgram,
-    node: ProgramNodeId,
-    expression: u32,
-) -> Option<novarocks_local_program::SlotId> {
-    let ProgramNodeKind::Project { input, exprs, .. } =
-        program.graph().nodes()[node.index()].kind()
-    else {
-        return None;
-    };
-    let reference = exprs.get(expression as usize)?;
-    let unit = program.unit(reference.unit)?;
-    let root = unit.root(reference.root)?;
-    if !matches!(
-        unit.definitions().node(root.definition)?.kind(),
-        novarocks_expression::StaticExprKind::Input
-    ) {
-        return None;
-    }
-    let binding = unit.input(root.use_id)?;
-    program.graph().nodes()[input.index()]
-        .output_layout()
-        .slots()
-        .get(binding.ordinal as usize)
-        .copied()
-}
-
-#[test]
-fn table_function_lowers_to_an_argument_project_and_a_local_table_function() {
-    let (program, _) = compile(&Shape::inner(vec![Out::Key, Out::Result(0)]));
-    let nodes = program.graph().nodes();
-    assert_eq!(nodes.len(), 3);
-    let lowered = lowered(&program);
-    assert_eq!(lowered.project, ProgramNodeId::new(1));
-    assert_eq!(lowered.table, ProgramNodeId::new(2));
-    let ProgramNodeKind::Project {
-        input,
-        is_subordinate,
-        exprs,
-        ..
-    } = lowered.project_kind
-    else {
-        panic!("argument Project");
-    };
-    assert_eq!(*input, ProgramNodeId::new(0));
-    assert!(*is_subordinate);
-    assert_eq!(exprs.len(), 2, "one pass-through read and one argument");
-    let project_slots = nodes[1].output_layout().slots().to_vec();
-    let values_slots = nodes[0].output_layout().slots().to_vec();
-    let ProgramNodeKind::TableFunction {
-        input,
-        function_name,
-        param_slots,
-        outer_slots,
-        fn_result_slots,
-        fn_result_required,
-        is_left_join,
-        param_types,
-        ret_types,
-        output_slot_sources,
-    } = lowered.table_kind
-    else {
-        panic!("local TableFunction");
-    };
-    assert_eq!(*input, lowered.project);
-    assert_eq!(function_name.as_ref(), "builtin.table/unnest/v1");
-    assert_eq!(param_slots, &project_slots[1..]);
-    assert_eq!(outer_slots, &project_slots[..1]);
-    assert_eq!(fn_result_slots.len(), 1);
-    assert!(*fn_result_required);
-    assert!(!*is_left_join);
-    assert_eq!(param_types, &[list_type().data_type().clone()]);
-    assert_eq!(ret_types, &[DataType::Int64]);
-    assert_eq!(
-        output_slot_sources,
-        &[
-            TableFunctionOutputSlot::Outer {
-                slot: project_slots[0]
-            },
-            TableFunctionOutputSlot::Result { index: 0 },
-        ]
-    );
-    // The pass-through read is a compiler-authored slot read of the outer
-    // key; the argument root moved onto the Project reads the outer list.
-    assert_eq!(
-        root_slot(&program, lowered.project, 0),
-        Some(values_slots[0])
-    );
-    assert_eq!(
-        root_slot(&program, lowered.project, 1),
-        Some(values_slots[1])
-    );
-    // Only the argument Project references scalar roots; the relation owns its cursor call.
-    assert!(program.units().iter().all(|unit| unit.calls().is_empty()));
-    // The prepared call is the table function's own cursor lifecycle.
-    let Some(ProgramStateTemplate::TableCursor { node, kernel }) =
-        program.state_template(ProgramCallSite::Table {
-            node: lowered.table,
-        })
-    else {
-        panic!("prepared table cursor");
-    };
-    assert_eq!(node, lowered.table);
-    assert_eq!(kernel.contract().argument_types().len(), 1);
-    assert_eq!(kernel.contract().result_types(), &[int64(true)]);
-    let channels = program.channels();
-    assert_eq!(
-        channels.channel_type(ProgramChannelSite::TableResult {
-            node: lowered.table,
-            result: 0
-        }),
-        Some(&int64(true))
-    );
-    assert_eq!(
-        channels.channel_type(ProgramChannelSite::Layout {
-            node: lowered.table,
-            role: ProgramChannelLayoutRole::NodeOutput,
-            ordinal: 0
-        }),
-        Some(&int64(false))
-    );
-    // The published result labels are the root's.
-    let fields = nodes[2].output_layout().schema();
-    assert_eq!(fields.field(0).name(), "c0");
-    assert_eq!(fields.field(1).name(), "c1");
-}
-
-#[test]
-fn left_outer_table_function_publishes_nullable_results_over_exact_relation_channels() {
-    let shape = Shape {
-        left_outer: true,
-        ..Shape::inner(vec![Out::Result(0), Out::Key])
-    };
-    let (program, fixture) = compile(&shape);
-    let lowered = lowered(&program);
-    let ProgramNodeKind::TableFunction {
-        is_left_join,
-        output_slot_sources,
-        outer_slots,
-        ..
-    } = lowered.table_kind
-    else {
-        panic!("local TableFunction");
-    };
-    assert!(*is_left_join);
-    assert_eq!(
-        output_slot_sources,
-        &[
-            TableFunctionOutputSlot::Result { index: 0 },
-            TableFunctionOutputSlot::Outer {
-                slot: outer_slots[0]
-            },
-        ]
-    );
-    let channels = program.channels();
-    let output = |ordinal| {
-        channels
-            .channel_type(ProgramChannelSite::Layout {
-                node: lowered.table,
-                role: ProgramChannelLayoutRole::NodeOutput,
-                ordinal,
-            })
-            .cloned()
-    };
-    assert_eq!(output(0), Some(int64(true)), "a NULL-extended result");
-    assert_eq!(
-        output(1),
-        Some(int64(false)),
-        "the outer key keeps its type"
-    );
-    assert_eq!(
-        channels.channel_type(ProgramChannelSite::TableResult {
-            node: lowered.table,
-            result: 0
-        }),
-        Some(&int64(true))
-    );
-    let layout = program.graph().nodes()[lowered.table.index()].output_layout();
-    assert!(layout.schema().field(0).is_nullable());
-    assert_eq!(fixture.output.len(), 2);
-}
-
-#[test]
-fn zipped_arguments_share_one_pass_through_read_and_map_reordered_results() {
-    let shape = Shape {
-        lists: 2,
-        ..Shape::inner(vec![Out::Key, Out::Result(1), Out::Key, Out::Result(0)])
-    };
-    let (program, _) = compile(&shape);
-    let lowered = lowered(&program);
-    let ProgramNodeKind::Project { exprs, .. } = lowered.project_kind else {
-        panic!("argument Project");
-    };
-    assert_eq!(
-        exprs.len(),
-        3,
-        "one shared pass-through read and two arguments"
-    );
-    let ProgramNodeKind::TableFunction {
-        param_slots,
-        outer_slots,
-        fn_result_slots,
-        output_slot_sources,
-        ..
-    } = lowered.table_kind
-    else {
-        panic!("local TableFunction");
-    };
-    assert_eq!(param_slots.len(), 2);
-    assert_eq!(outer_slots.len(), 1);
-    assert_eq!(fn_result_slots.len(), 2, "every produced relation column");
-    assert_eq!(
-        output_slot_sources,
-        &[
-            TableFunctionOutputSlot::Outer {
-                slot: outer_slots[0]
-            },
-            TableFunctionOutputSlot::Result { index: 1 },
-            TableFunctionOutputSlot::Outer {
-                slot: outer_slots[0]
-            },
-            TableFunctionOutputSlot::Result { index: 0 },
-        ]
-    );
-    let layout = program.graph().nodes()[lowered.table.index()].output_layout();
-    let mut slots = layout.slots().to_vec();
-    slots.sort();
-    slots.dedup();
-    assert_eq!(
-        slots.len(),
-        4,
-        "each published occurrence is its own channel"
-    );
-    let channels = program.channels();
-    for result in 0..2 {
-        assert_eq!(
-            channels.channel_type(ProgramChannelSite::TableResult {
-                node: lowered.table,
-                result
-            }),
-            Some(&int64(true))
-        );
-    }
-}
-
-#[test]
-fn table_function_unknown_identity_is_not_a_capability_refusal() {
-    let fixture = fixture(
-        &Shape::inner(vec![Out::Key, Out::Result(0)]),
-        &unnest_catalog(),
-    );
-    let error = try_compile(fixture.package, &rand_catalog()).unwrap_err();
-    assert!(!error.is_unsupported());
-    assert!(matches!(
-        &error,
-        FragmentCompileError::Owner { error, .. }
-            if matches!(error.downcast_ref::<crate::expressions::ExpressionLoweringError>(),
-                Some(crate::expressions::ExpressionLoweringError::Specialization(
-                    novarocks_functions::FunctionSpecializationFailure::Binding(
-                        novarocks_functions::FunctionBindingError::UnknownFunction))))
-    ));
-}
-
-#[test]
-fn table_function_unknown_overload_is_not_a_capability_refusal() {
-    let catalog = unnest_catalog();
-    let fixture = fixture(&Shape::inner(vec![Out::Result(0)]), &catalog);
-    let mut node = fixture.package.fragment().nodes()[&TABLE].clone();
-    let NodeKind::TableFunction { function, .. } = &mut node.kind else {
-        panic!("expected the fixture table function")
-    };
-    let unknown = FunctionOverloadId::try_new("test.table/unknown-overload/v1").unwrap();
-    function.overload = unknown.clone();
-    let mut work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram)
-            .unwrap();
-    let error =
-        crate::table_function::admit_table_function(&node, &catalog, &mut work).unwrap_err();
-    assert!(!error.is_unsupported());
-    assert!(matches!(
-        &error,
-        FragmentCompileError::Owner { error, .. }
-            if matches!(error.downcast_ref::<crate::expressions::ExpressionLoweringError>(),
-                Some(crate::expressions::ExpressionLoweringError::Specialization(
-                    novarocks_functions::FunctionSpecializationFailure::Binding(
-                        novarocks_functions::FunctionBindingError::UnknownOverload(actual))))
-                    if actual == &unknown)
-    ));
-}
-
-/// Lookup-level coverage: a pure seal cannot contain a metadata-only entry.
-#[test]
-fn table_function_metadata_without_pure_owner_remains_a_capability_refusal() {
-    let catalog = unnest_catalog();
-    let fixture = fixture(&Shape::inner(vec![Out::Result(0)]), &catalog);
-    let NodeKind::TableFunction { function, .. } = &fixture.package.fragment().nodes()[&TABLE].kind
-    else {
-        panic!("expected the fixture table function")
-    };
-    let original = catalog
-        .metadata()
-        .definition("unnest", FunctionKind::Table)
-        .unwrap();
-    let metadata_only = novarocks_functions::FunctionDefinition::try_new_bound(
-        original.canonical_name(),
-        original.visibility(),
-        original.binding_declaration().unwrap().clone(),
-        Arc::new(original.binding_resolver().unwrap().clone()),
-    )
-    .unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(metadata_only).unwrap();
-    let metadata = builder.seal_bound().unwrap();
-    let error =
-        crate::table_function::table_function_abi(function, &metadata, &Control).unwrap_err();
-    assert!(error.is_unsupported());
-    assert!(matches!(
-        &error,
-        FragmentCompileError::Owner { error, .. }
-            if matches!(error.downcast_ref::<crate::expressions::ExpressionLoweringError>(),
-                Some(crate::expressions::ExpressionLoweringError::Specialization(
-                    novarocks_functions::FunctionSpecializationFailure::MissingPureImplementation(actual)))
-                    if actual == &function.overload)
-    ));
-}
-
-#[test]
-fn standalone_table_function_without_an_outer_input_is_refused_by_name() {
-    let shape = Shape {
-        standalone: true,
-        ..Shape::inner(vec![Out::Result(0)])
-    };
-    let fixture = fixture(&shape, &unnest_catalog());
-    let error = try_compile(fixture.package, &unnest_catalog()).unwrap_err();
-    assert!(
-        matches!(
-            error,
-            FragmentCompileError::Unsupported {
-                node: Some(TABLE),
-                feature: "standalone table function without an outer input",
-            }
-        ),
-        "{error}"
-    );
 }

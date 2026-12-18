@@ -16,17 +16,18 @@
 // under the License.
 
 //! Synthesized reads share the checked unit compiler with actual node units.
-use crate::testkit::units::{compiled_root, input_ordinal};
-use crate::{
-    FragmentCompileError,
-    union_lowering_tests::{self as fixture, Case},
-};
+
+use crate::union::{self as fixture, Case};
+use novarocks_local_compiler::FragmentCompileError;
+use novarocks_local_compiler::testkit::units::{compiled_root, input_ordinal};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, MAX_CONTROL_USE_REFERENCES,
     PureCompileControl,
 };
-use std::{collections::BTreeSet, sync::Mutex};
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
 #[derive(Default)]
 struct Control {
     trace: Mutex<Vec<(CompilePhase, u32)>>,

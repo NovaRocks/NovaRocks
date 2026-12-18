@@ -881,8 +881,4 @@ impl LoweredExpressions {
 }
 
 #[cfg(test)]
-#[path = "checked_reference_tests.rs"]
-pub(crate) mod checked_reference_tests;
-
-#[cfg(test)]
 mod tests;

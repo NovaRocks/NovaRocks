@@ -19,16 +19,15 @@
 //! package extraction: a Values producer streaming over one edge and an
 //! ExchangeSource consumer. Both sides compile independently.
 
-use crate::testkit::units::PureUnitFixture;
-use novarocks_expression::StaticExprKind;
-use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
-
-use crate::{
-    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
-};
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::{
+    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     BindingRequirement, DataStreamPartitionType, LimitScope, LocalProgram,
     ProgramChannelLayoutRole, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
@@ -45,7 +44,9 @@ use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PartitionCountParameterId,
     PartitionSpaceId, PureCompileControl,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 const PRODUCER: FragmentId = FragmentId::new(1);
 const CONSUMER: FragmentId = FragmentId::new(2);
@@ -134,16 +135,20 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     for (ordinal, literal) in [11, 22].into_iter().enumerate() {
         let field_type = if ordinal == 1 { &b_type } else { &ty };
         let literal = if conditional && ordinal == 1 {
-            crate::testkit::constants::null(&mut constants, field_type, options(None).constants)
+            novarocks_local_compiler::testkit::constants::null(
+                &mut constants,
+                field_type,
+                options(None).constants,
+            )
         } else if widened && ordinal == 1 {
-            crate::testkit::constants::boolean(
+            novarocks_local_compiler::testkit::constants::boolean(
                 &mut constants,
                 field_type,
                 true,
                 options(None).constants,
             )
         } else {
-            crate::testkit::constants::i64(
+            novarocks_local_compiler::testkit::constants::i64(
                 &mut constants,
                 field_type,
                 literal,
@@ -449,7 +454,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, crate::testkit::ADMISSION);
+        admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,
@@ -490,14 +495,14 @@ fn finish_units(builder: &mut FragmentBuilder) {
 
 // A real RAND-only sealed subset; the fixtures call no function.
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 fn options(root_sink_dop: Option<usize>) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(1).unwrap(),
         root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
-        ..crate::testkit::options()
+        ..novarocks_local_compiler::testkit::options()
     }
 }
 
@@ -939,9 +944,15 @@ fn repeated_conditional_imports_use_the_same_first_mask_and_hash_key_occurrence(
     let slots = root.output_layout().slots();
     assert_eq!(slots.len(), 3);
     assert_ne!(slots[0], slots[2]);
-    assert_eq!(crate::testkit::units::input_ordinal(&producer, applies), 0);
     assert_eq!(
-        crate::testkit::units::input_ordinal(&producer, branch.partition_exprs()[0]),
+        novarocks_local_compiler::testkit::units::input_ordinal(&producer, applies),
+        0
+    );
+    assert_eq!(
+        novarocks_local_compiler::testkit::units::input_ordinal(
+            &producer,
+            branch.partition_exprs()[0]
+        ),
         0
     );
     let unit = producer.unit(applies.unit).unwrap();
@@ -1008,7 +1019,7 @@ fn full_outer_exchange_input_packages(
                 &mut producer,
                 VALUES,
                 ty.clone(),
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &ty,
                     literal,
@@ -1209,7 +1220,7 @@ fn full_outer_exchange_input_packages(
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, crate::testkit::ADMISSION);
+        admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,

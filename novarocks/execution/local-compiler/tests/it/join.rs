@@ -20,14 +20,15 @@
 //! and explicit refusals. Fixtures are authored with the real physical
 //! builder and published as checked packages.
 
-use crate::testkit::units::PureUnitFixture;
-use novarocks_expression::StaticExprKind;
-use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
-
-use super::*;
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     JoinType, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
@@ -42,13 +43,10 @@ use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
     SemanticParameters,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -58,7 +56,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::LessThan)
+    crate::catalogue::predicate(novarocks_scalar_types::OperatorFunction::LessThan)
 }
 
 fn int64() -> FunctionValueType {
@@ -153,18 +151,18 @@ fn values(
                             node,
                             ty.clone(),
                             if canonical {
-                                crate::testkit::constants::binary(
+                                novarocks_local_compiler::testkit::constants::binary(
                                     constants,
                                     &ty,
                                     &cell.to_be_bytes(),
-                                    crate::testkit::options().constants,
+                                    novarocks_local_compiler::testkit::options().constants,
                                 )
                             } else {
-                                crate::testkit::constants::i64(
+                                novarocks_local_compiler::testkit::constants::i64(
                                     constants,
                                     &ty,
                                     *cell,
-                                    crate::testkit::options().constants,
+                                    novarocks_local_compiler::testkit::options().constants,
                                 )
                             },
                         )
@@ -391,7 +389,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
         .unwrap();
     for node in [LEFT, RIGHT, JOIN] {
         if builder.construction_unit(node).is_some() {
-            crate::testkit::scan::seal_fixture_node(
+            novarocks_local_compiler::testkit::scan::seal_fixture_node(
                 &catalogue,
                 &mut builder,
                 node,
@@ -460,7 +458,7 @@ fn publish(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -474,7 +472,12 @@ fn compile_with(
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, &functions(), crate::testkit::options(), control)
+    compile_fragment(
+        validated,
+        &functions(),
+        novarocks_local_compiler::testkit::options(),
+        control,
+    )
 }
 
 fn compile(package: &Arc<FragmentPackage>) -> LocalProgram {

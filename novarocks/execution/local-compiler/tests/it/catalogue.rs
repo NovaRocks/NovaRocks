@@ -17,12 +17,13 @@
 
 //! Real registrations limited to the calls authored by each lowering fixture.
 
+use novarocks_aggregate_functions::AggregateFunctions;
 use novarocks_functions::{
-    EngineFunctionCatalog, PureEngineFunctionCatalog,
-    testkit::{bundle_metadata, scalar_subset},
+    EngineFunctionCatalog, FunctionKind, PureEngineFunctionCatalog,
+    testkit::{bundle_metadata, installed_functions, scalar_subset},
 };
 use novarocks_numeric_functions::NumericFunctions;
-
+use novarocks_scalar_types::OperatorFunction;
 use novarocks_value_functions::ValueFunctions;
 use std::sync::LazyLock;
 
@@ -30,4 +31,35 @@ pub(super) fn controls(names: &[&str]) -> PureEngineFunctionCatalog {
     static METADATA: LazyLock<EngineFunctionCatalog> =
         LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &ValueFunctions]));
     scalar_subset(&METADATA, names)
+}
+
+pub(super) fn predicate(operator: OperatorFunction) -> PureEngineFunctionCatalog {
+    static VALUES: LazyLock<EngineFunctionCatalog> =
+        LazyLock::new(|| bundle_metadata(&[&ValueFunctions]));
+    scalar_subset(&VALUES, &[operator.catalog_name()])
+}
+
+pub(super) fn relational_metadata() -> &'static EngineFunctionCatalog {
+    static METADATA: LazyLock<EngineFunctionCatalog> = LazyLock::new(|| {
+        bundle_metadata(&[
+            &AggregateFunctions,
+            &novarocks_window_functions::WindowFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+        ])
+    });
+    &METADATA
+}
+
+pub(super) fn relational(calls: &[(&str, FunctionKind)]) -> PureEngineFunctionCatalog {
+    let metadata = relational_metadata();
+    installed_functions(|builder| {
+        for &(name, kind) in calls {
+            builder.register(metadata.definition(name, kind).unwrap().clone())?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn scan_functions() -> PureEngineFunctionCatalog {
+    predicate(OperatorFunction::GreaterThan)
 }

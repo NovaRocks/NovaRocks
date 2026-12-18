@@ -15,15 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression::StaticExprKind;
-use novarocks_expression_types::ExprKind;
-
-use super::*;
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
-    LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
+    LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
+    StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     BuildError, Distribution, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
@@ -32,20 +34,13 @@ use novarocks_physical_plan::{
     ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, ControlShape, FunctionArgumentType, FunctionValueType,
-    PureCompileControl, SemanticParameters,
+    CompileControlError, CompilePhase, ControlShape, EvaluationDemand, FunctionArgumentType,
+    FunctionValueType, PureCompileControl, SemanticParameters,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_expression_types::{RootOrdinal, RootScope};
-use novarocks_local_program::ProgramRootRef;
-use novarocks_scalar_types::EvaluationDemand;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 trait PureFixtureUnit {
     fn fixture_root(
@@ -120,7 +115,7 @@ impl PureCompileControl for Control {
 }
 
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 #[derive(Clone, Copy)]
@@ -179,17 +174,17 @@ pub(super) fn fixture(case: Case) -> Fixture {
                 FunctionValueType::new(DataType::Int64, branch == 1 && case.right_nullable)
             };
             let literal = if case.nested || (branch == 1 && case.right_nullable && column == 0) {
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &ty,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 )
             } else {
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &ty,
                     [[11, 22], [33, 44]][branch][column],
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 )
             };
             let expression = builder
@@ -376,11 +371,11 @@ pub(super) fn fixture(case: Case) -> Fixture {
             .fixture_root(
                 filter,
                 FunctionValueType::new(DataType::Boolean, false),
-                crate::testkit::constants::boolean(
+                novarocks_local_compiler::testkit::constants::boolean(
                     &mut constants,
                     &FunctionValueType::new(DataType::Boolean, false),
                     true,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 RootScope::Port(0),
                 EvaluationDemand::TruthOnly,
@@ -466,7 +461,7 @@ fn finish_package(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        crate::testkit::ADMISSION,
+        novarocks_local_compiler::testkit::ADMISSION,
         &Control,
     )
     .unwrap();
@@ -489,7 +484,12 @@ fn compile_package(
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, functions, crate::testkit::options(), control)
+    compile_fragment(
+        validated,
+        functions,
+        novarocks_local_compiler::testkit::options(),
+        control,
+    )
 }
 
 fn union_node(
@@ -936,11 +936,11 @@ fn nested_union_package(layers: usize) -> (Arc<FragmentPackage>, Vec<NodeId>) {
                     .fixture_root(
                         node,
                         integer.clone(),
-                        crate::testkit::constants::i64(
+                        novarocks_local_compiler::testkit::constants::i64(
                             &mut constants,
                             &integer,
                             number,
-                            crate::testkit::options().constants,
+                            novarocks_local_compiler::testkit::options().constants,
                         ),
                         RootScope::AllPorts,
                         EvaluationDemand::Value,

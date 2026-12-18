@@ -15,13 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression_types::ExprKind;
-
-use super::*;
-use crate::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole, ProgramChannelSite,
     ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
@@ -34,13 +35,10 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -50,7 +48,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 #[derive(Clone, Copy)]
@@ -135,20 +133,20 @@ fn fixture(
                 let ty =
                     FunctionValueType::new(DataType::Struct(vec![Arc::new(field)].into()), true);
                 (
-                    crate::testkit::constants::null(
+                    novarocks_local_compiler::testkit::constants::null(
                         &mut constants,
                         &ty,
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                     ty,
                 )
             } else {
                 (
-                    crate::testkit::constants::i64(
+                    novarocks_local_compiler::testkit::constants::i64(
                         &mut constants,
                         &integer,
                         11 + index as i64,
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                     integer.clone(),
                 )
@@ -337,7 +335,7 @@ fn fixture(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        crate::testkit::ADMISSION,
+        novarocks_local_compiler::testkit::ADMISSION,
         &Control,
     )?;
     Ok(Fixture {
@@ -377,7 +375,7 @@ fn repeat_nullable_replacement_preserves_nested_field_metadata_and_complete_chan
             .unwrap();
         assert!(
             actual
-                .exactly_equals_observed::<crate::repeat::RepeatLoweringError>(expected, || Control
+                .exactly_equals_observed::<Box<dyn std::error::Error>>(expected, || Control
                     .checkpoint(CompilePhase::LowerProgram, 0)
                     .map_err(Into::into))
                 .unwrap()
@@ -394,7 +392,12 @@ fn compile(
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
         validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, functions, crate::testkit::options(), control)
+    compile_fragment(
+        validated,
+        functions,
+        novarocks_local_compiler::testkit::options(),
+        control,
+    )
 }
 
 #[test]

@@ -15,160 +15,34 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::FragmentCompileError;
-use crate::testkit::values::{build, checked_pool, compile_options, providers};
-use crate::{compile_fragment, topn::lower_topn};
-use arrow_array::{ArrayRef, Int64Array, StringArray, StructArray};
+use arrow_array::{Array, ArrayRef, Int64Array, StringArray, StructArray};
+use arrow_schema::{DataType, Field};
+use novarocks_expression_types::{ExprKind, RootScope};
+use novarocks_local_compiler::testkit::fragment::*;
+use novarocks_local_compiler::testkit::ordering::*;
+use novarocks_local_compiler::testkit::values::{build, checked_pool, compile_options, providers};
+use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_local_program::{LocalSortMode, ProgramNodeId, ProgramNodeKind};
-use novarocks_physical_plan::NodeKind;
 use novarocks_physical_plan::{
-    NullOrdering, SortDirection, SortExpr, SortMode, TopNPhase, TopNSequenceId,
+    FragmentBuilder, FragmentPackage, NodeId, NodeKind, NullOrdering, SortDirection, SortExpr,
+    SortMode, TopNPhase, TopNSequenceId,
 };
-use novarocks_scalar_types::ValueLogicalType;
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, ValueLogicalType,
+};
+use std::sync::Arc;
 
 fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    compile_fragment(providers(package), &functions(), compile_options(), control)
-}
-fn builder_from(base: &FragmentPackage) -> FragmentBuilder {
-    let mut builder = FragmentBuilder::new(base.fragment().id());
-    for value in base.fragment().values().values() {
-        builder.insert_value(value.clone()).unwrap();
-    }
-    for node in base.fragment().nodes().values() {
-        builder.insert_node_unchecked(node.clone()).unwrap();
-    }
-    builder
-}
-fn complete(
-    mut input: FragmentPackageInput,
-    builder: FragmentBuilder,
-    root: NodeId,
-) -> Result<Arc<FragmentPackage>, Box<dyn std::error::Error>> {
-    let fragment = builder.finish_fixture(
-        root,
-        FragmentSink::Result,
-        PipelineDopDomain {
-            min: 1,
-            max: 1,
-            requires_power_of_two: false,
-        },
-        novarocks_physical_plan::StagePlacementPolicy::Singleton,
-    )?;
-    let output = fragment.nodes()[&root].output.clone();
-    let fields = output
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(index, &value)| ResultField {
-            domain: novarocks_physical_plan::ResultValueDomain::Plain,
-            name: format!("result-{index}").into(),
-            alias: Some(format!("original-{index}").into()),
-            value,
-            ty: fragment.values()[&value].ty.clone(),
-        })
-        .collect();
-    input.result = Some(ResultPort {
-        fragment: fragment.id(),
-        output,
-        fields,
-    });
-    input.fragment = fragment;
-    Ok(Arc::new(FragmentPackage::try_new(
-        input,
-        crate::testkit::ADMISSION,
-        &Control::good(),
-    )?))
-}
-fn package(
-    source: &ConstantPool,
-    keys: usize,
-    tail: bool,
-    limit: u64,
-    offset: u64,
-) -> Arc<FragmentPackage> {
-    phased(source, keys, tail, limit, offset, TopNPhase::Single)
-}
-/// The same ordinary TopN package with its frozen phase replaced. A partial or
-/// final phase without its pair is a checked single-fragment package; only
-/// whole-plan validation pairs a sequence.
-fn phased(
-    source: &ConstantPool,
-    keys: usize,
-    tail: bool,
-    limit: u64,
-    offset: u64,
-    phase: TopNPhase,
-) -> Arc<FragmentPackage> {
-    let base = super::sort_lowering_tests::package(source, keys, tail, SortMode::Global, true);
-    let mut input = (*base).clone().into_input();
-    let root = input.fragment.root();
-    let mut builder = FragmentBuilder::new(input.fragment.id());
-    for value in input.fragment.values().values() {
-        builder.insert_value(value.clone()).unwrap();
-    }
-    for node in input.fragment.nodes().values() {
-        let mut node = node.clone();
-        if node.id == NodeId::new(0) {
-            let NodeKind::TopN {
-                limit: old_limit,
-                offset: old_offset,
-                phase: old_phase,
-                ..
-            } = &mut node.kind
-            else {
-                panic!("actual ordinary TopN")
-            };
-            *old_limit = limit;
-            *old_offset = offset;
-            *old_phase = phase;
-        }
-        builder.insert_node_unchecked(node).unwrap();
-    }
-    // All roots are re-authored against this actual fragment, never borrowed from a changed body.
-    input.result = None;
-    complete(input, builder, root).unwrap()
-}
-fn component(
-    package: &FragmentPackage,
-    control: &dyn PureCompileControl,
-    missing: bool,
-) -> Result<(ProgramNodeKind, novarocks_local_program::StaticLayout), FragmentCompileError> {
-    let program = compile(Arc::new(package.clone()), &Control::good()).unwrap();
-    let layout = program.graph().nodes()[0].output_layout();
-    let physical = &package.fragment().nodes()[&NodeId::new(0)];
-    let NodeKind::TopN { order_by, .. } = &physical.kind else {
-        panic!("TopN")
-    };
-    let ProgramNodeKind::Sort {
-        order_by: local, ..
-    } = program.graph().nodes()[1].kind()
-    else {
-        panic!("compiled TopN")
-    };
-    let mut ids = order_by
-        .iter()
-        .zip(local)
-        .map(|(source, local)| (source.expr, local.expr))
-        .collect::<BTreeMap<_, _>>();
-    if missing {
-        ids.clear();
-    }
-    lower_topn(
-        &package.fragment().nodes()[&NodeId::new(0)],
-        ProgramNodeId::new(0),
-        layout,
-        &ids,
+    compile_fragment(
+        providers(package),
+        &crate::fragment_fixture::rng_subset(),
+        compile_options(),
         control,
     )
 }
-fn is_control(error: &FragmentCompileError, cause: CompileControlError) -> bool {
-    matches!(error,FragmentCompileError::Control(actual) if *actual==cause)
-}
-
 #[test]
 fn single_topn_public_compile_preserves_ordered_keys_root_occurrences_and_exact_source_layout() {
     let package = package(&integer_pool(), 3, false, 2, 1);
@@ -261,8 +135,7 @@ fn single_topn_zero_and_host_representable_max_rows_preserve_values_without_buff
         assert_eq!(*actual_offset, usize::try_from(offset).unwrap());
     }
     // A legal host conversion never replaces the original u64 sum validator.
-    let base =
-        super::sort_lowering_tests::package(&integer_pool(), 1, false, SortMode::Global, true);
+    let base = sort_package(&integer_pool(), 1, false, SortMode::Global, true);
     let mut input = (*base).clone().into_input();
     let root = input.fragment.root();
     let mut builder = FragmentBuilder::new(input.fragment.id());
@@ -405,11 +278,11 @@ fn topn_duplicate_passthrough_occurrences_keep_independent_slots_and_nested_fiel
     let observation = Control::good();
     assert!(
         output
-            .exactly_equals_observed::<crate::expressions::ExpressionLoweringError>(
+            .exactly_equals_observed::<Box<dyn std::error::Error>>(
                 &package.fragment().values()[&columns[1]].ty,
                 || observation
                     .checkpoint(CompilePhase::Validate, 1)
-                    .map_err(crate::expressions::ExpressionLoweringError::Control)
+                    .map_err(Into::into)
             )
             .unwrap()
     );
@@ -418,8 +291,7 @@ fn topn_duplicate_passthrough_occurrences_keep_independent_slots_and_nested_fiel
 #[test]
 fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_original_control_prefixes()
 {
-    let base =
-        super::sort_lowering_tests::package(&integer_pool(), 1, false, SortMode::Global, true);
+    let base = sort_package(&integer_pool(), 1, false, SortMode::Global, true);
     let mut input = (*base).clone().into_input();
     let mut builder = FragmentBuilder::new(input.fragment.id());
     for value in input.fragment.values().values() {
@@ -528,50 +400,6 @@ fn actual_closed_partial_final_topn_package_lowers_both_phases_and_keeps_origina
         })
         .collect::<Vec<_>>();
     assert_eq!(orders, [(1, 0), (2, 0)]);
-    let trace = baseline.trace();
-    for at in 1..=trace.len() {
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = Control::refusing(at, cause.clone());
-            assert!(is_control(
-                &compile(package.clone(), &control).unwrap_err(),
-                cause
-            ));
-            assert_eq!(control.trace(), trace[..at]);
-        }
-    }
-}
-
-#[test]
-fn topn_actual_public_and_shared_key_component_preserve_all_small_control_prefixes_and_ordinary_tail()
- {
-    let package = package(&integer_pool(), 2, false, 2, 1);
-    for missing in [false, true] {
-        let baseline = Control::good();
-        let result = component(&package, &baseline, missing);
-        assert_eq!(result.is_ok(), !missing);
-        let trace = baseline.trace();
-        assert!(trace.last().is_some_and(|(_, units)| *units > 0));
-        for at in 1..=trace.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let control = Control::refusing(at, cause.clone());
-                assert!(is_control(
-                    &component(&package, &control, missing).unwrap_err(),
-                    cause
-                ));
-                assert_eq!(control.trace(), trace[..at]);
-            }
-        }
-    }
-    let baseline = Control::good();
-    compile(package.clone(), &baseline).unwrap();
     let trace = baseline.trace();
     for at in 1..=trace.len() {
         for cause in [
@@ -748,78 +576,12 @@ fn partial_and_final_topn_keep_one_sort_order_root_per_occurrence() {
     }
 }
 
-#[test]
-fn topn_owner_refuses_a_partial_offset_and_a_grouped_state_reduction() {
-    let package = package(&integer_pool(), 1, false, 2, 1);
-    let program = compile(package.clone(), &Control::good()).unwrap();
-    let layout = program.graph().nodes()[0].output_layout();
-    let original = &package.fragment().nodes()[&NodeId::new(0)];
-    let NodeKind::TopN { order_by, .. } = &original.kind else {
-        panic!("actual ordinary TopN")
-    };
-    let ProgramNodeKind::Sort {
-        order_by: local, ..
-    } = program.graph().nodes()[1].kind()
-    else {
-        panic!("Sort")
-    };
-    let ids = order_by
-        .iter()
-        .zip(local)
-        .map(|(source, local)| (source.expr, local.expr))
-        .collect::<BTreeMap<_, _>>();
-    let sequence = TopNSequenceId::new(3);
-    // A partial offset would drop rows the final window needs.
-    let mut node = original.clone();
-    let NodeKind::TopN { phase, offset, .. } = &mut node.kind else {
-        unreachable!()
-    };
-    *phase = TopNPhase::Partial { sequence };
-    *offset = 1;
-    assert!(matches!(
-        lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
-        Err(FragmentCompileError::Invalid(
-            "partial TopN carries an offset before global completion"
-        ))
-    ));
-    // GroupedStates has a separate lowering owner; it cannot enter row-count lowering.
-    for phase in [TopNPhase::Partial { sequence }, TopNPhase::Single] {
-        let mut node = original.clone();
-        let NodeKind::TopN {
-            phase: actual,
-            offset,
-            reduction,
-            ..
-        } = &mut node.kind
-        else {
-            unreachable!()
-        };
-        *actual = phase;
-        *offset = 0;
-        *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
-            group_by: Box::default(),
-            calls: Box::default(),
-            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-        };
-        assert!(matches!(
-            lower_topn(&node, ProgramNodeId::new(0), layout, &ids, &Control::good()),
-            Err(FragmentCompileError::Invalid(
-                "row-count TopN physical kind differs"
-            ))
-        ));
-    }
-}
-
 /// `SELECT v0, v1 FROM lake ORDER BY v0 DESC NULLS FIRST LIMIT 2 OFFSET 1`
 /// as the planner splits it: a runtime-split provider scan pruned by a
 /// Partial TopN, gathered, and finished by its Final TopN. The whole plan is
 /// validated, so the sequence pairing is a checked fact, and each fragment
 /// compiles on its own.
 mod scan_split {
-    use super::super::UnitFixture;
-    use crate::{
-        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
-    };
     use arrow_schema::{DataType, Field, Schema};
     use bytes::Bytes;
     use novarocks_connector_api::{
@@ -828,6 +590,10 @@ mod scan_split {
     };
     use novarocks_connector_types::*;
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
+    use novarocks_local_compiler::testkit::fragment::UnitFixture;
+    use novarocks_local_compiler::{
+        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    };
     use novarocks_local_program::{
         KernelAbiVersion, LocalProgram, LocalSortMode, ProgramNodeKind, StaticSinkProgram,
     };
@@ -1177,7 +943,11 @@ mod scan_split {
             vec![],
         )
         .unwrap();
-        let public = crate::testkit::scan::typed_public_schema(source, None, public_schema());
+        let public = novarocks_local_compiler::testkit::scan::typed_public_schema(
+            source,
+            None,
+            public_schema(),
+        );
         let scans = BTreeMap::from([(
             ProviderReadOccurrenceId::new(0),
             FrozenConnectorRead::try_new(scan, public).unwrap(),
@@ -1189,7 +959,7 @@ mod scan_split {
                 id,
                 FrozenFragmentPruning::try_new(id, vec![], &Good).unwrap(),
             );
-            admissions.insert(id, crate::testkit::ADMISSION);
+            admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
         }
         extract_fragment_packages(
             &plan,
@@ -1210,7 +980,7 @@ mod scan_split {
             .expect("pure provider validation");
         compile_fragment(
             validated,
-            &super::functions(),
+            &crate::fragment_fixture::rng_subset(),
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(1).unwrap(),
                 root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
@@ -1289,161 +1059,4 @@ mod scan_split {
             Some(StaticSinkProgram::Result)
         ));
     }
-}
-
-#[test]
-fn grouped_topn_refuses_invalid_phase_offset_and_empty_keys_before_construction() {
-    let package = package(&integer_pool(), 1, false, 2, 0);
-    let original = &package.fragment().nodes()[&NodeId::new(0)];
-    let NodeKind::TopN { order_by, .. } = &original.kind else {
-        panic!("TopN")
-    };
-    let expr = order_by[0].expr;
-    let Some(value) = package
-        .fragment()
-        .root_expression(NodeId::new(0), expr)
-        .unwrap()
-        .kind
-        .input_value()
-    else {
-        panic!("direct key")
-    };
-    let sequence = TopNSequenceId::new(3);
-    for (phase, offset, empty) in [
-        (TopNPhase::Single, 0, false),
-        (TopNPhase::Partial { sequence }, 1, false),
-        (TopNPhase::Partial { sequence }, 0, true),
-    ] {
-        let mut node = original.clone();
-        let NodeKind::TopN {
-            phase: actual,
-            offset: actual_offset,
-            reduction,
-            ..
-        } = &mut node.kind
-        else {
-            unreachable!()
-        };
-        *actual = phase;
-        *actual_offset = offset;
-        *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
-            group_by: if empty {
-                Box::default()
-            } else {
-                Box::from([(expr, value)])
-            },
-            calls: Box::default(),
-            comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-        };
-        assert!(matches!(
-            crate::topn::admit_grouped_topn_shape(&node),
-            Err(FragmentCompileError::Invalid(
-                "GroupedTopN requires complete keys and a partial zero-offset input"
-            ))
-        ));
-        let mut request = |_| -> Result<(), std::convert::Infallible> {
-            panic!("reject the invalid contract before constructing values")
-        };
-        let mut opaque = |_| -> Result<(), std::convert::Infallible> {
-            panic!("reject the invalid contract before constructing values")
-        };
-        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut opaque,
-        );
-        let error = crate::topn::lower_grouped_topn_with_creation(
-            &package,
-            &node,
-            ProgramNodeId::new(0),
-            &BTreeMap::new(),
-            &[],
-            &Control::good(),
-            &mut creation,
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            crate::FragmentCreationError::Compile(FragmentCompileError::Invalid(
-                "GroupedTopN requires complete keys and a partial zero-offset input"
-            ))
-        ));
-    }
-}
-
-#[test]
-fn grouped_topn_rejects_a_key_outside_the_partition_domain() {
-    let pool = checked_pool(
-        Arc::new(
-            arrow_array::FixedSizeBinaryArray::try_from_iter(
-                [b"12345678", b"abcdefgh", b"87654321"].into_iter(),
-            )
-            .unwrap(),
-        ),
-        false,
-        ValueLogicalType::Physical,
-    );
-    // The original package is a valid row-count TopN. Only the private
-    // grouped lowering author receives this standalone contract input.
-    let package = package(&pool, 1, false, 2, 0);
-    let mut node = package.fragment().nodes()[&NodeId::new(0)].clone();
-    let NodeKind::TopN {
-        phase,
-        reduction,
-        order_by,
-        ..
-    } = &mut node.kind
-    else {
-        unreachable!()
-    };
-    let expr = order_by[0].expr;
-    let definition = package
-        .fragment()
-        .root_expression(NodeId::new(0), expr)
-        .unwrap();
-    let Some(value) = definition.kind.input_value() else {
-        unreachable!()
-    };
-    let comparator = novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1;
-    assert!(
-        !novarocks_scalar_types::PartitionHashAlgorithm::ExchangeV1
-            .supports_partition_value_type(&definition.ty)
-    );
-    assert!(!novarocks_physical_plan::grouped_state_topn_key_supported(
-        comparator,
-        &definition.ty
-    ));
-    *phase = TopNPhase::Partial {
-        sequence: TopNSequenceId::new(3),
-    };
-    *reduction = novarocks_physical_plan::TopNReduction::GroupedStates {
-        group_by: Box::from([(expr, value)]),
-        calls: Box::default(),
-        comparator,
-    };
-    let mut request =
-        |_| -> Result<(), std::convert::Infallible> { panic!("reject before value construction") };
-    let mut opaque =
-        |_| -> Result<(), std::convert::Infallible> { panic!("reject before value construction") };
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut opaque,
-    );
-    let error = crate::topn::lower_grouped_topn_with_creation(
-        &package,
-        &node,
-        ProgramNodeId::new(0),
-        &BTreeMap::new(),
-        &[novarocks_local_program::SlotId(0)],
-        &Control::good(),
-        &mut creation,
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        crate::FragmentCreationError::Compile(FragmentCompileError::Invalid(
-            "GroupedTopN key is not an exact supported direct value"
-        ))
-    ));
 }

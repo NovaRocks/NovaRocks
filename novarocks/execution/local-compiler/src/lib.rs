@@ -15,14 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg_attr(
-    test,
-    expect(
-        clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
-    )
-)]
-
 //! Pure fragment preparation. Provider validation is a distinct intermediate
 //! phase; its result is not a complete semantic validation or a LocalProgram.
 
@@ -42,8 +34,6 @@ mod exchange;
 mod expressions;
 mod generate_series;
 mod join;
-#[cfg(test)]
-mod join_lowering_tests;
 mod lowering;
 mod original_requests;
 mod project_metadata;
@@ -62,16 +52,7 @@ mod writer_statistics;
 mod window_lowering_tests;
 
 #[cfg(test)]
-mod repeat_lowering_tests;
-
-#[cfg(test)]
 mod writer_lowering_tests;
-
-#[cfg(test)]
-mod unpivot_lowering_tests;
-
-#[cfg(test)]
-mod assert_rows_lowering_tests;
 
 pub use lowering::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
@@ -242,22 +223,7 @@ mod topn;
 mod values;
 
 #[cfg(test)]
-mod exchange_lowering_tests;
-
-#[cfg(test)]
 mod scan_lowering_tests;
-
-#[cfg(test)]
-mod runtime_filter_lowering_tests;
-
-#[cfg(test)]
-mod union_flow_tests;
-
-#[cfg(test)]
-mod union_lowering_tests;
-
-#[cfg(test)]
-mod table_function_lowering_tests;
 
 #[cfg(test)]
 mod test_catalogue;
