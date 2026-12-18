@@ -396,8 +396,7 @@ pub(super) fn validate_definitions_with_lookup(
         FunctionOverloadId::validate_str(&definition.overload_id)
             .map_err(|_| invalid("binding header overload identity is invalid"))?;
         work.step()?;
-        // Both sole identity checks are O(1), with the existing 1024-byte
-        // owner bound. No character scan or allocated identity is introduced.
+        // Function and overload identity checks only inspect string emptiness.
         match (
             wire::FunctionKind::try_from(definition.kind),
             &definition.result,

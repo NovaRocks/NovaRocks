@@ -475,51 +475,80 @@ pub(crate) async fn plan_private_aggregate_refresh(
         .aggregate_sql_layout
         .as_ref()
         .ok_or_else(|| RefreshError::user("Aggregate refresh has no SQL state layout"))?;
+    let functions = source.function_catalog().as_ref();
     let availability =
         novarocks_sql::planning::mv::first_refresh::private_aggregate_plan_availability(
+            functions,
             candidate.canonical_query(),
             layout,
         );
-    let join_available =
-        private_aggregate_join_incremental_available(candidate.canonical_query(), layout);
+    let join_available = private_aggregate_join_incremental_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
     let union_available = private_aggregate_union_incremental_available(
+        functions,
         candidate.canonical_query(),
         layout,
         &candidate.aggregate_union_branches,
     );
-    let fan_in_available =
-        private_aggregate_fan_in_incremental_available(candidate.canonical_query(), layout);
-    let join_repair_operand =
-        private_aggregate_distinct_join_repair_operand(candidate.canonical_query(), layout);
+    let fan_in_available = private_aggregate_fan_in_incremental_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
+    let join_repair_operand = private_aggregate_distinct_join_repair_operand(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
     let (repair_kind, null_proof_operand) = if let Some(operand) =
-        private_aggregate_distinct_repair_operand_column(candidate.canonical_query(), layout)
-    {
+        private_aggregate_distinct_repair_operand_column(
+            functions,
+            candidate.canonical_query(),
+            layout,
+        ) {
         (Some(AggregateScopedRepairKind::Distinct), Some(operand))
-    } else if private_aggregate_scoped_extrema_available(candidate.canonical_query(), layout) {
+    } else if private_aggregate_scoped_extrema_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (Some(AggregateScopedRepairKind::IntegralExtrema), None)
-    } else if let Some(operand) =
-        private_aggregate_scoped_bigint_average_operand_column(candidate.canonical_query(), layout)
-    {
+    } else if let Some(operand) = private_aggregate_scoped_bigint_average_operand_column(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (
             Some(AggregateScopedRepairKind::BigintAverage),
             Some(operand),
         )
-    } else if private_aggregate_scoped_sketch_available(candidate.canonical_query(), layout) {
+    } else if private_aggregate_scoped_sketch_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (Some(AggregateScopedRepairKind::Sketch), None)
     } else {
         (None, None)
     };
-    let append_kind =
-        if private_aggregate_append_only_extrema_available(candidate.canonical_query(), layout) {
-            Some(AppendOnlyAggregateKind::Extrema)
-        } else if private_aggregate_append_only_sketch_available(
-            candidate.canonical_query(),
-            layout,
-        ) {
-            Some(AppendOnlyAggregateKind::Sketch)
-        } else {
-            None
-        };
+    let append_kind = if private_aggregate_append_only_extrema_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
+        Some(AppendOnlyAggregateKind::Extrema)
+    } else if private_aggregate_append_only_sketch_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
+        Some(AppendOnlyAggregateKind::Sketch)
+    } else {
+        None
+    };
     let inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
         .map_err(RefreshError::user)?;
     let same_source_endpoints = baseline.from.as_deref() == Some(inputs.inputs());

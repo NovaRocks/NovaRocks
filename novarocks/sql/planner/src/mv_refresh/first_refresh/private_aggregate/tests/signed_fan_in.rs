@@ -27,7 +27,9 @@ const FAN_IN: &str = "SELECT region, count(*) AS n, sum(value) AS total FROM
 fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
     let (query, catalog, layout) = fixture_with_sql(FAN_IN);
     assert!(fan_in::private_aggregate_fan_in_incremental_available(
-        &query, &layout
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &layout
     ));
     let pin = SqlMvSnapshotPin::from_entries_for_tests(&[
         (0, "ice.db.fact_east", 41, "east"),
@@ -43,9 +45,15 @@ fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
     let target = state_target(&catalog);
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let analyze = |windows: &[join_delta_source::SqlMvPrivateAggregateSourceWindow]| {
-        let artifact =
-            prepare_private_aggregate_state_build(&query, &pin, &layout, Some("ice"), "db")
-                .unwrap();
+        let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &pin,
+            &layout,
+            Some("ice"),
+            "db",
+        )
+        .unwrap();
         assert!(artifact.has_exact_aggregate_fan_in);
         super::super::super::analyze_private_aggregate_producer(
             artifact.physical,

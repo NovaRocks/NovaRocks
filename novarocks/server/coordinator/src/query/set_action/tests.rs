@@ -27,7 +27,7 @@ use novarocks_query::sql::session::registry::{
 };
 use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
 use novarocks_query::statement_kind::StatementKind;
-use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
+use novarocks_sql::compiler::SqlCancellationObservation;
 use novarocks_workload_control::{
     ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -168,18 +168,19 @@ impl Fixture {
         mutation: SessionPropertyMutation,
         control: SqlCompileControl,
     ) -> SessionPropertyCpuInput {
-        let functions: Arc<dyn SqlFunctionCatalog> =
-            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
+        use crate::fixtures::functions::{Numeric, Text};
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &Numeric, &Text,
+            ]);
+
         SessionPropertyCpuInput {
             source,
             mutation,
             staged: self.live.clone(),
             statement_time: crate::application::test_statement_time(),
             registry: Arc::clone(&self.registry),
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
+            interpreter: Arc::new(interpreter),
             control,
             scope: self.root.owner.scope(),
             window: self.window.clone(),

@@ -348,6 +348,8 @@ impl StatisticsPlanCpuInput {
         )
         .unwrap();
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         Self {
             execution: QueryExecutionContext::new(
                 novarocks_cluster_types::ClusterRole::Coordinator,
@@ -368,11 +370,8 @@ impl StatisticsPlanCpuInput {
             fact,
             access: Some(access),
             program: Some(program),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions: Arc::new(sealed.metadata().clone()),
+            sealed_functions: sealed,
             constant_policy: crate::application::test_constant_policy(),
             static_plan_carrier: CompiledPackageCarrier::for_test(
                 novarocks_physical_plan::FragmentPackageAdmission {

@@ -39,3 +39,9 @@ FROM (VALUES BIGINT '2') t(x);
 -- @statement_stats=nodes>=1
 SELECT approx_percentile(x, DOUBLE '1', DOUBLE '0.5') AS median
 FROM (VALUES BIGINT '2') t(x);
+
+-- query 4
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT approx_percentile(DISTINCT x, DOUBLE '1', DOUBLE '0.5')
+FROM (VALUES BIGINT '2') t(x);

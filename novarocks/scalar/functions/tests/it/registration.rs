@@ -2609,8 +2609,24 @@ fn exact_common_uses_recursive_leaves_and_bypasses_them_for_identical_layouts() 
 
 #[test]
 fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
-    use novarocks_functions::{PureKernelAbi, builtin::collection_lambda};
-    let signature = collection_lambda::signature("array_sort").unwrap();
+    use novarocks_functions::{
+        PureKernelAbi,
+        authoring::collection_lambda::{
+            CollectionLambdaSignature, FixedBody, PrepareCollectionLambda, ResultShape,
+        },
+    };
+    let signature = CollectionLambdaSignature::new(
+        "comparator_test",
+        false,
+        2,
+        "(array(T),function(T,T,integer))",
+        "array(T)",
+        Some(FixedBody::Integer),
+        ResultShape::Collection,
+    )
+    .unwrap();
+    let prepare: PrepareCollectionLambda =
+        |_, _, _| unreachable!("registration does not prepare kernels");
     for lambda_first in [true, false] {
         for installed in [false, true] {
             let mut builder = EngineFunctionCatalogBuilder::new();
@@ -2618,8 +2634,8 @@ fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
                 builder
                     .register_partial_collection_lambda(
                         "comparator",
-                        signature,
-                        installed.then_some(collection_lambda::prepare_kernel),
+                        signature.clone(),
+                        installed.then_some(prepare),
                     )
                     .unwrap();
             };
@@ -3018,4 +3034,127 @@ fn empty_display_forms_still_require_each_original_overload_key_once() {
     declaration
         .with_public_signatures([empty, (identity(&b), vec![form])])
         .unwrap();
+}
+
+#[test]
+fn equal_declarations_do_not_authorize_another_candidate_order() {
+    let (a, b) = varchar_signatures();
+    let catalogs = [(&a, &b), (&b, &a)].map(|(left, right)| {
+        bound([(
+            "same",
+            part(vec![
+                batch_overload(left.clone()),
+                batch_overload(right.clone()),
+            ]),
+        )])
+    });
+    let [left, right] = &catalogs;
+    assert_eq!(
+        left.definitions()[0].binding_declaration(),
+        right.definitions()[0].binding_declaration()
+    );
+    for (metadata, foreign, winner) in [(left, right, &b), (right, left, &a)] {
+        let catalog = installed(metadata);
+        let selected = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &char_argument())
+            .bind(&Control)
+            .unwrap();
+        assert_eq!(selected.selected.overload, identity(winner));
+        let error = copy_definitions(metadata)
+            .seal_checked_pure(foreign.checked_pure_installations())
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            PureCatalogError::CheckedInstallationMismatch {
+                reason: "checked entries do not share the original binding author",
+                ..
+            }
+        ));
+    }
+}
+
+#[test]
+fn display_forms_neither_choose_candidates_nor_override_volatile_execution() {
+    use novarocks_functions::FunctionPublicSignature;
+    let mut integer = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    integer.omit_public_signature();
+    let mut double = fixed(TypeSpec::Float64, TypeSpec::Float64);
+    double.set_public_forms(
+        ["real", "double"]
+            .map(|ty| {
+                let mut form = FunctionPublicSignature::new(ty, "double", ty);
+                form.deterministic = Some(true);
+                form
+            })
+            .to_vec(),
+    );
+    let mut floating = batch_overload(double.clone());
+    floating.effects.value_stability = FunctionVolatility::Volatile;
+    let mut boolean = batch_overload(fixed(TypeSpec::Boolean, TypeSpec::Boolean));
+    boolean.effects.value_stability = FunctionVolatility::Volatile;
+    let metadata = bound([(
+        "display",
+        part(vec![batch_overload(integer.clone()), floating, boolean]),
+    )]);
+    let catalog = installed(&metadata);
+    let rows = catalog.public_function_overloads().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 3);
+    let mut aliases = 0;
+    for row in rows {
+        if row.overload_id == &identity(&double) {
+            aliases += 1;
+            assert!(row.deterministic);
+            assert_eq!(row.description, row.argument_types);
+        } else {
+            assert_eq!(row.argument_types, "boolean");
+            assert!(!row.deterministic);
+        }
+    }
+    assert_eq!(aliases, 2);
+    for (signature, ty, stability) in [
+        (integer, DataType::Int64, FunctionVolatility::Immutable),
+        (double, DataType::Float64, FunctionVolatility::Volatile),
+    ] {
+        let args = [argument(FunctionValueType::new(ty, false))];
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+        let pair = certify_pair(&case, &identity(&signature));
+        assert_eq!(pair.call_effects().value_stability, stability);
+    }
+}
+
+#[test]
+fn diagnostic_subsets_do_not_add_candidates_or_installations() {
+    use novarocks_functions::{NameDiagnostic, testkit::scalar_subset};
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder
+        .register_name_diagnostic("missing", NameDiagnostic::AnalyzeLambdaArgument)
+        .unwrap();
+    assert!(
+        builder
+            .register_name_diagnostic("missing", NameDiagnostic::Unavailable)
+            .is_err()
+    );
+    builder
+        .register_partial_scalar(
+            "sample",
+            part(vec![batch_overload(fixed(
+                TypeSpec::Int64,
+                TypeSpec::Int64,
+            ))]),
+        )
+        .unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let subset = scalar_subset(&metadata, &["missing"]);
+    assert_eq!(
+        subset.metadata().name_diagnostic("missing"),
+        Some(&NameDiagnostic::AnalyzeLambdaArgument)
+    );
+    assert!(subset.metadata().definitions().is_empty());
+    assert_eq!(subset.public_function_overloads().count(), 0);
+    assert_eq!(subset.metadata().checked_pure_installations().count(), 0);
+    assert!(
+        scalar_subset(&metadata, &[NAME])
+            .metadata()
+            .name_diagnostic("missing")
+            .is_none()
+    );
 }

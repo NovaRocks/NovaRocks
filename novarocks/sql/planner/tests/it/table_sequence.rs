@@ -30,10 +30,11 @@ use novarocks_sql::compiler::{
 use crate::fixtures::{session, table_free_request};
 
 fn start(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     text: &str,
     control: &SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
-    let request = table_free_request(text, session(Default::default(), true), control);
+    let request = table_free_request(authors, text, session(Default::default(), true), control);
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
@@ -71,7 +72,9 @@ fn table_sequence_reuses_one_cte_argument_request() {
     )
     SELECT min(n) = max(n) AS same_count
     FROM (SELECT count(*) AS n FROM sample UNION ALL SELECT count(*) AS n FROM sample) AS counts";
-    let SqlCompileProgress::Incomplete(compilation) = start(sql, &control).unwrap() else {
+    let SqlCompileProgress::Incomplete(compilation) =
+        start(installed![Numeric, Value, Aggregate], sql, &control).unwrap()
+    else {
         panic!("argument value must come from original statement evaluation");
     };
     let [stop] = needs(&compilation) else {
@@ -105,9 +108,12 @@ fn table_sequence_reuses_one_cte_argument_request() {
 fn table_sequence_rejects_facts_from_another_prepared_occurrence() {
     let control = SqlCompileControl::unbounded();
     let start_query = || {
-        let SqlCompileProgress::Incomplete(compilation) =
-            start("SELECT * FROM TABLE(sequence(stop => 1 + 2))", &control).unwrap()
-        else {
+        let SqlCompileProgress::Incomplete(compilation) = start(
+            installed![Numeric],
+            "SELECT * FROM TABLE(sequence(stop => 1 + 2))",
+            &control,
+        )
+        .unwrap() else {
             panic!("prepared table argument");
         };
         compilation
@@ -147,7 +153,7 @@ fn table_sequence_reports_typed_binding_errors() {
     ] {
         let text = format!("SELECT * FROM TABLE({call})");
         let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
-            start(&text, &control)
+            start(crate::fixtures::without_builtins(), &text, &control)
         else {
             panic!("expected typed rejection for {call}");
         };

@@ -763,7 +763,7 @@ mod tests {
                 value_type: ty.clone(),
                 constant: None,
             }];
-            let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
+            let resolved = test_metadata![Numeric]
                 .resolve_bound_trusted_by_id(
                     &operator.function_id(),
                     novarocks_functions::FunctionKind::Scalar,
@@ -818,7 +818,7 @@ mod tests {
                     true,
                     crate::functions::FunctionVolatility::Immutable,
                 ),
-                volatility: crate::functions::builtin_function_volatility("__struct_subfield"),
+                volatility: sql_catalog![Collection].volatility("__struct_subfield"),
                 name: "__struct_subfield".to_string(),
                 args: (args).into(),
                 distinct: false,
@@ -840,7 +840,7 @@ mod tests {
                     true,
                     crate::functions::FunctionVolatility::Immutable,
                 ),
-                volatility: crate::functions::builtin_function_volatility("__array_element_at"),
+                volatility: sql_catalog![Collection].volatility("__array_element_at"),
                 name: "__array_element_at".to_string(),
                 args: (args).into(),
                 distinct: false,
@@ -881,7 +881,7 @@ mod tests {
                     true,
                     crate::functions::FunctionVolatility::Immutable,
                 ),
-                volatility: crate::functions::builtin_function_volatility("__struct_subfield"),
+                volatility: sql_catalog![Collection].volatility("__struct_subfield"),
                 name: "__struct_subfield".to_string(),
                 args: (args).into(),
                 distinct: false,

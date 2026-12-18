@@ -40,7 +40,7 @@ use novarocks_physical_plan::{
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig, WorkloadControl,
@@ -66,18 +66,29 @@ impl SqlCompletionFactSource for NoFacts {
     }
 }
 
+/// Sealing requires a nonempty catalogue, even for queries with no calls.
+pub(crate) fn identity_only() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    novarocks_functions::testkit::installed_bundles(&[&novarocks_functions::testkit::TextIdentity])
+}
+
 /// A completed plan over literal rows, carrying the given version.
 pub(crate) async fn completed_values_plan(version: [u8; 16]) -> CompletedPlanWithAccess<()> {
-    completed_literal_query(version, "SELECT 1 AS a, CAST(NULL AS VARCHAR) AS b").await
+    completed_literal_query(
+        version,
+        "SELECT 1 AS a, CAST(NULL AS VARCHAR) AS b",
+        identity_only(),
+    )
+    .await
 }
 
 pub(crate) async fn completed_literal_query(
     version: [u8; 16],
     sql: &str,
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) -> CompletedPlanWithAccess<()> {
     let (_root, scope) = query_scope();
     FinalPlanCompletionDriver::new(Arc::new(NoFacts))
-        .complete_for_test(literal_query_request(version, sql), &scope)
+        .complete_for_test(literal_query_request(version, sql, functions), &scope)
         .await
         .unwrap_or_else(|error| panic!("VALUES completes without facts: {error}"))
 }
@@ -259,7 +270,11 @@ pub(crate) fn parse_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
     Box::new(novarocks_sql_parser::parser::parse_query(sql).expect("parse test query"))
 }
 
-fn literal_query_request(version: [u8; 16], sql: &str) -> SqlFinalPlanCompileRequest {
+fn literal_query_request(
+    version: [u8; 16],
+    sql: &str,
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> SqlFinalPlanCompileRequest {
     SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new(version).expect("plan version"),
         SqlStatementInput::parsed_query(crate::completed_plan_fixture::parse_query(sql)),
@@ -271,8 +286,8 @@ fn literal_query_request(version: [u8; 16], sql: &str) -> SqlFinalPlanCompileReq
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(functions.metadata()),
+        functions,
         test_constant_policy(),
         SqlCompileControl::unbounded(),
         PipelineDopDomain {

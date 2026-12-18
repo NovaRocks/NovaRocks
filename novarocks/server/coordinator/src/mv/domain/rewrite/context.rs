@@ -143,6 +143,7 @@ impl IcebergMvRewriteContext {
     }
 
     pub(crate) fn from_parts(
+        functions: &novarocks_functions::EngineFunctionCatalog,
         projection: Arc<MvKeyedDocumentProjection>,
         rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
         current: Vec<MvRewriteSourceSnapshot>,
@@ -205,6 +206,7 @@ impl IcebergMvRewriteContext {
         if rebuild_layout.is_none() && facts.publication().is_some() {
             novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
                 interpretation,
+                functions,
             )?;
         }
         let pin = validate_source_pins(binding, current)?;

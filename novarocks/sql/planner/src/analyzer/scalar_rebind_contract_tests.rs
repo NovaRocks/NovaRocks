@@ -438,7 +438,7 @@ fn scalar_rebind_lawful_canonical_source_keeps_policy_and_catalog_owned_changed_
 fn shared_scalar_typing_retains_statement_abi_and_missing_installation() {
     let ty = FunctionValueType::new(DataType::Int64, false);
     let control = Trace::default();
-    let actual = crate::functions::builtin_sql_function_catalog().snapshot_for_scalar_presence();
+    let actual = sql_catalog![Numeric].snapshot_for_scalar_presence();
     let bound = super::expression_typing::type_scalar_call_with_catalog(
         actual.as_ref(),
         novarocks_expression::typing::NodeShape::CatalogCall {

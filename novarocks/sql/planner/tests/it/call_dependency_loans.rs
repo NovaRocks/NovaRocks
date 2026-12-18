@@ -33,8 +33,12 @@ use novarocks_sql::compiler::{
 use novarocks_sql_testkit::sql_fixture_constant_policy;
 use std::sync::{Arc, Mutex};
 
-fn exact(sql: &str) -> SqlAuthoredPhysicalPlan {
+fn exact(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> SqlAuthoredPhysicalPlan {
     compile_table_free(
+        authors,
         sql,
         session(Default::default(), false),
         &SqlCompileControl::unbounded(),
@@ -49,7 +53,7 @@ fn function_site(owner: &SqlAuthoredPhysicalPlan) -> (&Fragment, &PhysicalNode, 
 }
 #[test]
 fn sql_call_dependency_loan_real_upper_keeps_original_unconstrained_and_constants() {
-    let owner = exact("SELECT upper('kept') AS source_call");
+    let owner = exact(installed![Text], "SELECT upper('kept') AS source_call");
     let (fragment, node, expression) = function_site(&owner);
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
@@ -148,7 +152,7 @@ fn sql_call_dependency_loan_empty_array_keeps_unknown_source_and_outer_json_targ
         "SELECT CAST(ARRAY[] AS ARRAY(JSON)) AS source_array",
         "SELECT CAST([] AS ARRAY<JSON>) AS source_array",
     ] {
-        let owner = exact(sql);
+        let owner = exact(installed![Collection], sql);
         let (fragment, node, expression) = function_site(&owner);
         let control = SqlCompileControl::unbounded();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
@@ -233,8 +237,8 @@ fn sql_call_dependency_loan_empty_array_keeps_unknown_source_and_outer_json_targ
 
 #[test]
 fn sql_call_dependency_loan_original_foreign_and_missing_source_refusals_stay_typed() {
-    let owner = exact("SELECT upper('kept')");
-    let foreign = exact("SELECT upper('kept')");
+    let owner = exact(installed![Text], "SELECT upper('kept')");
+    let foreign = exact(installed![Text], "SELECT upper('kept')");
     let (foreign_fragment, foreign_node, foreign_source) = function_site(&foreign);
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
@@ -309,7 +313,7 @@ impl PureCompileControl for JournalMeter {
 }
 #[test]
 fn sql_call_dependency_loan_does_not_add_scope_step_or_success_footer_and_latches_control() {
-    let owner = exact("SELECT upper('kept')");
+    let owner = exact(installed![Text], "SELECT upper('kept')");
     let (fragment, node, source) = function_site(&owner);
     let success = JournalMeter::default();
     let mut work = CompileCheckpoints::try_new(&success, CompilePhase::Validate).unwrap();
@@ -351,8 +355,10 @@ fn sql_call_dependency_loan_does_not_add_scope_step_or_success_footer_and_latche
 }
 #[test]
 fn sql_call_dependency_loan_real_table_unnest_retains_relation_and_channels() {
-    let owner =
-        exact("SELECT u.* FROM (SELECT ARRAY[1, 2] AS a) q CROSS JOIN UNNEST(q.a) AS u(value)");
+    let owner = exact(
+        installed![Collection],
+        "SELECT u.* FROM (SELECT ARRAY[1, 2] AS a) q CROSS JOIN UNNEST(q.a) AS u(value)",
+    );
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut count = 0;

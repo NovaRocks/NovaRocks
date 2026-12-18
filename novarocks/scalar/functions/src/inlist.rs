@@ -434,7 +434,7 @@ impl MembershipEquality {
     }
 }
 
-pub(crate) fn candidate_group_profile(
+pub fn candidate_group_profile(
     probe: &novarocks_scalar_types::FunctionValueType,
     element: &novarocks_scalar_types::FunctionValueType,
     control: &dyn novarocks_scalar_types::PureCompileControl,

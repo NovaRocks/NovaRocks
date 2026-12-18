@@ -1431,7 +1431,7 @@ mod call_policy_tests {
         }];
         let control = crate::compiler::SqlCompileControl::unbounded();
         let selected = crate::functions::resolve_sql_aggregate_binding(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Aggregate],
             "sum",
             &args,
             &[],
@@ -1532,7 +1532,7 @@ mod call_policy_tests {
         assert_eq!(value.try_i64().unwrap(), Some(42));
 
         let selected = crate::functions::resolve_sql_aggregate_binding(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Aggregate],
             "sum",
             std::slice::from_ref(&first),
             &[],
@@ -1577,7 +1577,7 @@ mod call_policy_tests {
     fn collected_bridge_call(argument: TypedExpr, name: &str) -> AggregateCall {
         let control = crate::compiler::SqlCompileControl::unbounded();
         let selected = crate::functions::resolve_sql_aggregate_binding(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Aggregate],
             name,
             std::slice::from_ref(&argument),
             &[],
@@ -2028,7 +2028,7 @@ mod call_policy_tests {
             constant_expr(vec![43, 99], 0),
         ] {
             let selected = crate::functions::resolve_sql_aggregate_binding(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 "sum",
                 std::slice::from_ref(&argument),
                 &[],

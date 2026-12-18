@@ -558,7 +558,7 @@ fn install_protocol_creator(operator: &mut dyn Operator) {
 fn metadata_function_set() -> Arc<crate::runtime::function_set::SealedExecutionFunctionSet> {
     let mut builder = crate::runtime::function_set::ExecutionFunctionSetBuilder::new();
     novarocks_functions::FunctionBundleContributor::contribute(
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         builder.catalog_builder_mut(),
     )
     .unwrap();
@@ -2816,8 +2816,7 @@ mod compiled_fixture {
         }
     }
     fn catalog() -> PureEngineFunctionCatalog {
-        let actual =
-            crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
+        let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -2832,8 +2831,10 @@ mod compiled_fixture {
                 function: FunctionId::try_new("builtin.aggregate/any_value/v1").unwrap(),
                 kind: FunctionKind::Aggregate,
                 implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new("builtin.aggregate/any_value/derived-v1")
-                        .unwrap(),
+                    overload: FunctionOverloadId::try_new(
+                        "builtin.aggregate/any_value/(any)->derived",
+                    )
+                    .unwrap(),
                     implementation: PureImplementationId::try_new(
                         "builtin.aggregate/any_value/selected-v1",
                     )

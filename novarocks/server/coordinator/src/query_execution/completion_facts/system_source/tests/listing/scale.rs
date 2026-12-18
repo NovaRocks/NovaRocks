@@ -55,9 +55,6 @@ fn registry(entries: usize, padding: &str) -> Arc<SystemTableRegistry> {
         .unwrap(),
     )
 }
-fn functions() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
-}
 fn receive_and_run(
     bytes: &[u8],
     control: &SqlCompileControl,
@@ -110,7 +107,7 @@ fn receive_and_run(
     let compiler = CompiledPackageInterpreter::new(
         model,
         PackageDecodeLimits::FROZEN,
-        Arc::new(functions()),
+        crate::fixtures::functions::identity_only(),
         Arc::new(providers),
     );
     let tracker = LayoutProbe::new("system snapshot component");
@@ -132,8 +129,11 @@ fn receive_and_run(
         .unwrap();
     binding.check_publication().unwrap();
     let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .unwrap();
+    novarocks_functions::FunctionBundleContributor::contribute(
+        &crate::fixtures::functions::Identity,
+        builder.catalog_builder_mut(),
+    )
+    .unwrap();
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
@@ -205,6 +205,7 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         Duration::from_secs(30),
         driver.complete(
             request(
+                &[&crate::fixtures::functions::Identity],
                 "SELECT table_name FROM system.information_schema.tables",
                 SqlCompileIntent::Query,
                 control.clone(),

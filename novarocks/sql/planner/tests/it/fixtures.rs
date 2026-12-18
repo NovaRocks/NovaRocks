@@ -36,7 +36,6 @@ use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlAuthoredPhysicalPlan,
     SqlCompileControl, SqlCompileIntent, SqlCompileProgressError, SqlCompiler,
     SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::sql_mode::SqlSemanticSettings;
 
@@ -60,11 +59,13 @@ pub(super) fn session(semantics: SqlSemanticSettings, fold: bool) -> SqlSessionC
 }
 
 pub(super) fn table_free_request(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     session: SqlSessionContext,
     control: &SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
     table_free_request_with_constant_policy(
+        authors,
         sql,
         session,
         control,
@@ -73,12 +74,14 @@ pub(super) fn table_free_request(
 }
 
 pub(super) fn table_free_request_with_constant_policy(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     session: SqlSessionContext,
     control: &SqlCompileControl,
     policy: novarocks_functions::ConstantValidation,
 ) -> SqlFinalPlanCompileRequest {
     plan_request_with_constant_policy(
+        authors,
         SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql)),
         SqlCompileIntent::Query,
         session,
@@ -88,12 +91,14 @@ pub(super) fn table_free_request_with_constant_policy(
 }
 
 pub(super) fn plan_request(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     statement: SqlStatementInput,
     intent: SqlCompileIntent,
     session: SqlSessionContext,
     control: &SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
     plan_request_with_constant_policy(
+        authors,
         statement,
         intent,
         session,
@@ -103,6 +108,7 @@ pub(super) fn plan_request(
 }
 
 fn plan_request_with_constant_policy(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     statement: SqlStatementInput,
     intent: SqlCompileIntent,
     session: SqlSessionContext,
@@ -115,8 +121,8 @@ fn plan_request_with_constant_policy(
         intent,
         session,
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        std::sync::Arc::new(authors.metadata().clone()),
+        authors,
         policy,
         control.clone(),
         PipelineDopDomain {
@@ -129,11 +135,12 @@ fn plan_request_with_constant_policy(
 }
 
 pub(super) fn compile_table_free(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     session: SqlSessionContext,
     control: &SqlCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, SqlCompileProgressError> {
-    let request = table_free_request(sql, session, control).try_into_completion()?;
+    let request = table_free_request(authors, sql, session, control).try_into_completion()?;
     Ok(SqlCompiler::start(request, control)?
         .into_complete()?
         .into_plan())
@@ -166,15 +173,15 @@ pub(super) fn analyze_table_free(
     sql: &str,
     intent: SqlCompileIntent,
     session: SqlSessionContext,
-    functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     control: &SqlCompileControl,
 ) -> Result<novarocks_sql::compiler::SqlAnalyzeOutput, novarocks_sql::compiler::SqlCompileError> {
     analyze_table_free_with_execution(
         sql,
         intent,
         session,
-        functions,
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions.metadata(),
+        functions.clone(),
         control,
     )
 }
@@ -208,7 +215,7 @@ fn analyze_table_free_with_execution(
 pub(super) fn optimize_table_free(
     sql: &str,
     session: SqlSessionContext,
-    functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     control: &SqlCompileControl,
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
     let analyzed = analyze_table_free(sql, SqlCompileIntent::Query, session, functions, control)?
@@ -240,7 +247,7 @@ pub(super) mod table_parent {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::{
         binding::SqlFunctionBinding,
-        compiler::{SqlCompileError, SqlFunctionCatalog, builtin_sql_function_catalog},
+        compiler::{SqlCompileError, SqlFunctionCatalog},
     };
     use std::sync::{
         Arc, Mutex,
@@ -485,7 +492,9 @@ pub(super) mod table_parent {
 
     pub(crate) fn source(outcome: Outcome) -> TableParentCatalog {
         TableParentCatalog {
-            inner: builtin_sql_function_catalog().snapshot(),
+            inner: novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                installed![Text, Collection].metadata(),
+            ),
             outcome,
             calls: Arc::new(AtomicUsize::new(0)),
             sources: Arc::new(Mutex::new(Vec::new())),
@@ -493,8 +502,7 @@ pub(super) mod table_parent {
     }
 
     fn execution(outcome: &Outcome) -> Arc<PureEngineFunctionCatalog> {
-        let stock =
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let stock = installed![Text, Collection];
         if !matches!(outcome, Outcome::Unavailable) {
             return stock;
         }
@@ -537,4 +545,22 @@ pub(super) mod table_parent {
         .into_pending()?;
         optimize_captured(analyzed, &control)
     }
+}
+
+pub(super) mod authors {
+    pub(crate) use novarocks_aggregate_functions::AggregateFunctions as Aggregate;
+    pub(crate) use novarocks_collection_functions::CollectionFunctions as Collection;
+    pub(crate) use novarocks_conversion_functions::ConversionFunctions as Conversion;
+    pub(crate) use novarocks_json_functions::JsonFunctions as Json;
+    pub(crate) use novarocks_numeric_functions::NumericFunctions as Numeric;
+    pub(crate) use novarocks_string_functions::StringFunctions as Text;
+    pub(crate) use novarocks_system_functions::SystemFunctions as System;
+    pub(crate) use novarocks_temporal_functions::TemporalFunctions as Temporal;
+    pub(crate) use novarocks_value_functions::ValueFunctions as Value;
+    pub(crate) use novarocks_window_functions::WindowFunctions as Window;
+}
+
+/// A statement without builtin calls still needs a nonempty checked catalogue.
+pub(super) fn without_builtins() -> std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    novarocks_functions::testkit::installed_bundles(&[&novarocks_functions::testkit::TextIdentity])
 }

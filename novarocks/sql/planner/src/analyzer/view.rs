@@ -913,7 +913,7 @@ mod tests {
                     &query,
                     &catalog,
                     "db",
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Identity],
                     &settings,
                     crate::constant::test_constant_policy(),
                     &crate::compiler::SqlCompileControl::unbounded(),
@@ -968,7 +968,7 @@ mod tests {
                     &query,
                     &catalog,
                     "db",
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Numeric, Value],
                     &settings,
                     crate::constant::test_constant_policy(),
                     &crate::compiler::SqlCompileControl::unbounded(),
@@ -1002,7 +1002,7 @@ mod tests {
             &query,
             catalog,
             "db",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )?
@@ -1075,7 +1075,8 @@ mod tests {
         query: &ast::Query,
         catalog: &Catalog,
     ) -> Result<ResolvedQuery, AnalyzeError> {
-        let (resolved, ctes, mut factory) = crate::analyzer::analyze(query, catalog, "db")?;
+        let (resolved, ctes, mut factory) =
+            crate::analyzer::analyze(sql_catalog![Collection, Value, Json], query, catalog, "db")?;
         // Check the actual logical construction, including CTE and wrapper IDs.
         let logical = crate::planner::plan_query(
             resolved.clone(),
@@ -1382,7 +1383,8 @@ mod tests {
         ] {
             let body = novarocks_sql_parser::parser::parse_query(sql).unwrap();
             let (source, _, _) =
-                crate::analyzer::analyze(&body, &Catalog::default(), "db").unwrap();
+                crate::analyzer::analyze(sql_catalog![Identity], &body, &Catalog::default(), "db")
+                    .unwrap();
             let catalog = catalog(declaration(
                 sql,
                 "x",
@@ -1417,7 +1419,8 @@ mod tests {
             "SELECT json_parse('{}') AS j, CAST(ARRAY[] AS ARRAY(JSON)) AS a, CAST(1 AS INT) AS n";
         let query = novarocks_sql_parser::parser::parse_query(body).unwrap();
         let empty = Catalog::default();
-        let (original, _, _) = crate::analyzer::analyze(&query, &empty, "db").unwrap();
+        let (original, _, _) =
+            crate::analyzer::analyze(sql_catalog![Collection, Json], &query, &empty, "db").unwrap();
         let mut view = declaration(body, "j", original.output_columns[0].value_type.clone());
         view.columns = original
             .output_columns
@@ -1439,7 +1442,9 @@ mod tests {
             .into();
         let catalog = catalog(view);
         let query = novarocks_sql_parser::parser::parse_query("SELECT * FROM v").unwrap();
-        let (resolved, _, factory) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+        let (resolved, _, factory) =
+            crate::analyzer::analyze(sql_catalog![Collection, Json], &query, &catalog, "db")
+                .unwrap();
         let QueryBody::Select(outer) = &resolved.body else {
             panic!("outer select");
         };
@@ -1565,7 +1570,7 @@ mod tests {
             catalog.views.insert(view.identity.fqn(), view);
             let query = novarocks_sql_parser::parser::parse_query("SELECT * FROM v").unwrap();
             let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+                crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "db").unwrap();
             let QueryBody::Select(outer) = &resolved.body else {
                 panic!("outer select")
             };
@@ -1709,7 +1714,8 @@ mod tests {
             panic!("view fixture");
         };
         table.name.span = Span::new(0, 0);
-        let error = crate::analyzer::analyze(&query, &catalog, "db").unwrap_err();
+        let error =
+            crate::analyzer::analyze(sql_catalog![Identity], &query, &catalog, "db").unwrap_err();
         assert_eq!(error.kind(), AnalyzeErrorKind::ViewIsRecursive);
         assert_eq!(
             error.to_user_error(Some("SELECT * FROM v")).location(),

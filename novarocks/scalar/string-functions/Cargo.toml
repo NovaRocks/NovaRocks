@@ -28,6 +28,15 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-scalar-types.workspace = true
+novarocks-value-arrays.workspace = true
+novarocks-function-types.workspace = true
+novarocks-failure-types.workspace = true
+arrow-schema.workspace = true
+arrow-buffer.workspace = true
+arrow-array.workspace = true
+allocator-api2.workspace = true
+novarocks-concat.workspace = true
 novarocks-functions.workspace = true
 
 regex-syntax = "=0.8.8"
@@ -43,9 +52,6 @@ sha1.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-arrow-array.workspace = true
-arrow-schema.workspace = true
-novarocks-scalar-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

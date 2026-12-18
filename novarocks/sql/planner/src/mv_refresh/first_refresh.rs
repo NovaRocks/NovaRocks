@@ -3305,7 +3305,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3332,7 +3332,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3363,7 +3363,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
         );
@@ -3385,6 +3385,8 @@ mod tests {
 
     #[test]
     fn incremental_analysis_consumes_captured_canonical_occurrence_identity() {
+        let installation = installation![Identity];
+
         use crate::compiler::{
             CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
         };
@@ -3488,10 +3490,10 @@ mod tests {
                     current_database: "db".into(),
                     environment: crate::compiler::SqlPlanningEnvironment::Distributed,
                     catalog: &catalog,
-                    functions: crate::functions::builtin_sql_function_catalog(),
+                    functions: (installation.metadata()
+                        as &dyn crate::compiler::SqlFunctionCatalog),
 
-                    sealed_functions:
-                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    sealed_functions: installation.clone(),
                     constant_policy: crate::constant::test_constant_policy(),
                     control: SqlCompileControl::unbounded(),
                 },
@@ -3632,7 +3634,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::FastAppend,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("an append-only producer expands");
@@ -3674,7 +3676,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Text, Value],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("a row-delta producer expands");
@@ -3738,7 +3740,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Text, Value],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("content application binds the managed writer layout");
@@ -3967,7 +3969,8 @@ mod tests {
     }
 
     fn aggregate_calls(sql: &str) -> crate::planning::mv::SqlMvAggregateCalls {
-        crate::planning::mv::extract_aggregate_sql_calls(&parse_query(sql)).unwrap()
+        crate::planning::mv::extract_aggregate_sql_calls(sql_catalog![Aggregate], &parse_query(sql))
+            .unwrap()
     }
 
     fn aggregate_target_contract() -> MvFirstRefreshTargetContract {
@@ -4543,7 +4546,7 @@ mod tests {
                     ),
                     SqlMvIncrementalWriteMode::FastAppend,
                     novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Identity],
                     &control,
                 );
                 assert!(
@@ -4569,6 +4572,8 @@ mod tests {
 
     #[test]
     fn join_two_phase_analysis_keeps_root_decimal_policy_in_the_consumed_request() {
+        let installation = installation![Value];
+
         use novarocks_scalar_types::DecimalOverflowPolicy;
 
         let query = parse_query("WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT 1");
@@ -4582,7 +4587,7 @@ mod tests {
         assert_eq!(policy, DecimalOverflowPolicy::ReportError);
         let tables = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = crate::compiler::SqlPlannerTableSnapshot::new(&tables);
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let control = crate::compiler::SqlCompileControl::unbounded();
         let constant_policy = crate::constant::test_constant_validation(37);
         let request = plain_join_first_refresh_logical_request(
@@ -4593,7 +4598,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             effective.clone(),
             constant_policy,
             control.clone(),
@@ -4616,7 +4621,7 @@ mod tests {
                 optimizer_settings: crate::planning::dml::dml_change_stream_optimizer_settings(),
             },
             crate::compiler::SqlPlanningEnvironment::NotApplicable,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             constant_policy,
             control.clone(),
         )

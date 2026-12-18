@@ -22,7 +22,6 @@ use novarocks_execution::runtime::function_set::{
 };
 use novarocks_functions::{
     FunctionKind, PureEngineFunctionCatalog,
-    builtin::catalogue::LegacyBuiltinFunctions,
     testkit::{bundle_metadata, installed_functions, scalar_subset},
 };
 use novarocks_numeric_functions::NumericFunctions;
@@ -64,7 +63,7 @@ pub(crate) fn scan_predicate() -> Arc<PureEngineFunctionCatalog> {
 }
 
 pub(crate) fn row_number() -> Arc<PureEngineFunctionCatalog> {
-    let metadata = bundle_metadata(&[&LegacyBuiltinFunctions]);
+    let metadata = bundle_metadata(&[&novarocks_window_functions::WindowFunctions]);
     Arc::new(installed_functions(|builder| {
         builder.register(
             metadata
@@ -76,7 +75,7 @@ pub(crate) fn row_number() -> Arc<PureEngineFunctionCatalog> {
 }
 
 pub(crate) fn membership() -> Arc<PureEngineFunctionCatalog> {
-    let metadata = bundle_metadata(&[&LegacyBuiltinFunctions]);
+    let metadata = bundle_metadata(&[&ValueFunctions]);
     Arc::new(scalar_subset(
         &metadata,
         &[OperatorFunction::InList.catalog_name()],

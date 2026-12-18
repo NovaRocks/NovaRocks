@@ -41,7 +41,7 @@ fn failure(cause: ValueFailure<KernelFailure>) -> KernelFailure {
     }
 }
 
-pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> KernelFailure {
+pub fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> KernelFailure {
     match error {
         WriteFailure::Failure(error) => failure(error),
         WriteFailure::Full => KernelFailure::ResourceExhausted,
@@ -52,15 +52,13 @@ pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> Ker
 /// peak requests before allocating. Once it publishes, the actual live buffers
 /// and publication owners retain the charge. Borrowed regions keep their source
 /// custody without an additional payload charge.
-pub(crate) struct ByteViewOutputCharge {
+pub struct ByteViewOutputCharge {
     host: Option<Arc<dyn AggregateStateAllocator>>,
     retained: Cell<Option<OpaqueRetainedCharge>>,
 }
 
 impl ByteViewOutputCharge {
-    pub(crate) fn new(
-        host: Option<&Arc<dyn AggregateStateAllocator>>,
-    ) -> Result<Self, KernelFailure> {
+    pub fn new(host: Option<&Arc<dyn AggregateStateAllocator>>) -> Result<Self, KernelFailure> {
         let retained = host
             .cloned()
             .map(OpaqueRetainedCharge::try_new)
@@ -93,11 +91,11 @@ impl ByteViewOutputCharge {
         result
     }
 
-    pub(crate) fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
+    pub fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
         self.reserve(layout.size())
     }
 
-    pub(crate) fn finish(
+    pub fn finish(
         self,
         output: ValueBuilder,
         work: &mut EvaluationCheckpoints<'_>,
@@ -129,7 +127,7 @@ impl ByteViewOutputCharge {
 
     /// Settle only the backing admitted by this owner. Children published
     /// with their own receipts retain those receipts independently.
-    pub(crate) fn finish_array(
+    pub fn finish_array(
         self,
         result: ArrayRef,
         live: usize,
@@ -244,7 +242,7 @@ pub fn copy_owned_byte_rows_in<'a>(
     work.finish_result(result)
 }
 
-pub(crate) fn observe_byte_view_work(
+pub fn observe_byte_view_work(
     work: &mut EvaluationCheckpoints<'_>,
     units: usize,
 ) -> Result<(), KernelFailure> {

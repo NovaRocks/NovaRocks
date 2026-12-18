@@ -159,7 +159,7 @@ code-anchors:
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）
-- [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 标量函数如何一次登记签名、效应与实现，按函数包顺序合并同名重载，并进入原受检封存（active）
+- [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 各函数族如何一次登记签名、效应、依赖与实现，按原重载传递身份、诊断及聚合语义（active，受检安装见 ADR-0285）
 - [ADR-0319](ADR-0319-share-partitioned-output-batches.md) — Exchange 如何按目的流和顺序要求积累、共享广播载荷并逐步刷尾（active，细化 ADR-0313 的发送收尾粒度）
 - [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) — Driver 为何在实际步界按时间片让出，工作页、原等待和输出批边界如何保持（active，部分替代 ADR-0187／0159／0248 的调度协作条款与 ADR-0307 的作用域、结清页和排空时点）
 - [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资；按步检查和结清页见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
@@ -408,7 +408,7 @@ code-anchors:
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
 - [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）
-- [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 标量函数如何一次登记签名、效应与实现，按函数包顺序合并同名重载，并进入原受检封存（active）
+- [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 各函数族如何一次登记签名、效应、依赖与实现，按原重载传递身份、诊断及聚合语义（active，受检安装见 ADR-0285）
 - [ADR-0289](ADR-0289-scalar-sql-json-path-is-a-checked-call-request.md) — 标量 SQL/JSON 路径如何冻结请求并保持参数顺序、默认守卫和实际保管（active）
 
 - [ADR-0288](ADR-0288-json-relations-use-canonical-keys-and-original-representatives.md) — JSON 关系为何共用规范键，GROUP BY 如何在分布式合并后交付实际输入元组（active）

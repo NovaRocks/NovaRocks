@@ -102,18 +102,24 @@ mod tests {
             statement: TrinoCreateCatalog,
         ) -> CatalogPropertyCpuInput {
             let frozen = SessionSqlState::default();
+            let (interpreter, functions) =
+                crate::query_execution::required_constant_eval::test_constant_functions(&[
+                    &crate::fixtures::functions::Identity,
+                ]);
             CatalogPropertyCpuInput {
                 source: Arc::from(source),
                 statement,
                 context: PropertyCpuContext {
                     current_database: frozen.current_database().to_owned(),
                     sql_semantics: frozen.sql_semantics().clone(),
-                    interpreter: Arc::new(crate::query_execution::required_constant_eval::test_required_constant_interpreter()),
+                    interpreter: Arc::new(interpreter),
                     control: SqlCompileControl::unbounded(),
                     scope: self.root.owner.scope(),
                     window: self.window.clone(),
-                    catalog: Arc::new(RwLock::new(novarocks_sql::planning::catalog::PlannerMemoryCatalog::default())),
-                    functions: Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
+                    catalog: Arc::new(RwLock::new(
+                        novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
+                    )),
+                    functions,
                     policy: crate::application::test_constant_policy(),
                 },
             }

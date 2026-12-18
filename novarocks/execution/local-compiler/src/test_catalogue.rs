@@ -17,9 +17,9 @@
 
 //! Real registrations limited to the calls authored by each lowering fixture.
 
+use novarocks_aggregate_functions::AggregateFunctions;
 use novarocks_functions::{
     EngineFunctionCatalog, FunctionKind, PureEngineFunctionCatalog,
-    builtin::catalogue::LegacyBuiltinFunctions,
     testkit::{bundle_metadata, installed_functions, scalar_subset},
 };
 use novarocks_numeric_functions::NumericFunctions;
@@ -35,7 +35,7 @@ pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
 
 pub(super) fn controls(names: &[&str]) -> PureEngineFunctionCatalog {
     static METADATA: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &LegacyBuiltinFunctions]));
+        LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &ValueFunctions]));
     scalar_subset(&METADATA, names)
 }
 
@@ -46,8 +46,13 @@ pub(super) fn predicate(operator: OperatorFunction) -> PureEngineFunctionCatalog
 }
 
 pub(super) fn relational_metadata() -> &'static EngineFunctionCatalog {
-    static METADATA: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&LegacyBuiltinFunctions]));
+    static METADATA: LazyLock<EngineFunctionCatalog> = LazyLock::new(|| {
+        bundle_metadata(&[
+            &AggregateFunctions,
+            &novarocks_window_functions::WindowFunctions,
+            &novarocks_collection_functions::CollectionFunctions,
+        ])
+    });
     &METADATA
 }
 

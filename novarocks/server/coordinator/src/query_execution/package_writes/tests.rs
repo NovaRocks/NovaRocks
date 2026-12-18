@@ -787,7 +787,8 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
 /// A real sealed RAND-only subset; the finish binds no function, but the
 /// compiler refuses an empty pure catalog. This is not the Server catalogue.
 fn sealed_rand_subset() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    use crate::fixtures::functions::{Numeric, bundle_metadata, scalar_subset};
+    scalar_subset(&bundle_metadata(&[&Numeric]), &["rand"])
 }
 
 /// The FE commit path is carrier-independent: the Root relation a compiled

@@ -45,7 +45,7 @@ use crate::KernelFailure;
 use crate::kernel_control::{internal, invalid};
 use crate::temporal_cast::Type;
 
-pub(crate) enum TemporalOutputBuilder {
+pub enum TemporalOutputBuilder {
     Date(PrimitiveBuilder<Date32Type>),
     I32(PrimitiveBuilder<Int32Type>),
     I64(PrimitiveBuilder<Int64Type>),
@@ -54,7 +54,7 @@ pub(crate) enum TemporalOutputBuilder {
 }
 
 impl TemporalOutputBuilder {
-    pub(crate) fn new(ty: Type, count: usize) -> Result<Self, KernelFailure> {
+    pub fn new(ty: Type, count: usize) -> Result<Self, KernelFailure> {
         Ok(match ty {
             Type::Date => {
                 extent(count, 4)?;
@@ -94,7 +94,7 @@ impl TemporalOutputBuilder {
         })
     }
 
-    pub(crate) fn temporal(
+    pub fn temporal(
         &mut self,
         ty: TemporalType,
         value: TemporalValue,
@@ -127,7 +127,7 @@ impl TemporalOutputBuilder {
         }
     }
 
-    pub(crate) fn finish(self) -> ArrayRef {
+    pub fn finish(self) -> ArrayRef {
         match self {
             Self::Date(mut out) => Arc::new(out.finish()),
             Self::I32(mut out) => Arc::new(out.finish()),

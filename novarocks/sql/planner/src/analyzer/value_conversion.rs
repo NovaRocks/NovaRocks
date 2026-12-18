@@ -519,7 +519,7 @@ mod checked_constant_tests {
         )
         .unwrap();
         let output = convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Conversion],
             source.clone(),
             target.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -546,7 +546,7 @@ mod checked_constant_tests {
         ));
         let baseline = control(None);
         convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Conversion],
             source.clone(),
             target.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -563,7 +563,7 @@ mod checked_constant_tests {
             for at in 1..=trace.len() {
                 let original_control = control(Some((at, error.clone())));
                 let failure = convert_value_domain_with_catalog(
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Conversion],
                     source.clone(),
                     target.clone(),
                     novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -594,7 +594,7 @@ mod checked_constant_tests {
         )
         .unwrap();
         let output = convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             TypedExpr {
                 kind: ExprKind::Constant(value),
                 value_type: source_type,

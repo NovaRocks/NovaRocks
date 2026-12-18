@@ -21,7 +21,7 @@ use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression_types::ExprKind;
 use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_columns;
+use novarocks_sql_testkit::sql_source_with_columns_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 fn statement(text: &str, query: u32) -> String {
     let marker = format!("-- query {query}\n");
@@ -59,7 +59,7 @@ fn sources() -> Vec<SqlAuthoredPhysicalPlan> {
     ];
     [statement(statistic, 8), statement(nullable, 2)]
         .into_iter()
-        .map(|sql| sql_source_with_columns(&sql, &fields))
+        .map(|sql| sql_source_with_columns_in(crate::fixtures::product_functions(), &sql, &fields))
         .collect()
 }
 fn authored() {

@@ -17,6 +17,7 @@
 
 //! Runs the actual private FE record writer with actual SQL-owned Physical binding.
 use super::{BindingRecordError, OriginalBindingRecordWriter};
+use crate::fixtures::functions::Text;
 use crate::query_execution::dependency_artifact_storage;
 use crate::query_execution::tests::complete_dependency_fixture;
 use dependency_artifact_storage::{CaptureOutputDescriptor, SqlDependencyArtifactFactory};
@@ -123,6 +124,7 @@ impl PureCompileControl for Control {
 }
 fn source<T>(f: impl FnOnce(&EncodedTypeTable<'_>, &[FunctionBindingInput<'_>]) -> T) -> T {
     let original = complete_dependency_fixture(
+        &[&Text],
         "SELECT upper('kept') AS original_call",
         novarocks_sql::compiler::SessionOptimizerSettings {
             disabled_rules: vec!["FoldConstant".into()],

@@ -18,7 +18,7 @@
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_physical_plan::RuntimeFilterConsumerTarget;
-use novarocks_sql_testkit::sql_source_with_columns;
+use novarocks_sql_testkit::sql_source_with_columns_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 
 fn sources() -> Vec<novarocks_sql::compiler::SqlAuthoredPhysicalPlan> {
@@ -45,7 +45,8 @@ fn sources() -> Vec<novarocks_sql::compiler::SqlAuthoredPhysicalPlan> {
         .into_iter()
         .map(|statement| {
             assert!(statement.starts_with("SELECT"));
-            sql_source_with_columns(
+            sql_source_with_columns_in(
+                crate::fixtures::product_functions(),
                 &statement.replace("${case_db}", "fixture"),
                 &[("id", DataType::Int64), ("v", DataType::Int64)],
             )

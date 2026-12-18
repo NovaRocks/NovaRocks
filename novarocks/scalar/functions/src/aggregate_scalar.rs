@@ -165,7 +165,7 @@ pub fn tracked_scalar_from_array<A: ScalarStateAllocator>(
     tracked_scalar_from_typed_array(array, row, None, allocator, work)
 }
 
-pub(crate) fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
+pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
     array: &ArrayRef,
     row: usize,
     declaration: Option<&ValueTypeRef>,
@@ -525,7 +525,7 @@ pub(crate) fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
     Ok(Some(value))
 }
 
-pub(crate) fn temporal_scalar_contract() -> KernelFailure {
+pub fn temporal_scalar_contract() -> KernelFailure {
     source_failure::contract(
         ContractKind::ValueType,
         "aggregate scalar differs from its complete temporal declaration",
@@ -637,7 +637,7 @@ pub fn build_scalar_array(
     build_scalar_array_impl(output_type, values, work, false, None)
 }
 
-pub(crate) fn build_typed_scalar_array(
+pub fn build_typed_scalar_array(
     output_type: &DataType,
     declaration: Option<&ValueTypeRef>,
     values: Vec<Option<AggScalarValue>>,

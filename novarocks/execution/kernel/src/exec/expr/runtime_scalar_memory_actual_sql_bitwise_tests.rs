@@ -103,7 +103,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
         format!("SELECT {invocation} AS r FROM fixture.ndv_null_contract")
     };
     let functions = crate::test_catalogue::installed(&[
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &crate::test_catalogue::AggregateFunctions,
         &novarocks_numeric_functions::NumericFunctions,
         &novarocks_value_functions::ValueFunctions,
         &novarocks_conversion_functions::ConversionFunctions,

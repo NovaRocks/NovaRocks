@@ -795,7 +795,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let operator = OperatorFunction::Equal;
-        let binding = crate::functions::builtin_sql_function_catalog()
+        let binding = sql_catalog![Value]
             .resolve_scalar_operator_binding(
                 operator,
                 FunctionBindingRequest {

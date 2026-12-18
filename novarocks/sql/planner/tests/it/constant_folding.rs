@@ -30,8 +30,18 @@ use novarocks_sql::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 use novarocks_sql::sql_mode::{SqlMode, SqlSemanticSettings};
 use std::sync::Arc;
 
-fn compile(sql: &str, probe: &Arc<FoldProbe>) -> SqlAuthoredPhysicalPlan {
-    compile_table_free(sql, session(Default::default(), true), &probe.control()).unwrap()
+fn compile(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    probe: &Arc<FoldProbe>,
+) -> SqlAuthoredPhysicalPlan {
+    compile_table_free(
+        authors,
+        sql,
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap()
 }
 
 fn is_null(value: &ConstantValue) -> bool {
@@ -54,7 +64,11 @@ fn binary_operands(kind: &ExprKind, operator: OperatorFunction) -> Option<[ExprI
 #[test]
 fn folds_int32_addition_without_an_integer_carrier_roundtrip() {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT CAST(1 AS INT) + CAST(1 AS INT)", &probe);
+    let owner = compile(
+        installed![Numeric],
+        "SELECT CAST(1 AS INT) + CAST(1 AS INT)",
+        &probe,
+    );
     let receipts = probe.receipts.lock().unwrap();
     let (receipt, [left, right]) = receipts
         .iter()
@@ -84,6 +98,7 @@ fn folds_int32_addition_without_an_integer_carrier_roundtrip() {
 fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
     let probe = Arc::new(FoldProbe::default());
     compile(
+        installed![Temporal, Conversion],
         "SELECT date_format(CAST('2020-01-01' AS DATE), '%Y-%m')",
         &probe,
     );
@@ -112,6 +127,7 @@ fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
 fn folds_immutable_text_and_binary_views_with_exact_output_carriers() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile(
+        installed![Text],
         "SELECT upper('MiXeD'), rpad('', 100, 'p'), to_utf8('雪abcdefghijk')",
         &probe,
     );
@@ -163,6 +179,7 @@ fn date_format_folds_representable_output_with_input_derived_validation() {
     let fold = Arc::new(FoldProbe::default());
     let control = fold.control();
     let owner = table_free_request_with_constant_policy(
+        installed![Temporal],
         &sql,
         session(Default::default(), true),
         &control,
@@ -201,6 +218,7 @@ fn decimal_coefficient(value: &ConstantValue) -> i128 {
 fn folds_decimal_multiplication_and_checked_rounding_cast_with_exact_coefficients() {
     let probe = Arc::new(FoldProbe::default());
     compile(
+        installed![Numeric],
         "SELECT CAST(1.25 AS DECIMAL(10,2)) * CAST(4.00 AS DECIMAL(10,2)),
         CAST(CAST(99999.999 AS DECIMAL(8,3)) AS DECIMAL(8,2)),
         TRY_CAST(CAST(99999.999 AS DECIMAL(8,3)) AS DECIMAL(7,2))",
@@ -231,7 +249,11 @@ fn folds_decimal_multiplication_and_checked_rounding_cast_with_exact_coefficient
 #[test]
 fn folds_successful_negation_and_keeps_the_overflowing_call() {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT -(7), -(-9223372036854775807 - 1), NOT true", &probe);
+    let owner = compile(
+        installed![Numeric, Text],
+        "SELECT -(7), -(-9223372036854775807 - 1), NOT true",
+        &probe,
+    );
     let receipts = probe.receipts.lock().unwrap();
     let operator = novarocks_scalar_types::OperatorFunction::Negation;
     let is_minus = |kind: &ExprKind| {
@@ -277,6 +299,7 @@ fn folds_successful_negation_and_keeps_the_overflowing_call() {
     let Err(novarocks_sql::compiler::SqlCompileProgressError::Compile(
         novarocks_sql::compiler::SqlCompileError::Analyze(error),
     )) = compile_table_free(
+        installed![Numeric, Text],
         "SELECT no_such_novarocks_function(1)",
         session(Default::default(), true),
         &SqlCompileControl::unbounded(),
@@ -294,7 +317,13 @@ fn standard_decimal_overflow_remains_an_unfolded_call_in_both_sql_modes() {
         let probe = Arc::new(FoldProbe::default());
         let semantics =
             SqlSemanticSettings::default().with_sql_mode(SqlMode::from_assignment(mode));
-        let owner = compile_table_free(sql, session(semantics, true), &probe.control()).unwrap();
+        let owner = compile_table_free(
+            installed![Numeric],
+            sql,
+            session(semantics, true),
+            &probe.control(),
+        )
+        .unwrap();
         let receipts = probe.receipts.lock().unwrap();
         let addition = receipts
             .iter()
@@ -314,7 +343,11 @@ fn standard_decimal_overflow_remains_an_unfolded_call_in_both_sql_modes() {
 #[test]
 fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation() {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT regexp_count('test string','[0-9')", &probe);
+    let owner = compile(
+        installed![Text],
+        "SELECT regexp_count('test string','[0-9')",
+        &probe,
+    );
     let receipts = probe.receipts.lock().unwrap();
     let calls = receipts
         .iter()
@@ -341,6 +374,7 @@ fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation()
 fn ordered_regexp_folds_known_null_even_with_an_invalid_pattern_or_array_result() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile(
+        installed![Text],
         "SELECT regexp_replace('a', '[', CAST(NULL AS VARCHAR)), regexp_extract_all(CAST(NULL AS VARCHAR), '[')",
         &probe,
     );
@@ -362,8 +396,13 @@ fn public_sql_map_lookup_rejects_a_probe_that_cannot_coerce_to_the_declared_key(
     let probe = Arc::new(FoldProbe::default());
     let expression = "map_agg(CAST(1 AS INTEGER),'one')[1e0]";
     let sql = format!("SELECT {expression}");
-    let error =
-        compile_table_free(&sql, session(Default::default(), true), &probe.control()).unwrap_err();
+    let error = compile_table_free(
+        installed![Collection, Aggregate],
+        &sql,
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap_err();
     let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = error else {
         panic!("expected a typed analysis error: {error}");
     };
@@ -387,7 +426,7 @@ fn public_sql_map_float_probe_keeps_nullable_try_cast_before_optional_folding() 
         ),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(sql, &probe);
+        let owner = compile(installed![Collection, Aggregate], sql, &probe);
         let receipts = probe.receipts.lock().unwrap();
         let (receipt, argument) = receipts
             .iter()
@@ -454,7 +493,7 @@ fn listagg_original_arguments_keep_child_fold() {
         crate::fixtures::optimize_table_free(
             "SELECT LISTAGG(REVERSE('abc')) WITHIN GROUP (ORDER BY 1)",
             session(semantics, true),
-            novarocks_sql::compiler::builtin_sql_function_catalog(),
+            installed![Text, Collection, Aggregate],
             &probe.control(),
         )
         .unwrap();
@@ -483,6 +522,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let semantics = SqlSemanticSettings::default()
         .with_statement_time(StatementTimeEnvironment { start, zone });
     let physical = compile_table_free(
+        installed![Temporal],
         "SELECT CURRENT_TIMESTAMP(12)",
         session(semantics, true),
         &probe.control(),
@@ -530,6 +570,7 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let semantics = SqlSemanticSettings::default()
         .with_statement_time(StatementTimeEnvironment { start, zone });
     compile_table_free(
+        installed![Temporal, Conversion],
         "SELECT TIMESTAMP '2024-01-01 00:00:00.000000000001' AT LOCAL",
         session(semantics, true),
         &probe.control(),
@@ -573,7 +614,7 @@ fn nested_scalar_folds_preserve_the_original_error_scope() {
         ("SELECT split('a,b,', '')", "split"),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(sql, &probe);
+        let owner = compile(installed![Numeric, Text, Collection], sql, &probe);
         let id = format!("builtin.scalar/{name}/v1");
         let receipts = probe.receipts.lock().unwrap();
         let mut attempts = receipts.iter().filter(|r| r.is_call(&id));
@@ -643,7 +684,11 @@ fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
         ("array_max", "ARRAY[1, 2]"),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(&format!("SELECT {name}({arguments})"), &probe);
+        let owner = compile(
+            installed![Collection, Conversion],
+            &format!("SELECT {name}({arguments})"),
+            &probe,
+        );
         let id = format!("builtin.scalar/{name}/v1");
         assert!(
             expression_sources(&owner).any(|(_, _, node)| matches!(

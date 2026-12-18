@@ -36,7 +36,10 @@ impl PlannerTableProvider for NoTables {
         panic!("predicate capability must be checked before table discovery")
     }
 }
-fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
+fn context<'a>(
+    authors: &'static dyn crate::compiler::SqlFunctionCatalog,
+    control: &'a SqlCompileControl,
+) -> AnalyzerContext<'a> {
     AnalyzerContext {
         purpose: crate::analyzer::QueryAnalysisPurpose::Ordinary,
         effects: Default::default(),
@@ -50,7 +53,7 @@ fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
         table_sequence: None,
         catalog: &NoTables,
         current_database: "default",
-        function_catalog: crate::functions::builtin_sql_function_catalog(),
+        function_catalog: authors,
         sql_semantics: Default::default(),
         factory: std::rc::Rc::new(std::cell::RefCell::new(
             crate::column_id::ColumnRefFactory::new(),
@@ -89,7 +92,7 @@ fn same_typed(actual: &TypedExpr, expected: &TypedExpr, control: &SqlCompileCont
 #[test]
 fn distinct_from_retains_null_safe_operands_and_exact_operator_identities() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Value, Conversion], &control);
     let scope = ctx.new_scope();
     for (left, right) in [
         ("NULL", "NULL"),
@@ -188,7 +191,7 @@ fn unsupported_predicate_profiles_precede_original_children_and_catalog_discover
         ));
     }
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Identity], &control);
     let scope = ctx.new_scope();
     for (predicate, expected) in cases {
         let mut query = query("SELECT 1 FROM missing_table");
@@ -207,7 +210,8 @@ fn unsupported_predicate_profiles_precede_original_children_and_catalog_discover
         assert_eq!(direct.kind(), AnalyzeErrorKind::UnsupportedExpression);
         assert_eq!(direct.message(), expected);
         assert_eq!(direct.span(), Some(span));
-        let whole = super::analyze(&query, &NoTables, "default").unwrap_err();
+        let whole =
+            super::analyze(sql_catalog![Identity], &query, &NoTables, "default").unwrap_err();
         assert_eq!(whole.kind(), AnalyzeErrorKind::UnsupportedExpression);
         assert_eq!(whole.message(), expected);
         assert_eq!(whole.span(), Some(span));
@@ -217,7 +221,7 @@ fn unsupported_predicate_profiles_precede_original_children_and_catalog_discover
 #[test]
 fn admitted_predicates_keep_original_child_bindings_and_three_valued_declarations() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Text, Value], &control);
     let scope = ctx.new_scope();
     for sql in [
         "SELECT coalesce(1,2) = coalesce(3,4)",

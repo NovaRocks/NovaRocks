@@ -897,3 +897,66 @@ fn map_comparison_scratch_preserves_host_deadline_and_refunds_each_block() {
         }
     }
 }
+
+mod unnest {
+    use arrow_schema::DataType;
+    use novarocks_functions::*;
+    use std::sync::Arc;
+    #[test]
+    fn exact_table_binding_freezes_unnest_relation_columns() {
+        let catalog =
+            testkit::bundle_metadata(&[&novarocks_collection_functions::CollectionFunctions]);
+        let list = DataType::List(Arc::new(arrow_schema::Field::new(
+            "item",
+            DataType::Int64,
+            false,
+        )));
+        let arguments = [FunctionArgument::Value {
+            value_type: FunctionValueType::from_legacy_declared_projection(list.clone(), false),
+            constant: None,
+        }];
+        let binding = catalog
+            .resolve_bound_user(
+                "unnest",
+                FunctionKind::Table,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 1,
+                },
+                binding_test_control(),
+            )
+            .expect("UNNEST binding");
+        assert_eq!(binding.function_id.as_str(), "builtin.table/unnest/v1");
+        assert_eq!(binding.kind, FunctionKind::Table);
+        assert_eq!(
+            binding.semantics.intrinsic_row_error,
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
+        );
+        catalog
+            .validate_bound(
+                &binding,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 1,
+                },
+                binding_test_control(),
+            )
+            .expect("exact installed table binding");
+        assert_eq!(
+            binding.selected.argument_types.as_ref(),
+            &[FunctionArgumentType::Value(
+                FunctionValueType::from_legacy_declared_projection(list, false)
+            )]
+        );
+        assert_eq!(
+            binding.selected.result_type,
+            FunctionResultType::Relation(
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
+                    vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
+                )
+            )
+        );
+    }
+}

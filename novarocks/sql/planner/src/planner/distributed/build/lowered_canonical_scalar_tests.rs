@@ -31,7 +31,7 @@ fn reference(column: &OutputColumn) -> TypedExpr {
 fn upper_call(argument: TypedExpr) -> TypedExpr {
     let args =
         [crate::analysis::function_argument(&argument, policy(), &Control::default()).unwrap()];
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Text]
         .resolve_scalar_binding("upper", &args, &Control::default())
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -96,12 +96,14 @@ pub(in crate::planner::distributed::build) fn lower_draft_with_control(
     plan: &PhysicalPlanNode,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+    let installation = installation![Text];
+
     lower_final_physical_plan(
         plan,
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         control,
     )
@@ -381,6 +383,7 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
     // Independent real analyzer/optimizer/provider completion, rather than a
     // claim that the typed Repeat fixture is a postjoin SQL optimizer route.
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Text],
         "SELECT LOWER(CAST(order_key AS VARCHAR)) AS lower_key FROM orders",
     );
     let (fragment, unit_node, source) = source_named(&owner, "lower");
@@ -396,6 +399,8 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
 
 #[test]
 fn canonical_scalar_actual_emission_preserves_each_success_and_ordinary_control_prefix() {
+    let installation = installation![Text];
+
     let success = repeat_plan(true);
     let mut ordinary = repeat_plan(false);
     let PhysicalPlanKind::Project(project) = &mut ordinary.kind else {
@@ -405,7 +410,7 @@ fn canonical_scalar_actual_emission_preserves_each_success_and_ordinary_control_
         unreachable!()
     };
     args.push(text("EXTRA"));
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+    let functions = crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata());
     for (plan, success) in [(success, true), (ordinary, false)] {
         let invoke = |control: &Control| {
             lower_final_physical_plan(
@@ -413,7 +418,7 @@ fn canonical_scalar_actual_emission_preserves_each_success_and_ordinary_control_
                 version(),
                 dop(),
                 functions.clone(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 policy(),
                 control,
             )

@@ -770,7 +770,7 @@ impl RequiredRepairScope {
                     };
                     if item.output_column_id == self.producer_checked_rows
                         && binding.function_id.as_str()
-                            == "builtin.scalar/__mv_group_count_apply/v1"
+                            == novarocks_functions::MvNumericKernel::GroupCountApply.function_id()
                     {
                         saw_rows = true;
                     }

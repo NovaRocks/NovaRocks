@@ -54,6 +54,7 @@ pub(super) fn dependency_fixture_constant_policy() -> novarocks_functions::Const
 
 /// Complete genuine table-free SQL with explicit test session settings.
 pub(super) fn complete_dependency_fixture(
+    bundles: &[&dyn novarocks_functions::FunctionBundleContributor],
     sql: &str,
     optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
@@ -61,11 +62,12 @@ pub(super) fn complete_dependency_fixture(
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
         SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-        SqlStatementInput, builtin_sql_function_catalog,
+        SqlStatementInput,
     };
 
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let control = SqlCompileControl::unbounded();
+    let sealed = novarocks_functions::testkit::installed_bundles(bundles);
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([83; 16]).unwrap(),
         SqlStatementInput::parsed_query(Box::new(query)),
@@ -77,8 +79,8 @@ pub(super) fn complete_dependency_fixture(
             optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+        sealed,
         dependency_fixture_constant_policy(),
         control.clone(),
         PipelineDopDomain {

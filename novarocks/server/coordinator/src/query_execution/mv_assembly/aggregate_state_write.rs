@@ -260,6 +260,7 @@ impl PreparedAggregateStateWrite {
 
     pub(crate) fn prepare(
         &self,
+        functions: &novarocks_functions::EngineFunctionCatalog,
         prepared: &PreparedPrivateAggregateRefresh,
         session: &ConnectorWriteSession,
         sources: Arc<CapturedRefreshSources>,
@@ -303,6 +304,7 @@ impl PreparedAggregateStateWrite {
         let pin = SqlMvSnapshotPin::default().with_captured_sources();
         let artifact =
             novarocks_sql::planning::mv::first_refresh::prepare_private_aggregate_state_build(
+                functions,
                 plan.candidate.canonical_query(),
                 &pin,
                 layout,

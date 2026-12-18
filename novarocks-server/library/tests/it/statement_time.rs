@@ -55,7 +55,8 @@ fn frozen_statement_time_survives_independent_native_preparations() {
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default()
         .with_statement_time(StatementTimeEnvironment { start, zone });
-    let source = novarocks_sql_testkit::sql_source_with_semantics(
+    let source = novarocks_sql_testkit::sql_source_with_semantics_in(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         "SELECT now(), CURRENT_TIMESTAMP(12), from_unixtime(k)
          FROM (VALUES (DOUBLE '0.0'), (DOUBLE '1.0')) AS t(k)",
         DataType::Float64,

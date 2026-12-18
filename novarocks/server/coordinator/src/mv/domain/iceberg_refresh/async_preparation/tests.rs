@@ -18,7 +18,6 @@
 use super::{
     DefinitionAnalysisFailure, RefreshError, definition_analysis_failure, stale_definition_error,
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
@@ -35,14 +34,15 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         .expect("parse definition");
     let catalog = PlannerMemoryCatalog::default();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = build_builtin_engine_function_catalog().expect("build function catalog");
+    use crate::fixtures::functions::{Numeric, Value, installed};
+    let sealed = installed(&[&Numeric, &Value]);
+    let functions = sealed.metadata();
     let effect = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
         query: Box::new(query.clone()),
         current_database: "db".to_owned(),
         catalog: &catalog,
-        functions: &functions,
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions,
+        sealed_functions: sealed.clone(),
         constant_policy: crate::application::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
     })

@@ -137,6 +137,7 @@ fn emitted(
 #[test]
 fn genuine_sql_unnest_journal_borrows_original_whole_relation_and_same_selected_arc() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Collection],
         "SELECT u.* FROM orders, UNNEST([order_key]) u",
     );
     let (fragment, source) = table_source(&owner);

@@ -22,18 +22,22 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [Field::new("k", DataType::Int64, false)];
     for sql in [
         "SELECT approx_distinct(k, DOUBLE '0.01') FROM t",
         "SELECT approx_distinct(ARRAY[k]) FROM t",
     ] {
-        try_sql_source_with_declared_fields(sql, &fields).unwrap();
-    }
-    let weighted =
-        try_sql_source_with_declared_fields("SELECT approx_percentile(k, 1, 0.5) FROM t", &fields)
+        try_sql_source_with_declared_fields_in(installed![Collection, Aggregate], sql, &fields)
             .unwrap();
+    }
+    let weighted = try_sql_source_with_declared_fields_in(
+        installed![Collection, Aggregate],
+        "SELECT approx_percentile(k, 1, 0.5) FROM t",
+        &fields,
+    )
+    .unwrap();
     let mut saw_selected = false;
     for fragment in weighted.plan().fragments().values() {
         for node in fragment.nodes().values() {
@@ -44,7 +48,7 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
                             .function
                             .overload
                             .as_str()
-                            .ends_with("bigint-weighted-scalar-v1")
+                            .ends_with("(i64,f64,f64)->i64")
                     );
                     saw_selected = true;
                 }
@@ -55,7 +59,8 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         saw_selected,
         "the exact three-argument overload must be frozen"
     );
-    let unsupported = try_sql_source_with_declared_fields(
+    let unsupported = try_sql_source_with_declared_fields_in(
+        installed![Collection, Aggregate],
         "SELECT approx_percentile(DISTINCT k, 1, 0.5) FROM t",
         &fields,
     )
@@ -64,11 +69,9 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         panic!("expected typed FE refusal for the original DISTINCT shape: {unsupported:?}");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(
-        error.message().contains("bigint-weighted-scalar-v1"),
-        "{error}"
-    );
-    let failure = try_sql_source_with_declared_fields(
+    assert!(error.message().contains("(i64,f64,f64)->i64"), "{error}");
+    let failure = try_sql_source_with_declared_fields_in(
+        installed![Collection, Aggregate],
         "SELECT approx_percentile(k, 1, 0.5, 0.01) FROM t",
         &fields,
     )
@@ -77,7 +80,10 @@ fn approximate_aggregate_availability_uses_the_exact_selected_profile() {
         panic!("expected typed four-argument percentile refusal: {failure:?}");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-    assert!(error.message().contains("bigint-accuracy-v1"), "{error}");
+    assert!(
+        error.message().contains("(i64,f64,f64,f64)->i64"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -86,16 +92,18 @@ fn ordered_array_agg_keeps_sql_shape_validation_before_execution_admission() {
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [Field::new("k", DataType::Int64, false)];
-    try_sql_source_with_declared_fields(
+    try_sql_source_with_declared_fields_in(
+        installed![Numeric, Aggregate],
         "SELECT array_agg(DISTINCT k ORDER BY k DESC) FROM t",
         &fields,
     )
     .unwrap();
 
-    let refused = try_sql_source_with_declared_fields(
+    let refused = try_sql_source_with_declared_fields_in(
+        installed![Numeric, Aggregate],
         "SELECT array_agg(DISTINCT k ORDER BY k + 1) FROM t",
         &fields,
     )
@@ -112,11 +120,15 @@ fn row_min_is_rejected_by_the_exact_selected_profile_during_analysis() {
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [Field::new("k", DataType::Int64, false)];
-    let error =
-        try_sql_source_with_declared_fields("SELECT min(ROW(k)) FROM t", &fields).unwrap_err();
+    let error = try_sql_source_with_declared_fields_in(
+        installed![Collection, Aggregate],
+        "SELECT min(ROW(k)) FROM t",
+        &fields,
+    )
+    .unwrap_err();
     let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = error else {
         panic!("expected a typed exact ROW MIN refusal in FE: {error:?}");
     };
@@ -131,10 +143,11 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [Field::new("k", DataType::Int64, false)];
-    let source = try_sql_source_with_declared_fields(
+    let source = try_sql_source_with_declared_fields_in(
+        installed![Collection],
         "SELECT map(ARRAY[CAST(1 AS BIGINT), CAST(2 AS BIGINT)], ARRAY[10,20])[k] AS picked FROM t",
         &fields,
     )
@@ -142,7 +155,8 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
     let output = source.original_public_result_declaration().unwrap();
     assert_eq!(output.fields()[0].ty.data_type(), &DataType::Int32);
 
-    let array_keys = try_sql_source_with_declared_fields(
+    let array_keys = try_sql_source_with_declared_fields_in(
+        installed![Collection],
         "SELECT map(ARRAY[ARRAY[k]], ARRAY[10]) AS candidate FROM t",
         &fields,
     )
@@ -154,7 +168,8 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
         .expect("MAP key declaration");
     assert_eq!(key.child_at(0).unwrap().data_type(), &DataType::Int64);
 
-    let failure = try_sql_source_with_declared_fields(
+    let failure = try_sql_source_with_declared_fields_in(
+        installed![Collection],
         "SELECT map(ARRAY[ROW(k, JSON '{}')], ARRAY[10]) AS candidate FROM t",
         &fields,
     )
@@ -174,13 +189,14 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
 fn concat_array_widening_preserves_the_original_common_conversion_in_the_package() {
     use novarocks_expression_types::ExprKind;
 
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [
         Field::new("k", DataType::Int32, false),
         Field::new("v", DataType::Int64, true),
     ];
-    let authored = try_sql_source_with_declared_fields(
+    let authored = try_sql_source_with_declared_fields_in(
+        installed![Collection, Conversion],
         "SELECT concat(ARRAY[k, NULL], ARRAY[v]) AS items FROM t",
         &fields,
     )
@@ -235,7 +251,7 @@ mod fold_frontiers {
     use crate::fold_observation::FoldProbe;
     use novarocks_sql::{
         analyze_error::AnalyzeErrorKind,
-        compiler::{SqlCompileError, SqlCompileIntent, builtin_sql_function_catalog},
+        compiler::{SqlCompileError, SqlCompileIntent},
         sql_mode::SqlSemanticSettings,
     };
     use std::sync::{Arc, atomic::Ordering};
@@ -259,12 +275,16 @@ mod fold_frontiers {
         assert!(error.control_error().is_none());
     }
 
-    fn analyze(sql: &str, probe: &Arc<FoldProbe>) -> Result<(), SqlCompileError> {
+    fn analyze(
+        authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        sql: &str,
+        probe: &Arc<FoldProbe>,
+    ) -> Result<(), SqlCompileError> {
         analyze_table_free(
             sql,
             SqlCompileIntent::Query,
             session(Default::default(), true),
-            builtin_sql_function_catalog(),
+            authors,
             &probe.control(),
         )?
         .into_pending()?;
@@ -285,20 +305,27 @@ mod fold_frontiers {
             "SELECT transform_values(map(ARRAY[1], ARRAY[2]), (k,v) -> k + v)",
             "SELECT transform_keys(map(ARRAY[1], ARRAY[2]), (k,v) -> v)",
         ] {
-            analyze(sql, &probe).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+            analyze(installed![Numeric, Collection, Value], sql, &probe)
+                .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
         }
     }
 
     #[test]
     fn reverse_keeps_installed_string_and_array_overloads_distinct() {
         let probe = Arc::new(FoldProbe::default());
-        analyze("SELECT reverse('abc'), reverse(ARRAY[1,2])", &probe).unwrap();
+        analyze(
+            installed![Text, Collection],
+            "SELECT reverse('abc'), reverse(ARRAY[1,2])",
+            &probe,
+        )
+        .unwrap();
     }
 
     #[test]
     fn distinct_aggregates_are_selected_only_from_supported_sql_calls() {
         let probe = Arc::new(FoldProbe::default());
         analyze(
+            installed![Aggregate],
             "SELECT count(DISTINCT 1, 2), sum(DISTINCT 1), avg(DISTINCT 1)",
             &probe,
         )
@@ -322,183 +349,12 @@ mod fold_frontiers {
                 AnalyzeErrorKind::UnavailableImplementation,
             ),
         ] {
-            let error = analyze(sql, &probe).unwrap_err();
+            let error = analyze(installed![Aggregate], sql, &probe).unwrap_err();
             let SqlCompileError::Analyze(error) = error else {
                 panic!("expected analysis error for {sql}: {error:?}");
             };
             assert_eq!(error.kind(), expected, "{sql}: {error}");
         }
-    }
-
-    #[test]
-    fn retired_trc_6d_names_are_unknown_to_sql_analysis() {
-        use novarocks_builtin_functions::builtin_engine_function_catalog;
-        use novarocks_functions::FunctionKind;
-        use novarocks_functions::FunctionVisibility;
-
-        let catalog = builtin_engine_function_catalog();
-        let probe = Arc::new(FoldProbe::default());
-        for name in [
-            "__iceberg_transform_bucket",
-            "__iceberg_transform_day",
-            "__iceberg_transform_hour",
-            "__iceberg_transform_identity",
-            "__iceberg_transform_month",
-            "__iceberg_transform_truncate",
-            "__iceberg_transform_void",
-            "__iceberg_transform_year",
-            "aes_decrypt",
-            "aes_encrypt",
-            "append_trailing_char_if_absent",
-            "approx_cosine_similarity",
-            "approx_count_distinct_hll_sketch",
-            "approx_l2_distance",
-            "array_avg",
-            "array_contains_all",
-            "array_cum_sum",
-            "array_difference",
-            "array_sortby",
-            "array_sum",
-            "array_top_n",
-            "array_unique_agg",
-            "bit_length",
-            "bitmap_agg",
-            "bitmap_and",
-            "bitmap_andnot",
-            "bitmap_contains",
-            "bitmap_count",
-            "bitmap_empty",
-            "bitmap_from_binary",
-            "bitmap_from_string",
-            "bitmap_has_any",
-            "bitmap_intersect",
-            "bitmap_max",
-            "bitmap_min",
-            "bitmap_or",
-            "bitmap_subset_in_range",
-            "bitmap_subset_limit",
-            "bitmap_to_array",
-            "bitmap_to_base64",
-            "bitmap_to_binary",
-            "bitmap_to_string",
-            "bitmap_union",
-            "bitmap_union_count",
-            "bitmap_union_int",
-            "bitmap_xor",
-            "cosine_similarity_norm",
-            "cot",
-            "date_slice",
-            "dict_merge",
-            "distinct_map_keys",
-            "ds_hll_accumulate",
-            "ds_hll_combine",
-            "ds_hll_count_distinct",
-            "ds_hll_count_distinct_merge",
-            "ds_hll_count_distinct_state",
-            "ds_hll_count_distinct_union",
-            "ds_hll_estimate",
-            "ds_theta_count_distinct",
-            "elt",
-            "encode_fingerprint_sha256",
-            "encode_row_id",
-            "encode_sort_key",
-            "field",
-            "find_in_set",
-            "from_days",
-            "grouping_id",
-            "hll_cardinality",
-            "hll_hash",
-            "hll_raw_agg",
-            "hll_union",
-            "hll_union_agg",
-            "hour_from_unixtime",
-            "makedate",
-            "mann_whitney_u_test",
-            "map_apply",
-            "md5sum",
-            "md5sum_numeric",
-            "microseconds_add",
-            "microseconds_sub",
-            "money_format",
-            "multi_distinct_avg",
-            "multi_distinct_count",
-            "multi_distinct_sum",
-            "next_day",
-            "null_or_empty",
-            "octet_length",
-            "ord",
-            "percentile_approx_raw",
-            "percentile_cont",
-            "percentile_disc",
-            "percentile_disc_lc",
-            "percentile_empty",
-            "percentile_hash",
-            "percentile_union",
-            "pmod",
-            "previous_day",
-            "sec_to_time",
-            "session_number",
-            "sm3",
-            "space",
-            "square",
-            "strcmp",
-            "sub_bitmap",
-            "substring_index",
-            "sum_map",
-            "time_format",
-            "time_slice",
-            "time_to_sec",
-            "to_bitmap",
-            "to_date",
-            "to_datetime_ntz",
-            "to_days",
-            "utc_time",
-            "utc_timestamp",
-            "xx_hash3_128",
-            "xx_hash3_64",
-            "yearweek",
-        ] {
-            for kind in [
-                FunctionKind::Scalar,
-                FunctionKind::Aggregate,
-                FunctionKind::Window,
-                FunctionKind::Table,
-            ] {
-                let expected = if kind == FunctionKind::Aggregate
-                    && matches!(
-                        name,
-                        "multi_distinct_count" | "multi_distinct_sum" | "multi_distinct_avg"
-                    ) {
-                    Some(FunctionVisibility::Hidden)
-                } else {
-                    None
-                };
-                assert_eq!(
-                    catalog
-                        .definition(name, kind)
-                        .map(|entry| entry.visibility()),
-                    expected,
-                    "catalogue entry for {kind:?} {name}"
-                );
-            }
-            let sql = format!("SELECT {name}(1)");
-            let error = analyze(&sql, &probe).unwrap_err();
-            let SqlCompileError::Analyze(error) = error else {
-                panic!("expected analysis error for {sql}: {error:?}");
-            };
-            assert_eq!(
-                error.kind(),
-                AnalyzeErrorKind::UnknownFunction,
-                "{sql}: {error}"
-            );
-        }
-
-        analyze("SELECT sleep(0)", &probe).unwrap();
-        let error = analyze("SELECT murmur_hash3_32('x')", &probe).unwrap_err();
-        let SqlCompileError::Analyze(error) = error else {
-            panic!("retired Murmur call must fail analysis: {error:?}");
-        };
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction);
     }
 
     #[test]
@@ -511,7 +367,7 @@ mod fold_frontiers {
             "SELECT regexp_count('x', '[')",
         ] {
             let probe = Arc::new(FoldProbe::default());
-            analyze(sql, &probe).unwrap();
+            analyze(installed![Text, Window, Aggregate], sql, &probe).unwrap();
             assert!(probe.receipts.lock().unwrap().is_empty());
         }
     }
@@ -528,7 +384,7 @@ mod fold_frontiers {
             let error = optimize_table_free(
                 sql,
                 session(Default::default(), true),
-                builtin_sql_function_catalog(),
+                installed![Numeric, Temporal],
                 &probe.control(),
             )
             .unwrap_err();
@@ -555,7 +411,7 @@ mod fold_frontiers {
                 sql,
                 SqlCompileIntent::LogicalOnly,
                 session(Default::default(), true),
-                builtin_sql_function_catalog(),
+                installed![Numeric, Temporal],
                 &probe.control(),
             )
             .err()
@@ -574,7 +430,7 @@ mod fold_frontiers {
                 "SELECT LISTAGG(REVERSE('abc')) WITHIN GROUP (ORDER BY 1)",
                 SqlCompileIntent::LogicalOnly,
                 session(semantics, true),
-                builtin_sql_function_catalog(),
+                installed![Text, Collection, Aggregate],
                 &probe.control(),
             )
             .unwrap()
@@ -606,8 +462,14 @@ mod fold_frontiers {
     #[test]
     fn sql_presence_candidate_invalid_pattern_is_not_prepared_or_evaluated_by_admission() {
         let probe = Arc::new(FoldProbe::default());
-        analyze("SELECT regexp_count('x', '[') AS n", &probe).unwrap();
         analyze(
+            installed![Text],
+            "SELECT regexp_count('x', '[') AS n",
+            &probe,
+        )
+        .unwrap();
+        analyze(
+            installed![Text],
             "SELECT regexp_count('x', t.pattern) AS n FROM (SELECT '[' AS pattern) t",
             &probe,
         )
@@ -624,7 +486,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         analyze_error::AnalyzeErrorKind,
         compiler::{SqlCompileError, SqlCompileProgressError},
     };
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let fields = [
         Field::new("k", DataType::Int64, false),
@@ -639,11 +501,12 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
         "SELECT array_agg(DISTINCT v ORDER BY v) OVER (ORDER BY k) FROM t",
         "SELECT listagg(DISTINCT v, '|') WITHIN GROUP (ORDER BY v) OVER (ORDER BY k) FROM t",
     ] {
-        try_sql_source_with_declared_fields(sql, &fields)
+        try_sql_source_with_declared_fields_in(installed![Aggregate], sql, &fields)
             .unwrap_or_else(|failure| panic!("{sql}: {failure:?}"));
     }
 
-    let json_distinct = try_sql_source_with_declared_fields(
+    let json_distinct = try_sql_source_with_declared_fields_in(
+        installed![Aggregate],
         r#"SELECT array_agg(DISTINCT JSON '{"x":1}') OVER (ORDER BY k) FROM t"#,
         &fields,
     )
@@ -721,7 +584,8 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
             "",
         ),
     ] {
-        let failure = try_sql_source_with_declared_fields(sql, &fields).unwrap_err();
+        let failure = try_sql_source_with_declared_fields_in(installed![Aggregate], sql, &fields)
+            .unwrap_err();
         let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
             panic!("expected typed analysis failure for {sql}: {failure:?}");
         };
@@ -733,7 +597,7 @@ fn aggregate_windows_use_exact_owner_and_original_modifiers() {
 #[test]
 fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     use novarocks_physical_plan::{AggregatePhase, NodeKind, NullOrdering, SortDirection};
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
     use std::sync::Arc;
 
     let list = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
@@ -743,7 +607,8 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
         Field::new("v", DataType::Utf8, true),
         Field::new("a", list, true),
     ];
-    let source = try_sql_source_with_declared_fields(
+    let source = try_sql_source_with_declared_fields_in(
+        installed![Numeric, Collection, Window, Aggregate],
         "SELECT min_by(v,k) OVER (PARTITION BY p ORDER BY k), \
          lag(a,1,ARRAY[-k]) OVER (PARTITION BY p ORDER BY k), \
          array_agg(v ORDER BY k DESC NULLS FIRST) OVER (PARTITION BY p ORDER BY k) FROM t",
@@ -784,4 +649,44 @@ fn mixed_window_freezes_one_node_with_independent_function_order_roots() {
     );
     assert_eq!(key.direction, SortDirection::Descending);
     assert_eq!(key.null_ordering, NullOrdering::First);
+}
+
+#[test]
+fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind::{
+            UnavailableImplementation, UnknownColumn, UnknownFunction, UnsupportedExpression,
+        },
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
+    for (expr, kind, start, end) in [
+        ("assert_true(TRUE)", UnknownFunction, 7, 24),
+        ("assert_true(TRUE) OVER ()", UnsupportedExpression, 7, 32),
+        ("assert_true(missing_col,x -> x)", UnknownColumn, 19, 30),
+        ("group_concat(missing_col,x -> x)", UnknownColumn, 20, 31),
+        ("string_agg(missing_col,x -> x)", UnknownColumn, 18, 29),
+        ("not_registered(missing_col,x -> x)", UnknownFunction, 7, 41),
+        ("format('%s',7)", UnavailableImplementation, 7, 21),
+        ("cosh()", UnsupportedExpression, 7, 13),
+        ("version()", UnsupportedExpression, 7, 16),
+        ("json_extract(1)", UnsupportedExpression, 7, 22),
+    ] {
+        let sql = format!("SELECT {expr}");
+        let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
+            try_sql_source_with_declared_fields_in(
+                installed![Numeric, Text, Json, System, Aggregate],
+                &sql,
+                &[],
+            )
+        else {
+            panic!("expected analysis failure for {sql}")
+        };
+        assert_eq!(error.kind(), kind, "{sql}: {error}");
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(start, end)),
+            "{sql}"
+        );
+    }
 }

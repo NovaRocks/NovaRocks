@@ -100,13 +100,6 @@ fn valid(bytes: &[u8]) -> bool {
     Node::from_root(bytes).is_ok_and(|node| node.validate(|| Ok::<_, Infallible>(())).is_ok())
 }
 
-pub(crate) fn test_array(values: &[Option<&str>]) -> arrow_array::LargeBinaryArray {
-    values
-        .iter()
-        .map(|value| value.map(|text| parse(text, &mut TestWork::default()).unwrap()))
-        .collect()
-}
-
 fn text(raw: &str) -> String {
     let mut work = TestWork::default();
     let bytes = parse(raw, &mut work).unwrap();

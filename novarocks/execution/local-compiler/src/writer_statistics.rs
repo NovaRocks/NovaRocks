@@ -293,13 +293,7 @@ fn resolved_signature(
         argument_types.push(value.data_type().clone());
         work.step()?;
     }
-    let overload =
-        AggregateOverloadIdentity::try_new(function.overload.as_str()).map_err(|error| {
-            FragmentCompileError::Owner {
-                phase: "writer aggregate overload identity",
-                error: novarocks_failure_types::SharedFailureCause::new(error),
-            }
-        })?;
+    let overload = AggregateOverloadIdentity::from(&function.overload);
     work.flush()?;
     // A diagnostic tag only; the frozen preparation owns the call.
     let name: Arc<str> = Arc::from(function.function_id.as_str());

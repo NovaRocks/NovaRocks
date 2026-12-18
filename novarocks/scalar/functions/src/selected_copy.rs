@@ -31,7 +31,7 @@ mod byte_view_projection;
 pub use byte_view_projection::{
     ByteCopyValue, copy_owned_byte_rows_in, copy_single_utf8_view_in, selected_utf8_offsets_as_view,
 };
-pub(crate) use byte_view_projection::{
+pub use byte_view_projection::{
     ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
 };
 #[path = "selected_copy/fixed_binary.rs"]
@@ -55,9 +55,9 @@ pub use construction::{
 mod copy_buffer_peak;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
-pub(crate) use list_output::{
-    array_from_segments, array_from_segments_in, empty_array_in, list_from_segments_in,
-    map_from_struct_children_in,
+pub(crate) use list_output::array_from_segments;
+pub use list_output::{
+    array_from_segments_in, empty_array_in, list_from_segments_in, map_from_struct_children_in,
 };
 #[path = "selected_copy/slice_host.rs"]
 mod slice_host;
@@ -315,7 +315,7 @@ pub(crate) fn checked_list_geometry(rows: usize, arity: usize) -> Result<(), Ker
     Ok(())
 }
 
-pub(crate) fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
+pub fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
     limit(bytes, offset_max(false), CopyLayout::Byte32).map_err(CopyError::into_kernel)?;
     Ok(bytes as i32)
 }
@@ -2515,7 +2515,7 @@ pub fn guarded_interleave_extent(ty: &DataType, rows: usize) -> Result<(), CopyE
     interleave_bitmap_extent(rows)
 }
 
-pub(crate) fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
+pub fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
     limit(total, offset_max(large), CopyLayout::bytes(large))?;
     buffer_extent(total, 1)
 }

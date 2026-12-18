@@ -14,6 +14,12 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+macro_rules! installed {
+    ($($family:ident),+ $(,)?) => {
+        novarocks_functions::testkit::installed_bundles(&[$(&$crate::fixtures::authors::$family),+])
+    };
+}
+
 mod call_dependency_loans;
 mod call_sources;
 mod compile_control;

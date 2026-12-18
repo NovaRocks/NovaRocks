@@ -20,7 +20,7 @@ use novarocks_expression_types::ExprKind;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql::compiler::{SqlCompileControl, check_pure_call_definitions_observed};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 use std::time::Duration;
 struct Control;
 impl PureCompileControl for Control {
@@ -58,7 +58,11 @@ fn numeric_unary_original_nonnull_sql_baseline_three_narrow_widths_remain_nonnul
         ("INT", "-2147483648", DataType::Int32),
     ] {
         let _ = (ty, min); // Values are runtime inputs, never used to manufacture plan types.
-        let source = sql_source("SELECT -k AS original_negated FROM fixture", dtype.clone());
+        let source = sql_source_in(
+            installed![Numeric],
+            "SELECT -k AS original_negated FROM fixture",
+            dtype.clone(),
+        );
         let port = source.plan().result_port().unwrap();
         assert_original_same_owner(port, &source);
         assert_eq!(port.fields.len(), 1);
@@ -93,7 +97,8 @@ fn numeric_unary_original_nonnull_sql_baseline_three_narrow_widths_remain_nonnul
 }
 #[test]
 fn numeric_unary_original_nonnull_sql_baseline_ordered_labels_and_values_are_actual_root() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Numeric],
         "SELECT -k AS first_alias, k AS original_source, -k AS repeated_alias FROM fixture",
         DataType::Int8,
     );
@@ -125,7 +130,11 @@ fn numeric_unary_owned_transaction_actual_aggregate_window_and_table_sources_pub
         "SELECT x FROM fixture, UNNEST([-k]) AS u(x)",
     ] {
         eprintln!("actual canonical state SQL: {sql}");
-        let source = sql_source(sql, DataType::Int8);
+        let source = sql_source_in(
+            installed![Numeric, Collection, Aggregate],
+            sql,
+            DataType::Int8,
+        );
         assert!(
             source
                 .checked_original_result_declaration_observed(&Control)
@@ -173,6 +182,7 @@ fn decimal_negation_follows_the_actual_physical_nullability_and_width() {
             ),
         ] {
             let owner = compile_table_free(
+                installed![Numeric],
                 &sql,
                 session(Default::default(), false),
                 &SqlCompileControl::unbounded(),
@@ -182,6 +192,7 @@ fn decimal_negation_follows_the_actual_physical_nullability_and_width() {
         }
     }
     let Err(wide) = compile_table_free(
+        installed![Numeric],
         "SELECT -(1000000000000000000000000000000000.000000001) AS negated",
         session(Default::default(), false),
         &SqlCompileControl::unbounded(),
@@ -204,7 +215,11 @@ fn negation_follows_grouping_set_null_extension() {
             true,
         ),
     ] {
-        assert_negation_type(&sql_source(sql, ty.clone()), &ty, nullable);
+        assert_negation_type(
+            &sql_source_in(installed![Numeric], sql, ty.clone()),
+            &ty,
+            nullable,
+        );
     }
 }
 

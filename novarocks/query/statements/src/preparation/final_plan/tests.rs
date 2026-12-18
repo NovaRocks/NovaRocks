@@ -21,7 +21,7 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, ExplainLevel, SessionOptimizerSettings, SqlCompileControl,
     SqlCompileIntent, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-    SqlStatementInput, builtin_sql_function_catalog,
+    SqlStatementInput,
 };
 use novarocks_workload_control::{
     ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -141,6 +141,7 @@ fn scope() -> (novarocks_workload_control::RootWork, WorkScope) {
 }
 
 fn request(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     control: SqlCompileControl,
     intent: SqlCompileIntent,
@@ -156,8 +157,8 @@ fn request(
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(functions.metadata()),
+        functions,
         crate::completed_plan_fixture::test_constant_policy(),
         control,
         PipelineDopDomain {
@@ -171,6 +172,7 @@ fn request(
 
 fn values_request() -> SqlFinalPlanCompileRequest {
     request(
+        crate::completed_plan_fixture::identity_only(),
         "SELECT 1",
         SqlCompileControl::unbounded(),
         SqlCompileIntent::Query,
@@ -273,6 +275,9 @@ async fn sql_candidate_clone_and_internal_publication_retain_the_original_source
     let completed = driver
         .complete_for_test(
             request(
+                novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_aggregate_functions::AggregateFunctions,
+                ]),
                 "SELECT COUNT(*)",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Query,
@@ -528,6 +533,7 @@ async fn a_completed_explain_renders_from_the_candidate_alone() {
     let completed = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT 1",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Explain {
@@ -578,6 +584,9 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         let completed = driver
             .complete_for_test(
                 request(
+                    novarocks_functions::testkit::installed_bundles(&[
+                        &novarocks_value_functions::ValueFunctions,
+                    ]),
                     sql,
                     SqlCompileControl::unbounded(),
                     SqlCompileIntent::Explain {
@@ -710,6 +719,7 @@ async fn candidate_retains_completed_explain_semantics() {
     let candidate = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT 1",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Explain {
@@ -772,6 +782,7 @@ async fn completion_driver_preserves_catalog_analysis_and_original_source_refusa
         let error = driver
             .complete_for_test(
                 request(
+                    crate::completed_plan_fixture::identity_only(),
                     "SELECT * FROM iceberg.db.orders",
                     SqlCompileControl::new(None, Arc::new(NeverCancelled)),
                     SqlCompileIntent::Query,
@@ -807,6 +818,7 @@ async fn deadline_interrupts_a_pending_fact_round() {
     let error = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT * FROM iceberg.db.orders",
                 SqlCompileControl::new(deadline.into(), Arc::new(NeverCancelled)),
                 SqlCompileIntent::Query,

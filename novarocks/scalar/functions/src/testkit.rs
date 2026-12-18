@@ -18,31 +18,15 @@
 //! Development fixtures for installed function calls.
 
 mod call;
+pub mod constants;
 mod control;
 mod counting_allocator;
+pub mod invocation;
 pub mod scalar;
 
 pub use call::*;
 pub use control::*;
 pub use counting_allocator::CountingAllocator;
-
-#[cfg(test)]
-use crate::PureEngineFunctionCatalog;
-
-#[cfg(test)]
-// Only the definitions contributed by this package are present.
-pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
-    static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
-        std::sync::OnceLock::new();
-    std::sync::Arc::clone(
-        SHARED.get_or_init(|| std::sync::Arc::new(installed_builtin_owner_catalogue())),
-    )
-}
-
-#[cfg(test)]
-pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
-    install_pure_definitions(crate::builtin::catalogue::builtin_engine_function_catalog())
-}
 
 /// Construct the binding metadata for only the families used by a test.
 pub fn bundle_metadata(
@@ -70,6 +54,21 @@ pub fn scalar_subset(
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
     let mut ids = Vec::new();
     for name in names {
+        if let Some(scalar) = metadata.session_scalar(name) {
+            builder.register_session_scalar(scalar.clone()).unwrap();
+            continue;
+        }
+        if let Some(diagnostic) = metadata.name_diagnostic(name) {
+            builder
+                .register_name_diagnostic(name, diagnostic.clone())
+                .unwrap();
+            if metadata
+                .definition(name, crate::FunctionKind::Scalar)
+                .is_none()
+            {
+                continue;
+            }
+        }
         let definition = metadata
             .definition(name, crate::FunctionKind::Scalar)
             .unwrap();
@@ -103,10 +102,12 @@ pub fn installed_functions(
     install_pure_definitions(&builder.seal_bound().unwrap())
 }
 
-fn install_pure_definitions(
+/// Seal the executable definitions of this exact input. Retain the original
+/// metadata separately for analysis of calls without an installed owner.
+pub fn install_pure_definitions(
     metadata: &crate::EngineFunctionCatalog,
 ) -> crate::PureEngineFunctionCatalog {
-    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    let mut builder = crate::EngineFunctionCatalogBuilder::with_session_scalars(metadata);
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();
@@ -198,9 +199,20 @@ pub fn identity_scalar(
     )
 }
 
+/// A nonempty input for fixtures that need no product names or operators.
+pub struct TextIdentity;
+
+impl crate::FunctionBundleContributor for TextIdentity {
+    fn contribute(
+        &self,
+        builder: &mut crate::EngineFunctionCatalogBuilder,
+    ) -> Result<(), crate::FunctionCatalogError> {
+        builder.register(text_identity_definition())
+    }
+}
+
 /// A strict scalar for framework tests that need both offset and View carriers.
-#[cfg(test)]
-pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
+pub fn text_identity_definition() -> crate::FunctionDefinition {
     use crate::{
         FunctionBindingRequest, FunctionFailureBehavior, FunctionIntrinsicRowError,
         FunctionVolatility, KernelFailure, PureImplementationId, ScalarCallContract,
@@ -246,7 +258,7 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
         }
     }
 
-    let definition = AuthoredScalar::fixture(
+    AuthoredScalar::fixture(
         ScalarPartialDefinition {
             facts: ScalarFunctionFacts {
                 name: "test_text_identity",
@@ -279,16 +291,20 @@ pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
             }],
         },
         false,
-    );
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
+    let definition = text_identity_definition();
     let mut builder = crate::EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
+    crate::authoring::control::tests::register_controls(&mut builder);
     builder.register(definition).unwrap();
     builder.seal_bound().unwrap()
 }
 
 /// Provide a real prepared contract for tests of invocation storage.
-#[cfg(test)]
-pub(crate) fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
+pub fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
     use crate::{
         EngineFunctionCatalogBuilder, FunctionArgument, FunctionValueType, FunctionVisibility,
         PreparedPureKernel,
@@ -316,3 +332,80 @@ pub(crate) fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
     };
     kernel.contract().clone()
 }
+
+/// Build binary JSON cells for tests using the shared document format.
+pub fn json_array(values: &[Option<&str>]) -> arrow_array::LargeBinaryArray {
+    struct Fixture;
+    impl crate::json_value::JsonWork for Fixture {
+        type Reservation = ();
+        fn step(&mut self) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+        fn reserve(&mut self, _: usize) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+        fn reserve_output(&mut self, _: usize) -> Result<(), crate::KernelFailure> {
+            Ok(())
+        }
+    }
+    values
+        .iter()
+        .map(|v| v.map(|text| crate::json_value::parse(text, &mut Fixture).unwrap()))
+        .collect()
+}
+
+/// Inspect the original implementation backing without creating new records.
+pub fn attached_implementations(
+    definition: &crate::FunctionDefinition,
+) -> &[crate::PureImplementationDeclaration] {
+    &definition
+        .binding
+        .as_ref()
+        .unwrap()
+        .pure
+        .as_ref()
+        .unwrap()
+        .implementations
+}
+
+/// Keep the original resolver and declaration, with no executable attachment.
+pub fn without_implementation(
+    mut definition: crate::FunctionDefinition,
+) -> crate::FunctionDefinition {
+    definition.binding.as_mut().unwrap().pure = None;
+    definition
+}
+
+pub use crate::evaluation_failure::finish_evaluation_lifecycle;
+
+pub use crate::aggregate_kernel::emit_aggregate_evaluation_in;
+
+pub fn aggregate_resolver(
+    definition: &crate::FunctionDefinition,
+) -> &dyn crate::AggregateSignatureResolver {
+    definition.aggregate_resolver.as_deref().unwrap()
+}
+
+pub fn aggregate_emission_context<'a>(
+    contract: &'a std::sync::Arc<crate::AggregateCallContract>,
+    indices: &'a [usize],
+    row_capacity: usize,
+    allocator: Option<&'a std::sync::Arc<dyn crate::AggregateStateAllocator>>,
+) -> crate::AggregateEmissionContext<'a> {
+    crate::AggregateEmissionContext::from_host(contract, indices, row_capacity, allocator)
+}
+
+pub fn local_stages(
+    source: &std::sync::Arc<crate::AggregateCallContract>,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<
+    (
+        std::sync::Arc<crate::AggregateCallContract>,
+        std::sync::Arc<crate::AggregateCallContract>,
+    ),
+    crate::KernelFailure,
+> {
+    crate::AggregateCallContract::local_stages(source, control)
+}
+
+pub use crate::temporal_output::TemporalOutputBuilder;

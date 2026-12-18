@@ -47,7 +47,6 @@ use novarocks_sql::{
     compiler::{
         SqlAuthoredScalarUnit, SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot,
         SqlStandaloneScalarColumn, SqlStandaloneScalarRequest, author_standalone_scalar_for_test,
-        builtin_sql_function_catalog,
     },
     planning::catalog::PlannerMemoryCatalog,
     sql_mode::{SqlMode, SqlSemanticSettings},
@@ -89,7 +88,9 @@ impl Fixture {
             columns: &columns,
             catalog: &SqlPlannerTableSnapshot::new(&catalog),
             current_database: "default",
-            functions: builtin_sql_function_catalog().snapshot(),
+            functions: novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             sealed_functions: self.functions.clone(),
             sql_semantics: &self.sql_semantics,
             constant_policy: sql_fixture_constant_policy(),

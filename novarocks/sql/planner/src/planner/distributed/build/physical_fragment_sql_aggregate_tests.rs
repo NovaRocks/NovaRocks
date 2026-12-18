@@ -200,6 +200,7 @@ fn prefixes(
 #[test]
 fn genuine_sql_partial_final_composer_covers_every_actual_call_from_original_journal() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
         "SELECT COUNT(*), COUNT(7), MIN(order_key), MAX(order_key) FROM orders",
     );
     let catalog = owner.function_catalog().as_ref();
@@ -261,7 +262,10 @@ fn genuine_sql_partial_final_composer_covers_every_actual_call_from_original_jou
 
 #[test]
 fn genuine_sql_composer_success_and_original_policy_refusal_observe_all_real_prefixes() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let catalog = owner.function_catalog().as_ref();
     for fragment in aggregate_fragments(&owner) {
         let occurrences =
@@ -331,9 +335,14 @@ fn genuine_sql_composer_success_and_original_policy_refusal_observe_all_real_pre
 
 #[test]
 fn genuine_sql_composer_refuses_foreign_equal_owner_pool_parameters_and_extra_missing_scopes() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
-    let foreign =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
+    let foreign = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let cloned = owner.clone();
     let catalog = owner.function_catalog().as_ref();
     for fragment in aggregate_fragments(&owner) {
@@ -459,7 +468,10 @@ fn genuine_sql_composer_refuses_foreign_equal_owner_pool_parameters_and_extra_mi
 
 #[test]
 fn genuine_sql_composer_refuses_direct_merge_reconstruction() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let catalog = owner.function_catalog().as_ref();
     let mut final_seen = false;
     for fragment in aggregate_fragments(&owner) {

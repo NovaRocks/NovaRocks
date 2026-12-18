@@ -25,7 +25,11 @@ use novarocks_sql::compiler::{SqlCompileControl, ordered_array_source_for_test};
 #[test]
 fn numeric_unary_exact_typed_single_stage_order() {
     let control = SqlCompileControl::unbounded();
-    let source = ordered_array_source_for_test(&control).unwrap();
+    let source = ordered_array_source_for_test(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &control,
+    )
+    .unwrap();
     let (fragment, node, calls) = source
         .plan()
         .fragments()

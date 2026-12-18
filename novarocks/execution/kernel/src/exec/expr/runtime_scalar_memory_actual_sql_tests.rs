@@ -38,7 +38,7 @@ use std::sync::Arc;
 fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
     let functions = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_window_functions::WindowFunctions,
     ]);
     let source = novarocks_sql_testkit::sql_source_with_columns_in(
         functions.clone(),
@@ -165,10 +165,8 @@ pub(crate) fn scan_shift_source() -> (
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) {
-    let functions = crate::test_catalogue::installed(&[
-        &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
-    ]);
+    let functions =
+        crate::test_catalogue::installed(&[&novarocks_numeric_functions::NumericFunctions]);
     let source = novarocks_sql_testkit::sql_source_with_columns_in(
         functions.clone(),
         "SELECT bitwise_left_shift(v,c) AS r FROM fixture.ndv_null_contract",

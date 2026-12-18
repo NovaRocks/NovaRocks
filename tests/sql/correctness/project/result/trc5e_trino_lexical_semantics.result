@@ -210,3 +210,23 @@ NULL
 -- types	boolean
 _col0
 false
+
+-- query 48
+-- types	bigint
+_col0
+127
+
+-- query 49
+-- types	bigint
+_col0
+126
+
+-- query 57
+-- types	integer
+_col0
+7
+
+-- query 58
+-- types	bigint
+_col0
+128

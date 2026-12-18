@@ -449,8 +449,13 @@ mod tests {
             "SELECT sum(x) AS a, sum(x) AS B FROM (SELECT 1 AS x) AS t",
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+            let (resolved, ctes, mut factory) = crate::analyzer::analyze(
+                sql_catalog![Numeric, Window, Aggregate],
+                query,
+                &catalog,
+                "default",
+            )
+            .unwrap();
             let fields = resolved.output_columns.clone();
             let plan = crate::planner::plan_query(
                 resolved,
@@ -480,7 +485,8 @@ mod tests {
             let sql = format!("SELECT {expression}, {expression} AS KeptName");
             let query = &novarocks_sql_parser::parser::parse_query(&sql).unwrap();
             let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+                crate::analyzer::analyze(sql_catalog![Text, Temporal], query, &catalog, "default")
+                    .unwrap();
             let fields = resolved.output_columns.clone();
             assert_eq!(fields[0].field_name, None, "{sql}");
             assert_eq!(fields[1].field_name.as_deref(), Some("KeptName"), "{sql}");
@@ -501,7 +507,9 @@ mod tests {
             );
             let derived = format!("SELECT q.KeptName FROM (SELECT {expression} AS KeptName) q");
             let query = &novarocks_sql_parser::parser::parse_query(&derived).unwrap();
-            let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
+            let (resolved, _, _) =
+                crate::analyzer::analyze(sql_catalog![Text, Temporal], query, &catalog, "default")
+                    .unwrap();
             assert_eq!(
                 resolved.output_columns[0].field_name.as_deref(),
                 Some("KeptName"),
@@ -519,7 +527,8 @@ mod tests {
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
             let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+                crate::analyzer::analyze(sql_catalog![Numeric], query, &catalog, "default")
+                    .unwrap();
             let fields = resolved.output_columns.clone();
             assert_eq!(fields.len(), 1, "{sql}");
             assert_eq!(fields[0].field_name, None, "{sql}");
@@ -691,6 +700,8 @@ mod tests {
     }
 
     fn completed(column: OutputColumn, semantics: RootOutputSemantics) -> SqlCompletedPlan {
+        let installation = installation![Identity];
+
         use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode};
         let physical = PhysicalPlanNode {
             kind: PhysicalPlanKind::Values(crate::planner::payload::PlanValuesNode {
@@ -719,8 +730,8 @@ mod tests {
                 },
                 None,
                 semantics,
-                crate::functions::test_function_catalog_snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                std::sync::Arc::new(installation.metadata().clone()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

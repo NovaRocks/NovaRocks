@@ -49,6 +49,7 @@ fn compile(
     let mut session = crate::fixtures::session(Default::default(), true);
     session.current_catalog = Some("lakehouse".into());
     let request = crate::fixtures::plan_request(
+        installed![Value],
         SqlStatementInput::parsed_query(parse_query(sql)),
         intent,
         session,

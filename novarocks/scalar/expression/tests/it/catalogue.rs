@@ -27,7 +27,7 @@ pub(crate) use novarocks_system_functions::SystemFunctions as System;
 
 pub(crate) fn conversions() -> PureEngineFunctionCatalog {
     scalar_subset(
-        &bundle_metadata(&[&Numeric, &Conversion, &Legacy]),
+        &bundle_metadata(&[&Numeric, &Conversion, &Value]),
         &[
             "if",
             "coalesce",
@@ -40,7 +40,7 @@ pub(crate) fn conversions() -> PureEngineFunctionCatalog {
 pub(crate) fn predicates() -> PureEngineFunctionCatalog {
     use novarocks_scalar_types::OperatorFunction::*;
     scalar_subset(
-        &bundle_metadata(&[&Numeric, &Text, &Value, &Legacy]),
+        &bundle_metadata(&[&Numeric, &Text, &Value]),
         &[Add, LessThanOrEqual, Like, InList, BooleanNot].map(|op| op.catalog_name()),
     )
 }

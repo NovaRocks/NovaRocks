@@ -131,7 +131,7 @@ fn call(arena: &mut ScalarArena, name: &str, args: Vec<ScalarId>) -> ScalarId {
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let binding = novarocks_builtin_functions::builtin_engine_function_catalog()
+    let binding = test_metadata![Numeric, Collection, Value]
         .resolve_bound_trusted(
             name,
             FunctionKind::Scalar,
@@ -166,7 +166,7 @@ fn call(arena: &mut ScalarArena, name: &str, args: Vec<ScalarId>) -> ScalarId {
 
 #[test]
 fn no_arguments_call_contributes_no_uses_and_keeps_its_original_arguments() {
-    let mut arena = ScalarArena::new();
+    let mut arena = ScalarArena::with_test_catalog(sql_catalog![Numeric, Collection]);
     let float = FunctionValueType::new(DataType::Float64, true);
     let left = column(&mut arena, 1, float.clone());
     let right = column(&mut arena, 2, float);

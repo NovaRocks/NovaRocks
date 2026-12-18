@@ -85,6 +85,10 @@ pub fn syntax_distinct_from(negated: bool) -> OperatorFunction {
 /// The caller's original statement binding authority. Implementations retain
 /// their declaration and installed implementation admission at both steps.
 pub trait ScalarBindingCatalog {
+    fn name_diagnostic(&self, _name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        None
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,
@@ -141,6 +145,10 @@ pub trait ScalarBindingCatalog {
 }
 
 impl ScalarBindingCatalog for EngineFunctionCatalog {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        EngineFunctionCatalog::name_diagnostic(self, name)
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,
@@ -1009,7 +1017,9 @@ fn type_catalog_call(
     let binding = context
         .catalog
         .select_scalar(name, request(&arguments, expected_result), work.control())
-        .map_err(|error| route::selection_error(name, children, error))?;
+        .map_err(|error| {
+            route::selection_error(name, context.catalog.name_diagnostic(name), children, error)
+        })?;
     type_selected_call(context, binding, expected_result, children, work)
 }
 

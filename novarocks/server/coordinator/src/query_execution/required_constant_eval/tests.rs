@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::fixtures::functions::{Collection, Conversion, Identity, Numeric, Text, Value};
 use arrow::{
     array::Int32Array,
     datatypes::{DataType, Field},
@@ -41,9 +42,9 @@ struct Fixture {
     window: ResultWindowAlias,
 }
 impl Fixture {
-    fn new() -> Self {
+    fn new(bundles: &[&dyn novarocks_functions::FunctionBundleContributor]) -> Self {
         let compile = SqlCompileControl::unbounded();
-        let (interpreter, metadata) = super::test_support::test_product();
+        let (interpreter, metadata) = test_constant_functions(bundles);
         let query = novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
         let catalog =
             SqlCapturedCatalogPreparation::try_new(query.clone(), None, "db", compile.clone())
@@ -127,7 +128,7 @@ impl Fixture {
 #[test]
 fn required_constants_run_real_compiled_calls_and_selected_control_branches() {
     use RequiredConstantTarget::*;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Text, &Value]);
     for sql in [
         "1 + 2",
         "CASE WHEN true THEN 3 ELSE 1 / 0 END",
@@ -190,7 +191,7 @@ fn required_constants_run_real_compiled_calls_and_selected_control_branches() {
 
 #[test]
 fn required_constant_static_strict_null_keeps_the_original_boolean_type() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Value]);
     let result = fixture
         .evaluate(
             "10 / 0 = CAST(NULL AS INTEGER)",
@@ -206,7 +207,7 @@ fn required_constant_static_strict_null_keeps_the_original_boolean_type() {
 
 #[test]
 fn required_active_branch_error_preserves_original_data_and_ordinal() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     for sql in [
         "1 / 0",
         "CASE WHEN true THEN 1 / 0 ELSE 3 END",
@@ -254,7 +255,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
             self.0.load(Ordering::SeqCst)
         }
     }
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let stop = Arc::new(Stop(AtomicBool::new(false)));
     let control = SqlCompileControl::new(None, stop.clone());
     let prepared = fixture.prepare("1 + 2", RequiredConstantTarget::Integer, &control);
@@ -272,7 +273,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
 
 #[test]
 fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate("1 + 2", RequiredConstantTarget::Integer)
@@ -293,7 +294,7 @@ fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
 
 #[test]
 fn required_unchanged_materialized_input_keeps_original_nonzero_selected_value() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Identity]);
     let control = SqlCompileControl::unbounded();
     let array = Int32Array::from(vec![Some(8), Some(41), None]);
     let pool = ConstantPool::try_new(
@@ -450,7 +451,7 @@ impl Fixture {
 #[test]
 fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
     use novarocks_scalar_types::ValueKind;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection, &Value, &Conversion]);
     let control = SqlCompileControl::unbounded();
     for (sql, expected) in [
         ("ARRAY['a',NULL]", Some(vec![Some("a"), None])),
@@ -512,7 +513,7 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
     };
     use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Identity]);
     let control = SqlCompileControl::unbounded();
     for nullable in [false, true] {
         let child_field = Arc::new(
@@ -647,7 +648,7 @@ fn required_offset_array_converts_the_selected_row_without_retagging_the_input()
         array::{ListArray, StringArray},
         buffer::OffsetBuffer,
     };
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Conversion]);
     let control = SqlCompileControl::unbounded();
     for nullable in [false, true] {
         let item = Arc::new(Field::new("source_item", DataType::Utf8, nullable));
@@ -728,7 +729,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
     };
     use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Conversion]);
     let control = SqlCompileControl::unbounded();
     let child_field = Arc::new(
         Field::new("unknown_items", DataType::Null, true).with_metadata(HashMap::from([(
@@ -886,7 +887,7 @@ impl Fixture {
 fn required_ddl_property_port_runs_real_scalar_array_and_map_inputs() {
     use novarocks_connector_types::{DdlPropertyType as T, DdlPropertyValue as V};
     use novarocks_query::sql::property_evaluation::DdlPropertyChange;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Collection, &Value, &Conversion]);
     let control = SqlCompileControl::unbounded();
     for (source, target, expected) in [
         ("1 + 2", T::Integer, V::Integer(3)),
@@ -948,7 +949,7 @@ fn required_ddl_property_port_runs_real_scalar_array_and_map_inputs() {
 #[test]
 fn required_ddl_map_preserves_original_constructor_data_and_property_location() {
     use novarocks_connector_types::DdlPropertyType;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection]);
     let control = SqlCompileControl::unbounded();
     for (source, message) in [
         ("MAP(ARRAY['a'], ARRAY['x', 'y'])", "same length"),
@@ -986,7 +987,7 @@ fn required_ddl_map_preserves_original_constructor_data_and_property_location() 
 #[test]
 fn required_ddl_property_port_projects_real_input_errors_and_retains_control_resource() {
     use novarocks_connector_types::DdlPropertyType;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let control = SqlCompileControl::unbounded();
     for source in ["NULL", "missing_column", "(SELECT 1)", "1 / 0", "1.5"] {
         let error = fixture
@@ -1020,7 +1021,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     drop(error);
     fixture.close();
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate_ddl_property("1 + 2", DdlPropertyType::Integer, &control)
@@ -1048,7 +1049,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
 #[test]
 fn required_array_child_buffers_keep_original_result_custody_until_last_alias_exits() {
     use arrow::array::{ListArray, StringViewArray};
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection, &Conversion]);
     for sql in [
         "ARRAY['selected child', NULL]",
         "slice(ARRAY['discarded prefix', 'selected child', NULL], BIGINT '2', BIGINT '9223372036854775807')",
@@ -1090,7 +1091,7 @@ fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Value]);
     let control = SqlCompileControl::unbounded();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
     let scope = fixture.root.owner.scope();

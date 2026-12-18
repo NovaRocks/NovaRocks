@@ -17,7 +17,7 @@
 
 //! Constructor and evaluation interruption at the original typed roots.
 
-use crate::catalogue::{Collection, Legacy, Numeric, Value, installed};
+use crate::catalogue::{Collection, Numeric, Value, installed};
 use arrow::{
     array::{ArrayRef, Int64Array, StringArray},
     datatypes::{DataType, Field, Schema},
@@ -611,7 +611,7 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
     )
     .unwrap();
     let parameters = SemanticParameters::default();
-    let functions = installed(&[&Numeric, &Value, &Legacy]);
+    let functions = installed(&[&Numeric, &Value]);
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,
@@ -704,7 +704,7 @@ fn try_any_match_keeps_actual_body_resource_refusal_and_skips_undemanded_tail() 
         },
     ];
     let parameters = SemanticParameters::default();
-    let functions = installed(&[&Collection, &Value, &Legacy]);
+    let functions = installed(&[&Collection, &Value]);
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,

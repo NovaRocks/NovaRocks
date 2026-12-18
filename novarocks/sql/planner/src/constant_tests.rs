@@ -1033,7 +1033,8 @@ fn analyzed_ordinary_integers_reach_actual_scalar_and_run_constant_carriers() {
         ("SELECT -9223372036854775808", DataType::Int64, i64::MIN),
     ] {
         let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
+        let (resolved, _, _) =
+            crate::analyzer::analyze(sql_catalog![Numeric], query, &catalog, "default").unwrap();
         let QueryBody::Select(select) = resolved.body else {
             panic!("select");
         };

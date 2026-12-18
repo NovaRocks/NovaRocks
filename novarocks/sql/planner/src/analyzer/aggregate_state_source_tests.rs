@@ -34,7 +34,7 @@ fn analyze(sql: &str) -> crate::analysis::ResolvedQuery {
         query,
         &EmptyCatalog,
         "default",
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Aggregate],
         &settings,
         crate::constant::test_constant_policy(),
         &crate::compiler::SqlCompileControl::unbounded(),

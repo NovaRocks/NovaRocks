@@ -33,7 +33,10 @@ impl PlannerTableProvider for NoTables {
         panic!("collection conversion must not discover a table")
     }
 }
-fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
+fn context<'a>(
+    authors: &'static dyn crate::compiler::SqlFunctionCatalog,
+    control: &'a SqlCompileControl,
+) -> AnalyzerContext<'a> {
     AnalyzerContext {
         purpose: crate::analyzer::QueryAnalysisPurpose::Ordinary,
         effects: Default::default(),
@@ -47,7 +50,7 @@ fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
         table_sequence: None,
         catalog: &NoTables,
         current_database: "default",
-        function_catalog: crate::functions::builtin_sql_function_catalog(),
+        function_catalog: authors,
         sql_semantics: Default::default(),
         factory: std::rc::Rc::new(std::cell::RefCell::new(
             crate::column_id::ColumnRefFactory::new(),
@@ -80,7 +83,7 @@ fn projection(query: &ast::Query) -> &ast::Expr {
 fn collection_expression_names_each_unavailable_lambda_before_body_analysis() {
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     for (name, sql) in [
         (
             "none_match",
@@ -165,7 +168,7 @@ fn null_child_arrays_cast_to_the_complete_json_list_declaration() {
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::ValueLogicalType;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     let expected = json_list_target().with_nullable(false).unwrap();
     for (sql, len) in [
@@ -212,7 +215,7 @@ fn null_child_arrays_cast_to_the_complete_json_list_declaration() {
 fn full_json_list_conversion_does_not_admit_nonempty_utf8_lists() {
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     let source = ctx
         .analyze_expr(projection(&query("SELECT ['not json']")), &scope)
@@ -233,7 +236,7 @@ fn full_json_list_conversion_does_not_admit_nonempty_utf8_lists() {
 fn root_null_keeps_the_explicit_array_boundary_and_original_null_source() {
     use crate::analysis::{ExprKind, LiteralValue};
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Value], &control);
     let scope = ctx.new_scope();
     let actual = ctx
         .analyze_expr(
@@ -266,7 +269,7 @@ fn map_constructor_keeps_its_exact_overload_and_ordered_array_sources() {
     use novarocks_functions::{FunctionArgumentType, FunctionResultType};
 
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     for (sql, overload, sources, child_types) in [
         (
@@ -347,7 +350,7 @@ fn null_list_conversion_preserves_each_original_control_refusal() {
         }
     }
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     let source = ctx
         .analyze_expr(projection(&query("SELECT [NULL,NULL]")), &scope)
@@ -393,7 +396,7 @@ fn null_list_conversion_preserves_each_original_control_refusal() {
 fn null_json_list_conversion_plan_retains_the_explicit_carrier_step() {
     use crate::compiler::selected_scalar_call::{PlannedConversion, plan_conversion};
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let source = ctx
         .analyze_expr(projection(&query("SELECT []")), &ctx.new_scope())
         .unwrap();
@@ -434,7 +437,7 @@ fn explicit_array_cast_modes_preserve_independent_source_and_full_declared_targe
     use crate::analysis::ExprKind;
     use novarocks_scalar_types::TrinoCastMode;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     for (sql, mode, nullable) in [
         (
@@ -500,7 +503,7 @@ fn array_cast_modes_have_distinct_semantic_and_scalar_identity_and_survive_rebui
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
     use novarocks_scalar_types::{DecimalOverflowPolicy, TrinoCastMode};
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     let source = ctx
         .analyze_expr(projection(&query("SELECT ['bad']")), &scope)
@@ -513,7 +516,7 @@ fn array_cast_modes_have_distinct_semantic_and_scalar_identity_and_survive_rebui
         ))),
         true,
     );
-    let mut arena = ScalarArena::new();
+    let mut arena = ScalarArena::with_test_catalog(sql_catalog![Collection, Conversion]);
     let mut ids = Vec::new();
     let mut typed = Vec::new();
     for mode in [
@@ -583,7 +586,7 @@ fn ordinary_array_common_targets_preserve_original_operands_and_use_trino_rules(
     use crate::analysis::ExprKind;
     use novarocks_scalar_types::TrinoCastMode;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     for (sql, expected) in [
         (
@@ -654,7 +657,7 @@ fn ordinary_array_common_targets_preserve_original_operands_and_use_trino_rules(
 #[test]
 fn ordinary_array_common_does_not_coerce_numeric_or_json_values_to_text() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Conversion], &control);
     let scope = ctx.new_scope();
     for sql in [
         "SELECT [1,'2']",
@@ -685,7 +688,7 @@ fn multi_column_in_decomposes_only_anonymous_row_fields() {
 
     let control = SqlCompileControl::unbounded();
     let positional = query("SELECT 1 WHERE (1, 2) IN (SELECT 1, 2)");
-    context(&control)
+    context(sql_catalog![Collection, Value], &control)
         .analyze_query(&positional)
         .expect("anonymous fields retain positional IN analysis");
 
@@ -701,7 +704,7 @@ fn multi_column_in_decomposes_only_anonymous_row_fields() {
     };
     // A mixed-name ROW is one value, so it cannot match two output columns.
     row.fields[0].name = Some(build::ident("First", true));
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Value], &control);
     let error = ctx.analyze_query(&named).unwrap_err();
     assert_eq!(error.kind(), AnalyzeErrorKind::InvalidQueryShape);
     assert!(
@@ -732,7 +735,8 @@ fn unsupported_access_profiles_refuse_before_base_or_table_resolution() {
         };
         select.projection[0] = novarocks_sql_parser::build::item(expression, None);
         // NoTables panics on lookup, so this also protects public prepass order.
-        let error = crate::analyzer::analyze(&parsed, &NoTables, "default").unwrap_err();
+        let error = crate::analyzer::analyze(sql_catalog![Identity], &parsed, &NoTables, "default")
+            .unwrap_err();
         assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
         assert_eq!(error.span(), Some(span));
     }
@@ -743,7 +747,7 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
     use crate::analysis::ExprKind;
     use novarocks_sql_parser::{ast, build};
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Value, Conversion], &control);
     let scope = ctx.new_scope();
     for sql in [
         "SELECT ROW(7)",
@@ -784,7 +788,7 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
         };
         assert_eq!(name, "row");
         assert_eq!(binding.function_id.as_str(), "builtin.scalar/row/v1");
-        let definition = novarocks_builtin_functions::builtin_engine_function_catalog()
+        let definition = test_metadata![Collection, Value, Conversion]
             .definition_by_id(&binding.function_id)
             .unwrap();
         let [registered] = definition.binding_declaration().unwrap().overloads() else {
@@ -878,7 +882,7 @@ fn values_unknown_array_elements_use_the_exact_temporal_array_target() {
     use crate::analysis::ExprKind;
 
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Conversion], &control);
     let query =
         query("VALUES (ARRAY[TIMESTAMP '1970-01-01 00:00:00.000000']), (ARRAY[]), (ARRAY[NULL])");
     let ast::SetExpr::Values(values) = query.body.as_ref() else {
@@ -921,7 +925,7 @@ fn row_access_uses_named_ordinals_and_typed_index_errors() {
     use crate::analysis::{ExprKind, LiteralValue};
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     for (sql, ordinal, nullable) in [
         ("SELECT (ROW(7 AS id, 9)).id", 0, false),
@@ -989,7 +993,7 @@ fn map_concat_selects_full_common_map_type_before_ordered_control() {
     use crate::analysis::ExprKind;
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection], &control);
     let scope = ctx.new_scope();
     let analyzed = ctx
         .analyze_expr(
@@ -1034,7 +1038,7 @@ fn result_types_admit_depth_d_and_reject_an_extra_logical_level() {
     use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
 
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Collection, Aggregate], &control);
     let scope = ctx.new_scope();
     let nested_type = |depth| {
         let mut name = "BIGINT".to_owned();
@@ -1098,7 +1102,7 @@ fn result_types_admit_depth_d_and_reject_an_extra_logical_level() {
 #[test]
 fn row_declaration_counts_depth_independently_of_width() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Identity], &control);
     let leaf_count = 64;
     let leaves = (0..leaf_count)
         .map(|i| format!("v{i} BIGINT"))

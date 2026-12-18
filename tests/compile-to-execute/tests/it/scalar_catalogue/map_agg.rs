@@ -33,7 +33,7 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 
 pub(super) fn map_agg_sql_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
@@ -59,7 +59,9 @@ fn map_agg_sql_source_with_semantics(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
@@ -205,7 +207,7 @@ fn map_agg_actual_original_required_sql_full_signature_source() {
                     .unwrap();
                 assert_eq!(
                     call.binding.function.overload.as_str(),
-                    "builtin.aggregate/map_agg/derived-v1"
+                    "builtin.aggregate/map_agg/(any,any)->map"
                 );
                 assert_eq!(call.binding.logical_argument_count, 2);
                 assert_eq!(request.logical_argument_count, 2);

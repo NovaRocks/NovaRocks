@@ -29,8 +29,8 @@ use novarocks_functions::{
 };
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_sql_testkit::{
-    inspect_inlist_source, sql_source_with_single_field,
-    sql_source_with_single_field_and_core_residuals,
+    inspect_inlist_source, sql_source_with_single_field_and_core_residuals_in,
+    sql_source_with_single_field_in,
 };
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::{sync::Arc, time::Duration};
@@ -47,7 +47,11 @@ impl KernelEvaluationControl for Control {
 fn evaluate(sql: &str, field: Field, input: ArrayRef, expected: &[Option<bool>], truth: bool) {
     // Same original SQL's legitimate optimizer variant, not a claim that
     // the default producer emitted this exact residual site.
-    let source = sql_source_with_single_field_and_core_residuals(sql, field);
+    let source = sql_source_with_single_field_and_core_residuals_in(
+        crate::fixtures::product_functions(),
+        sql,
+        field,
+    );
     assert!(inspect_inlist_source(&source) > 0);
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
@@ -234,7 +238,8 @@ fn inlist_sql_source_original_required_numeric_and_nullable_region_facts() {
             Field::new("ship_code", DataType::Int32, true),
         ),
     ] {
-        let source = sql_source_with_single_field(sql, field);
+        let source =
+            sql_source_with_single_field_in(crate::fixtures::product_functions(), sql, field);
         assert!(
             inspect_inlist_source(&source) > 0,
             "original source must retain real IN definition"
@@ -245,7 +250,7 @@ fn inlist_sql_source_original_required_numeric_and_nullable_region_facts() {
 #[test]
 fn complete_catalogue_preserves_the_independent_memberships_used_by_worker_hosts() {
     use arrow::record_batch::RecordBatchOptions;
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
     use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
@@ -256,7 +261,8 @@ fn complete_catalogue_preserves_the_independent_memberships_used_by_worker_hosts
             &[Some(true), None][..],
         ),
     ] {
-        let source = sql_source_with_declared_fields(sql, &[]);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &[]);
         assert_eq!(inspect_inlist_source(&source), expected.len());
         let programs = programs_with_catalogue(&source, &functions);
         let mut checked = 0;

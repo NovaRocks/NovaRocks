@@ -44,3 +44,7 @@ FROM ${case_db}.t_agg_count_distinct_multi_column;
 SELECT COUNT(DISTINCT a, b) AS cd_ab
 FROM ${case_db}.t_agg_count_distinct_multi_column
 WHERE FALSE;
+
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT sum(DISTINCT 1, 2);

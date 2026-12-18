@@ -47,7 +47,7 @@ pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
 pub(super) fn numeric_catalogue() -> PureEngineFunctionCatalog {
     let metadata = novarocks_functions::testkit::bundle_metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &novarocks_functions::builtin::catalogue::LegacyBuiltinFunctions,
+        &novarocks_value_functions::ValueFunctions,
     ]);
     novarocks_functions::testkit::scalar_subset(&metadata, &["if", "coalesce", "rand", "round"])
 }

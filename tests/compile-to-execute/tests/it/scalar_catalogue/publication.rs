@@ -17,7 +17,6 @@ use novarocks_sql::compiler::{
     SqlCompileError, SqlCompileIntent, SqlCompileProgress, SqlCompileProgressError, SqlCompiler,
     SqlFinalPlanCompileRequest, SqlFoldDependencyObserver, SqlOptimizeRequest,
     SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 use novarocks_sql::planning::dml::{
@@ -104,7 +103,9 @@ fn query(
         SqlCompileIntent::Query,
         session,
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        ),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         novarocks_expression::testkit::constant_policy(),
         control.clone(),

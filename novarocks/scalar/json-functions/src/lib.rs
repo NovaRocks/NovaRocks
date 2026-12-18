@@ -21,6 +21,10 @@ mod constructors;
 mod encoding;
 mod scalar;
 
+mod document;
+mod json_canonical_owner;
+mod json_canonical_selected;
+mod json_path_owner;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest,
     FunctionBundleContributor, FunctionCatalogError, FunctionFailureBehavior,
@@ -48,6 +52,13 @@ impl FunctionBundleContributor for JsonFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        document::register(builder)?;
+        json_path_owner::register(builder)?;
+        json_canonical_owner::register(builder)?;
+        builder.register_name_diagnostic(
+            "json_extract",
+            novarocks_functions::NameDiagnostic::Unavailable,
+        )?;
         for &(operation, name) in FUNCTIONS {
             let facts = ScalarFunctionFacts {
                 name,

@@ -55,22 +55,10 @@ pub enum Guard {
     Filter,
 }
 pub fn invocation_program(
-    numeric: PureEngineFunctionCatalog,
+    functions: PureEngineFunctionCatalog,
     count: usize,
     guard: Guard,
 ) -> FrameFixture {
-    let probe =
-        novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog();
-    let functions = novarocks_functions::testkit::installed_functions(|builder| {
-        for definition in probe
-            .definitions()
-            .iter()
-            .chain(numeric.metadata().definitions())
-        {
-            builder.register(definition.clone())?;
-        }
-        Ok(())
-    });
     invocation_program_with(count, guard, functions, "id", SourceMode::Slot)
 }
 #[derive(Clone, Copy, PartialEq)]

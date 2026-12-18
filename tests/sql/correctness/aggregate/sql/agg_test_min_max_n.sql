@@ -171,3 +171,20 @@ SELECT min(col1, 3) FROM (VALUES ROW(1),ROW(2),ROW(3),ROW(4),ROW(5),ROW(6)) AS t
 -- query 28
 USE ${case_db};
 SELECT min(1, 3);
+
+-- query 29
+-- @statement_stats=nodes>=1
+SELECT min(x) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_min
+FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x)
+ORDER BY k;
+
+-- query 30
+-- @statement_stats=nodes>=1
+SELECT min(x, 2) AS smallest
+FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);
+
+-- query 31
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT min(x, 2) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM (VALUES (1, BIGINT '7'), (2, BIGINT '3')) t(k, x);

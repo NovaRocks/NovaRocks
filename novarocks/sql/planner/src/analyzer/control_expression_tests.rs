@@ -36,7 +36,10 @@ impl PlannerTableProvider for NoTables {
         panic!("control expression capability must be checked before table discovery")
     }
 }
-fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
+fn context<'a>(
+    authors: &'static dyn crate::compiler::SqlFunctionCatalog,
+    control: &'a SqlCompileControl,
+) -> AnalyzerContext<'a> {
     AnalyzerContext {
         purpose: crate::analyzer::QueryAnalysisPurpose::Ordinary,
         effects: Default::default(),
@@ -50,7 +53,7 @@ fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
         table_sequence: None,
         catalog: &NoTables,
         current_database: "default",
-        function_catalog: crate::functions::builtin_sql_function_catalog(),
+        function_catalog: authors,
         sql_semantics: Default::default(),
         factory: std::rc::Rc::new(std::cell::RefCell::new(
             crate::column_id::ColumnRefFactory::new(),
@@ -89,7 +92,7 @@ fn same_typed(actual: &TypedExpr, expected: &TypedExpr, control: &SqlCompileCont
 #[test]
 fn case_clauses_keep_original_order_bindings_and_full_branch_declarations() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Value], &control);
     let scope = ctx.new_scope();
     for sql in [
         "SELECT CASE WHEN coalesce(TRUE,FALSE) THEN coalesce(1,2) WHEN coalesce(FALSE,TRUE) THEN coalesce(3,4) ELSE coalesce(5,6) END",
@@ -228,7 +231,7 @@ fn partial_case_unique_and_invalid_exists_fail_before_inputs_and_table_lookup() 
         ),
     ];
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Identity], &control);
     let scope = ctx.new_scope();
     for (expression, reason) in cases {
         let direct = ctx.analyze_expr(&expression, &scope).unwrap_err();
@@ -240,7 +243,8 @@ fn partial_case_unique_and_invalid_exists_fail_before_inputs_and_table_lookup() 
             panic!("select")
         };
         select.projection[0] = novarocks_sql_parser::build::item(expression, None);
-        let whole = super::analyze(&query, &NoTables, "default").unwrap_err();
+        let whole =
+            super::analyze(sql_catalog![Identity], &query, &NoTables, "default").unwrap_err();
         assert_eq!(whole.kind(), AnalyzeErrorKind::UnsupportedExpression);
         assert_eq!(whole.message(), reason);
         assert_eq!(whole.span(), Some(span));
@@ -252,7 +256,7 @@ fn cast_safe_syntax_distinguishes_conversion_modes_and_preserves_display_contrac
     use novarocks_scalar_types::TrinoCastMode;
 
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Identity], &control);
     let scope = ctx.new_scope();
     for (operand, strict_nullable, try_nullable) in [
         ("1", false, false),
@@ -353,7 +357,7 @@ fn array_item_borrow_retains_original_constant_ordinal_through_coercion() {
         .insert_context_constant(original, value.clone(), &control)
         .unwrap();
     assert!(source.view().constant_at(&original.clone()).is_none());
-    let mut ctx = context(&control);
+    let mut ctx = context(sql_catalog![Collection], &control);
     ctx.materialized_values = Some(source.view());
     let scope = ctx.new_scope();
     let expected = ctx.analyze_expr(original, &scope).unwrap();
@@ -431,7 +435,7 @@ fn case_result_cast_path_preserves_original_constant_ordinal() {
     )
     .unwrap();
     let original = source.loan(&query, &control).unwrap();
-    let mut ctx = context(&control);
+    let mut ctx = context(sql_catalog![Identity], &control);
     ctx.materialized_values = Some(original.view());
     let scope = ctx.new_scope();
     let expected = ctx
@@ -485,7 +489,7 @@ fn case_result_cast_path_preserves_original_constant_ordinal() {
 #[test]
 fn named_arguments_and_processing_modes_refuse_before_ordinary_lookup() {
     let source = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Identity].clone();
     let control = crate::compiler::SqlCompileControl::unbounded();
     for (sql, expected) in [
         (
@@ -520,7 +524,7 @@ fn named_arguments_and_processing_modes_refuse_before_ordinary_lookup() {
 #[test]
 fn dedicated_controls_keep_original_bindings_display_and_direct_refusals() {
     let control = SqlCompileControl::unbounded();
-    let ctx = context(&control);
+    let ctx = context(sql_catalog![Value], &control);
     let scope = ctx.new_scope();
     for (sql, name, arguments) in [
         (

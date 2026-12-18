@@ -22,8 +22,7 @@ use novarocks_scalar_types::{
 };
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{
-    SqlCompileControl, SqlCompileError, builtin_sql_function_catalog,
-    check_pure_call_definitions_observed,
+    SqlCompileControl, SqlCompileError, check_pure_call_definitions_observed,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 /// Borrow the actual emitted aggregate's original logical request, including separator.
@@ -69,7 +68,9 @@ fn e08s1_environment_same_original_concat_source_and_parameters_pass_without_pre
         let source = concat_source();
         let c = SqlCompileControl::unbounded();
         check_pure_call_definitions_observed(&source, &c).unwrap();
-        let original = builtin_sql_function_catalog().snapshot();
+        let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
+        );
         let scoped = original.snapshot_for_scalar_presence();
         let binding = original_concat_binding(&source, &c);
         let parameters = source.plan().parameters();
@@ -118,7 +119,9 @@ impl PureCompileControl for Refuse {
 #[test]
 fn e08s1_environment_contract_frontier_preserves_three_compile_causes_and_original_no_work() {
     let source = concat_source();
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let c = SqlCompileControl::unbounded();
     let binding = original_concat_binding(&source, &c);

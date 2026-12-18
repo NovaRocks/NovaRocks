@@ -427,7 +427,7 @@ fn assert_complex_pair_demotes_when_scalar_hash_key_remains(comparison: BinOp) {
         BinOp::EqForNull => OperatorFunction::Identical,
         _ => unreachable!(),
     };
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Value]
         .resolve_scalar_operator_binding(
             operator,
             FunctionBindingRequest {
@@ -507,7 +507,7 @@ fn join_to_hash_join_emits_one_property_driven_hash_join() {
 
 fn bind_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
     let resolved = crate::analysis::select_scalar_function(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Value],
         name,
         &args,
         crate::constant::test_constant_policy(),

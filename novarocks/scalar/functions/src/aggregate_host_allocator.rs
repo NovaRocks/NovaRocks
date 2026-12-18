@@ -39,7 +39,7 @@ struct HostAllocatorInner {
     host: Arc<dyn AggregateStateAllocator>,
     failure: Mutex<Option<KernelFailure>>,
 }
-pub(super) struct HostAggregateAllocator {
+pub struct HostAggregateAllocator {
     inner: NonNull<HostAllocatorInner>,
 }
 // SAFETY: the pointee remains alive while any handle exists; its immutable
@@ -47,7 +47,7 @@ pub(super) struct HostAggregateAllocator {
 unsafe impl Send for HostAggregateAllocator {}
 unsafe impl Sync for HostAggregateAllocator {}
 impl HostAggregateAllocator {
-    pub(super) fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+    pub fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
         let pointer = host
             .allocate(Layout::new::<HostAllocatorInner>())?
             .cast::<HostAllocatorInner>();
@@ -65,7 +65,7 @@ impl HostAggregateAllocator {
     /// Preserve the original opaque admission point even for zero payload.
     /// The journal lives in HostAllocatorInner. The active scope accounts for
     /// any private lock storage when the runtime first touches it.
-    pub(super) fn try_new_with_journal(
+    pub fn try_new_with_journal(
         host: Arc<dyn AggregateStateAllocator>,
     ) -> Result<Self, KernelFailure> {
         let _admission = crate::opaque_memory::OpaqueRetainedCharge::try_new(Arc::clone(&host))?
@@ -87,37 +87,37 @@ impl HostAggregateAllocator {
         unsafe { self.inner.as_ref() }
     }
     /// Compare actual immutable host identity. This grants no allocation or scope.
-    pub(crate) fn has_host_authority(&self, host: &Arc<dyn AggregateStateAllocator>) -> bool {
+    pub fn has_host_authority(&self, host: &Arc<dyn AggregateStateAllocator>) -> bool {
         Arc::ptr_eq(&self.inner().host, host)
     }
     /// Compare the exact retained allocation, not just its common host.
     pub(crate) fn same_allocation(&self, other: &Self) -> bool {
         self.inner == other.inner
     }
-    pub(crate) const fn metadata_allocation_bytes() -> usize {
+    pub const fn metadata_allocation_bytes() -> usize {
         Layout::new::<HostAllocatorInner>().size()
     }
     /// Count the one actual metadata block once per state, not per clone.
-    pub(super) fn metadata_bytes(&self) -> usize {
+    pub fn metadata_bytes(&self) -> usize {
         Self::metadata_allocation_bytes()
     }
     /// Borrow the originating allocator refusal without consuming its journal.
     /// serde's custom error carrier must not erase the distinct Kernel cause.
-    pub(super) fn recorded_failure(&self) -> Option<KernelFailure> {
+    pub fn recorded_failure(&self) -> Option<KernelFailure> {
         self.inner()
             .failure
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone()
     }
-    pub(super) fn take_recorded_failure(&self) -> Option<KernelFailure> {
+    pub fn take_recorded_failure(&self) -> Option<KernelFailure> {
         self.inner()
             .failure
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
     }
-    pub(super) fn take_failure(&self) -> KernelFailure {
+    pub fn take_failure(&self) -> KernelFailure {
         self.take_recorded_failure()
             .unwrap_or(KernelFailure::ResourceExhausted)
     }

@@ -92,7 +92,7 @@ fn sum(arena: &mut ScalarArena, value: ConstantValue, output: u32) -> ScalarAggr
         kind: ExprKind::Constant(value.clone()),
     };
     let resolved = crate::functions::resolve_sql_aggregate_binding(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value, Aggregate],
         "sum",
         &[expression],
         &[],

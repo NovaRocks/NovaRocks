@@ -68,6 +68,7 @@ impl SqlMvPrivateAggregateSourceWindow {
 /// Reports the two-occurrence signed producer shape. The application
 /// independently proves that both frozen context reads are available.
 pub fn private_aggregate_join_incremental_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
@@ -76,7 +77,7 @@ pub fn private_aggregate_join_incremental_available(
         table_factor_name_and_alias,
     };
 
-    if !private_aggregate_plan_availability(query, layout).can_build_complete() {
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete() {
         return false;
     }
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
@@ -95,12 +96,13 @@ pub fn private_aggregate_join_incremental_available(
         if join.criteria.is_some() || left.eq_ignore_ascii_case(&right) {
             return false;
         }
-        let Ok((_, calls, _)) = classify_aggregate_select_outputs(select) else {
+        let Ok((_, calls, _)) = classify_aggregate_select_outputs(functions, select) else {
             return false;
         };
         calls
     } else {
-        let Ok(IncrementalMvShape::JoinAggregate(shape)) = classify_incremental_mv_query(query)
+        let Ok(IncrementalMvShape::JoinAggregate(shape)) =
+            classify_incremental_mv_query(functions, query)
         else {
             return false;
         };
@@ -116,6 +118,7 @@ pub fn private_aggregate_join_incremental_available(
 /// Return the exact direct operand's leaf ordinal and SQL field name. The
 /// application must still qualify the original table field before using it.
 pub fn private_aggregate_distinct_join_repair_operand(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> Option<(usize, ast::Ident)> {
@@ -124,7 +127,7 @@ pub fn private_aggregate_distinct_join_repair_operand(
         classify_incremental_mv_query, plain_table, table_factor_name_and_alias,
     };
 
-    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete()
         || !incremental::admits_scoped_distinct_layout(layout)
     {
         return None;
@@ -140,7 +143,8 @@ pub fn private_aggregate_distinct_join_repair_operand(
     }
     match join.kind {
         ast::JoinType::Inner => {
-            let IncrementalMvShape::JoinAggregate(_) = classify_incremental_mv_query(query).ok()?
+            let IncrementalMvShape::JoinAggregate(_) =
+                classify_incremental_mv_query(functions, query).ok()?
             else {
                 return None;
             };
@@ -172,7 +176,7 @@ pub fn private_aggregate_distinct_join_repair_operand(
             .position(|name| name.eq_ignore_ascii_case(&qualifier.value))?;
         Some((index, chain.last().clone()))
     };
-    let (groups, calls, _) = classify_aggregate_select_outputs(select).ok()?;
+    let (groups, calls, _) = classify_aggregate_select_outputs(functions, select).ok()?;
     let [call] = calls.as_slice() else {
         return None;
     };

@@ -30,7 +30,6 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{
     AggregateKernelPhase, ConstantPool, ConstantValidation, EngineFunctionCatalog,
     FunctionArgument, FunctionResultType, PreparedPureKernel, PureCallPreparation,
@@ -205,7 +204,9 @@ impl Fixture {
         order: usize,
         alter: impl FnOnce(&mut AggregateBinding),
     ) -> Self {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
+        let installation = installation![Numeric, Aggregate];
+
+        let catalog = installation.metadata().clone();
         let mut pools = ConstantPools::empty();
         if matches!(source, Source::Pool) {
             let a = Int64Array::from(vec![Some(99), Some(7), None]);
@@ -285,8 +286,7 @@ impl Fixture {
                     checked::i64(1),
                 );
                 let add = novarocks_expression::testkit::add_catalogue_predicate(
-                    &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    &installation.clone(),
                     b.unit(owner).unwrap(),
                     &mut pools,
                     novarocks_scalar_types::OperatorFunction::Add,
@@ -407,7 +407,7 @@ impl Fixture {
             },
         })
         .unwrap();
-        let effects = seal_fixture_units(&mut b, &pools, &catalog);
+        let effects = seal_fixture_units(&mut b, &pools, installation);
         let fragment = finish(b, owner);
         checked::merge(&mut pools, fragment.constants());
         Self {
@@ -471,7 +471,7 @@ fn root(
 fn seal_fixture_units(
     builder: &mut FragmentBuilder,
     pools: &ConstantPools,
-    _catalog: &EngineFunctionCatalog,
+    functions: &novarocks_functions::PureEngineFunctionCatalog,
 ) -> BTreeMap<NodeId, NodeExpressionEffects> {
     // Fixed structural fixtures retain the original scalar author's summaries
     // beside exactly the Arc installed in their real node. No SQL journal is
@@ -481,8 +481,6 @@ fn seal_fixture_units(
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     let parameters = SemanticParameters::default();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut effects = BTreeMap::new();
     for node in nodes {
         if builder.construction_unit(node).is_none() {
@@ -494,7 +492,7 @@ fn seal_fixture_units(
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
         novarocks_expression::testkit::declare_call_controls(
             &mut draft,
-            &functions,
+            functions,
             pools,
             &parameters,
             &mut work,
@@ -1297,7 +1295,8 @@ fn aggregate_occurrences_wide_actual_channels_and_contexts_observe_real_quantum(
 // This fixture proves the original fragment phase/port contract. It does not
 // claim the full Plan's exactly-one-final aggregate/top-N sequence closure.
 fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let installation = installation![Aggregate];
+    let catalog = installation.metadata().clone();
     let mut b = FragmentBuilder::new(FragmentId::new(71));
     let mut pools = ConstantPools::empty();
     let leaf = NodeId::new(7);
@@ -1459,7 +1458,7 @@ fn merge_fixture(phase: AggregatePhase, topn: bool) -> Fixture {
         kind,
     })
     .unwrap();
-    let effects = seal_fixture_units(&mut b, &pools, &catalog);
+    let effects = seal_fixture_units(&mut b, &pools, installation);
     let fragment = finish(b, owner);
     Fixture {
         fragment,

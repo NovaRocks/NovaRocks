@@ -29,7 +29,7 @@ use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use novarocks_test_compile_to_execute::{
     compiler_results::{compile_options, compiler_results, source_packages, validate_package},
     programs::compiled_roots,
@@ -76,8 +76,11 @@ fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
     ] {
         let sql =
             format!("SELECT JSON_VALUE(doc, 'lax {path}' RETURNING BIGINT ERROR ON ERROR) FROM t");
-        let source =
-            sql_source_with_declared_fields(&sql, &[Field::new("doc", DataType::Utf8, true)]);
+        let source = sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            &[Field::new("doc", DataType::Utf8, true)],
+        );
         let mut changed = false;
         for package in source_packages(&source).into_values() {
             let mut wire = encode_fragment_package(&package, &Control).unwrap();
@@ -200,7 +203,8 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
     for (expression, identity, error_default) in cases {
         let sql = format!("SELECT {expression} FROM t");
         let fields = [Field::new("doc", DataType::Utf8, true)];
-        let source = sql_source_with_declared_fields(&sql, &fields);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql, &fields);
         let programs = compiler_results(&source, &installed_builtin_owner_catalogue());
         let mut checked = false;
         for program in programs.into_values() {

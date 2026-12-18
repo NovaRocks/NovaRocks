@@ -802,7 +802,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -904,7 +904,7 @@ mod tests {
             )
             .unwrap();
             let resolved = crate::optimizer::scalar::resolve_aggregate_binding(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &arena,
                 name,
                 &[arg],
@@ -952,7 +952,7 @@ mod tests {
                 push,
                 &mut factory,
                 &mut arena,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Aggregate],
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
             .unwrap();
@@ -1024,7 +1024,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -1092,7 +1092,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -1235,7 +1235,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -1405,7 +1405,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -1540,7 +1540,7 @@ mod tests {
             push,
             &mut factory,
             &mut arena,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value, Aggregate],
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("aggregate pushdown rewrite");
@@ -1568,7 +1568,7 @@ mod tests {
             let input = count_spec("v", &mut arena);
             // Use the actual installed binding rather than the fixture declaration.
             let binding = crate::optimizer::scalar::resolve_aggregate_binding(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value, Aggregate],
                 &arena,
                 "count",
                 input.source.arguments(),
@@ -1614,7 +1614,7 @@ mod tests {
                 push,
                 &mut factory,
                 &mut arena,
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value, Aggregate],
                 &control,
             )
             .expect("actual aggregate pushdown");

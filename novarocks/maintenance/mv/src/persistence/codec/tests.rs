@@ -620,7 +620,7 @@ fn valid_binding_with_many_outputs_and_source_fields_roundtrips() {
 fn keyed_aggregate_publication_checks_state_format() {
     use crate::persistence::aggregate_bindings::validate_published_aggregate_contracts;
     use arrow_schema::DataType;
-    use novarocks_builtin_functions::builtin_engine_function_catalog;
+    use novarocks_aggregate_functions::AggregateFunctions;
     use novarocks_functions::FunctionArgument;
     use novarocks_functions::FunctionBindingRequest;
     use novarocks_functions::FunctionKind;
@@ -646,7 +646,8 @@ fn keyed_aggregate_publication_checks_state_format() {
         value_type: FunctionValueType::new(DataType::Float64, true),
         constant: None,
     }];
-    let bound = builtin_engine_function_catalog()
+    let catalogue = &novarocks_functions::testkit::bundle_metadata(&[&AggregateFunctions]);
+    let bound = catalogue
         .resolve_bound_user(
             "max",
             FunctionKind::Aggregate,
@@ -666,7 +667,7 @@ fn keyed_aggregate_publication_checks_state_format() {
     let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
     let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
     assert_eq!(decoded.state_slots, legacy.state_slots);
-    let refusal = validate_published_aggregate_contracts(&decoded).unwrap_err();
+    let refusal = validate_published_aggregate_contracts(&decoded, catalogue).unwrap_err();
     assert!(refusal.contains("legacy-state-v1"));
 
     let mut previous_overload = selected.clone();
@@ -676,14 +677,34 @@ fn keyed_aggregate_publication_checks_state_format() {
     legacy.aggregates[0].semantic_contract = Some(previous_overload);
     let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
     let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
-    let refusal = validate_published_aggregate_contracts(&decoded).unwrap_err();
+    let refusal = validate_published_aggregate_contracts(&decoded, catalogue).unwrap_err();
     assert!(refusal.contains("no longer admitted"));
 
     legacy.aggregates[0].semantic_contract = Some(selected);
     let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
     let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
     assert_eq!(decoded, legacy);
-    validate_published_aggregate_contracts(&decoded).unwrap();
+    validate_published_aggregate_contracts(&decoded, catalogue).unwrap();
+
+    let mut builder = novarocks_functions::EngineFunctionCatalogBuilder::new();
+    builder
+        .register(
+            catalogue
+                .definition("count", FunctionKind::Aggregate)
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+    let count_only = builder.seal().unwrap();
+    let refusal = validate_published_aggregate_contracts(&decoded, &count_only).unwrap_err();
+    assert!(refusal.contains("MV aggregate max requires a full rebuild"));
+    let mut internal_only = decoded;
+    let public = internal_only.aggregates.remove(0);
+    assert_eq!(internal_only.aggregates.len(), 1);
+    validate_published_aggregate_contracts(&internal_only, &count_only).unwrap();
+    internal_only.aggregates[0].aggregate_id = public.aggregate_id;
+    let refusal = validate_published_aggregate_contracts(&internal_only, catalogue).unwrap_err();
+    assert!(refusal.contains("has no selected state binding"));
 }
 
 #[test]

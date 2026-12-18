@@ -189,10 +189,18 @@ mod tests {
         ] {
             let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
             let declaration = definition.binding_declaration().unwrap();
-            let comparator_or_lambda = novarocks_functions::FunctionOverloadId::try_new(format!(
-                "builtin.scalar/{name}/lambda-v1"
-            ))
-            .unwrap();
+            let comparator_or_lambda = declaration
+                .overloads()
+                .iter()
+                .find(|d| {
+                    matches!(
+                        d.effects.as_ref().map(|effects| &effects.argument_control),
+                        Some(ArgumentControl::HigherOrder { .. })
+                    )
+                })
+                .unwrap()
+                .identity
+                .clone();
             let installed = catalog
                 .pure_overload_declaration_observed(
                     declaration.function_id(),

@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
-use crate::catalogue::{Legacy, Numeric, Temporal, Text, installed};
+use crate::catalogue::{Numeric, Temporal, Text, Value, installed};
 use arrow::datatypes::DataType;
 
 use novarocks_expression::{
@@ -58,7 +58,7 @@ fn context(catalog: &dyn novarocks_expression::typing::ScalarBindingCatalog) -> 
 
 #[test]
 fn coalesce_types_null_then_finishes_the_selected_overload_on_converted_children() {
-    let catalogue = installed(&[&Legacy]);
+    let catalogue = installed(&[&Value]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let mut unknown = input(DataType::Null, true);
@@ -153,7 +153,7 @@ fn negation_requires_an_exact_numeric_operand_and_keeps_the_original_overload() 
 
 #[test]
 fn branch_and_boolean_typing_own_the_full_conversion() {
-    let catalogue = installed(&[&Text, &Legacy]);
+    let catalogue = installed(&[&Text, &Value]);
     let context = context(catalogue.metadata());
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
     let mut unknown = input(DataType::Null, true);

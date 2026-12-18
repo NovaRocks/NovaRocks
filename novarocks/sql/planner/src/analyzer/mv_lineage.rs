@@ -785,9 +785,13 @@ mod tests {
 
         fn analyze(&self, sql: &str) -> ResolvedQuery {
             let query = novarocks_sql_parser::parser::parse_query(sql).expect("parse");
-            let (resolved, _registry, _factory) =
-                crate::analyzer::analyze(&query, &SingleLineageCatalog, "default")
-                    .expect("analyze");
+            let (resolved, _registry, _factory) = crate::analyzer::analyze(
+                sql_catalog![Value, Aggregate],
+                &query,
+                &SingleLineageCatalog,
+                "default",
+            )
+            .expect("analyze");
             resolved
         }
     }
@@ -861,8 +865,13 @@ mod tests {
 
         fn analyze(&self, sql: &str) -> ResolvedQuery {
             let query = novarocks_sql_parser::parser::parse_query(sql).expect("parse");
-            let (resolved, _registry, _factory) =
-                crate::analyzer::analyze(&query, &JoinLineageCatalog, "default").expect("analyze");
+            let (resolved, _registry, _factory) = crate::analyzer::analyze(
+                sql_catalog![Value, Aggregate],
+                &query,
+                &JoinLineageCatalog,
+                "default",
+            )
+            .expect("analyze");
             resolved
         }
     }

@@ -1898,7 +1898,6 @@ mod map64_planning_worker_tests {
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileIntent, SqlStatementInput,
-        builtin_sql_function_catalog,
     };
 
     fn request() -> SqlFinalPlanCompileRequest {
@@ -1909,6 +1908,8 @@ mod map64_planning_worker_tests {
             sql = format!("SELECT map_agg(1, m) AS m FROM ({sql}) q{level}");
         }
         let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([43; 16]).unwrap(),
             SqlStatementInput::parsed_query(Box::new(query)),
@@ -1924,8 +1925,8 @@ mod map64_planning_worker_tests {
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

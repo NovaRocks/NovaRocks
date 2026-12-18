@@ -38,36 +38,19 @@ pub(crate) enum AggMergeability {
 // The executable selection owns decomposition. A second overload of an
 // existing SQL name does not inherit the selected singleton's state contract.
 fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
+    use novarocks_functions::AggregateSemantics::*;
     matches!(
-        (
-            binding.function_id.as_str(),
-            binding.selected.overload.as_str()
-        ),
-        (
-            "builtin.aggregate/sum/v1",
-            "builtin.aggregate/sum/derived-v1"
-        ) | (
-            "builtin.aggregate/min/v1",
-            "builtin.aggregate/min/derived-v1"
-        ) | (
-            "builtin.aggregate/max/v1",
-            "builtin.aggregate/max/derived-v1"
-        ) | (
-            "builtin.aggregate/count/v1",
-            "builtin.aggregate/count/derived-v1"
-        ) | (
-            "builtin.aggregate/avg/v1",
-            "builtin.aggregate/avg/derived-v1"
-        ) | (
-            // A local state keeps one complete original tuple. The final
-            // aggregate may select any of those tuples from the same group.
-            novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID,
-            "builtin.aggregate/__json_group_representative/derived-v1"
-        ) | (
-            "builtin.aggregate/approx_distinct/v1",
-            "builtin.aggregate/approx_distinct/default-hll-v1"
-                | "builtin.aggregate/approx_distinct/boolean-v1"
-                | "builtin.aggregate/approx_distinct/unknown-v1"
+        binding.aggregate_semantics(),
+        Some(
+            Sum | Min
+                | Max
+                | Count
+                | Average
+                | JsonGroupRepresentative
+                | ApproximateDistinct {
+                    explicit: false,
+                    ..
+                }
         )
     )
 }
@@ -109,7 +92,10 @@ pub(crate) fn approx_distinct_split_eligibility(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<bool>, crate::compiler::SqlCompileError> {
     let binding = call.source.binding();
-    if binding.function_id.as_str() != "builtin.aggregate/approx_distinct/v1" {
+    if !matches!(
+        binding.aggregate_semantics(),
+        Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+    ) {
         return Ok(None);
     }
     let arguments = call.source.arguments();
@@ -122,10 +108,8 @@ pub(crate) fn approx_distinct_split_eligibility(
         .get(1)
         .map(|arg| crate::optimizer::scalar::function_argument(arena, *arg, control))
         .transpose()?;
-    let fixed = novarocks_functions::builtin::approx_distinct_fixed_precision(
-        arguments.len(),
-        accuracy.as_ref(),
-    )?;
+    let fixed =
+        novarocks_functions::approx_distinct_fixed_precision(arguments.len(), accuracy.as_ref())?;
     Ok(Some(fixed.is_some()))
 }
 
@@ -265,7 +249,7 @@ mod tests {
 
     #[test]
     fn unknown_function_cannot_enter_the_aggregate_plan() {
-        let error = crate::functions::builtin_sql_function_catalog()
+        let error = sql_catalog![Identity]
             .resolve_aggregate_trusted(
                 "my_udaf",
                 &[DataType::Int64],
@@ -287,9 +271,7 @@ mod tests {
         // overload with a concrete intermediate carrier. This remains a
         // necessary-not-sufficient guard: adding another family still requires
         // result-equality tests for its merge semantics.
-        let catalog: EngineFunctionCatalog =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin catalog");
+        let catalog: EngineFunctionCatalog = test_metadata![Aggregate].clone();
         for name in ["sum", "min", "max", "count", "avg"] {
             let args: &[DataType] = if name == "count" {
                 &[]

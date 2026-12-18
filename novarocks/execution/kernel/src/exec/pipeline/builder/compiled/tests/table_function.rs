@@ -244,7 +244,7 @@ fn add_table_function(
         .collect::<Vec<_>>();
     let functions = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
     ]);
     let bound = functions
         .metadata()
@@ -745,7 +745,7 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
     let package = packages(&plan).remove(&SOLE).unwrap();
     let executable = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
     ]);
     try_compile(package, &executable, 1, true)
 }
@@ -1145,7 +1145,7 @@ fn exchanged_programs(
     let mut packages = packages(&plan);
     let catalog = crate::test_catalogue::installed(&[
         &novarocks_numeric_functions::NumericFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
     ]);
     let source = try_compile(packages.remove(&SOURCE).unwrap(), &catalog, 1, false)
         .unwrap_or_else(|error| panic!("source compiles: {error}"));

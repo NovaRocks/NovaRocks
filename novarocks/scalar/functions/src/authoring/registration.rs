@@ -26,13 +26,13 @@ use novarocks_scalar_types::{
     SemanticParameters, ValueSchemaCreationScope,
 };
 
+use super::collection_lambda::{CollectionLambdaSignature, PrepareCollectionLambda};
 use super::{
     CallEffects, CompileCheckpoints, FunctionEffectDeclaration, PureCompileControl,
     ScalarFunctionFacts, ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
     ScalarPattern,
 };
 use crate::binding_control::{self, ScalarTypes};
-use crate::builtin::collection_lambda::{CollectionLambdaSignature, PrepareCollectionLambda};
 use crate::kernel_control::{compile_failure, invalid};
 use crate::overload_selection::{
     OverloadCandidate, ResolvedScalarValueSignature, authored_decision_at_overload,
@@ -59,7 +59,6 @@ pub(crate) struct PartialScalarRegistry {
     parts: BTreeMap<&'static str, MergedPart>,
 }
 
-#[derive(Clone, Copy)]
 struct LambdaContribution {
     signature: CollectionLambdaSignature,
     prepare: Option<PrepareCollectionLambda>,
@@ -258,24 +257,28 @@ impl MergedPart {
         } in self.overloads
         {
             let identity = overload_identity(name, &canonical)?;
-            if visibility == FunctionVisibility::Public {
-                let mut forms = match &definition.signature {
-                    ScalarPattern::Ordinary(declared) if declared.omit_public_signature => vec![],
-                    ScalarPattern::Ordinary(declared) => vec![declared.public_signature(None)],
+            let forms = if visibility == FunctionVisibility::Hidden {
+                Vec::new()
+            } else {
+                match &definition.signature {
+                    ScalarPattern::Ordinary(declared) => {
+                        declared.public_forms.clone().unwrap_or_else(|| {
+                            let mut form = declared.public_signature(None);
+                            form.description = description.into();
+                            vec![form]
+                        })
+                    }
                     ScalarPattern::Relation(super::ValueRelation::MapEntries) => {
                         vec![crate::FunctionPublicSignature::new(
                             "map(K,V)",
                             "array(row(K,V))",
-                            "",
+                            description,
                         )]
                     }
                     _ => return Err(catalogue_error("public exact scalar", name)),
-                };
-                for signature in &mut forms {
-                    signature.description = description.into();
                 }
-                display.push((identity.clone(), forms));
-            }
+            };
+            display.push((identity.clone(), forms));
             declarations.push(FunctionOverloadDeclaration::from_effects(
                 identity.clone(),
                 canonical.clone(),
@@ -294,8 +297,8 @@ impl MergedPart {
                 definition,
             });
         }
-        if let Some(lambda) = self.lambda {
-            let signature = lambda.signature;
+        if let Some(lambda) = &self.lambda {
+            let signature = &lambda.signature;
             declarations.push(signature.declaration());
             implementations.push(signature.implementation()?);
             display.push((signature.overload(), vec![signature.public_signature()]));
@@ -305,10 +308,7 @@ impl MergedPart {
             FunctionKind::Scalar,
             declarations,
         )
-        .and_then(|declaration| match visibility {
-            FunctionVisibility::Public => declaration.with_public_signatures(display),
-            FunctionVisibility::Hidden => Ok(declaration),
-        })
+        .and_then(|declaration| declaration.with_public_signatures(display))
         .map_err(|error| catalogue_error("authored scalar declaration", error))?;
         Ok(AuthoredScalar {
             lambda: self.lambda,
@@ -334,7 +334,10 @@ pub(super) fn overload_identity(
         .map_err(|error| catalogue_error("authored scalar overload", error))
 }
 
-fn catalogue_error(subject: &'static str, error: impl fmt::Display) -> FunctionCatalogError {
+pub(super) fn catalogue_error(
+    subject: &'static str,
+    error: impl fmt::Display,
+) -> FunctionCatalogError {
     FunctionCatalogError::InvalidStableIdentity {
         subject,
         value: error.to_string().into(),
@@ -436,8 +439,9 @@ impl AuthoredScalar {
         })
     }
 
-    fn lambda_at(&self, overload: &FunctionOverloadId) -> Option<LambdaContribution> {
+    fn lambda_at(&self, overload: &FunctionOverloadId) -> Option<&LambdaContribution> {
         self.lambda
+            .as_ref()
             .filter(|part| part.signature.owns_overload(overload))
     }
 
@@ -619,6 +623,85 @@ pub(super) fn request_arguments<'a>(
     binding_control::scalar_types(request, work)
 }
 
+/// Register a real signature that is recognized during selection but has no kernel.
+pub fn unavailable_scalar(
+    name: &str,
+    signature: super::Signature,
+    effects: FunctionEffectDeclaration,
+) -> Result<FunctionDefinition, FunctionCatalogError> {
+    let canonical = signature.canonical();
+    let null_behavior = effects.null_behavior.clone();
+    let registered = super::register_overloads(
+        name,
+        FunctionKind::Scalar,
+        FunctionVisibility::Public,
+        [super::ProtocolOverload {
+            variant: (),
+            signature: canonical.clone().into(),
+            result_pattern: canonical.clone().into(),
+            display: Vec::new(),
+            implementation: super::Implementation::MetadataOnly(effects),
+            aggregate: None,
+        }],
+        None,
+    )?;
+    FunctionDefinition::try_new_bound(
+        name,
+        FunctionVisibility::Public,
+        registered.declaration,
+        Arc::new(UnavailableScalar {
+            identity: registered.variants[0].0.clone(),
+            signature,
+            canonical,
+            null_behavior,
+        }),
+    )
+}
+
+struct UnavailableScalar {
+    identity: FunctionOverloadId,
+    signature: super::Signature,
+    canonical: String,
+    null_behavior: super::FunctionNullBehavior,
+}
+
+impl FunctionBindingResolver for UnavailableScalar {
+    fn resolve(
+        &self,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        binding_scope(control, |work| {
+            let arguments = request_arguments(request, work)?;
+            let candidate = OverloadCandidate {
+                index: 0,
+                signature: &self.signature,
+                canonical: &self.canonical,
+                returns_null_on_unknown: returns_null_on_unknown(
+                    FunctionKind::Scalar,
+                    &self.null_behavior,
+                    arguments,
+                    work,
+                )?,
+                result_type: None,
+            };
+            select_authored_overload_observed(|_| &self.identity, &[candidate], arguments, work)?;
+            Err(FunctionBindingError::UnavailableImplementation(
+                self.identity.clone(),
+            ))
+        })
+    }
+
+    fn validate_selected(
+        &self,
+        _selected: &FunctionBindingSelection,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        self.resolve(request, control).map(|_| ())
+    }
+}
+
 impl FunctionBindingResolver for AuthoredScalar {
     fn begin_higher_order_binding(
         &self,
@@ -628,7 +711,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         lambda_arity: usize,
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
-        let Some(lambda) = self.lambda else {
+        let Some(lambda) = &self.lambda else {
             control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
             return Err(FunctionBindingError::NoMatchingOverload);
         };
@@ -646,7 +729,7 @@ impl FunctionBindingResolver for AuthoredScalar {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
-        if let Some(part) = self.lambda
+        if let Some(part) = &self.lambda
             && request
                 .arguments
                 .iter()

@@ -1035,7 +1035,7 @@ mod row_domain_source_tests {
     use std::error::Error;
     #[test]
     fn actual_map_data_keeps_its_reason_source_and_remapped_ordinal() {
-        let cause = crate::builtin::map_lookup_core::LookupRowFailure::MissingKey;
+        let cause = crate::map_lookup_core::LookupRowFailure::MissingKey;
         let expected = cause.failure_fact();
         let error = RowDataError::from_domain(7, cause).unwrap();
         let moved = error.with_selected_ordinal(2);
@@ -1045,7 +1045,7 @@ mod row_domain_source_tests {
         let original = error.source().unwrap().source().unwrap();
         let remapped = moved.source().unwrap().source().unwrap();
         assert!(std::ptr::eq(original, remapped));
-        assert!(original.is::<crate::builtin::map_lookup_core::LookupRowFailure>());
+        assert!(original.is::<crate::map_lookup_core::LookupRowFailure>());
     }
     #[test]
     fn resource_control_and_contract_sources_cannot_become_maskable_data() {

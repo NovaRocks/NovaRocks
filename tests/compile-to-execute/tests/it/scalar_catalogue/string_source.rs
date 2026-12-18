@@ -21,10 +21,8 @@ use novarocks_functions::{
     FunctionArgumentType, FunctionResultType, PureCallLifecycle, ResolvedFunctionBinding,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
-use novarocks_sql::compiler::{
-    SqlCallDependencySite, SqlCompileControl, builtin_sql_function_catalog,
-};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql::compiler::{SqlCallDependencySite, SqlCompileControl};
+use novarocks_sql_testkit::sql_source_in;
 const LENGTH_SQL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../sql/correctness/project/sql/project_string_length_limit_semantics.sql"
@@ -48,7 +46,11 @@ pub(super) fn first_corpus_query(sql: &str) -> &str {
 
 pub(super) fn calls(index: usize) -> Vec<(String, ResolvedFunctionBinding)> {
     let sql = [LENGTH_SQL, INTEGER_SQL, REMAINING_MEASUREMENT][index];
-    let owner = sql_source(first_corpus_query(sql), DataType::Int64);
+    let owner = sql_source_in(
+        crate::fixtures::product_functions(),
+        first_corpus_query(sql),
+        DataType::Int64,
+    );
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut out = Vec::new();
@@ -106,7 +108,9 @@ pub(super) fn calls(index: usize) -> Vec<(String, ResolvedFunctionBinding)> {
     out
 }
 fn assert_metadata_profile(index: usize) {
-    let catalog = builtin_sql_function_catalog().snapshot();
+    let catalog = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let control = SqlCompileControl::unbounded();
     for (_, binding) in calls(index) {
         catalog

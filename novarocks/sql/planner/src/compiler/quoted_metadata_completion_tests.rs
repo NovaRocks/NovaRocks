@@ -215,7 +215,9 @@ fn quoted_metadata_refuses_a_fact_without_the_admitted_catalog_binding() {
         .accept_facts(vec![quoted_fact].into(), &control)
         .unwrap();
     let catalog = state.completed_catalog().unwrap();
-    let error = crate::analyzer::analyze(state.query(), &catalog, "caller_db").unwrap_err();
+    let error =
+        crate::analyzer::analyze(sql_catalog![Identity], state.query(), &catalog, "caller_db")
+            .unwrap_err();
     assert_eq!(error.kind(), AnalyzeErrorKind::UnknownTable);
     assert_eq!(error.message(), "quoted failure");
     assert!(
@@ -391,8 +393,13 @@ fn quoted_partitions_analyze_a_files_view_with_the_exact_catalog_binding() {
                 .unwrap();
             assert!(state.needs().is_empty());
             let catalog = state.completed_catalog().unwrap();
-            let (resolved, _, _) =
-                crate::analyzer::analyze(state.query(), &catalog, "caller_db").unwrap();
+            let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Value, Aggregate],
+                state.query(),
+                &catalog,
+                "caller_db",
+            )
+            .unwrap();
             assert_eq!(resolved.output_columns.len(), expected.len());
             for (column, shape) in resolved.output_columns.iter().zip(expected) {
                 assert_eq!(column.name, shape.name.as_ref(), "{source}");
@@ -519,7 +526,9 @@ fn saved_view_sidecar_discovers_late_metadata_in_the_exact_saved_context() {
     assert!(state.needs().is_empty());
 
     let catalog = state.completed_catalog().unwrap();
-    let (analyzed, _, _) = crate::analyzer::analyze(state.query(), &catalog, "caller_db").unwrap();
+    let (analyzed, _, _) =
+        crate::analyzer::analyze(sql_catalog![Identity], state.query(), &catalog, "caller_db")
+            .unwrap();
     let [field] = analyzed.output_columns.as_slice() else {
         panic!("one view output");
     };

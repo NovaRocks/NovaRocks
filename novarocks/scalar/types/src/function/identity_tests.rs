@@ -32,7 +32,7 @@ fn compare_all_constructors(value: &str) {
 }
 
 #[test]
-fn borrowed_identity_validation_preserves_empty_and_byte_limit_errors() {
+fn borrowed_identity_validation_accepts_long_nonempty_text() {
     for value in [
         String::new(),
         "x".repeat(1023),
@@ -57,32 +57,10 @@ fn borrowed_identity_validation_preserves_empty_and_byte_limit_errors() {
             kind: "aggregate state format"
         })
     );
-    let accepted = "x".repeat(1024);
+    let accepted = "x".repeat(1025);
     assert!(FunctionId::validate_str(&accepted).is_ok());
     assert!(FunctionOverloadId::validate_str(&accepted).is_ok());
     assert!(AggregateStateFormatId::validate_str(&accepted).is_ok());
-    let over = "x".repeat(1025);
-    assert_eq!(
-        FunctionId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "function",
-            actual: 1025
-        })
-    );
-    assert_eq!(
-        FunctionOverloadId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "function overload",
-            actual: 1025
-        })
-    );
-    assert_eq!(
-        AggregateStateFormatId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "aggregate state format",
-            actual: 1025
-        })
-    );
 }
 
 #[test]
@@ -110,7 +88,7 @@ fn borrowed_function_identities_keep_whitespace_nul_delimiters_and_unicode() {
 }
 
 #[test]
-fn borrowed_identity_limits_count_unicode_bytes_and_keep_error_order() {
+fn long_unicode_identities_keep_state_character_checks() {
     let exact = "é".repeat(512);
     assert_eq!(exact.len(), 1024);
     compare_all_constructors(&exact);
@@ -124,26 +102,12 @@ fn borrowed_identity_limits_count_unicode_bytes_and_keep_error_order() {
     );
     let over = format!("{exact}x");
     compare_all_constructors(&over);
-    // Length precedes the stricter state character check, even for Unicode.
+    assert_eq!(FunctionId::validate_str(&over), Ok(()));
+    assert_eq!(FunctionOverloadId::validate_str(&over), Ok(()));
     assert_eq!(
         AggregateStateFormatId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "aggregate state format",
-            actual: 1025
-        })
-    );
-    assert_eq!(
-        FunctionId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "function",
-            actual: 1025
-        })
-    );
-    assert_eq!(
-        FunctionOverloadId::validate_str(&over),
-        Err(FunctionIdentityError::TooLong {
-            kind: "function overload",
-            actual: 1025
+        Err(FunctionIdentityError::InvalidCharacters {
+            kind: "aggregate state format"
         })
     );
 }
@@ -222,26 +186,23 @@ fn observed_state_identity_visits_only_actual_bytes_and_preserves_primary_refusa
             assert_eq!(visited, refuse);
         }
     }
-    for value in [String::new(), "x".repeat(1025)] {
-        let result =
-            AggregateStateFormatId::validate_str_observed::<ObservedIdentityError>(&value, || {
-                panic!("identity length rejection must precede every byte")
-            });
-        assert_eq!(
-            result,
-            AggregateStateFormatId::validate_str(&value).map_err(ObservedIdentityError::from)
-        );
-    }
+    let result = AggregateStateFormatId::validate_str_observed::<ObservedIdentityError>("", || {
+        panic!("empty text has no bytes to visit")
+    });
+    assert_eq!(
+        result,
+        AggregateStateFormatId::validate_str("").map_err(ObservedIdentityError::from)
+    );
     let mut visits = 0;
     AggregateStateFormatId::validate_str_observed::<ObservedIdentityError>(
-        &"x".repeat(1024),
+        &"x".repeat(1025),
         || {
             visits += 1;
             Ok(())
         },
     )
     .unwrap();
-    assert_eq!(visits, 1024);
+    assert_eq!(visits, 1025);
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -317,7 +278,10 @@ fn independent_identity_clones_retain_text_creator_and_keep_content_identity() {
         }};
     }
     verify!(FunctionId, "provider/full-function-v1");
-    verify!(FunctionOverloadId, "builtin.aggregate/count/derived-v1");
+    verify!(
+        FunctionOverloadId,
+        "builtin.aggregate/count/()->i64 | (any)->i64"
+    );
     verify!(AggregateStateFormatId, "novarocks/count/state-v1");
 }
 

@@ -700,7 +700,7 @@ fn delta_state_with_row_id(
     items.push(ProjectItem {
         expr: TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility("mv_group_row_id"),
+                volatility: row_id_binding.semantics.volatility,
                 name: "mv_group_row_id".to_string(),
                 binding: row_id_binding,
                 args: (row_id_args).into(),
@@ -757,7 +757,7 @@ fn merged_state_expr(
             )?;
             Ok(TypedExpr {
                 kind: ExprKind::FunctionCall {
-                    volatility: crate::functions::builtin_function_volatility(name),
+                    volatility: binding.semantics.volatility,
                     name: name.to_string(),
                     args: (args).into(),
                     distinct: false,
@@ -1021,7 +1021,7 @@ fn aggregate_insert_expr_for_output(
         let value_type = result.clone();
         return Ok(TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility(name),
+                volatility: binding.semantics.volatility,
                 name: name.to_string(),
                 args: (args).into(),
                 distinct: false,
@@ -2699,7 +2699,9 @@ mod tests {
         );
 
         let mut ctx = RewriteContext::for_mv_refresh(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(
+            sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
+        );
         ctx.set_scalar_arena(std::rc::Rc::new(
             std::cell::RefCell::new(ScalarArena::new()),
         ));
@@ -3595,7 +3597,7 @@ mod tests {
         };
         assert_eq!(name, "row");
         assert_eq!(binding.function_id.as_str(), "builtin.scalar/row/v1");
-        let definition = novarocks_builtin_functions::builtin_engine_function_catalog()
+        let definition = test_metadata![Numeric, Text, Collection, Value, Mv, Aggregate]
             .definition_by_id(&binding.function_id)
             .unwrap();
         let [registered] = definition.binding_declaration().unwrap().overloads() else {

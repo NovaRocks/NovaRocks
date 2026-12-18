@@ -590,7 +590,7 @@ mod tests {
 
     fn memo_with_catalogue() -> Memo {
         let mut memo = Memo::new();
-        memo.function_catalog = Some(crate::functions::test_function_catalog_snapshot());
+        memo.function_catalog = Some(sql_catalog![Value].snapshot());
         memo
     }
 

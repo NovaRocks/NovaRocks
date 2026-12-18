@@ -379,7 +379,7 @@ fn variant_count_distinct_state_binding_cannot_cross_a_shared_binary_carrier() {
         .unwrap(),
     );
     variant.function.overload =
-        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/variant-key-v1")
+        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/(variant-key...)->i64")
             .unwrap();
     let state = variant.merge_state.as_mut().unwrap();
     state.intermediate_type = crate::ValueType::new(DataType::Binary, false);
@@ -396,7 +396,8 @@ fn variant_count_distinct_state_binding_cannot_cross_a_shared_binary_carrier() {
 
     let mut foreign_overload = variant.clone();
     foreign_overload.function.overload =
-        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/derived-v1").unwrap();
+        FunctionOverloadId::try_new("builtin.aggregate/multi_distinct_count/(any...)->i64")
+            .unwrap();
     assert!(!matches(&variant, &foreign_overload));
 
     let mut foreign_source = variant.clone();

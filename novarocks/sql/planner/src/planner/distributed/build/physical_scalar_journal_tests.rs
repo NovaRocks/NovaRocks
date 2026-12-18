@@ -382,6 +382,7 @@ fn scalar_journal_foreign_source_and_every_actual_callback_preserve_original_cau
 #[test]
 fn scalar_journal_real_sql_retains_actual_catalogue_and_none_after_cast() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Text],
         "SELECT LOWER(CAST(order_key AS VARCHAR)) AS lower_key FROM orders",
     );
     let (fragment, node, expression) = source(&owner, "lower");

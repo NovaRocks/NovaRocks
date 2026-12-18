@@ -52,8 +52,7 @@ pub(super) fn register(
                     }),
                 },
                 dependency: Some(FunctionDependency {
-                    function: FunctionId::try_new("builtin.aggregate/approx_distinct/v1")
-                        .expect("static approx_distinct identity"),
+                    function: MvSketchKernel::ordinary_function(),
                     kind: FunctionKind::Aggregate,
                     overload: None,
                     arguments: |request| {

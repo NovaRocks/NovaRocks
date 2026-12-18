@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::evaluator::CompiledExpressionInstance;
-use crate::test_catalogue::{Collection, Legacy, Text, installed};
+use crate::test_catalogue::{Collection, Text, Value, installed};
 use crate::{
     EvaluationInput,
     testkit::{
@@ -62,7 +62,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
             value_type: FunctionValueType::new(carrier, true),
         })
         .collect::<Vec<_>>();
-    let functions = installed(&[&Text, &Collection, &Legacy]);
+    let functions = installed(&[&Text, &Collection, &Value]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

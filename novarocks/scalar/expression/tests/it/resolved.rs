@@ -544,7 +544,7 @@ impl ScalarFixture {
                 } else {
                     OperatorFunction::InList.catalog_name()
                 };
-                let source = crate::catalogue::bundle_metadata(&[&crate::catalogue::Legacy]);
+                let source = crate::catalogue::bundle_metadata(&[&crate::catalogue::Value]);
                 builder.register(
                     source
                         .definition(name, FunctionKind::Scalar)

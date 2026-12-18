@@ -109,7 +109,7 @@ fn derive(
     owner: &dyn PureCompileControl,
 ) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
     derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         arena,
         &HashSet::from([ColumnId::new_for_test(1)]),
         &HashSet::from([ColumnId::new_for_test(2)]),
@@ -249,7 +249,7 @@ fn bounds_outside_the_original_complete_comparison_binding_are_not_retyped() {
     assert!(!bounds_match_operand(&arena, &constraint, control()).unwrap());
     assert!(
         substitute_constraint_column(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             &mut arena,
             &constraint,
             comparison,

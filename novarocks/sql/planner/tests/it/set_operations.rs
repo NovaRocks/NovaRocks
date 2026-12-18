@@ -21,13 +21,17 @@ use novarocks_physical_plan::{
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
 use novarocks_sql_parser::Span;
-use novarocks_sql_testkit::{sql_source_with_declared_fields, try_sql_source_with_declared_fields};
+use novarocks_sql_testkit::{
+    sql_source_with_declared_fields_in, try_sql_source_with_declared_fields_in,
+};
 
 #[test]
 fn all_is_refused_only_for_comparison_set_operations() {
     for operator in ["INTERSECT", "EXCEPT"] {
         let sql = format!("SELECT 1 {operator} ALL SELECT 2");
-        let failure = try_sql_source_with_declared_fields(&sql, &[]).unwrap_err();
+        let failure =
+            try_sql_source_with_declared_fields_in(crate::fixtures::without_builtins(), &sql, &[])
+                .unwrap_err();
         let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
             panic!("expected analysis refusal: {failure:?}");
         };
@@ -37,7 +41,11 @@ fn all_is_refused_only_for_comparison_set_operations() {
         assert_eq!(error.message(), format!("{operator} ALL is not supported"));
     }
 
-    let compiled = sql_source_with_declared_fields("SELECT 1 UNION ALL SELECT 1", &[]);
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
+        "SELECT 1 UNION ALL SELECT 1",
+        &[],
+    );
     let plan = compiled.plan();
     assert!(plan.edges().values().all(|edge| {
         edge.partitioning.source == Distribution::Singleton
@@ -59,7 +67,8 @@ fn all_is_refused_only_for_comparison_set_operations() {
 
 #[test]
 fn union_all_under_count_preserves_compiled_branch_declarations() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Aggregate],
         "SELECT count(*) AS union_rows FROM (SELECT 1 UNION ALL SELECT 1) s",
         &[],
     );
@@ -70,7 +79,8 @@ fn union_all_under_count_preserves_compiled_branch_declarations() {
 
 #[test]
 fn distributed_except_hashes_the_widened_comparison_value_at_the_sender() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "SELECT narrow_key FROM t EXCEPT SELECT wide_key FROM t",
         &[
             Field::new("narrow_key", DataType::Int32, false),
@@ -142,7 +152,8 @@ fn distributed_except_hashes_the_widened_comparison_value_at_the_sender() {
 
 #[test]
 fn values_enters_the_scan_union_through_a_single_copy_round_robin_edge() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "SELECT k FROM t UNION ALL VALUES ROW(7)",
         &[Field::new("k", DataType::Int32, false)],
     );

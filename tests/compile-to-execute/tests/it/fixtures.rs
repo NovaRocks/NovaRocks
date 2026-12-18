@@ -76,3 +76,6 @@ pub(super) fn compile_sql_package_roundtrip(
         })
         .collect()
 }
+
+/// Compile SQL with the same checked product installation used by the seam.
+pub(super) use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue as product_functions;

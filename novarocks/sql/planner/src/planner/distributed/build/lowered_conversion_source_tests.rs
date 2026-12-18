@@ -154,13 +154,15 @@ fn project(expression: TypedExpr) -> PhysicalPlanNode {
     }
 }
 fn finish(expression: TypedExpr) -> SqlAuthoredPhysicalPlan {
+    let installation = installation![Conversion];
+
     let control = Control::default();
     lower_final_physical_plan(
         &project(expression),
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )
@@ -361,6 +363,8 @@ fn conversion_journal_intermediate_call_is_separate_from_following_cast() {
 
 #[test]
 fn conversion_journal_identity_and_null_fastpaths_have_no_phantom_source() {
+    let installation = installation![Identity];
+
     let target = largeint(false);
     let owner = finish(cast(
         selected_largeint(),
@@ -402,8 +406,8 @@ fn conversion_journal_identity_and_null_fastpaths_have_no_phantom_source() {
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )
@@ -425,6 +429,8 @@ fn conversion_journal_identity_and_null_fastpaths_have_no_phantom_source() {
 
 #[test]
 fn conversion_journal_lambda_scope_matches_the_actual_intermediate_emission() {
+    let installation = installation![Conversion];
+
     // Direct original visitor fixture, deliberately not a complete fragment
     // or installed higher-order invocation capability claim.
     let parameter = TypedExpr {
@@ -454,8 +460,8 @@ fn conversion_journal_lambda_scope_matches_the_actual_intermediate_emission() {
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )
@@ -557,12 +563,14 @@ fn conversion_journal_foreign_missing_and_each_loan_callback_preserve_original_c
 
 #[test]
 fn conversion_emission_capture_and_record_stop_at_every_actual_control_refusal() {
+    let installation = installation![Conversion];
+
     let source = project(cast(
         selected_largeint(),
         ValueType::new(DataType::Utf8, false),
         DecimalOverflowPolicy::ReportError,
     ));
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+    let functions = crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata());
     let control = Control::default();
     assert!(
         lower_final_physical_plan(
@@ -570,7 +578,7 @@ fn conversion_emission_capture_and_record_stop_at_every_actual_control_refusal()
             version(),
             dop(),
             functions.clone(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             policy(),
             &control
         )
@@ -588,7 +596,7 @@ fn conversion_emission_capture_and_record_stop_at_every_actual_control_refusal()
                 ..Control::default()
             };
             assert!(
-                matches!(lower_final_physical_plan(&source,version(),dop(),functions.clone(),novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),policy(),&control),
+                matches!(lower_final_physical_plan(&source,version(),dop(),functions.clone(),installation.clone(),policy(),&control),
             Err(ContractLoweringError::Control(actual)) if actual==cause)
             );
             assert_eq!(control.trace(), trace[..=stop]);

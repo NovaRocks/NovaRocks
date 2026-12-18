@@ -103,7 +103,7 @@ fn does_not_fold_side_effecting_sleep_from_catalog_volatility() {
             name,
             vec![ten],
             false,
-            crate::functions::builtin_function_volatility(name),
+            sql_catalog![System].volatility(name),
             DataType::Boolean,
             false,
         );
@@ -466,7 +466,7 @@ fn optional_folding_keeps_an_mv_call_that_requires_an_allocation_host() {
     let route = MvNumericKernel::GroupCountApply;
     let bound = route
         .bind(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
+            test_metadata![Mv],
             FunctionBindingRequest {
                 arguments: &arguments,
                 logical_argument_count: arguments.len(),

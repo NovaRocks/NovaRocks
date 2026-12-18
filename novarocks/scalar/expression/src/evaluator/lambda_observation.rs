@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::compiler::lambda::LambdaReuseScope;
-use crate::test_catalogue::{Collection, Legacy, Numeric, Text, Value as ValueBundle, installed};
+use crate::test_catalogue::{Collection, Numeric, Text, Value as ValueBundle, installed};
 use crate::testkit::{
     CountingAllocator, HarnessControl, PassThroughCallHost, constant_policy,
     expression_text::{TextColumn, TextContext, type_expression_text},
@@ -107,7 +107,6 @@ fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprS
         &Collection,
         &ValueBundle,
         &novarocks_conversion_functions::ConversionFunctions,
-        &Legacy,
     ]);
     let parameters = SemanticParameters::default();
     let typed = type_expression_text(

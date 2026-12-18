@@ -116,8 +116,9 @@ pub fn writer_state_source_for_test(
     aggregate_name: &str,
     counts: &[usize],
     nullable: &[bool],
-    functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
+    installed: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 ) -> SqlAuthoredPhysicalPlan {
+    let functions = crate::compiler::SqlFunctionCatalog::snapshot(installed.metadata());
     assert_eq!(counts.len(), nullable.len());
     assert!(!counts.is_empty());
     let schemas = nullable
@@ -192,7 +193,7 @@ pub fn writer_state_source_for_test(
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed,
             crate::constant::test_constant_policy(),
             &setup,
         )
@@ -268,7 +269,7 @@ pub fn writer_state_source_for_test(
                 targets: FinalizedWriteTargetSet::try_new(handles).unwrap(),
             },
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed,
             crate::constant::test_constant_policy(),
             &setup,
         )

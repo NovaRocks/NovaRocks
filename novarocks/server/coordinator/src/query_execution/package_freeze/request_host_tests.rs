@@ -16,6 +16,7 @@
 // under the License.
 
 //! Real FE workload admission on the original SQL request projection.
+use crate::fixtures::functions::Aggregate;
 use crate::query_execution::tests::complete_dependency_fixture;
 use arrow::array::StringViewArray;
 use novarocks_physical_plan::{
@@ -104,6 +105,7 @@ fn source<T>(
     ) -> T,
 ) -> T {
     let owner = complete_dependency_fixture(
+        &[&Aggregate],
         "SELECT max('kept') AS source_call FROM (VALUES (1), (2)) AS t(n)",
         SessionOptimizerSettings {
             disabled_rules: vec!["FoldConstant".into()],

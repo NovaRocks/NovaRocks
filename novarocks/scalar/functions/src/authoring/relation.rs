@@ -193,7 +193,7 @@ impl ValueRelation {
         })
     }
 }
-pub(crate) fn constant_source<'a>(
+pub fn constant_source<'a>(
     argument: Option<&'a FunctionArgument>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<&'a crate::ConstantValue>, FunctionBindingError> {

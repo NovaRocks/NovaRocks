@@ -536,6 +536,6 @@ fn invariant(message: &str) -> SqlConstantEvaluationError {
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]
-pub(crate) use test_support::test_required_constant_interpreter;
+pub(crate) use test_support::{test_constant_functions, test_required_constant_interpreter};
 #[cfg(test)]
 mod tests;

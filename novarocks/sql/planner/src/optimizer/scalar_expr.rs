@@ -1035,7 +1035,7 @@ mod intrinsic_error_consumer_tests {
                 constant: None,
             })
             .collect::<Vec<_>>();
-        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+        let catalog = test_metadata![Json, System];
         let binding = catalog
             .resolve_bound_trusted(
                 name,
@@ -1124,7 +1124,7 @@ mod intrinsic_error_consumer_tests {
             logical_argument_count: arguments.len(),
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+        let catalog = test_metadata![Numeric];
         let operator = OperatorFunction::Add;
         let selected = catalog
             .resolve_bound_trusted_by_id(
@@ -1226,7 +1226,7 @@ mod intrinsic_error_consumer_tests {
                 &control,
             )
             .unwrap();
-            let mut arena = ScalarArena::new();
+            let mut arena = ScalarArena::with_test_catalog(sql_catalog![Temporal]);
             let column = arena.intern(ScalarNode::ColumnRef(ColumnId(1)), ty.clone());
             let constant = arena.intern(ScalarNode::Constant(value), ty.clone());
             assert_eq!(signed_integer_literal(&arena, constant), None);
@@ -1278,7 +1278,7 @@ mod intrinsic_error_consumer_tests {
             logical_argument_count: arguments.len(),
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+        let catalog = test_metadata![Numeric];
         let operator = OperatorFunction::Modulo;
         let selected = catalog
             .resolve_bound_trusted_by_id(
@@ -1342,7 +1342,7 @@ mod intrinsic_error_consumer_tests {
 
     #[test]
     fn selected_intrinsic_fact_controls_effect_without_display_name_dispatch() {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Json, System]);
         let text = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
             novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),
@@ -1373,7 +1373,7 @@ mod intrinsic_error_consumer_tests {
 
     #[test]
     fn scalar_invocation_data_requires_the_installed_abi_and_ignores_display_name() {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Json]);
         let text = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
             FunctionValueType::new(DataType::Utf8, true),
@@ -1463,7 +1463,7 @@ mod intrinsic_error_consumer_tests {
 
     #[test]
     fn non_row_boundaries_retain_aggregate_and_window_ordering_child_effects() {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Json, System, Aggregate]);
         let text = arena.intern(
             ScalarNode::ColumnRef(ColumnId(1)),
             novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true),

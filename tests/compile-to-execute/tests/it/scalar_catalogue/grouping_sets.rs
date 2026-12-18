@@ -19,7 +19,7 @@
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_columns;
+use novarocks_sql_testkit::sql_source_with_columns_in;
 use novarocks_test_compile_to_execute::compiler_results::{compiler_results, source_packages};
 
 const ORIGINAL_INPUT: &str = "SELECT GROUPING(a) AS g, a, count(*) AS rows_seen,\n       count(a) AS nonnull_a, count(DISTINCT a) AS distinct_a,\n       sum(a) AS sum_a, sum(b) AS sum_b,\n       array_agg(a ORDER BY b) AS ordered_a\nFROM fixture.t_grouping_input\nGROUP BY ROLLUP(a)\nORDER BY g, a NULLS FIRST;";
@@ -29,14 +29,16 @@ fn sources() -> [(&'static str, SqlAuthoredPhysicalPlan); 2] {
     [
         (
             "grouping_sets_original_aggregate_input/query2",
-            sql_source_with_columns(
+            sql_source_with_columns_in(
+                crate::fixtures::product_functions(),
                 ORIGINAL_INPUT,
                 &[("a", DataType::Int32), ("b", DataType::Int32)],
             ),
         ),
         (
             "agg_test_grouping_set/query4",
-            sql_source_with_columns(
+            sql_source_with_columns_in(
+                crate::fixtures::product_functions(),
                 GROUPING_SET,
                 &[
                     ("v1", DataType::Int64),

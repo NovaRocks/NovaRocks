@@ -46,6 +46,7 @@ fn validate_target(
 }
 
 fn syntax(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     target: RequiredConstantTarget,
 ) -> Result<PreparedRequiredConstant, SqlCompileError> {
@@ -55,9 +56,8 @@ fn syntax(
         target,
         catalog: &NoRelations,
         current_database: "db",
-        functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions: std::sync::Arc::new(authors.metadata().clone()),
+        sealed_functions: authors,
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: crate::constant::test_constant_policy(),
         control: &SqlCompileControl::unbounded(),
@@ -77,7 +77,8 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         ("CAST(1 AS decimal(8,2))", Double, DataType::Float64),
         ("lower('ABC')", Varchar, DataType::Utf8View),
     ] {
-        let prepared = syntax(sql, target).unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let prepared = syntax(installed![Numeric, Text], sql, target)
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
         assert_eq!(prepared.value_type().data_type(), &datatype, "{sql}");
         let source = prepared.source();
         assert!(source.unit().ports().is_empty());
@@ -99,10 +100,14 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         ("1", Varchar),
         ("CAST('1' AS largeint)", Bigint),
     ] {
-        assert!(syntax(sql, target).is_err(), "{sql}");
+        assert!(
+            syntax(installed![Text, Json], sql, target).is_err(),
+            "{sql}"
+        );
     }
     for sql in ["JSON '1'", "json_parse('1')", "CAST(NULL AS json)"] {
-        let Err(SqlCompileError::Analyze(error)) = syntax(sql, Varchar) else {
+        let Err(SqlCompileError::Analyze(error)) = syntax(installed![Text, Json], sql, Varchar)
+        else {
             panic!("{sql}: expected nominal JSON implicit type refusal");
         };
         assert_eq!(
@@ -117,8 +122,13 @@ fn required_constant_implicit_targets_do_not_use_general_cast_admission() {
         );
         assert_eq!(error.span(), Some(Span::new(0, sql.len())), "{sql}");
     }
-    assert!(syntax("CAST('1' AS json)", Varchar).is_err());
-    let text = syntax("CAST(CAST('1' AS json) AS VARCHAR)", Varchar).unwrap();
+    assert!(syntax(installed![Text, Json], "CAST('1' AS json)", Varchar).is_err());
+    let text = syntax(
+        installed![Text, Json],
+        "CAST(CAST('1' AS json) AS VARCHAR)",
+        Varchar,
+    )
+    .unwrap();
     assert!(matches!(
         text.value_type().value_type().kind(),
         ValueKind::String
@@ -137,11 +147,21 @@ fn required_constant_rejects_dependencies_before_any_relation_lookup() {
         "rand()",
     ] {
         assert!(
-            syntax(sql, RequiredConstantTarget::Bigint).is_err(),
+            syntax(
+                installed![Numeric, Window, Aggregate],
+                sql,
+                RequiredConstantTarget::Bigint
+            )
+            .is_err(),
             "{sql}"
         );
     }
-    let nullable = syntax("NULL", RequiredConstantTarget::Integer).unwrap();
+    let nullable = syntax(
+        installed![Numeric, Window, Aggregate],
+        "NULL",
+        RequiredConstantTarget::Integer,
+    )
+    .unwrap();
     assert_eq!(nullable.value_type().data_type(), &DataType::Int32);
     assert!(
         nullable.value_type().nullable(),
@@ -151,6 +171,8 @@ fn required_constant_rejects_dependencies_before_any_relation_lookup() {
 
 #[test]
 fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
+    let installation = installation![Identity];
+
     let policy = crate::constant::test_constant_policy();
     let control = SqlCompileControl::unbounded();
     let array = arrow::array::Int32Array::from(vec![Some(91), Some(7), None]);
@@ -173,9 +195,8 @@ fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
         target: RequiredConstantTarget::Integer,
         catalog: &NoRelations,
         current_database: "db",
-        functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions: std::sync::Arc::new(installation.metadata().clone()),
+        sealed_functions: installation.clone(),
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: policy,
         control: &control,
@@ -218,6 +239,8 @@ fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
 
 #[test]
 fn required_preparation_does_not_fold_and_preserves_original_publication_source() {
+    let installation = installation![Numeric];
+
     use crate::compiler::SqlFoldDependencyObserver;
     use novarocks_scalar_types::CompileControlError;
     struct RejectPublication {
@@ -256,9 +279,8 @@ fn required_preparation_does_not_fold_and_preserves_original_publication_source(
         target: RequiredConstantTarget::Integer,
         catalog: &NoRelations,
         current_database: "db",
-        functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions: std::sync::Arc::new(installation.metadata().clone()),
+        sealed_functions: installation.clone(),
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: crate::constant::test_constant_policy(),
         control: &control,
@@ -337,8 +359,12 @@ fn required_array_varchar_uses_the_whole_expression_author() {
         "NULL",
         "IF(TRUE, ARRAY['a'], ARRAY['b'])",
     ] {
-        let prepared = syntax(sql, RequiredConstantTarget::ArrayVarchar)
-            .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        let prepared = syntax(
+            installed![Collection, Value, Conversion],
+            sql,
+            RequiredConstantTarget::ArrayVarchar,
+        )
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
         let ValueKind::List(child) = prepared.value_type().value_type().kind() else {
             panic!("{sql}: a declared List result")
         };
@@ -370,7 +396,12 @@ fn required_array_varchar_uses_the_whole_expression_author() {
         "'not an array'",
     ] {
         assert!(
-            syntax(sql, RequiredConstantTarget::ArrayVarchar).is_err(),
+            syntax(
+                installed![Collection, Value, Conversion],
+                sql,
+                RequiredConstantTarget::ArrayVarchar
+            )
+            .is_err(),
             "{sql}"
         );
     }

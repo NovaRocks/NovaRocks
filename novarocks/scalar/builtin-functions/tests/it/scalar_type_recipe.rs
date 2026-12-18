@@ -451,9 +451,14 @@ fn trusted_named_binding(
 ) -> novarocks_functions::ResolvedFunctionBinding {
     let function =
         novarocks_functions::FunctionId::try_new("builtin.scalar/named_struct/v1").unwrap();
-    let overload =
-        novarocks_functions::FunctionOverloadId::try_new("builtin.scalar/named_struct/dynamic-v1")
-            .unwrap();
+    let overload = catalog
+        .definition_by_id(&function)
+        .unwrap()
+        .binding_declaration()
+        .unwrap()
+        .overloads()[0]
+        .identity
+        .clone();
     catalog
         .resolve_bound_trusted_at_overload(
             &function,

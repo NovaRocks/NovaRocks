@@ -437,7 +437,7 @@ mod tests {
 
     fn make_ctx(arena: ScalarArena) -> RewriteContext<'static> {
         let mut ctx = RewriteContext::for_query(std::iter::empty::<String>());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(sql_catalog![Value].snapshot());
         ctx.set_scalar_arena(Rc::new(RefCell::new(arena)));
         ctx
     }
@@ -499,7 +499,7 @@ mod tests {
         };
         let control = crate::optimizer::rewrite::context::unbounded_rewrite_test_control();
         let operator = OperatorFunction::Equal;
-        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+        let catalog = test_metadata![Value];
         let bound = catalog
             .resolve_bound_trusted_by_id(
                 &operator.function_id(),

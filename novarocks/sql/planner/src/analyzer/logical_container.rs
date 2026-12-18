@@ -26,37 +26,36 @@ fn supported(binding: &ResolvedFunctionBinding) -> bool {
     if id.starts_with("builtin.window/") && binding.kind != FunctionKind::Window {
         return false;
     }
-    matches!(
-        id,
-        "builtin.scalar/__array_literal/v1"
-            | "builtin.aggregate/array_agg/v1"
-            | "builtin.aggregate/array_agg_distinct/v1"
-            | "builtin.aggregate/map_agg/v1"
-            | "builtin.scalar/map/v1"
-            | "builtin.scalar/row/v1"
-            | "builtin.scalar/named_struct/v1"
-            | "builtin.scalar/__struct_subfield/v1"
-            | "builtin.scalar/__row_field/v1"
-            | "builtin.scalar/__array_element_at/v1"
-            | "builtin.scalar/__map_element_at/v1"
-            | "builtin.scalar/__map_subscript/v1"
-            | "builtin.scalar/element_at/v1"
-            | "builtin.scalar/array_min/v1"
-            | "builtin.scalar/array_max/v1"
-            | "builtin.scalar/map_keys/v1"
-            | "builtin.scalar/map_values/v1"
-            | "builtin.scalar/array_sort/v1"
-            | "builtin.scalar/array_distinct/v1"
-            | "builtin.scalar/slice/v1"
-            | "builtin.scalar/flatten/v1"
-            | "builtin.scalar/repeat/v1"
-            | "builtin.scalar/zip/v1"
-            | "builtin.scalar/__array_struct_subfield/v1"
-            | "builtin.window/first_value/v1"
-            | "builtin.window/last_value/v1"
-            | "builtin.window/lead/v1"
-            | "builtin.window/lag/v1"
-    )
+    use novarocks_functions::AggregateSemantics::{Array, Map};
+    matches!(binding.aggregate_semantics(), Some(Array | Map))
+        || matches!(
+            id,
+            "builtin.scalar/__array_literal/v1"
+                | "builtin.scalar/map/v1"
+                | "builtin.scalar/row/v1"
+                | "builtin.scalar/named_struct/v1"
+                | "builtin.scalar/__struct_subfield/v1"
+                | "builtin.scalar/__row_field/v1"
+                | "builtin.scalar/__array_element_at/v1"
+                | "builtin.scalar/__map_element_at/v1"
+                | "builtin.scalar/__map_subscript/v1"
+                | "builtin.scalar/element_at/v1"
+                | "builtin.scalar/array_min/v1"
+                | "builtin.scalar/array_max/v1"
+                | "builtin.scalar/map_keys/v1"
+                | "builtin.scalar/map_values/v1"
+                | "builtin.scalar/array_sort/v1"
+                | "builtin.scalar/array_distinct/v1"
+                | "builtin.scalar/slice/v1"
+                | "builtin.scalar/flatten/v1"
+                | "builtin.scalar/repeat/v1"
+                | "builtin.scalar/zip/v1"
+                | "builtin.scalar/__array_struct_subfield/v1"
+                | "builtin.window/first_value/v1"
+                | "builtin.window/last_value/v1"
+                | "builtin.window/lead/v1"
+                | "builtin.window/lag/v1"
+        )
 }
 
 impl AnalyzerContext<'_> {

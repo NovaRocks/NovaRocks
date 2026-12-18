@@ -26,7 +26,11 @@ use novarocks_scalar_types::{
 };
 const SQL: &str = "SELECT json_parse('[1,2,3]') AS parsed";
 fn check() {
-    let source = novarocks_sql_testkit::sql_source_with_declared_fields(SQL, &[]);
+    let source = novarocks_sql_testkit::sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
+        SQL,
+        &[],
+    );
     let mut count = 0;
     for fragment in source.plan().fragments().values() {
         for (_source_node, unit, id, node) in novarocks_sql_testkit::unit_definitions(fragment) {

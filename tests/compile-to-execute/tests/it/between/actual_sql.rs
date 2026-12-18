@@ -30,7 +30,7 @@ use novarocks_functions::{
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_scalar_types::OperatorFunction;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::{sql_source, try_sql_source_with_declared_fields};
+use novarocks_sql_testkit::{sql_source_in, try_sql_source_with_declared_fields_in};
 use novarocks_test_compile_to_execute::programs::{
     producer_root, programs_with_catalogue_and_original_scan_residuals,
 };
@@ -57,7 +57,11 @@ fn comparison_count(source: &SqlAuthoredPhysicalPlan) -> usize {
 }
 fn evaluate(sql: &str, input: ArrayRef, expected: &[Option<bool>], truth: bool) {
     assert_eq!(expected.len(), input.len());
-    let source = sql_source(sql, input.data_type().clone());
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        sql,
+        input.data_type().clone(),
+    );
     assert_eq!(
         comparison_count(&source),
         2,
@@ -178,7 +182,7 @@ fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
                     "SELECT {prefix}({probe} {predicate} {low} AND {high}) AS in_range FROM fixture.source"
                 )
             };
-            let source = try_sql_source_with_declared_fields(&sql(last_admitted), &fields).unwrap_or_else(|error| {
+            let source = try_sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql(last_admitted), &fields).unwrap_or_else(|error| {
                 panic!("previously admitted {prefix}{predicate} with probe {probe} and deep lower bound {deep_lower_bound} failed: {error:?}")
             });
             assert_eq!(comparison_count(&source), 2);
@@ -248,7 +252,11 @@ fn check_bound_depth_boundary(negated: bool, explicit_not: bool) {
             );
 
             let Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(cause))) =
-                try_sql_source_with_declared_fields(&sql(last_admitted + 1), &fields)
+                try_sql_source_with_declared_fields_in(
+                    crate::fixtures::product_functions(),
+                    &sql(last_admitted + 1),
+                    &fields,
+                )
             else {
                 panic!(
                     "the first source above the original control depth must fail during compilation"

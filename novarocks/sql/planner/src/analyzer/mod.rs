@@ -159,6 +159,7 @@ pub(crate) fn simple_group_by_expressions(
 /// along with the bound CTE definitions and private recursion inputs.
 #[cfg(test)]
 pub(crate) fn analyze(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
     query: &ast::Query,
     catalog: &dyn PlannerTableProvider,
     current_database: &str,
@@ -174,7 +175,7 @@ pub(crate) fn analyze(
         query,
         catalog,
         current_database,
-        crate::functions::builtin_sql_function_catalog(),
+        authors,
         crate::constant::test_constant_policy(),
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -495,7 +496,7 @@ pub(crate) fn analyze_with_factory(
         catalog,
         current_database,
         factory,
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric],
         constant_policy,
         control,
     )
@@ -4051,7 +4052,8 @@ mod tests {
                 panic!("VALUES")
             };
             assert_eq!(ast::ValuesRowCells::new(&values.rows[0]).len(), 1);
-            let (resolved, _, _) = super::analyze(&query, &catalog, "default").unwrap();
+            let (resolved, _, _) =
+                super::analyze(sql_catalog![Collection], &query, &catalog, "default").unwrap();
             assert_eq!(resolved.output_columns.len(), 1);
             if let Some(width) = struct_width {
                 let DataType::Struct(fields) = resolved.output_columns[0].value_type.data_type()
@@ -4090,7 +4092,7 @@ mod tests {
             };
             values.rows = rows;
             assert_eq!(
-                super::analyze(&query, &catalog, "default")
+                super::analyze(sql_catalog![Collection], &query, &catalog, "default")
                     .unwrap_err()
                     .kind(),
                 AnalyzeErrorKind::UnsupportedExpression
@@ -4110,7 +4112,7 @@ mod tests {
             columns.target = target;
             columns.aliases = aliases;
             assert_eq!(
-                super::analyze(&query, &catalog, "default")
+                super::analyze(sql_catalog![Collection], &query, &catalog, "default")
                     .unwrap_err()
                     .kind(),
                 AnalyzeErrorKind::UnsupportedExpression
@@ -4141,8 +4143,10 @@ mod tests {
             .unwrap();
         column.expression =
             novarocks_sql_parser::build::function(name, node.grouping_columns.to_vec());
-        let (original, _, _) = super::analyze(&legacy, &TestCatalog, "default").unwrap();
-        let (actual, _, _) = super::analyze(&query, &TestCatalog, "default").unwrap();
+        let (original, _, _) =
+            super::analyze(sql_catalog![Aggregate], &legacy, &TestCatalog, "default").unwrap();
+        let (actual, _, _) =
+            super::analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(expected) = original.body else {
             panic!("select")
         };
@@ -4256,8 +4260,9 @@ mod tests {
             ),
         ] {
             let source = parse_query(sql).expect("original dereference SQL");
-            let (resolved, _, _) = super::analyze(&source, &catalog, "default")
-                .expect("original binding must succeed");
+            let (resolved, _, _) =
+                super::analyze(sql_catalog![Collection], &source, &catalog, "default")
+                    .expect("original binding must succeed");
             let QueryBody::Select(select) = &resolved.body else {
                 panic!("original SELECT")
             };
@@ -4359,7 +4364,8 @@ mod tests {
             span: novarocks_sql_parser::SYNTHETIC,
         });
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-        let (resolved, _, _) = super::analyze(query, &catalog, "default").unwrap();
+        let (resolved, _, _) =
+            super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap();
         assert_eq!(resolved.limit, Some(7));
         assert_eq!(resolved.offset, Some(2));
         let ast::SetExpr::Select(select) = query.body.as_mut() else {
@@ -4371,7 +4377,8 @@ mod tests {
             }),
             span: Span::new(0, 5),
         }));
-        let (resolved, _, _) = super::analyze(query, &catalog, "default").unwrap();
+        let (resolved, _, _) =
+            super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap();
         assert_eq!(resolved.limit, None);
         assert_eq!(resolved.offset, Some(2));
         for with_ties in [false, true] {
@@ -4384,7 +4391,8 @@ mod tests {
                     with_ties,
                     span: Span::new(10, 20),
                 }));
-                let error = super::analyze(query, &catalog, "default").unwrap_err();
+                let error =
+                    super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
                 assert_eq!(
                     error.kind(),
                     crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
@@ -4411,7 +4419,7 @@ mod tests {
             }),
             span: offset_span,
         });
-        let error = super::analyze(query, &catalog, "default").unwrap_err();
+        let error = super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
@@ -4429,7 +4437,7 @@ mod tests {
             row_count: ast::Expr::AllRows(ast::AllRows { span: offset_span }),
             span: offset_span,
         });
-        let error = super::analyze(query, &catalog, "default").unwrap_err();
+        let error = super::analyze(sql_catalog![Identity], query, &catalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
@@ -4443,7 +4451,8 @@ mod tests {
             "(SELECT k1 FROM t1 ORDER BY v1 OFFSET 3 LIMIT 5) ORDER BY k1 OFFSET 1 LIMIT 2",
         )
         .unwrap();
-        let (resolved, ctes, mut factory) = analyze(&query, &TestCatalog, "default").unwrap();
+        let (resolved, ctes, mut factory) =
+            analyze(sql_catalog![Identity], &query, &TestCatalog, "default").unwrap();
         assert_eq!(resolved.limit, Some(2));
         assert_eq!(resolved.offset, Some(1));
         assert_eq!(resolved.order_by.len(), 1);
@@ -4482,7 +4491,8 @@ mod tests {
             "(SELECT k1 FROM t1 LIMIT 5) ORDER BY t1.k1",
         ] {
             let query = parse_query(sql).unwrap();
-            let error = analyze(&query, &TestCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
@@ -4502,7 +4512,8 @@ mod tests {
                 columns,
                 span: operation.span,
             });
-            let error = analyze(&query, &TestCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression
@@ -4517,7 +4528,8 @@ mod tests {
             "SELECT l.x FROM t1 AS l(x,y,z) JOIN t2 AS r(a,b,c) ON l.x=r.a ORDER BY r.a",
         )
         .unwrap();
-        let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+        let (resolved, _, _) =
+            analyze(sql_catalog![Value], &query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT")
         };
@@ -4537,7 +4549,8 @@ mod tests {
         let query =
             parse_query("SELECT k FROM t1 AS l(k,l2,l3) RIGHT JOIN t2 AS r(k,r2,r3) USING(k)")
                 .unwrap();
-        let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+        let (resolved, _, _) =
+            analyze(sql_catalog![Value], &query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT")
         };
@@ -4553,7 +4566,8 @@ mod tests {
         let query =
             parse_query("SELECT * FROM t1 AS l(k,l2,l3) FULL JOIN t2 AS r(k,r2,r3) USING(K)")
                 .unwrap();
-        let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+        let (resolved, _, _) =
+            analyze(sql_catalog![Value], &query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT")
         };
@@ -4589,7 +4603,8 @@ mod tests {
             ("SELECT 1 UNION ALL SELECT 2 AS n", vec![None]),
         ] {
             let query = parse_query(sql).unwrap();
-            let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+            let (resolved, _, _) =
+                analyze(sql_catalog![Numeric], &query, &TestCatalog, "default").unwrap();
             assert_eq!(
                 resolved
                     .output_columns
@@ -4637,7 +4652,8 @@ mod tests {
             ),
         ] {
             let query = parse_query(sql).unwrap();
-            let (resolved, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+            let (resolved, _, _) =
+                analyze(sql_catalog![Collection], &query, &TestCatalog, "default").unwrap();
             assert_eq!(resolved.output_columns.len(), 1, "{sql}");
             let output = &resolved.output_columns[0];
             assert_eq!(output.field_name.as_deref(), expected_name, "{sql}");
@@ -4654,7 +4670,9 @@ mod tests {
         ] {
             let query = parse_query(sql).unwrap();
             assert_eq!(
-                analyze(&query, &TestCatalog, "default").unwrap_err().kind(),
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default")
+                    .unwrap_err()
+                    .kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
                 "{sql}"
             );
@@ -4669,7 +4687,9 @@ mod tests {
         ] {
             let query = parse_query(sql).unwrap();
             assert_eq!(
-                analyze(&query, &TestCatalog, "default").unwrap_err().kind(),
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default")
+                    .unwrap_err()
+                    .kind(),
                 crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases,
                 "{sql}"
             );
@@ -4705,7 +4725,7 @@ mod tests {
                 &query,
                 &TestCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Collection],
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -4724,7 +4744,7 @@ mod tests {
                 &query,
                 &TestCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Collection],
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -4756,7 +4776,7 @@ mod tests {
             &query,
             &TestCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -4775,7 +4795,7 @@ mod tests {
             &query,
             &TestCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -4843,7 +4863,7 @@ mod tests {
             &query,
             &TestCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -5461,8 +5481,13 @@ mod tests {
         let baseline_query =
             parse_query("SELECT abs(x) AS result FROM (VALUES (CAST(1 AS DOUBLE))) AS t(x)")
                 .expect("baseline source");
-        let (baseline, baseline_registry, baseline_factory) =
-            analyze(&baseline_query, &TestCatalog, "default").expect("baseline analysis");
+        let (baseline, baseline_registry, baseline_factory) = analyze(
+            sql_catalog![Numeric],
+            &baseline_query,
+            &TestCatalog,
+            "default",
+        )
+        .expect("baseline analysis");
         let expected = &select_body(&baseline).projection[0].expr;
         assert_eq!(
             expected.value_type.data_type(),
@@ -5486,7 +5511,8 @@ mod tests {
         );
         let query = parse_query(&sql).expect("deep scalar source");
         let (resolved, registry, factory) =
-            analyze(&query, &TestCatalog, "default").expect("deep scalar analysis");
+            analyze(sql_catalog![Numeric], &query, &TestCatalog, "default")
+                .expect("deep scalar analysis");
         assert_eq!(resolved.output_columns[0].name, "result");
         assert_eq!(
             resolved.output_columns[0].value_type,
@@ -5531,8 +5557,9 @@ mod tests {
             ("disjunction", disjunction, DataType::Boolean),
         ] {
             let query = parse_query(&source).unwrap_or_else(|error| panic!("{shape}: {error}"));
-            let (resolved, registry, factory) = analyze(&query, &TestCatalog, "default")
-                .unwrap_or_else(|error| panic!("{shape}: {error}"));
+            let (resolved, registry, factory) =
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default")
+                    .unwrap_or_else(|error| panic!("{shape}: {error}"));
             let [field] = resolved.output_columns.as_slice() else {
                 panic!("{shape} must produce one column");
             };
@@ -5542,26 +5569,33 @@ mod tests {
         }
     }
 
-    fn parse_and_analyze(sql: &str) -> Result<ResolvedQuery, String> {
+    fn parse_and_analyze(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<ResolvedQuery, String> {
         let query = parse_query(sql)?;
         let (resolved, _registry, _factory) =
-            analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
+            analyze(authors, &query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
     }
 
     fn parse_and_analyze_with_registry(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
         sql: &str,
     ) -> Result<(ResolvedQuery, crate::analysis::cte::CTERegistry), String> {
         let query = parse_query(sql)?;
         let (resolved, registry, _factory) =
-            analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
+            analyze(authors, &query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok((resolved, registry))
     }
 
-    fn parse_raw_and_analyze(sql: &str) -> Result<ResolvedQuery, String> {
+    fn parse_raw_and_analyze(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<ResolvedQuery, String> {
         let query = parse_query(sql)?;
         let (resolved, _registry, _factory) =
-            analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
+            analyze(authors, &query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
     }
 
@@ -5570,7 +5604,7 @@ mod tests {
         let sql =
             "SELECT * FROM (VALUES (1, 10)) a(id, x) JOIN (VALUES (1, 20)) b(id, y) USING (id, ID)";
         let query = parse_query(sql).unwrap();
-        let Err(error) = analyze(&query, &TestCatalog, "default") else {
+        let Err(error) = analyze(sql_catalog![Value], &query, &TestCatalog, "default") else {
             panic!("duplicate USING columns must fail analysis");
         };
         assert_eq!(
@@ -5596,7 +5630,7 @@ mod tests {
             "SELECT 1 FROM (VALUES (1)) l(a) JOIN (VALUES (2)) r(b) USING (key)",
         ] {
             let query = parse_query(sql).unwrap();
-            let error = match analyze(&query, &TestCatalog, "default") {
+            let error = match analyze(sql_catalog![Value], &query, &TestCatalog, "default") {
                 Err(error) => error,
                 Ok(_) => panic!("a missing USING key must not receive a fabricated binding: {sql}"),
             };
@@ -5624,8 +5658,9 @@ mod tests {
             ("DECIMAL '0000'", 1, 0),
             ("DECIMAL '0001.20'", 3, 2),
         ] {
-            let resolved = parse_raw_and_analyze(&format!("SELECT {literal} AS d"))
-                .unwrap_or_else(|error| panic!("{literal}: {error}"));
+            let resolved =
+                parse_raw_and_analyze(sql_catalog![Identity], &format!("SELECT {literal} AS d"))
+                    .unwrap_or_else(|error| panic!("{literal}: {error}"));
             let expected = DataType::Decimal128(precision, scale);
             assert_eq!(
                 resolved.output_columns[0].value_type.data_type(),
@@ -5652,7 +5687,7 @@ mod tests {
                 "12345678901234567890123456789012345678901234567890123456789012345678901234567.1",
             ),
         ] {
-            let err = parse_raw_and_analyze(&format!("SELECT {literal}"))
+            let err = parse_raw_and_analyze(sql_catalog![Identity], &format!("SELECT {literal}"))
                 .expect_err("an out-of-range DECIMAL literal must fail during analysis");
             assert!(
                 err.contains(&format!(
@@ -5661,14 +5696,18 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
-        let error = parse_raw_and_analyze("SELECT 0.000000000000000000000000000000000000001")
-            .expect_err("a 39-digit fractional scale must fail during analysis");
+        let error = parse_raw_and_analyze(
+            sql_catalog![Identity],
+            "SELECT 0.000000000000000000000000000000000000001",
+        )
+        .expect_err("a 39-digit fractional scale must fail during analysis");
         assert!(error.contains("decimal literal scale 39 exceeds maximum scale 38"));
     }
 
     #[test]
     fn array_agg_window_preserves_maximum_decimal_item_precision() {
         let (resolved, _) = parse_and_analyze_with_registry(
+            sql_catalog![Aggregate],
             "select array_agg(12345678901234567890123456789.123456789) \
          over(partition by o_orderstatus order by o_orderkey) as arr from orders",
         )
@@ -5687,7 +5726,8 @@ mod tests {
 
     #[test]
     fn hex_string_literal_analyzes_as_binary() {
-        let resolved = parse_raw_and_analyze("SELECT X'AB01'").expect("analysis should succeed");
+        let resolved = parse_raw_and_analyze(sql_catalog![Identity], "SELECT X'AB01'")
+            .expect("analysis should succeed");
         assert_eq!(
             resolved.output_columns[0].value_type.data_type().clone(),
             DataType::BinaryView
@@ -5704,7 +5744,8 @@ mod tests {
     #[test]
     fn derived_values_column_alias_is_visible() {
         let sql = "SELECT col1 FROM (VALUES (1)) AS tmp(col1)";
-        let (resolved, _) = parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (resolved, _) = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect("analysis should succeed");
         assert_eq!(resolved.output_columns[0].name, "col1");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select body");
@@ -5733,7 +5774,8 @@ mod tests {
     fn derived_table_column_alias_count_must_match() {
         let sql = "SELECT a FROM (VALUES (1, 2)) AS tmp(a)";
         let query = parse_query(sql).unwrap();
-        let error = analyze(&query, &TestCatalog, "default").expect_err("analysis must fail");
+        let error = analyze(sql_catalog![Identity], &query, &TestCatalog, "default")
+            .expect_err("analysis must fail");
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::MismatchedColumnAliases
@@ -5914,7 +5956,9 @@ mod tests {
                 ApplyClause::Projection,
             ),
         ] {
-            let resolved = parse_and_analyze(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let resolved =
+                parse_and_analyze(sql_catalog![Text, Value, Conversion, Json, Aggregate], sql)
+                    .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let spec = only_scalar_spec(select_body(&resolved));
             assert_eq!(spec.clause, clause);
             let probe = spec.mark_probe.as_ref().expect("JSON value-form probe");
@@ -5981,7 +6025,8 @@ mod tests {
                 ApplyClause::Projection,
             ),
         ] {
-            let resolved = parse_and_analyze(&sql).expect("guarded JSON mark");
+            let resolved = parse_and_analyze(sql_catalog![Text, Value, Json], &sql)
+                .expect("guarded JSON mark");
             let select = select_body(&resolved);
             let spec = only_scalar_spec(select);
             assert_eq!(spec.clause, clause);
@@ -6027,7 +6072,10 @@ mod tests {
             "select count(json_parse('{}') in (select json_parse('{}'))) from orders",
             "select * from orders join lineitem on json_parse('{}') in (select json_parse('{}'))",
         ] {
-            assert!(parse_and_analyze(sql).is_err(), "must reject: {sql}");
+            assert!(
+                parse_and_analyze(sql_catalog![Json, Aggregate], sql).is_err(),
+                "must reject: {sql}"
+            );
         }
     }
 
@@ -6036,7 +6084,8 @@ mod tests {
         use novarocks_functions::json_value::{Kind, Node, Scalar};
         for text in ["1.00", "123456789012345678901234567890", "1E308"] {
             let sql = format!("select JSON '{text}'");
-            let resolved = parse_and_analyze(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            let resolved = parse_and_analyze(sql_catalog![Value, Json], &sql)
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
             let item = &select_body(&resolved).projection[0].expr;
             assert_eq!(
                 item.value_type.logical_type(),
@@ -6072,7 +6121,8 @@ mod tests {
         for text in ["1E400", "not JSON"] {
             let sql = format!("select JSON '{text}'");
             let query = parse_query(&sql).unwrap();
-            let Err(error) = analyze(&query, &TestCatalog, "default") else {
+            let Err(error) = analyze(sql_catalog![Value, Json], &query, &TestCatalog, "default")
+            else {
                 panic!("expected an invalid JSON literal: {sql}");
             };
             assert_eq!(
@@ -6081,8 +6131,11 @@ mod tests {
                 "{sql}"
             );
         }
-        let resolved = parse_and_analyze("select JSON '1.00' in (select JSON '1.0')")
-            .expect("typed JSON mark admission");
+        let resolved = parse_and_analyze(
+            sql_catalog![Value, Json],
+            "select JSON '1.00' in (select JSON '1.0')",
+        )
+        .expect("typed JSON mark admission");
         let spec = only_scalar_spec(select_body(&resolved));
         assert!(spec.mark_key_bindings.is_some());
         let ExprKind::Constant(probe) = &spec.mark_probe.as_ref().unwrap().kind else {
@@ -6109,10 +6162,19 @@ mod tests {
             "select json_parse('1') in (1)",
             "select __json_canonical_key(json_parse('1'))",
         ] {
-            assert!(parse_and_analyze(sql).is_err(), "must reject {sql}");
+            assert!(
+                parse_and_analyze(sql_catalog![Value, Json], sql).is_err(),
+                "must reject {sql}"
+            );
         }
-        assert!(parse_and_analyze("select json_parse('1') in (json_parse('1'), null)").is_ok());
-        assert!(parse_and_analyze("select '1.0' in ('1.00')").is_ok());
+        assert!(
+            parse_and_analyze(
+                sql_catalog![Value, Json],
+                "select json_parse('1') in (json_parse('1'), null)"
+            )
+            .is_ok()
+        );
+        assert!(parse_and_analyze(sql_catalog![Value, Json], "select '1.0' in ('1.00')").is_ok());
     }
 
     #[test]
@@ -6120,7 +6182,8 @@ mod tests {
         let sql = "SELECT o_orderpriority, count(*) FROM orders \
                     WHERE exists (SELECT * FROM lineitem WHERE l_orderkey = o_orderkey) \
                     GROUP BY o_orderpriority";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(spec.kind, SubqueryKind::Exists { negated: false }));
@@ -6137,7 +6200,8 @@ mod tests {
         let sql = "SELECT l1.l_orderkey FROM lineitem l1 \
                    WHERE EXISTS (SELECT 1 FROM lineitem l2 \
                                  WHERE l2.l_partkey = l1.l_suppkey)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         let cond = apply_inner_filter(&spec.inner);
@@ -6182,7 +6246,8 @@ mod tests {
                                   WHERE l_orderkey = o_orderkey \
                                   AND l_suppkey = s_suppkey \
                                   AND s_name = 'test')";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(spec.kind, SubqueryKind::Exists { negated: false }));
@@ -6197,7 +6262,8 @@ mod tests {
     fn not_exists_subquery_rewrites_to_left_anti_join() {
         let sql = "SELECT o_orderpriority FROM orders \
                     WHERE not exists (SELECT * FROM lineitem WHERE l_orderkey = o_orderkey)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(spec.kind, SubqueryKind::Exists { negated: true }));
@@ -6208,7 +6274,8 @@ mod tests {
     fn in_subquery_rewrites_to_left_semi_join() {
         let sql = "SELECT o_orderkey FROM orders \
                     WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(
@@ -6222,7 +6289,8 @@ mod tests {
     fn not_in_subquery_rewrites_to_left_anti_join() {
         let sql = "SELECT s_suppkey FROM supplier \
                     WHERE s_suppkey NOT IN (SELECT ps_suppkey FROM partsupp)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Text, Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(
@@ -6275,7 +6343,8 @@ mod tests {
                 true,
             ),
         ] {
-            let resolved = parse_and_analyze(sql).expect("analyze tuple NOT IN");
+            let resolved =
+                parse_and_analyze(sql_catalog![Value], sql).expect("analyze tuple NOT IN");
             let select = select_body(&resolved);
             let Some(Relation::Join(join)) = &select.from else {
                 panic!("tuple NOT IN has an explicit comparison author")
@@ -6305,7 +6374,8 @@ mod tests {
                    WHERE l1.l_shipdate NOT IN ( \
                        SELECT l2.l_shipdate FROM lineitem l2 \
                        WHERE l2.l_suppkey = l1.l_suppkey)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
 
@@ -6326,7 +6396,8 @@ mod tests {
                    WHERE l1.l_shipdate NOT IN ( \
                        SELECT l2.l_shipdate FROM lineitem l2 \
                        WHERE l2.l_receiptdate = l1.l_receiptdate)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         let filter = apply_inner_filter(&spec.inner);
@@ -6343,7 +6414,8 @@ mod tests {
         let sql = "SELECT k1, k2, v1, v2 \
                    FROM t1 FULL OUTER JOIN t2 USING(k1, k2) \
                    WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k1 = k1 AND t3.k2 = k2)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         let cond = apply_inner_filter(&spec.inner);
@@ -6368,7 +6440,8 @@ mod tests {
     fn correlated_exists_apply_inner_preserves_original_compare_sides() {
         let sql = "SELECT s.i_1 FROM array_test s \
                    WHERE EXISTS (SELECT 1 FROM array_test t WHERE t.i_1 = s.i_1)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         let cond = apply_inner_filter(&spec.inner);
@@ -6386,7 +6459,8 @@ mod tests {
     fn uncorrelated_scalar_subquery_rewrites_to_cross_join() {
         let sql = "SELECT c_custkey FROM customer \
                     WHERE c_acctbal > (SELECT avg(c_acctbal) FROM customer WHERE c_acctbal > 0)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_scalar_spec(sel);
         assert_eq!(spec.clause, ApplyClause::Where);
@@ -6406,7 +6480,8 @@ mod tests {
         let sql = "SELECT l_orderkey FROM lineitem, part \
                     WHERE p_partkey = l_partkey \
                     AND l_quantity < (SELECT 0.2 * avg(l_quantity) FROM lineitem WHERE l_partkey = p_partkey)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Numeric, Value, Conversion, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_scalar_spec(sel);
         assert_eq!(spec.clause, ApplyClause::Where);
@@ -6421,7 +6496,8 @@ mod tests {
         let sql = "SELECT ps_partkey, sum(ps_supplycost) as value FROM partsupp \
                     GROUP BY ps_partkey \
                     HAVING sum(ps_supplycost) > (SELECT sum(ps_supplycost) * 0.0001 FROM partsupp)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Numeric, Value, Conversion, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_scalar_spec(sel);
         assert_eq!(spec.clause, ApplyClause::Having);
@@ -6439,7 +6515,8 @@ mod tests {
         // bail out with `scalar subquery rewrite requires a FROM clause`.
         let sql = "SELECT COALESCE((SELECT count(*) FROM customer WHERE c_acctbal > 0), 0) AS n_pos, \
              COALESCE((SELECT count(*) FROM customer WHERE c_acctbal < 0), 0) AS n_neg";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         assert!(
             sel.from.is_none(),
@@ -6463,7 +6540,8 @@ mod tests {
     #[test]
     fn scalar_subquery_in_aggregate_argument_routes_before_aggregate() {
         let sql = "SELECT sum((SELECT max(c_custkey) FROM customer)) FROM customer";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Aggregate], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_scalar_spec(sel);
         assert_eq!(spec.clause, ApplyClause::AggregateInput);
@@ -6483,7 +6561,8 @@ mod tests {
                     AND o_orderkey = l1.l_orderkey \
                     AND exists (SELECT * FROM lineitem l2 WHERE l2.l_orderkey = l1.l_orderkey AND l2.l_suppkey <> l1.l_suppkey) \
                     AND not exists (SELECT * FROM lineitem l3 WHERE l3.l_orderkey = l1.l_orderkey AND l3.l_suppkey <> l1.l_suppkey)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("analysis should succeed");
         let sel = select_body(&resolved);
         assert_eq!(sel.predicate_apply_specs.len(), 2);
         assert!(
@@ -6510,7 +6589,8 @@ mod tests {
         let sql = "SELECT cntrycode FROM \
                     (SELECT substring(c_phone, 1, 2) as cntrycode, c_acctbal FROM customer \
                      WHERE c_acctbal > (SELECT avg(c_acctbal) FROM customer WHERE c_acctbal > 0.00)) as custsale";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Text, Value, Aggregate], sql)
+            .expect("analysis should succeed");
         // The subquery in the derived table should be rewritten to a CROSS JOIN
         // within the derived table's ResolvedQuery
         assert!(!resolved.output_columns.is_empty());
@@ -6521,7 +6601,8 @@ mod tests {
         // q18 pattern: IN subquery with GROUP BY and HAVING
         let sql = "SELECT o_orderkey FROM orders \
                     WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem GROUP BY l_orderkey HAVING sum(l_quantity) > 315)";
-        let resolved = parse_and_analyze(sql).expect("analysis should succeed");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("analysis should succeed");
         let sel = select_body(&resolved);
         let spec = only_predicate_spec(sel);
         assert!(matches!(
@@ -6634,7 +6715,8 @@ mod tests {
     #[test]
     fn table_query_body_reuses_original_scan_fields_full_types_and_column_ids() {
         let mut source = parse_query("SELECT * FROM t1").unwrap();
-        let (expected, _, _) = analyze(&source, &TestCatalog, "default").unwrap();
+        let (expected, _, _) =
+            analyze(sql_catalog![Identity], &source, &TestCatalog, "default").unwrap();
         let ast::SetExpr::Select(select) = source.body.as_mut() else {
             panic!("source SELECT");
         };
@@ -6642,7 +6724,13 @@ mod tests {
             panic!("source table");
         };
         let table_query = novarocks_sql_parser::build::query(ast::SetExpr::Table(table));
-        let (actual, _, _) = analyze(&table_query, &TestCatalog, "default").unwrap();
+        let (actual, _, _) = analyze(
+            sql_catalog![Identity],
+            &table_query,
+            &TestCatalog,
+            "default",
+        )
+        .unwrap();
         assert_eq!(actual.output_columns.len(), expected.output_columns.len());
         for (actual, expected) in actual.output_columns.iter().zip(&expected.output_columns) {
             assert_eq!(actual.field_name, expected.field_name);
@@ -6670,7 +6758,8 @@ mod tests {
     fn test_table_alias_qualified_reference() {
         // Simplified q3 pattern: table alias with qualified reference
         let sql = "SELECT o.o_orderkey FROM orders o WHERE o.o_custkey > 100";
-        let resolved = parse_and_analyze(sql).expect("table alias qualified ref should work");
+        let resolved = parse_and_analyze(sql_catalog![Value], sql)
+            .expect("table alias qualified ref should work");
         assert!(!resolved.output_columns.is_empty());
     }
 
@@ -6679,7 +6768,8 @@ mod tests {
         // Simplified q1 pattern: CTE with alias
         let sql = "WITH order_totals AS (SELECT o_orderkey as ok, o_totalprice as total FROM orders) \
                    SELECT t1.ok FROM order_totals t1 WHERE t1.total > 100";
-        let resolved = parse_and_analyze(sql).expect("CTE with alias should work");
+        let resolved =
+            parse_and_analyze(sql_catalog![Value], sql).expect("CTE with alias should work");
         assert!(!resolved.output_columns.is_empty());
     }
 
@@ -6690,8 +6780,8 @@ mod tests {
                      FROM orders o1 JOIN orders o2 ON o1.o_orderkey = o2.o_orderkey \
                    ) \
                    SELECT o_orderkey, o_custkey FROM joined";
-        let resolved =
-            parse_and_analyze(sql).expect("qualified CTE projection should expose base names");
+        let resolved = parse_and_analyze(sql_catalog![Value], sql)
+            .expect("qualified CTE projection should expose base names");
         assert_eq!(resolved.output_columns.len(), 2);
         assert_eq!(resolved.output_columns[0].name, "o_orderkey");
         assert_eq!(resolved.output_columns[1].name, "o_custkey");
@@ -6701,8 +6791,8 @@ mod tests {
     fn test_single_use_cte_is_still_registered() {
         let sql = "WITH order_totals AS (SELECT o_orderkey AS ok FROM orders) \
                    SELECT ok FROM order_totals";
-        let (resolved, registry) =
-            parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (resolved, registry) = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect("analysis should succeed");
         assert_eq!(registry.entries.len(), 1);
         assert_eq!(registry.entries[0].name, "order_totals");
         match &resolved.body {
@@ -6725,8 +6815,8 @@ mod tests {
     fn cte_consume_records_producer_column_ids_parallel_to_consumer_outputs() {
         let sql = "WITH c AS (SELECT o_orderkey AS k, o_custkey AS c FROM orders) \
                    SELECT a.k, a.c FROM c a";
-        let (resolved, registry) =
-            parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (resolved, registry) = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect("analysis should succeed");
         let entry = registry
             .entries
             .iter()
@@ -6767,7 +6857,7 @@ mod tests {
             &query,
             &TestCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &semantics,
             crate::constant::test_constant_policy(),
             &control,
@@ -6818,7 +6908,7 @@ mod tests {
                 &query,
                 &TestCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Value],
                 &semantics,
                 crate::constant::test_constant_policy(),
                 control,
@@ -6866,7 +6956,7 @@ mod tests {
             &query,
             &TestCatalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &semantics,
             crate::constant::test_constant_policy(),
             &control,
@@ -6919,7 +7009,7 @@ mod tests {
                 &query,
                 &TestCatalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric],
                 &semantics,
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
@@ -6951,7 +7041,8 @@ mod tests {
                      WITH b AS (SELECT * FROM a), a AS (SELECT o_orderkey FROM orders) \
                      SELECT * FROM b\
                    ) s";
-        let err = parse_and_analyze_with_registry(sql).expect_err("forward reference must fail");
+        let err = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect_err("forward reference must fail");
         assert!(
             err.contains("forward CTE reference is not supported"),
             "err={err}"
@@ -6965,7 +7056,8 @@ mod tests {
                      SELECT * FROM nested\
                    ), orders AS (SELECT 1 AS x) \
                    SELECT * FROM early";
-        let err = parse_and_analyze_with_registry(sql).expect_err("forward reference must fail");
+        let err = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect_err("forward reference must fail");
         assert!(
             err.contains("forward CTE reference is not supported: orders"),
             "err={err}"
@@ -6976,8 +7068,8 @@ mod tests {
     fn test_inner_cte_shadows_outer_cte() {
         let sql = "WITH t AS (SELECT 1 AS x) \
                    SELECT * FROM (WITH t AS (SELECT 2 AS x) SELECT x FROM t) s";
-        let (resolved, registry) =
-            parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (resolved, registry) = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect("analysis should succeed");
         let cte_id = match &resolved.body {
             QueryBody::Select(sel) => match sel.from.as_ref().expect("should have FROM") {
                 Relation::Subquery { query, .. } => match &query.body {
@@ -7010,8 +7102,8 @@ mod tests {
     fn test_inner_with_does_not_leak_to_sibling_scope() {
         let sql = "WITH t AS (SELECT 1 AS x) \
                    SELECT * FROM (WITH t AS (SELECT 2 AS x) SELECT 1) d, t";
-        let (resolved, registry) =
-            parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (resolved, registry) = parse_and_analyze_with_registry(sql_catalog![Identity], sql)
+            .expect("analysis should succeed");
         let sibling_cte_id = match &resolved.body {
             QueryBody::Select(sel) => match sel.from.as_ref().expect("should have FROM") {
                 Relation::Join(join) => match &join.right {
@@ -7047,7 +7139,7 @@ mod tests {
                    WHERE t1.total > (\
                      SELECT avg(t2.total) FROM order_totals t2 WHERE t1.ck = t2.ck\
                    ) AND t1.ck = c_custkey";
-        let resolved = parse_and_analyze(sql)
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
             .expect("CTE with comma-join and correlated subquery should work");
         assert!(!resolved.output_columns.is_empty());
     }
@@ -7059,8 +7151,8 @@ mod tests {
                      WITH filtered AS (SELECT l_orderkey FROM lineitem) \
                      SELECT 1 FROM filtered WHERE filtered.l_orderkey = o.o_orderkey\
                    )";
-        let (_resolved, registry) =
-            parse_and_analyze_with_registry(sql).expect("analysis should succeed");
+        let (_resolved, registry) = parse_and_analyze_with_registry(sql_catalog![Value], sql)
+            .expect("analysis should succeed");
         assert_eq!(registry.entries.len(), 1);
         assert_eq!(registry.entries[0].name, "filtered");
     }
@@ -7072,8 +7164,8 @@ mod tests {
                    FROM orders o, lineitem l \
                    WHERE o.o_orderkey = l.l_orderkey \
                    GROUP BY o.o_orderkey, l.l_partkey";
-        let resolved =
-            parse_and_analyze(sql).expect("comma-join with multiple aliases should work");
+        let resolved = parse_and_analyze(sql_catalog![Value], sql)
+            .expect("comma-join with multiple aliases should work");
         assert!(!resolved.output_columns.is_empty());
     }
 
@@ -7082,7 +7174,8 @@ mod tests {
         // q9 pattern: scalar subqueries in projection (SELECT list), not in WHERE
         let sql = "SELECT (SELECT count(*) FROM orders) as total_orders FROM lineitem \
                    WHERE l_orderkey = 1";
-        let resolved = parse_and_analyze(sql).expect("scalar subquery in projection should work");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("scalar subquery in projection should work");
         assert!(!resolved.output_columns.is_empty());
     }
 
@@ -7094,8 +7187,8 @@ mod tests {
                           ELSE (SELECT avg(o_totalprice) FROM orders WHERE o_totalprice > 0) \
                    END as bucket1 \
                    FROM lineitem WHERE l_orderkey = 1";
-        let resolved =
-            parse_and_analyze(sql).expect("CASE with scalar subqueries in projection should work");
+        let resolved = parse_and_analyze(sql_catalog![Value, Aggregate], sql)
+            .expect("CASE with scalar subqueries in projection should work");
         assert!(!resolved.output_columns.is_empty());
         assert_eq!(
             resolved.output_columns[0].value_type.data_type().clone(),
@@ -7133,7 +7226,8 @@ mod tests {
             "std(1)",
         ] {
             let query = parse_query(&format!("SELECT {call}")).unwrap();
-            let error = analyze(&query, &TestCatalog, "default").unwrap_err();
+            let error =
+                analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnknownFunction,
@@ -7144,9 +7238,11 @@ mod tests {
 
     #[test]
     fn transform_types_the_original_body_and_rejects_invalid_lambda_arity() {
-        let resolved =
-            parse_raw_and_analyze("SELECT transform(ARRAY[1, 2], x -> CAST(x AS VARCHAR))")
-                .expect("the body determines the result member type");
+        let resolved = parse_raw_and_analyze(
+            sql_catalog![Collection],
+            "SELECT transform(ARRAY[1, 2], x -> CAST(x AS VARCHAR))",
+        )
+        .expect("the body determines the result member type");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("SELECT projection");
         };
@@ -7156,7 +7252,7 @@ mod tests {
         };
         assert_eq!(
             binding.selected.overload.as_str(),
-            "builtin.scalar/transform/lambda-v1"
+            "builtin.scalar/transform/(array(T),function(T,U))->array(U)"
         );
         let ExprKind::LambdaFunction { params, body } = &args[1].kind else {
             panic!("bound unary lambda");
@@ -7171,7 +7267,7 @@ mod tests {
 
         let sql = "SELECT transform(ARRAY[1], (x, y) -> x + y)";
         let query = parse_query(sql).unwrap();
-        let error = analyze(&query, &TestCatalog, "default").unwrap_err();
+        let error = analyze(sql_catalog![Collection], &query, &TestCatalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::UnknownFunction
@@ -7180,8 +7276,11 @@ mod tests {
 
     #[test]
     fn test_array_ordering_comparison_is_rejected() {
-        let err = parse_raw_and_analyze("SELECT i_1 > [1, 2] FROM array_test")
-            .expect_err("array ordering comparison should be rejected");
+        let err = parse_raw_and_analyze(
+            sql_catalog![Collection],
+            "SELECT i_1 > [1, 2] FROM array_test",
+        )
+        .expect_err("array ordering comparison should be rejected");
         assert!(
             err.contains("does not support binary predicate operation on ARRAY"),
             "unexpected error: {err}"
@@ -7193,7 +7292,7 @@ mod tests {
         let query =
             parse_query("SELECT 1 FROM array_test s WHERE 1 NOT IN (SELECT i_1 FROM array_test t)")
                 .unwrap();
-        let error = analyze(&query, &TestCatalog, "default")
+        let error = analyze(sql_catalog![Value], &query, &TestCatalog, "default")
             .expect_err("scalar-vs-array IN subquery should be rejected before planning");
         assert_eq!(
             error.kind(),
@@ -7206,7 +7305,7 @@ mod tests {
         use crate::analyze_error::AnalyzeErrorKind;
         for body in ["x < 10", "CAST(NULL AS BOOLEAN)"] {
             let sql = format!("SELECT any_match(ARRAY[1,2], x -> {body})");
-            let resolved = parse_raw_and_analyze(&sql).unwrap();
+            let resolved = parse_raw_and_analyze(sql_catalog![Collection, Value], &sql).unwrap();
             assert_eq!(
                 resolved.output_columns[0].value_type.data_type(),
                 &arrow::datatypes::DataType::Boolean
@@ -7215,14 +7314,20 @@ mod tests {
         for body in ["NULL", "x", "CAST(x AS VARCHAR)"] {
             let sql = format!("SELECT any_match(ARRAY[1,2], x -> {body})");
             let query = parse_query(&sql).unwrap();
-            let error = analyze(&query, &TestCatalog, "default").unwrap_err();
+            let error = analyze(
+                sql_catalog![Collection, Value],
+                &query,
+                &TestCatalog,
+                "default",
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction, "{sql}");
         }
     }
 
     #[test]
     fn select_alias_is_visible_to_later_projection_expression() {
-        let resolved = parse_raw_and_analyze("SELECT 1 AS l, l + 1")
+        let resolved = parse_raw_and_analyze(sql_catalog![Numeric], "SELECT 1 AS l, l + 1")
             .expect("later projection item should resolve earlier alias");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
@@ -7282,6 +7387,7 @@ mod tests {
         }
 
         let resolved = parse_raw_and_analyze(
+            sql_catalog![Numeric, Text, Collection, Value, Conversion],
             "SELECT IF(1 > rand(), CAST(ARRAY[] AS ARRAY(VARCHAR)), ARRAY[CAST('' AS VARCHAR)]) l, \
              concat(ARRAY['a'], l)",
         )
@@ -7308,7 +7414,7 @@ mod tests {
         ] {
             let sql =
                 format!("SELECT count(*) AS cnt FROM (VALUES (1), (2)) t(v) GROUP BY {group_by}");
-            let query = parse_and_analyze(&sql).unwrap_or_else(|error| {
+            let query = parse_and_analyze(sql_catalog![Aggregate], &sql).unwrap_or_else(|error| {
                 panic!("{group_by} must retain its original analysis: {error}")
             });
             let QueryBody::Select(select) = &query.body else {
@@ -7374,7 +7480,8 @@ mod tests {
         let sql = "SELECT o_orderstatus, o_orderpriority, count(*) as cnt \
                    FROM orders \
                    GROUP BY ROLLUP(o_orderstatus, o_orderpriority)";
-        let resolved = parse_and_analyze(sql).expect("GROUP BY ROLLUP should work");
+        let resolved =
+            parse_and_analyze(sql_catalog![Aggregate], sql).expect("GROUP BY ROLLUP should work");
         assert!(!resolved.output_columns.is_empty());
         // ROLLUP(a, b) should produce a single Select with RepeatInfo containing
         // 3 levels: (a,b), (a), ()
@@ -7417,7 +7524,8 @@ mod tests {
         let sql = "SELECT o_orderstatus as status, count(*) as cnt \
                    FROM orders \
                    GROUP BY ROLLUP(o_orderstatus)";
-        let resolved = parse_and_analyze(sql).expect("GROUP BY ROLLUP should work");
+        let resolved =
+            parse_and_analyze(sql_catalog![Aggregate], sql).expect("GROUP BY ROLLUP should work");
         assert_eq!(resolved.output_columns.len(), 2);
         assert_eq!(resolved.output_columns[0].name, "status");
         assert_eq!(resolved.output_columns[1].name, "cnt");
@@ -7445,7 +7553,8 @@ mod tests {
         let sql = "SELECT o_orderstatus, grouping(o_orderstatus) as g_status, count(*) as cnt \
                    FROM orders \
                    GROUP BY ROLLUP(o_orderstatus)";
-        let resolved = parse_and_analyze(sql).expect("GROUP BY ROLLUP with GROUPING should work");
+        let resolved = parse_and_analyze(sql_catalog![Aggregate], sql)
+            .expect("GROUP BY ROLLUP with GROUPING should work");
         assert_eq!(resolved.output_columns.len(), 3);
         if let QueryBody::Select(ref sel) = resolved.body {
             let repeat = sel
@@ -7748,7 +7857,7 @@ mod tests {
                 let sql = format!(
                     "SELECT grouping({args}), grouping({args}), abs(grouping({args})), grouping({args}) + CAST(1 AS INTEGER) FROM (VALUES (CAST(1 AS INTEGER))) t(a) {group_by}"
                 );
-                let resolved = parse_raw_and_analyze(&sql).unwrap();
+                let resolved = parse_raw_and_analyze(sql_catalog![Numeric], &sql).unwrap();
                 assert_eq!(resolved.output_columns[0].field_name, None);
                 assert_eq!(
                     resolved.output_columns[0].value_type.data_type(),
@@ -7833,8 +7942,10 @@ mod tests {
         )
         .unwrap();
         let synthetic = ast::Fold::fold_query(&mut SyntheticSelects, query.clone());
-        let (expected, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
-        let (actual, _, _) = analyze(&synthetic, &TestCatalog, "default").unwrap();
+        let (expected, _, _) =
+            analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap();
+        let (actual, _, _) =
+            analyze(sql_catalog![Aggregate], &synthetic, &TestCatalog, "default").unwrap();
         let output = |query: &ResolvedQuery| {
             query
                 .output_columns
@@ -7900,7 +8011,7 @@ mod tests {
             table_sequence: None,
             catalog: &TestCatalog,
             current_database: "default",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: sql_catalog![Identity],
             sql_semantics: Default::default(),
             factory: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::column_id::ColumnRefFactory::new(),
@@ -7942,7 +8053,7 @@ mod tests {
         let args = vec!["missing"; 64].join(",");
         let sql = format!("SELECT grouping({args}) FROM (VALUES (1)) t(a) GROUP BY a");
         let query = &novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-        let error = analyze(query, &catalog, "default").unwrap_err();
+        let error = analyze(sql_catalog![Value], query, &catalog, "default").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::TooManyArguments
@@ -7960,11 +8071,12 @@ mod tests {
             "SELECT (SELECT grouping(b) FROM (VALUES (1)) s(b)), grouping(a) FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a)",
         ] {
             assert!(
-                parse_raw_and_analyze(sql).is_err(),
+                parse_raw_and_analyze(sql_catalog![Value], sql).is_err(),
                 "must not borrow GROUPING qualification: {sql}"
             );
         }
         let resolved = parse_raw_and_analyze(
+            sql_catalog![Value],
             "WITH c(g) AS (SELECT grouping(a) FROM (VALUES (1)) t(a) GROUP BY a) SELECT g FROM c",
         )
         .unwrap();
@@ -7977,7 +8089,7 @@ mod tests {
             "SELECT a AS x, grouping(a) FROM (VALUES (1)) t(a) GROUP BY x",
         ] {
             assert!(
-                parse_raw_and_analyze(sql).is_ok(),
+                parse_raw_and_analyze(sql_catalog![Value], sql).is_ok(),
                 "original GROUP BY author: {sql}"
             );
         }
@@ -7986,6 +8098,7 @@ mod tests {
     #[test]
     fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
         let resolved = parse_raw_and_analyze(
+            sql_catalog![Numeric],
             "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(a)",
         )
         .unwrap();
@@ -8002,6 +8115,7 @@ mod tests {
             ExprKind::Literal(crate::analysis::LiteralValue::Int(-9000))
         ));
         let resolved = parse_raw_and_analyze(
+            sql_catalog![Numeric],
             "SELECT -9000, grouping(a) FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a)",
         )
         .unwrap();
@@ -8017,9 +8131,11 @@ mod tests {
 
     #[test]
     fn p1_grouping_marker_carries_group_by_id() {
-        let resolved =
-            parse_and_analyze("SELECT k1, grouping(k1) AS g FROM t1 GROUP BY ROLLUP(k1)")
-                .expect("GROUP BY ROLLUP with GROUPING should work");
+        let resolved = parse_and_analyze(
+            sql_catalog![Identity],
+            "SELECT k1, grouping(k1) AS g FROM t1 GROUP BY ROLLUP(k1)",
+        )
+        .expect("GROUP BY ROLLUP with GROUPING should work");
         let (proj_id, gb_id) = grouping_fn_ids(&resolved);
         assert_ne!(proj_id, crate::column_id::ColumnId::UNSET);
         assert_eq!(
@@ -8031,6 +8147,7 @@ mod tests {
     #[test]
     fn p1_grouping_marker_replaced_in_having() {
         let resolved = parse_and_analyze(
+            sql_catalog![Value, Aggregate],
             "SELECT k1, count(*) AS c FROM t1 GROUP BY ROLLUP(k1) HAVING grouping(k1) = 0",
         )
         .expect("GROUP BY ROLLUP with GROUPING in HAVING should work");
@@ -8053,9 +8170,11 @@ mod tests {
 
     #[test]
     fn p1_grouping_marker_replaced_inside_nested_projection() {
-        let resolved =
-            parse_and_analyze("SELECT abs(grouping(k1)) AS g FROM t1 GROUP BY ROLLUP(k1)")
-                .expect("nested GROUPING projection should work");
+        let resolved = parse_and_analyze(
+            sql_catalog![Numeric],
+            "SELECT abs(grouping(k1)) AS g FROM t1 GROUP BY ROLLUP(k1)",
+        )
+        .expect("nested GROUPING projection should work");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -8076,6 +8195,7 @@ mod tests {
     #[test]
     fn p1_grouping_marker_replaced_inside_cast_projection() {
         let resolved = parse_and_analyze(
+            sql_catalog![Identity],
             "SELECT CAST(grouping(k1) AS BIGINT) AS g FROM t1 GROUP BY ROLLUP(k1)",
         )
         .expect("CAST around GROUPING projection should work");
@@ -8099,6 +8219,7 @@ mod tests {
     #[test]
     fn p1_grouping_id_marker_replaced_inside_nested_projection() {
         let resolved = parse_and_analyze(
+            sql_catalog![Numeric],
             "SELECT abs(grouping(k1, k2)) AS gid \
              FROM t1 \
              GROUP BY GROUPING SETS ((k1, k2), ())",
@@ -8123,9 +8244,11 @@ mod tests {
 
     #[test]
     fn p1_grouping_marker_replaced_in_having_in_list() {
-        let resolved =
-            parse_and_analyze("SELECT k1 FROM t1 GROUP BY ROLLUP(k1) HAVING grouping(k1) IN (0)")
-                .expect("GROUPING in HAVING IN list should work");
+        let resolved = parse_and_analyze(
+            sql_catalog![Value],
+            "SELECT k1 FROM t1 GROUP BY ROLLUP(k1) HAVING grouping(k1) IN (0)",
+        )
+        .expect("GROUPING in HAVING IN list should work");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -8146,6 +8269,7 @@ mod tests {
     #[test]
     fn p1_grouping_marker_replaced_in_aggregate_order_by() {
         let resolved = parse_and_analyze(
+            sql_catalog![Numeric, Aggregate],
             "SELECT array_agg(v1 ORDER BY grouping(k1) + 0) AS g \
              FROM t1 GROUP BY ROLLUP(k1)",
         )
@@ -8170,6 +8294,7 @@ mod tests {
     #[test]
     fn p1_grouping_marker_replaced_in_having_in_subquery_join_condition() {
         let resolved = parse_and_analyze(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 \
              GROUP BY ROLLUP(k1) \
              HAVING grouping(k1) IN (SELECT k2 FROM t2)",
@@ -8196,8 +8321,11 @@ mod tests {
 
     #[test]
     fn p1_synthetic_grouping_does_not_replace_real_marker_literal() {
-        let resolved = parse_and_analyze("SELECT -9000 AS marker, k1 FROM t1 GROUP BY ROLLUP(k1)")
-            .expect("ROLLUP with real -9000 literal should work");
+        let resolved = parse_and_analyze(
+            sql_catalog![Numeric],
+            "SELECT -9000 AS marker, k1 FROM t1 GROUP BY ROLLUP(k1)",
+        )
+        .expect("ROLLUP with real -9000 literal should work");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -8240,7 +8368,7 @@ mod tests {
             table_sequence: None,
             catalog: &TestCatalog,
             current_database: "default",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: sql_catalog![Aggregate],
             sql_semantics: Default::default(),
             factory: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::column_id::ColumnRefFactory::new(),
@@ -8266,7 +8394,8 @@ mod tests {
         );
         assert!(std::ptr::eq(spec.all_group_by_exprs[0], original_key));
         assert!(std::ptr::eq(spec.grouping_sets[0][0], original_key));
-        let (actual, _, _) = analyze(&query, &TestCatalog, "default").unwrap();
+        let (actual, _, _) =
+            analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap();
         let QueryBody::Select(actual) = actual.body else {
             panic!("resolved SELECT");
         };
@@ -8327,8 +8456,8 @@ mod tests {
         let sql = "SELECT o_orderstatus, count(*) AS cnt \
                    FROM orders \
                    GROUP BY GROUPING SETS((), (o_orderstatus))";
-        let resolved =
-            parse_and_analyze(sql).expect("GROUPING SETS with single-column set should analyze");
+        let resolved = parse_and_analyze(sql_catalog![Aggregate], sql)
+            .expect("GROUPING SETS with single-column set should analyze");
         if let QueryBody::Select(ref sel) = resolved.body {
             let repeat = sel
                 .repeat
@@ -8347,7 +8476,7 @@ mod tests {
         let sql = "SELECT o_orderstatus, count(*) AS cnt \
                    FROM orders \
                    GROUP BY GROUPING SETS((), (o_orderstatus))";
-        let (resolved, _) = parse_and_analyze_with_registry(sql)
+        let (resolved, _) = parse_and_analyze_with_registry(sql_catalog![Aggregate], sql)
             .expect("GROUPING SETS via StarRocks dialect should analyze");
         if let QueryBody::Select(ref sel) = resolved.body {
             let repeat = sel
@@ -8368,7 +8497,8 @@ mod tests {
                           count(*) as cnt \
                    FROM orders \
                    GROUP BY GROUPING SETS ((), (o_orderstatus, o_orderpriority))";
-        let resolved = parse_and_analyze(sql).expect("GROUPING SETS should work");
+        let resolved =
+            parse_and_analyze(sql_catalog![Aggregate], sql).expect("GROUPING SETS should work");
         if let QueryBody::Select(ref sel) = resolved.body {
             let repeat = sel
                 .repeat
@@ -8396,15 +8526,16 @@ mod tests {
 
     #[test]
     fn array_agg_without_arguments_reports_starrocks_error() {
-        let err = parse_raw_and_analyze("select array_agg()")
+        let err = parse_raw_and_analyze(sql_catalog![Aggregate], "select array_agg()")
             .expect_err("array_agg() should fail during analysis");
         assert_eq!(err, "array_agg should have at least one input.");
     }
 
     #[test]
     fn array_agg_with_multiple_arguments_keeps_order_syntax_error() {
-        let err = parse_raw_and_analyze("select array_agg(1, 2 order by 1)")
-            .expect_err("array_agg with multiple arguments should fail");
+        let err =
+            parse_raw_and_analyze(sql_catalog![Aggregate], "select array_agg(1, 2 order by 1)")
+                .expect_err("array_agg with multiple arguments should fail");
         assert_eq!(
             err,
             "Unexpected input 'order', the most similar input is {',', ')'}."
@@ -8418,7 +8549,7 @@ mod tests {
             "select bool_or(o_orderkey) from orders",
             "select count_if(o_orderkey) from orders",
         ] {
-            let error = parse_and_analyze(sql)
+            let error = parse_and_analyze(sql_catalog![Aggregate], sql)
                 .err()
                 .unwrap_or_else(|| panic!("numeric input is not BOOLEAN: {sql}"));
             assert!(
@@ -8427,6 +8558,7 @@ mod tests {
             );
         }
         let resolved = parse_and_analyze(
+            sql_catalog![Aggregate],
             "select bool_or(NULL) over (partition by o_custkey order by o_orderkey) as v \
              from orders",
         )
@@ -8459,6 +8591,7 @@ mod tests {
             Some(novarocks_scalar_types::TrinoCastMode::Implicit)
         );
         parse_and_analyze(
+            sql_catalog![Aggregate],
             "select count_if(NULL), bool_or(CAST(o_orderkey AS BOOLEAN)) from orders",
         )
         .expect("ordinary aggregates accept BOOLEAN and unknown NULL");
@@ -8473,7 +8606,7 @@ mod tests {
         for name in ["sum", "avg"] {
             for distinct in ["", "distinct "] {
                 let sql = format!("select {name}({distinct}o_orderstatus) from orders");
-                let error = parse_and_analyze(&sql)
+                let error = parse_and_analyze(sql_catalog![Aggregate], &sql)
                     .err()
                     .unwrap_or_else(|| panic!("VARCHAR input must be rejected: {sql}"));
                 assert!(
@@ -8483,7 +8616,7 @@ mod tests {
             }
         }
         let resolved =
-            parse_and_analyze(
+            parse_and_analyze(sql_catalog![Aggregate],
                 "select sum(CAST(o_orderstatus AS DOUBLE)), avg(TRY_CAST(o_orderstatus AS DOUBLE)) from orders",
             )
             .expect("explicitly typed DOUBLE aggregate arguments should analyze");
@@ -8532,11 +8665,14 @@ mod tests {
 
     #[test]
     fn length_requires_an_explicit_varchar_cast_for_numeric_input() {
-        let error = parse_and_analyze("select length(o_orderkey) from orders")
+        let error = parse_and_analyze(sql_catalog![Text], "select length(o_orderkey) from orders")
             .expect_err("length requires a character argument");
         assert!(error.contains("no matching declared overload"), "{error}");
-        let resolved = parse_and_analyze("select length(CAST(o_orderkey AS VARCHAR)) from orders")
-            .expect("length accepts the explicit text value");
+        let resolved = parse_and_analyze(
+            sql_catalog![Text],
+            "select length(CAST(o_orderkey AS VARCHAR)) from orders",
+        )
+        .expect("length accepts the explicit text value");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -8574,6 +8710,7 @@ mod tests {
     #[test]
     fn substring_keeps_explicit_text_cast_and_integer_positions() {
         let resolved = parse_and_analyze(
+            sql_catalog![Text],
             "select substring(CAST(o_totalprice AS VARCHAR), INTEGER '1', INTEGER '6') from orders",
         )
         .expect("substring accepts the explicit text value");
@@ -8640,7 +8777,7 @@ mod tests {
 
     #[test]
     fn date_trunc_return_type_comes_from_value_argument() {
-        let resolved = parse_and_analyze(
+        let resolved = parse_and_analyze(sql_catalog![Temporal],
             "select date_trunc('week', TIMESTAMP '2026-11-22 00:00:00.123456'), date_trunc('week', o_orderdate) from orders",
         )
         .expect("date_trunc should analyze");
@@ -8660,22 +8797,27 @@ mod tests {
     #[test]
     fn date_trunc_does_not_convert_numeric_input_to_timestamp() {
         let sql = "select date_trunc('week', o_orderkey) from orders";
-        let error = parse_and_analyze(sql).expect_err("numeric input is not temporal");
+        let error = parse_and_analyze(sql_catalog![Temporal], sql)
+            .expect_err("numeric input is not temporal");
         assert!(
             error.contains("no matching declared overload"),
             "{sql}: {error}"
         );
-        parse_and_analyze(
+        parse_and_analyze(sql_catalog![Temporal],
             "select date_trunc('week', TIMESTAMP '2026-11-22 00:00:00'), date_trunc('week', DATE '2026-11-22')",
         ).expect("DATE and TIMESTAMP overloads are admitted");
     }
 
     #[test]
     fn split_returns_varchar_array_after_explicit_argument_casts() {
-        let error = parse_and_analyze("select split(o_orderkey, 1) from orders")
-            .expect_err("split requires character arguments");
+        let error = parse_and_analyze(
+            sql_catalog![Text],
+            "select split(o_orderkey, 1) from orders",
+        )
+        .expect_err("split requires character arguments");
         assert!(error.contains("no matching declared overload"), "{error}");
         let resolved = parse_and_analyze(
+            sql_catalog![Text],
             "select split(CAST(o_orderkey AS VARCHAR), CAST(1 AS VARCHAR)) from orders",
         )
         .expect("split accepts both explicit text arguments");
@@ -8711,8 +8853,11 @@ mod tests {
 
     #[test]
     fn ceil_expression_analyzes_as_scalar_function() {
-        let resolved = parse_and_analyze("select ceil(sum(o_totalprice)) from orders")
-            .expect("ceil should analyze");
+        let resolved = parse_and_analyze(
+            sql_catalog![Numeric, Aggregate],
+            "select ceil(sum(o_totalprice)) from orders",
+        )
+        .expect("ceil should analyze");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -8773,8 +8918,13 @@ mod tests {
     fn analyzer_passes_three_part_catalog_to_catalog_provider() {
         let query = parse_query("SELECT id FROM ice.db.orders").expect("parse");
 
-        let (resolved, _, _) =
-            analyze(&query, &CatalogAwareTestCatalog, "default").expect("analyze");
+        let (resolved, _, _) = analyze(
+            sql_catalog![Identity],
+            &query,
+            &CatalogAwareTestCatalog,
+            "default",
+        )
+        .expect("analyze");
 
         let QueryBody::Select(select) = resolved.body else {
             panic!("expected select");
@@ -8790,8 +8940,13 @@ mod tests {
     fn analyzer_passes_uppercase_three_part_catalog_to_catalog_provider() {
         let query = parse_query("SELECT id FROM ICE.DB.ORDERS").expect("parse");
 
-        let (resolved, _, _) =
-            analyze(&query, &CatalogAwareTestCatalog, "default").expect("analyze");
+        let (resolved, _, _) = analyze(
+            sql_catalog![Identity],
+            &query,
+            &CatalogAwareTestCatalog,
+            "default",
+        )
+        .expect("analyze");
 
         let QueryBody::Select(select) = resolved.body else {
             panic!("expected select");
@@ -8898,7 +9053,8 @@ mod tests {
         let query =
             parse_query("SELECT record_count FROM ice.db.\"orders$partitions\"").expect("parse");
 
-        let _ = analyze(&query, &catalog, "default").expect("analyze");
+        let _ =
+            analyze(sql_catalog![Value, Aggregate], &query, &catalog, "default").expect("analyze");
         assert_eq!(
             catalog.lookups.get(),
             1,
@@ -8912,7 +9068,8 @@ mod tests {
         let query =
             parse_query("SELECT record_count FROM ICE.DB.\"ORDERS$partitions\"").expect("parse");
 
-        let _ = analyze(&query, &catalog, "default").expect("analyze");
+        let _ =
+            analyze(sql_catalog![Value, Aggregate], &query, &catalog, "default").expect("analyze");
         assert_eq!(
             catalog.lookups.get(),
             1,
@@ -8942,7 +9099,7 @@ mod tests {
                 &query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Numeric, Value, Aggregate],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -8972,8 +9129,11 @@ mod tests {
         use crate::planner::table::SqlMetadataTableKind;
 
         // Metadata table syntax is carried by the typed table-factor metadata field.
-        let resolved = parse_raw_and_analyze("SELECT snapshot_id FROM \"orders$snapshots\"")
-            .expect("analyze should succeed");
+        let resolved = parse_raw_and_analyze(
+            sql_catalog![Identity],
+            "SELECT snapshot_id FROM \"orders$snapshots\"",
+        )
+        .expect("analyze should succeed");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -9006,7 +9166,8 @@ mod tests {
             "SELECT snapshot_id FROM \"orders$snapshots\" ORDER BY committed_at LIMIT 1",
             "SELECT snapshot_id FROM \"orders$snapshots\" AS s ORDER BY s.committed_at LIMIT 1",
         ] {
-            let resolved = parse_raw_and_analyze(sql).expect("analyze metadata ORDER BY");
+            let resolved = parse_raw_and_analyze(sql_catalog![Identity], sql)
+                .expect("analyze metadata ORDER BY");
             let QueryBody::Select(select) = &resolved.body else {
                 panic!("expected Select body");
             };
@@ -9039,7 +9200,8 @@ mod tests {
         ] {
             let query = parse_query(sql).expect("parse metadata ORDER BY");
             let (resolved, registry, mut factory) =
-                analyze(&query, &TestCatalog, "default").expect("analyze metadata ORDER BY");
+                analyze(sql_catalog![Identity], &query, &TestCatalog, "default")
+                    .expect("analyze metadata ORDER BY");
             let logical_plan = crate::planner::logical::build::plan_query(
                 resolved,
                 registry,
@@ -9094,7 +9256,8 @@ mod tests {
                 "t.details",
             ] {
                 let sql = format!("SELECT {projection} FROM {relation} AS t");
-                parse_raw_and_analyze(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+                parse_raw_and_analyze(sql_catalog![Collection], &sql)
+                    .unwrap_or_else(|error| panic!("{sql}: {error}"));
             }
         }
     }
@@ -9106,6 +9269,7 @@ mod tests {
         // returns the same table for any database name, so we can pass any
         // catalog/namespace strings in the three-part identifier.
         let resolved = parse_raw_and_analyze(
+            sql_catalog![Identity],
             "SELECT _row_id FROM TABLE(__nr_ivm_delta('cat.ns.iv_orders', 100, 200)) AS t",
         )
         .expect("analysis should succeed");
@@ -9143,8 +9307,9 @@ mod tests {
 
     #[test]
     fn analyzer_preserves_row_lineage_metadata_column_ids_for_base_scan() {
-        let resolved = parse_raw_and_analyze("SELECT _row_id FROM iv_orders AS t")
-            .expect("analysis should succeed");
+        let resolved =
+            parse_raw_and_analyze(sql_catalog![Identity], "SELECT _row_id FROM iv_orders AS t")
+                .expect("analysis should succeed");
         let QueryBody::Select(sel) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -9183,6 +9348,7 @@ mod tests {
     #[test]
     fn analyzer_rejects_nr_ivm_delta_with_negative_snapshot() {
         let err = parse_raw_and_analyze(
+            sql_catalog![Identity],
             "SELECT * FROM TABLE(__nr_ivm_delta('cat.ns.iv_orders', -1, 200)) AS t",
         )
         .expect_err("must fail");
@@ -9196,10 +9362,10 @@ mod tests {
                 "SELECT _row_id FROM TABLE(__nr_ivm_delta('cat.ns.iv_orders', {from}, {to})) AS t"
             )
         };
-        let resolved = parse_raw_and_analyze(&sql(
-            "-9223372036854775808 + 9223372036854775807 + 1",
-            "200",
-        ))
+        let resolved = parse_raw_and_analyze(
+            sql_catalog![Identity],
+            &sql("-9223372036854775808 + 9223372036854775807 + 1", "200"),
+        )
         .unwrap();
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select");
@@ -9213,19 +9379,21 @@ mod tests {
             ("- -9223372036854775808", "200", "from_snapshot_id"),
             ("100", "-9223372036854775808 / -1", "to_snapshot_id"),
         ] {
-            let error = parse_raw_and_analyze(&sql(from, to)).unwrap_err();
+            let error = parse_raw_and_analyze(sql_catalog![Identity], &sql(from, to)).unwrap_err();
             assert!(error.contains(expected), "{error}");
             assert!(
                 error.contains("constant integer expression overflows BIGINT"),
                 "{error}"
             );
         }
-        let zero = parse_raw_and_analyze(&sql("1 / 0", "200")).unwrap_err();
+        let zero = parse_raw_and_analyze(sql_catalog![Identity], &sql("1 / 0", "200")).unwrap_err();
         assert!(
             zero.contains("unsupported operator in constant expression: Divide"),
             "{zero}"
         );
-        let negative = parse_raw_and_analyze(&sql("-9223372036854775808", "200")).unwrap_err();
+        let negative =
+            parse_raw_and_analyze(sql_catalog![Identity], &sql("-9223372036854775808", "200"))
+                .unwrap_err();
         assert!(negative.contains("non-negative"), "{negative}");
     }
 
@@ -9233,6 +9401,7 @@ mod tests {
     fn analyzer_rejects_nr_ivm_delta_on_non_v3_table() {
         // `orders` is registered without row-lineage metadata columns.
         let err = parse_raw_and_analyze(
+            sql_catalog![Identity],
             "SELECT * FROM TABLE(__nr_ivm_delta('cat.ns.orders', 100, 200)) AS t",
         )
         .expect_err("must fail");
@@ -9254,7 +9423,8 @@ mod tests {
     fn computed_project_item_gets_non_unset_output_column_id() {
         // `orders` has o_orderkey (Int64) and o_custkey (Int64).
         let sql = "SELECT o_orderkey + o_custkey AS sum_keys, o_orderkey FROM orders";
-        let resolved = parse_raw_and_analyze(sql).expect("analysis should succeed");
+        let resolved =
+            parse_raw_and_analyze(sql_catalog![Numeric], sql).expect("analysis should succeed");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -9302,7 +9472,8 @@ mod tests {
     #[test]
     fn p2_using_reference_keeps_analyzer_selected_id() {
         let resolved =
-            parse_and_analyze("SELECT k1 FROM t1 JOIN t2 USING(k1)").expect("analysis succeeds");
+            parse_and_analyze(sql_catalog![Value], "SELECT k1 FROM t1 JOIN t2 USING(k1)")
+                .expect("analysis succeeds");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -9341,8 +9512,11 @@ mod tests {
 
     #[test]
     fn p2_full_outer_using_coalesce_has_project_output_id() {
-        let resolved = parse_and_analyze("SELECT k1 FROM t1 FULL OUTER JOIN t2 USING(k1)")
-            .expect("analysis succeeds");
+        let resolved = parse_and_analyze(
+            sql_catalog![Value],
+            "SELECT k1 FROM t1 FULL OUTER JOIN t2 USING(k1)",
+        )
+        .expect("analysis succeeds");
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected Select body");
         };
@@ -9409,10 +9583,13 @@ mod tests {
     const CORRELATED_SCALAR_SQL: &str =
         "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
 
-    fn parse_and_analyze_for_apply_specs(sql: &str) -> Result<ResolvedQuery, String> {
+    fn parse_and_analyze_for_apply_specs(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<ResolvedQuery, String> {
         let query = parse_query(sql)?;
         let (resolved, _cte, _factory) =
-            analyze(&query, &TestCatalog, "default").map_err(|error| error.to_string())?;
+            analyze(authors, &query, &TestCatalog, "default").map_err(|error| error.to_string())?;
         Ok(resolved)
     }
 
@@ -9423,8 +9600,13 @@ mod tests {
         use crate::analysis::{ApplyClause, QueryBody};
 
         let query = parse_query(CORRELATED_SCALAR_SQL).expect("parse correlated query");
-        let (resolved, _cte, _factory) =
-            analyze(&query, &TestCatalog, "default").expect("analyze with apply framework");
+        let (resolved, _cte, _factory) = analyze(
+            sql_catalog![Value, Aggregate],
+            &query,
+            &TestCatalog,
+            "default",
+        )
+        .expect("analyze with apply framework");
 
         let QueryBody::Select(select) = &resolved.body else {
             panic!("expected select body");
@@ -9463,6 +9645,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value, Aggregate],
             "SELECT k1 FROM t1 \
              WHERE (SELECT count(*) FROM t2 \
                     WHERE (t2.k1 = t1.k1 AND t2.k2 = 1) \
@@ -9514,6 +9697,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value, Aggregate],
             "SELECT k1 FROM (SELECT CAST(k1 AS INTEGER) AS k1 FROM t1) t1 \
              WHERE (SELECT count(*) FROM t2 \
                     WHERE (t2.k1 = CAST(t1.k1 AS BIGINT) AND t2.k2 = 1) \
@@ -9569,8 +9753,9 @@ mod tests {
                         WHERE (t2.k1 = t1.k1 AND t2.k2 = 1) \
                            OR (t2.k1 = t1.k1 AND {fallible})) > 0"
             );
-            let resolved = parse_and_analyze_for_apply_specs(&sql)
-                .expect("analyze scalar Apply with a fallible OR branch");
+            let resolved =
+                parse_and_analyze_for_apply_specs(sql_catalog![Numeric, Value, Aggregate], &sql)
+                    .expect("analyze scalar Apply with a fallible OR branch");
             let QueryBody::Select(select) = &resolved.body else {
                 panic!("expected select body");
             };
@@ -9596,6 +9781,7 @@ mod tests {
         use arrow::datatypes::DataType;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value, Aggregate],
             "SELECT k1 FROM t1 \
              WHERE k1 < (SELECT avg(k2) FROM t2 WHERE t2.k1 = t1.k1)",
         )
@@ -9694,6 +9880,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 \
              WHERE k1 IN ( \
                  SELECT k1 \
@@ -9739,6 +9926,7 @@ mod tests {
         use crate::analysis::{QueryBody, SubqueryKind};
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
         )
         .expect("analyze in Apply framework");
@@ -9764,6 +9952,7 @@ mod tests {
         use crate::analysis::{QueryBody, SubqueryKind};
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
         )
         .expect("analyze in Apply framework");
@@ -9782,6 +9971,7 @@ mod tests {
         use crate::analysis::{QueryBody, SubqueryKind};
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t2.k2 FROM t2)",
         )
         .expect("analyze in Apply framework");
@@ -9806,6 +9996,7 @@ mod tests {
         use crate::analysis::{QueryBody, SubqueryKind};
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Text, Value],
             "SELECT k1 FROM t1 WHERE t1.k1 NOT IN (SELECT t2.k2 FROM t2)",
         )
         .expect("analyze in Apply framework");
@@ -9824,6 +10015,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE k1 = 1 OR EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = 1)",
         )
         .expect("analyze in Apply framework");
@@ -9865,6 +10057,7 @@ mod tests {
         }
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value, Aggregate],
             "SELECT k1 FROM t1 WHERE k2 NOT IN (SELECT t2.k2 FROM t2) OR false",
         )
         .expect("analyze value-form NOT IN");
@@ -9888,6 +10081,7 @@ mod tests {
     #[test]
     fn correlated_exists_inside_or_is_rejected_without_fallback() {
         let err = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE k1 = 1 OR EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
         )
         .expect_err("correlated EXISTS value-form should not fall back");
@@ -9900,6 +10094,7 @@ mod tests {
     #[test]
     fn correlated_in_inside_or_is_rejected_without_fallback() {
         let err = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE k1 = 1 OR k2 IN (SELECT t2.k2 FROM t2 WHERE t2.k1 = t1.k1)",
         )
         .expect_err("correlated IN value-form should not fall back");
@@ -9913,7 +10108,7 @@ mod tests {
     fn exists_in_having_records_predicate_spec() {
         use crate::analysis::{ApplyClause, QueryBody};
 
-        let resolved = parse_and_analyze_for_apply_specs(
+        let resolved = parse_and_analyze_for_apply_specs(sql_catalog![Value, Aggregate],
             "SELECT k1, count(*) FROM t1 GROUP BY k1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1)",
         )
         .expect("analyze in Apply framework");
@@ -9929,6 +10124,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE (k1, k2) IN (SELECT t2.k1, t2.k2 FROM t2)",
         )
         .expect("multi-column IN should use the local join rewrite");
@@ -9945,7 +10141,7 @@ mod tests {
     fn mixed_eq_and_non_eq_outer_ref_records_exists_spec() {
         use crate::analysis::QueryBody;
 
-        let resolved = parse_and_analyze_for_apply_specs(
+        let resolved = parse_and_analyze_for_apply_specs(sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.v2 = t1.v1 AND t2.k2 > t1.k2)",
         )
         .expect("analyze in Apply framework");
@@ -9964,6 +10160,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t1.k1 BETWEEN t2.k1 AND t2.k2)",
         )
         .expect("BETWEEN correlation should route through predicate Apply");
@@ -9982,6 +10179,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.k2 > t1.k2)",
         )
         .expect("analyze pure non-EQ correlation in Apply framework");
@@ -10000,6 +10198,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t2.k1 FROM t2 WHERE t2.k2 > t1.k2)",
         )
         .expect("analyze pure non-EQ IN correlation in Apply framework");
@@ -10018,6 +10217,7 @@ mod tests {
         use crate::analysis::QueryBody;
 
         let resolved = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE (t1.k1 = 1) IS TRUE)",
         )
         .expect("IS TRUE outer ref should route through predicate Apply");
@@ -10034,6 +10234,7 @@ mod tests {
     #[test]
     fn in_rhs_projection_outer_ref_is_rejected_without_fallback() {
         let err = parse_and_analyze_for_apply_specs(
+            sql_catalog![Value],
             "SELECT k1 FROM t1 WHERE t1.k1 IN (SELECT t1.k2 FROM t2)",
         )
         .expect_err("outer refs outside the inner filter should not fall back");
@@ -10045,8 +10246,11 @@ mod tests {
 
     #[test]
     fn correlated_exists_in_projection_is_rejected_clearly() {
-        let err = parse_and_analyze("SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1) FROM t1")
-            .expect_err("correlated EXISTS in SELECT list should be rejected");
+        let err = parse_and_analyze(
+            sql_catalog![Value],
+            "SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.k1 = t1.k1) FROM t1",
+        )
+        .expect_err("correlated EXISTS in SELECT list should be rejected");
         assert!(
             err.contains("correlated EXISTS subquery in SELECT list is not supported"),
             "unexpected error: {err}"
@@ -10055,8 +10259,11 @@ mod tests {
 
     #[test]
     fn group_by_subquery_is_rejected_clearly() {
-        let err = parse_and_analyze("SELECT k1 FROM t1 GROUP BY ((SELECT max(k2) FROM t2))")
-            .expect_err("subquery in GROUP BY should be rejected");
+        let err = parse_and_analyze(
+            sql_catalog![Aggregate],
+            "SELECT k1 FROM t1 GROUP BY ((SELECT max(k2) FROM t2))",
+        )
+        .expect_err("subquery in GROUP BY should be rejected");
         assert!(
             err.contains("subquery is not supported in GROUP BY"),
             "unexpected error: {err}"
@@ -10065,8 +10272,11 @@ mod tests {
 
     #[test]
     fn order_by_subquery_is_rejected_clearly() {
-        let err = parse_and_analyze("SELECT k1 FROM t1 ORDER BY (SELECT max(k2) FROM t2)")
-            .expect_err("subquery in ORDER BY should be rejected");
+        let err = parse_and_analyze(
+            sql_catalog![Aggregate],
+            "SELECT k1 FROM t1 ORDER BY (SELECT max(k2) FROM t2)",
+        )
+        .expect_err("subquery in ORDER BY should be rejected");
         assert!(
             err.contains("subquery is not supported in ORDER BY"),
             "unexpected error: {err}"

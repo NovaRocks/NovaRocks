@@ -234,15 +234,22 @@ impl CoordinatorCatalogFacts {
             .remove_if_same(current, &hit.candidate);
     }
 
+    /// Keep the qualified candidate paired with its statement function catalogue.
     pub(crate) async fn qualify_indexed_view_storage(
         &self,
         hit: &RewriteHit,
         physical: &HashSet<TableIdentity>,
-    ) -> Result<Option<Arc<QualifiedMvStorageRead>>, SqlCompileError> {
+    ) -> Result<
+        Option<(
+            Arc<QualifiedMvStorageRead>,
+            &novarocks_functions::EngineFunctionCatalog,
+        )>,
+        SqlCompileError,
+    > {
         let _round = self.resolving.lock().await;
-        if self.owners.view_read_functions.is_none() {
+        let Some(functions) = &self.owners.view_read_functions else {
             return Ok(None);
-        }
+        };
         let materializer = self.materializer()?;
         let Some(view) = materializer
             .retained_indexed_view(&hit.candidate.public_name)
@@ -267,14 +274,16 @@ impl CoordinatorCatalogFacts {
         } else {
             return Ok(None);
         }
-        self.qualify_view_storage(
-            &materializer,
-            view,
-            ViewStorageUse::Rewrite(hit, physical),
-            &self.mv_access(),
-            &mut HashSet::new(),
-        )
-        .await
+        let read = self
+            .qualify_view_storage(
+                &materializer,
+                view,
+                ViewStorageUse::Rewrite(hit, physical),
+                &self.mv_access(),
+                &mut HashSet::new(),
+            )
+            .await?;
+        Ok(read.map(|read| (read, functions.catalog.as_ref())))
     }
 
     async fn qualify_view_storage(

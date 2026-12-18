@@ -17,7 +17,7 @@
 
 //! Public call-author contract: installed control shapes, claims and effect summaries.
 
-use crate::catalogue::{Legacy, Numeric, Text, Value, installed};
+use crate::catalogue::{Numeric, Text, Value, installed};
 use std::collections::BTreeMap;
 
 use arrow::datatypes::DataType;
@@ -193,7 +193,7 @@ impl AuthorFixture {
                 expression_semantic_depth: 64,
             }),
             constants: ConstantPools::empty(),
-            functions: installed(&[&Numeric, &Text, &Value, &Legacy]),
+            functions: installed(&[&Numeric, &Text, &Value]),
             authors: BTreeMap::new(),
             decimal: BTreeMap::new(),
         }
@@ -660,7 +660,7 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
         ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard,
     };
 
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Text]);
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

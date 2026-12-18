@@ -96,7 +96,7 @@ async fn original_literal_completed_plan(
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
-        SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+        SqlSessionContext, SqlStatementInput,
     };
     struct LiteralSqlComponentFacts;
     #[async_trait::async_trait]
@@ -112,6 +112,7 @@ async fn original_literal_completed_plan(
     }
     let version = PlanVersionId::try_new([151; 16]).unwrap();
     let query = novarocks_sql_parser::parser::parse_query("SELECT 1 AS a").unwrap();
+    let sealed = crate::fixtures::functions::identity_only();
     let request = SqlFinalPlanCompileRequest::new(
         version,
         SqlStatementInput::parsed_query(Box::new(query)),
@@ -123,8 +124,8 @@ async fn original_literal_completed_plan(
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+        sealed,
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),
         PipelineDopDomain {

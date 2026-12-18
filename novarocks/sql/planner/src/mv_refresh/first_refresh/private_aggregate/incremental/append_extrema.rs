@@ -39,9 +39,9 @@ impl AppendExtremum {
         {
             return None;
         }
-        match call.ordinary.function.as_str() {
-            "builtin.aggregate/min/v1" => Some(Self::Min),
-            "builtin.aggregate/max/v1" => Some(Self::Max),
+        match call.contract.semantics() {
+            AggregateSemantics::Min => Some(Self::Min),
+            AggregateSemantics::Max => Some(Self::Max),
             _ => None,
         }
     }

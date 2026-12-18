@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 
 mod controlled;
-pub(crate) use controlled::{ControlledPatternMemo, DeterministicPatternFailure};
+pub use controlled::{ControlledPatternMemo, DeterministicPatternFailure};
 
 /// How many distinct patterns one evaluation keeps compiled.
 ///

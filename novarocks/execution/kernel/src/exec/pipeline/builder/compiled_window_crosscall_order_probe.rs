@@ -79,7 +79,7 @@ fn by_window_compiled_nan_keys_are_disfavored_across_partitions() {
             ]
         })
         .collect::<Vec<_>>();
-    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
     let catalogue =
         crate::exec::pipeline::builder::compiled::window_fixture::window_catalog_from_actual(
             &[

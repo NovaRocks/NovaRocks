@@ -152,7 +152,8 @@ fn journal_update_partial_count_min_max_borrow_canonical_request_and_selected_ar
         "SELECT MIN(order_key) FROM orders",
         "SELECT MAX(order_key) FROM orders",
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner =
+            crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], sql);
         let entry = loan(&owner, true);
         assert_eq!(entry.runtime(), AggregateRuntimeDemand::Update);
         let request = run(&entry, &Control::default()).unwrap();
@@ -234,7 +235,10 @@ fn journal_update_partial_count_min_max_borrow_canonical_request_and_selected_ar
 
 #[test]
 fn journal_update_literal_keeps_original_captured_constant_and_physical_pool_backing() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(7) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(7) FROM orders",
+    );
     let entry = loan(&owner, true);
     let request = run(&entry, &Control::default()).unwrap();
     let original = entry.captured().request();
@@ -310,7 +314,10 @@ fn journal_update_computed_and_cast_arguments_remain_original_nonconstant_none()
         "SELECT MIN(order_key + 1) FROM orders",
         "SELECT MIN(CAST(order_key AS DOUBLE)) FROM orders",
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate, Numeric],
+            sql,
+        );
         let entry = loan(&owner, true);
         let request = run(&entry, &Control::default()).unwrap();
         let FunctionArgument::Value {
@@ -358,7 +365,10 @@ fn journal_update_success_has_every_actual_original_control_prefix() {
         "SELECT MIN(7) FROM orders",
         "SELECT MIN(order_key + 1) FROM orders",
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate, Numeric],
+            sql,
+        );
         let entry = loan(&owner, true);
         prefixes(|control| run(&entry, control).map(|_| ()), true);
     }
@@ -366,7 +376,10 @@ fn journal_update_success_has_every_actual_original_control_prefix() {
 
 #[test]
 fn journal_update_final_phase_refusal_keeps_ordinary_footer_and_every_control_prefix() {
-    let owner = crate::compiler::compile_authored_aggregate_for_test("SELECT COUNT(*) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT COUNT(*) FROM orders",
+    );
     let entry = loan(&owner, false);
     let baseline = Control::default();
     assert!(matches!(
@@ -387,10 +400,14 @@ fn journal_update_final_phase_refusal_keeps_ordinary_footer_and_every_control_pr
 
 #[test]
 fn journal_update_foreign_equal_owner_is_refused_before_a_checked_loan_is_published() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
-    let foreign =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
+    let foreign = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let (fragment, node, site, source) = call(&foreign, true);
     let invoke = |control: &Control| {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
@@ -430,8 +447,10 @@ fn journal_update_foreign_equal_owner_is_refused_before_a_checked_loan_is_publis
 
 #[test]
 fn journal_update_direct_physical_component_stays_explicit_and_has_no_capture_policy() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let entry = loan(&owner, true);
     let control = Control::default();
     let mut work =
@@ -472,8 +491,10 @@ fn journal_update_direct_physical_component_stays_explicit_and_has_no_capture_po
 
 #[test]
 fn journal_update_shared_signature_comparison_rejects_full_type_drift_and_ignores_legacy_bits() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let entry = loan(&owner, true);
     // This directly tests the private correspondence helper, not a fabricated
     // journal token or source certification of an altered physical call.

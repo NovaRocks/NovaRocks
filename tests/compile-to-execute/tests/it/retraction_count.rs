@@ -30,7 +30,7 @@ use novarocks_functions::{
     ScalarInvocationScope, Selection,
 };
 use novarocks_local_program::ProgramNodeKind;
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 
 struct Control;
@@ -51,7 +51,8 @@ fn retraction_count_case_preserves_missing_old_state_and_signed_overflow() {
         Field::new("old_count", DataType::Int64, true),
         Field::new("delta", DataType::Int64, false),
     ];
-    let source = sql_source_with_declared_fields(
+    let source = sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
         "SELECT CASE WHEN old_count IS NULL THEN delta \
          ELSE COALESCE(old_count, BIGINT '0') + delta END FROM fixture.source",
         &fields,

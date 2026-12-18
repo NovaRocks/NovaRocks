@@ -59,7 +59,7 @@ fn functions() -> PureEngineFunctionCatalog {
             &novarocks_numeric_functions::NumericFunctions,
             &novarocks_collection_functions::CollectionFunctions,
             &novarocks_value_functions::ValueFunctions,
-            &crate::test_catalogue::LegacyBuiltinFunctions,
+            &crate::test_catalogue::AggregateFunctions,
         ],
         &[
             "bitwise_left_shift",

@@ -81,6 +81,7 @@ pub(crate) fn occurrence_window(
 /// Assemble the one canonical rewrite value from already frozen D/L/P/C and
 /// provider facts. The caller lends its original target and schema observation.
 pub(crate) fn build_neutral_refresh_rewrite_context(
+    functions: &novarocks_functions::EngineFunctionCatalog,
     projection: Arc<MvKeyedDocumentProjection>,
     rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     current: Vec<MvRewriteSourceSnapshot>,
@@ -90,6 +91,7 @@ pub(crate) fn build_neutral_refresh_rewrite_context(
     analysis: MvRewriteAnalysisFacts,
 ) -> Result<IcebergMvRewriteContext, String> {
     IcebergMvRewriteContext::from_parts(
+        functions,
         projection,
         rebuild_layout,
         current,
@@ -104,6 +106,7 @@ pub(crate) fn build_neutral_refresh_rewrite_context(
 /// value. The target binding and its schema observation must be the same
 /// generation; no second Current observation is taken here.
 pub(crate) struct RefreshRewriteInputs<'a> {
+    pub functions: &'a novarocks_functions::EngineFunctionCatalog,
     pub connector_control: &'a dyn ConnectorControlRegistry,
     pub storage_observation: &'a dyn MvStorageObservationPort,
     pub connector_context: &'a ConnectorRequestContext,
@@ -192,6 +195,7 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
             .ok_or("MV rewrite lacks the original analyzed output lineage")?,
     })?;
     let mut rewrite = build_neutral_refresh_rewrite_context(
+        inputs.functions,
         Arc::clone(&inputs.projection),
         inputs.rebuild_layout,
         rewrite_current_sources(inputs.pin),

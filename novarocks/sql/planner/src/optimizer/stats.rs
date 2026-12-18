@@ -4353,7 +4353,7 @@ mod tests {
         let policy = crate::constant::test_constant_policy();
         let arguments = [&left, &right]
             .map(|argument| crate::analysis::function_argument(argument, policy, control).unwrap());
-        let binding = crate::functions::builtin_sql_function_catalog()
+        let binding = sql_catalog![Value]
             .resolve_scalar_operator_binding(
                 operator,
                 FunctionBindingRequest {

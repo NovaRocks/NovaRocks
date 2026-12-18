@@ -116,15 +116,16 @@ fn field(name: &str, data_type: DataType, nullable: bool) -> ColumnDef {
 fn context<'a>(
     catalog: &'a SqlPlannerTableSnapshot<'a>,
 ) -> super::super::SqlMvPrivateAggregateWindowAnalyzeContext<'a> {
+    let installation = installation![Numeric, Text, Collection, Value, Mv, Aggregate];
+
     super::super::SqlMvPrivateAggregateWindowAnalyzeContext {
         current_catalog: Some("ice".into()),
         current_database: "db".into(),
         optimizer_settings: Default::default(),
         environment: SqlPlanningEnvironment::Distributed,
         catalog,
-        functions: crate::functions::builtin_sql_function_catalog(),
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions: installation.metadata(),
+        sealed_functions: installation.clone(),
         constant_policy: crate::constant::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
     }
@@ -161,7 +162,13 @@ fn resolved_sketch_fixture(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateSta
 fn fixture_with_sql(sql: &str) -> (ast::Query, Catalog, SqlMvAggregateStateTableLayout) {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let catalog = Catalog { state: Vec::new() };
-    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let (resolved, _, _) = crate::analyzer::analyze(
+        sql_catalog![Numeric, Collection, Value, Mv, Aggregate],
+        &query,
+        &catalog,
+        "db",
+    )
+    .unwrap();
     let layout = SqlResolvedMvRefreshInput::checked_for_test(resolved)
         .unwrap()
         .aggregate_state_table_layout(crate::sql_mode::SqlMode::default().decimal_overflow_policy())
@@ -176,11 +183,16 @@ fn private_aggregate_build_uses_complete_witness_and_previous_result_roles() {
         "SELECT min(value) AS low, count(DISTINCT value) AS cardinality FROM ice.db.fact",
     );
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Mv, Aggregate],
+            &query,
+            &layout
+        ),
         SqlMvPrivateAggregatePlanAvailability::Complete,
     );
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -203,7 +215,11 @@ fn private_aggregate_fan_in_build_is_complete_over_both_original_inputs() {
         "SELECT region, count(*) AS n, sum(value) AS total FROM (SELECT region, value FROM ice.db.fact_east UNION ALL SELECT region, value FROM ice.db.fact_west) u GROUP BY region",
     );
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Mv, Aggregate],
+            &query,
+            &layout
+        ),
         SqlMvPrivateAggregatePlanAvailability::Complete,
     );
     assert_eq!(layout.relations[0].group_keys.len(), 1);
@@ -212,8 +228,15 @@ fn private_aggregate_fan_in_build_is_complete_over_both_original_inputs() {
         (0, "ice.db.fact_east", 41, "east-incarnation"),
         (1, "ice.db.fact_west", 61, "west-incarnation"),
     ]);
-    let pinned =
-        prepare_private_aggregate_state_build(&query, &pin, &layout, Some("ice"), "db").unwrap();
+    let pinned = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
+        &query,
+        &pin,
+        &layout,
+        Some("ice"),
+        "db",
+    )
+    .unwrap();
     let ast::SetExpr::Select(pinned_select) = pinned.physical.query.body.as_ref() else {
         panic!("the top-level aggregate remains a SELECT");
     };
@@ -234,6 +257,7 @@ fn private_aggregate_fan_in_build_is_complete_over_both_original_inputs() {
     );
 
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
         &query,
         &pin.with_captured_sources(),
         &layout,
@@ -272,11 +296,16 @@ fn private_aggregate_complete_boolean_and_bounded_decimal_average_keep_original_
         "SELECT bool_and(flag) AS all_flags, bool_or(flag) AS any_flag, avg(precise) AS mean FROM ice.db.fact GROUP BY k",
     );
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Mv, Aggregate],
+            &query,
+            &layout
+        ),
         SqlMvPrivateAggregatePlanAvailability::CompleteAndIncremental,
     );
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -298,11 +327,12 @@ fn private_aggregate_bigint_average_keeps_ordinary_call_with_runtime_proof() {
     let (query, catalog, layout) =
         fixture_with_sql("SELECT avg(value) AS mean FROM ice.db.fact GROUP BY k");
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(sql_catalog![Numeric, Mv, Aggregate], &query, &layout),
         SqlMvPrivateAggregatePlanAvailability::Complete,
     );
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Numeric, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -343,12 +373,15 @@ fn private_aggregate_grouping_refuses_unproven_visible_float_representatives() {
         "SELECT floating_key, count(*) AS n FROM ice.db.fact GROUP BY floating_key",
     );
     assert_eq!(
-        private_aggregate_plan_availability(&visible, &layout),
+        private_aggregate_plan_availability(sql_catalog![Aggregate], &visible, &layout),
         SqlMvPrivateAggregatePlanAvailability::Unsupported,
     );
     let (hidden, _, layout) =
         fixture_with_sql("SELECT count(*) AS n FROM ice.db.fact GROUP BY floating_key");
-    assert!(private_aggregate_plan_availability(&hidden, &layout).can_apply_incremental(),);
+    assert!(
+        private_aggregate_plan_availability(sql_catalog![Aggregate], &hidden, &layout)
+            .can_apply_incremental(),
+    );
 }
 
 fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) -> crate::compiler::SqlOptimizedOutput {
@@ -373,6 +406,7 @@ fn private_aggregate_build_emits_all_state_lanes_for_repeated_calls() {
     let (query, catalog, layout) = fixture();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -406,6 +440,7 @@ fn private_aggregate_result_window_projects_through_one_exact_signed_state_scan(
     let (query, catalog, layout) = fixture();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let artifact = prepare_private_aggregate_result_window(
+        sql_catalog![Mv, Aggregate],
         &query,
         &TableIdentity::new("ice", "db", "state"),
         700,
@@ -463,8 +498,16 @@ fn private_aggregate_incremental_preserves_a_signed_t_candidate() {
 fn check_incremental_state_plan(
     (query, catalog, layout): (ast::Query, Catalog, SqlMvAggregateStateTableLayout),
 ) {
-    assert!(private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    assert!(
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &layout
+        )
+        .can_apply_incremental()
+    );
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -548,6 +591,7 @@ fn private_aggregate_partition_rebuild_signs_only_the_proved_identity_scope() {
     let (query, catalog, layout) =
         fixture_with_sql("SELECT k, count(*) AS n FROM ice.db.fact GROUP BY region, k");
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -616,9 +660,18 @@ fn check_join_delta_windows(sql: &str) {
 
     let (query, catalog, layout) = fixture_with_sql(sql);
     assert!(private_aggregate_join_incremental_available(
-        &query, &layout
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &layout
     ));
-    assert!(private_aggregate_plan_availability(&query, &layout).can_build_complete());
+    assert!(
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &layout
+        )
+        .can_build_complete()
+    );
     let compiler_catalog = SqlPlannerTableSnapshot::new(&catalog);
     let table = TableIdentity::new("ice", "db", "fact");
     let left = SqlMvPrivateAggregateSourceWindow {
@@ -641,6 +694,7 @@ fn check_join_delta_windows(sql: &str) {
             equivalent_context_from: (!right_changed).then_some(42),
         };
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -721,13 +775,19 @@ fn check_private_append_sketch(sql: &str) {
     };
     let (query, catalog, layout) = resolved_sketch_fixture(sql);
     assert!(private_aggregate_append_only_sketch_available(
-        &query, &layout
+        sql_catalog![Value, Mv, Aggregate],
+        &query,
+        &layout
     ));
-    assert!(!private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    assert!(
+        !private_aggregate_plan_availability(sql_catalog![Value, Mv, Aggregate], &query, &layout)
+            .can_apply_incremental()
+    );
     let (other, _, other_layout) = fixture_with_sql(
         "SELECT floating_key, approx_distinct(value) AS n FROM ice.db.fact GROUP BY floating_key",
     );
     assert!(!private_aggregate_append_only_sketch_available(
+        sql_catalog![Value, Mv, Aggregate],
         &other,
         &other_layout
     ));
@@ -735,12 +795,14 @@ fn check_private_append_sketch(sql: &str) {
         "SELECT k, approx_distinct(value) AS n, count(*) AS size FROM ice.db.fact GROUP BY k",
     );
     assert!(!private_aggregate_append_only_sketch_available(
+        sql_catalog![Value, Mv, Aggregate],
         &other,
         &other_layout
     ));
 
     let make_artifact = || {
         prepare_private_aggregate_state_build(
+            sql_catalog![Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -873,11 +935,15 @@ fn resolved_sketch_input(
         query,
         catalog,
         "db",
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Collection, Value, Mv, Aggregate],
         crate::constant::test_constant_policy(),
         control,
     )?;
-    SqlResolvedMvRefreshInput::from_admitted_definition(admitted, query)
+    SqlResolvedMvRefreshInput::from_admitted_definition(
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        admitted,
+        query,
+    )
 }
 
 fn resolved_sketch_layout(
@@ -935,7 +1001,8 @@ fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
     .unwrap();
     let mut catalog = Catalog { state: Vec::new() };
     let control = SqlCompileControl::unbounded();
-    let (ordinary, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let (ordinary, _, _) =
+        crate::analyzer::analyze(sql_catalog![Mv, Aggregate], &query, &catalog, "db").unwrap();
     let QueryBody::Select(select) = &ordinary.body else {
         unreachable!();
     };
@@ -998,6 +1065,7 @@ fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let prepare = |query| {
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Mv, Aggregate],
             query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -1020,6 +1088,7 @@ fn explicit_trino_sketch_replays_the_exact_original_double_literal() {
     );
 
     let cold = prepare_private_aggregate_result_projection(
+        sql_catalog![Mv, Aggregate],
         &query,
         &TableIdentity::new("ice", "db", "state"),
         701,
@@ -1063,16 +1132,16 @@ fn default_and_explicit_trino_sketch_keep_separate_ordinary_identities() {
     let catalog = Catalog { state: Vec::new() };
     let control = SqlCompileControl::unbounded();
     for (args, expected_overload, bits, precision) in [
-        ("value", "default-hll-v1", None, 11),
+        ("value", "(any)->i64", None, 11),
         (
             "value, 2.3E-2",
-            "explicit-error-hll-v1",
+            "(any,f64)->i64",
             Some(0.023_f64.to_bits()),
             11,
         ),
         (
             "value, DOUBLE '0.01'",
-            "explicit-error-hll-v1",
+            "(any,f64)->i64",
             Some(0.01_f64.to_bits()),
             14,
         ),

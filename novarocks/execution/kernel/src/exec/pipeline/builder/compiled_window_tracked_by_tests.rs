@@ -46,7 +46,7 @@ fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
             })
             .collect(),
     };
-    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
     let catalog = window_catalog_from_actual(
         &[
             ("max_by", FunctionKind::Aggregate),
