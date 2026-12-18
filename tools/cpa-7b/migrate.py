@@ -25,12 +25,13 @@ import json
 import os
 from pathlib import Path
 import re
-import tempfile
 import shutil
+import tempfile
 
 DOMAINS = ("control", "connector", "operator")
 SKIP = {".git", "target", "vendor", "logs", "reports", "node_modules", "__pycache__",
-        "docs/adr", "docs/blog", "tools/cpa-12", "tools/cpa-7b",
+        "docs/adr", "docs/blog", "docs/workflow", "docs/testing",
+        "tools/cpa-2a", "tools/cpa-2c", "tools/cpa-12", "tools/cpa-7b",
         "novarocks/maintenance/mv/idl", "docker/iceberg-rest/runtime"}
 SUFFIXES = {".rs", ".proto", ".md", ".py", ".toml", ".sh", ".json", ".sql",
             ".result", ".yaml", ".yml", ".txt", ".scala", ".java"}
@@ -147,13 +148,20 @@ def rules(maps):
 
 def rewrite(path, text, compiled, counts):
     candidates = []
+    if path.endswith(".rs") and "provider" in text:
+        # Opaque fixtures and digest components are inputs, not prose.
+        for match in re.finditer(r'\bb"(?:[^"\\\n]|\\.)*"', text):
+            if "provider" in match[0]:
+                candidates.append((100, *match.span(), None, "opaque bytes"))
     if path.endswith(".proto"):
         for match in re.finditer(r"\breserved\s+[^;]+;", text):
             candidates.append((100, *match.span(), None, "reserved"))
+    active = {}
     for group, name, rank, pattern, replacement in compiled:
-        if not applies(group, path):
-            continue
-        if group.get("contains") and not any(s in text for s in group["contains"]):
+        if name not in active:
+            active[name] = applies(group, path) and (
+                not group.get("contains") or any(s in text for s in group["contains"]))
+        if not active[name]:
             continue
         for match in pattern.finditer(text):
             start, end = match.span()
