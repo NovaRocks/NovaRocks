@@ -172,3 +172,32 @@ fn a_timely_child_cannot_postpone_the_original_participation_deadline() {
     assert_eq!(role.detached_count(WorkKind::Participation), 1);
     participation.exited();
 }
+
+#[test]
+fn late_producer_stop_can_unblock_sealing_before_task_disposal_exits() {
+    let (clock, role, id, task) = fixture();
+    let participation = role.participation(id);
+    let child = role.task(task);
+    participation.begin_cleanup();
+    participation.set_own_activity(false, false);
+    child.begin_cleanup();
+    clock.advance(TIMEOUT);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Task), 1);
+
+    // The seal starts while the original Task's disposal remains charged.
+    participation.set_own_activity(true, true);
+    participation.set_own_activity(true, false);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Participation), 0);
+    assert!(!role.has_active_local_work());
+
+    clock.advance(TIMEOUT / 2);
+    child.exited();
+    participation.set_own_activity(true, true);
+    clock.advance(TIMEOUT / 2);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::Task), 0);
+    assert_eq!(role.detached_count(WorkKind::Participation), 1);
+    participation.exited();
+}

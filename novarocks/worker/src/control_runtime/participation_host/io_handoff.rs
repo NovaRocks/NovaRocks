@@ -286,6 +286,12 @@ impl ParticipationHostRecord {
                     )
                 })?;
                 if let Some(loan) = loan {
+                    // The last producer has stopped, even if its Task still
+                    // owns a disposal tail. A seal newly unblocked by that
+                    // stop must not charge the parent's wait for the Task.
+                    if let Some(work) = &self.local_work {
+                        work.set_own_activity(true, true);
+                    }
                     self.queue_task_cleanup(
                         super::task_io::TaskIoHostJob::SealRuntimeFilters {
                             key,
