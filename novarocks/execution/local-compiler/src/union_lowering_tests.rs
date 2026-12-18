@@ -548,7 +548,6 @@ fn physical_local(
         })
         .unwrap()
         .local_id()
-        .unwrap()
 }
 fn assert_mapping(
     program: &novarocks_local_program::LocalProgram,
@@ -761,7 +760,7 @@ fn union_all_split_provenance_and_fresh_root_lexical_coverage_are_complete() {
     });
     let program = compile(&source, &functions(), &Control).unwrap();
     let union = union_node(&program);
-    let owner = LocalOperatorId::new(union.local_id().unwrap().index() as u32);
+    let owner = LocalOperatorId::new(union.local_id().index() as u32);
     let pieces = program
         .provenance()
         .operators()
@@ -1105,7 +1104,7 @@ fn nested_union_all_preserves_normalization_projects_across_the_old_expanded_dep
                     && node.physical_sources()[0].get() == source_union.get()
             })
             .unwrap();
-        let owner = LocalOperatorId::new(local_union.local_id().unwrap().index() as u32);
+        let owner = LocalOperatorId::new(local_union.local_id().index() as u32);
         assert!(cost_owners.insert(owner));
         let group = program
             .provenance()

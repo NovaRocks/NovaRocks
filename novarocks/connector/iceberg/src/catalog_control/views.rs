@@ -2396,7 +2396,6 @@ mod declaration_tests {
             (DataType::LargeBinary, ValueLogicalType::Json),
             (DataType::Binary, ValueLogicalType::Hll),
             (DataType::Binary, ValueLogicalType::Bitmap),
-            (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
         ] {
             values.push(FunctionValueType::try_with_logical_type(carrier, true, domain).unwrap());
         }

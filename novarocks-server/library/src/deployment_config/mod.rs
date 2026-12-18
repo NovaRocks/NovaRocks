@@ -44,8 +44,6 @@ pub use catalog_declaration::{
     IcebergRoleInputs, PreparedIcebergDeclaration, prepare_iceberg_catalog_definition,
 };
 pub use catalog_files::CatalogFiles;
-#[cfg(test)]
-pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 pub use catalog_scope_files::{
     ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
 };

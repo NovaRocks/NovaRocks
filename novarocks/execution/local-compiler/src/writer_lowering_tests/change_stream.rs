@@ -1144,7 +1144,7 @@ fn content_apply_lowers_independent_data_and_both_summary_ports() {
         .unwrap();
     assert_eq!(
         verification.author(),
-        StaticSummaryAuthor::Node(apply.local_id().unwrap())
+        StaticSummaryAuthor::Node(apply.local_id())
     );
     assert_eq!(verification.layout().slots(), &spec.summary_slots);
     assert!(

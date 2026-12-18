@@ -1066,8 +1066,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use arrow::datatypes::{DataType, Field, Schema};
-    use bytes::Bytes;
+    use super::*;
     use novarocks_connector_api::connector::{
         ConnectorBeginScanRequest, ConnectorExecutionDistribution, ConnectorListTablesRequest,
         ConnectorMetadata, ConnectorNamespaceRequest, ConnectorScan, ConnectorScanPlanning,
@@ -1077,67 +1076,8 @@ pub(crate) mod tests {
         ConnectorError, ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorProviderId,
         ConnectorScanHandle, ConnectorTableHandle, ProviderBindingEpoch,
     };
-    use novarocks_starrocks::{
-        StarRocksCapabilitySnapshot, StarRocksConnectorConfig, StarRocksControlGeneration,
-        StarRocksMetadataSource, StarRocksResolvedTable,
-    };
 
-    use super::*;
-
-    struct StarRocksFixtureSource;
-
-    impl StarRocksMetadataSource for StarRocksFixtureSource {
-        fn namespace_exists(
-            &self,
-            _: &str,
-            _: &novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<bool, ConnectorError> {
-            Ok(true)
-        }
-        fn table_exists(
-            &self,
-            _: &str,
-            _: &str,
-            _: &novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<bool, ConnectorError> {
-            Ok(true)
-        }
-        fn list_tables(
-            &self,
-            _: &str,
-            _: &novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<Vec<String>, ConnectorError> {
-            Ok(vec![])
-        }
-        fn load_table(
-            &self,
-            _: &str,
-            _: &str,
-            _: &novarocks_connector_api::connector::ConnectorRequestContext,
-        ) -> Result<StarRocksResolvedTable, ConnectorError> {
-            StarRocksResolvedTable::try_new(
-                "db",
-                "table",
-                Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)])),
-                Bytes::from_static(b"schema-v1"),
-                Bytes::from_static(b"data-v1"),
-                StarRocksCapabilitySnapshot {
-                    api_contract_version: 1,
-                },
-            )
-        }
-    }
-
-    fn starrocks_binding() -> ConnectorControlBinding {
-        let config = StarRocksConnectorConfig::new(
-            ConnectorInstanceId::parse("catalog.starrocks").expect("instance ID"),
-            novarocks_starrocks::StarRocksLocalBindingRef::parse("test").expect("binding"),
-        );
-        StarRocksControlGeneration::try_new(config, Arc::new(StarRocksFixtureSource))
-            .expect("StarRocks control binding")
-    }
-
-    fn starrocks_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+    fn request_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
@@ -1262,22 +1202,18 @@ pub(crate) mod tests {
         .expect("control binding")
     }
 
-    /// StarRocks is read-only external data. Its control generation installs
-    /// no write capability, so a statement that tries to write to a StarRocks
-    /// catalog is refused as unsupported while it is still deriving its
-    /// write-stack lease -- before a plan is compiled, a recipe is sealed, or
-    /// a fragment is submitted.
     #[test]
-    fn a_starrocks_catalog_has_no_distributed_write_capability() {
+    fn a_read_only_control_binding_refuses_distributed_writes() {
         let host = ConnectorControlHost::new();
-        let instance_id = ConnectorInstanceId::parse("catalog.starrocks").expect("instance ID");
-        host.register(starrocks_binding())
-            .expect("register StarRocks generation");
+        let control = binding(1);
+        let instance_id = control.descriptor().instance_id.clone();
+        host.register(control)
+            .expect("register read-only generation");
         let planning_pin = host.acquire_current(&instance_id).expect("planning pin");
 
         let typed_error = host
             .acquire_exact_write_stack(planning_pin.control_runtime_id())
-            .expect_err("StarRocks has no distributed write capability");
+            .expect_err("control binding has no distributed write capability");
         assert_eq!(typed_error.kind(), ConnectorErrorKind::Unsupported);
     }
 
@@ -1400,19 +1336,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn starrocks_control_host_keeps_the_retiring_generation_leased_and_accepts_its_replacement() {
+    fn planning_pin_keeps_the_original_generation_after_replacement() {
         let host = ConnectorControlHost::new();
-        let first = starrocks_binding();
+        let first = binding(1);
         let instance = first.descriptor().instance_id.clone();
         let first_incarnation = first.incarnation();
-        host.register(first)
-            .expect("register first StarRocks generation");
-        let lease = host
-            .acquire_current(&instance)
-            .expect("acquire first lease");
-        let declaration = lease
+        host.register(first).expect("register first generation");
+        let pin = host.acquire_current(&instance).expect("acquire first pin");
+        let declaration = pin
             .binding()
-            .provider_binding(&starrocks_context())
+            .provider_binding(&request_context())
             .expect("declaration");
         assert_eq!(
             declaration.binding_key().incarnation(),
@@ -1421,10 +1354,10 @@ pub(crate) mod tests {
 
         host.retire_current(&instance)
             .expect("retire first generation");
-        host.register(starrocks_binding())
+        host.register(test_control_binding_for(instance.clone(), 2))
             .expect("register replacement generation");
-        assert_eq!(lease.binding().incarnation(), first_incarnation);
-        drop(lease);
+        assert_eq!(pin.binding().incarnation(), first_incarnation);
+        drop(pin);
 
         assert_ne!(
             host.acquire_current(&instance)

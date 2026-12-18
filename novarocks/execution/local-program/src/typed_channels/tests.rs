@@ -299,8 +299,9 @@ fn retyped_table(mut change: impl FnMut(&mut ProgramNodeKind, &mut StaticLayout)
             if index == 1 {
                 change(&mut kind, &mut layout)
             }
-            ProgramNode::new(
-                node.legacy_node_id().expect("legacy fixture node"),
+            ProgramNode::new_local(
+                node.local_id(),
+                node.physical_sources().to_vec(),
                 kind,
                 layout,
             )
@@ -533,8 +534,9 @@ fn values_program(fields: Vec<Field>) -> TypedFixture {
     );
 
     let program = LocalProgramGraph::try_new(
-        vec![ProgramNode::new(
-            10,
+        vec![ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
             ProgramNodeKind::Values {
                 values: StaticValues::try_new(batch, layout.clone()).unwrap(),
             },
@@ -820,22 +822,25 @@ fn actual_join_side_and_scope_layouts_keep_separate_explicit_logical_domains() {
         StaticValues::try_new(batch, layout.clone()).unwrap()
     };
     let nodes = vec![
-        ProgramNode::new(
-            1,
+        ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
             ProgramNodeKind::Values {
                 values: values(&left),
             },
             left.clone(),
         ),
-        ProgramNode::new(
-            2,
+        ProgramNode::new_local(
+            ProgramNodeId::new(1),
+            vec![],
             ProgramNodeKind::Values {
                 values: values(&right),
             },
             right.clone(),
         ),
-        ProgramNode::new(
-            3,
+        ProgramNode::new_local(
+            ProgramNodeId::new(2),
+            vec![],
             ProgramNodeKind::NestedLoopJoin {
                 left: ProgramNodeId::new(0),
                 right: ProgramNodeId::new(1),
@@ -1228,8 +1233,9 @@ fn independent_order_tail_has_its_actual_complete_type_and_is_materialized_as_a_
     let program = LocalProgramGraph::try_new(
         vec![
             original.nodes()[0].clone(),
-            ProgramNode::new(
-                node.legacy_node_id().expect("legacy fixture node"),
+            ProgramNode::new_local(
+                node.local_id(),
+                node.physical_sources().to_vec(),
                 kind,
                 node.output_layout().clone(),
             ),

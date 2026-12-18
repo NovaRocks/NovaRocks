@@ -558,7 +558,7 @@ fn exchange_wire_layout_keeps_source_bindings_when_local_roots_widen() {
     let source = producer.graph().nodes()[0].output_layout();
     let receiver = &consumer.graph().nodes()[0];
     let local = receiver.output_layout();
-    let input = &consumer.exchange_inputs()[&receiver.local_id().unwrap()];
+    let input = &consumer.exchange_inputs()[&receiver.local_id()];
     let wire = &input.wire_layout;
     let Some(StaticSinkProgram::DataStream { branch, .. }) = producer.graph().sink() else {
         panic!("stream sink");

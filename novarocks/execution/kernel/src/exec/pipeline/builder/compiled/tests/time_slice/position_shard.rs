@@ -129,7 +129,7 @@ fn checked_program(
             (0..layout.slots().len()).map(move |ordinal| {
                 (
                     ProgramChannelSite::Layout {
-                        node: node.local_id().unwrap(),
+                        node: node.local_id(),
                         role: ProgramChannelLayoutRole::NodeOutput,
                         ordinal: ordinal as u32,
                     },
@@ -145,7 +145,7 @@ fn checked_program(
         .nodes()
         .iter()
         .map(|node| {
-            let local = node.local_id().unwrap();
+            let local = node.local_id();
             let id = LocalOperatorId::new(local.index() as u32);
             LocalOperatorProvenance {
                 id,

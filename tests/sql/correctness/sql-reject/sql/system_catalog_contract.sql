@@ -74,6 +74,6 @@ ANALYZE system.metadata.materialized_views;
 ANALYZE trc_no_such_catalog.information_schema.tables;
 
 -- query 13
--- The reserved type key cannot override USING.
+-- Dynamic catalog properties have no declared default.
 -- @expect_trino_error=INVALID_CATALOG_PROPERTY,USER_ERROR
-CREATE CATALOG reject_scope USING trc5e_reject_connector WITH (type = 'hadoop');
+CREATE CATALOG reject_scope USING iceberg WITH (warehouse = DEFAULT);

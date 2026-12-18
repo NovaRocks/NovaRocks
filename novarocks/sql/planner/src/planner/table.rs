@@ -324,7 +324,6 @@ pub struct SqlScanSource {
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
-    pub(crate) retired_read_fields: Vec<novarocks_connector_types::ConnectorRetiredReadField>,
 }
 
 impl SqlScanSource {
@@ -342,7 +341,6 @@ impl SqlScanSource {
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
-            retired_read_fields: Vec::new(),
         }
     }
 
@@ -609,12 +607,6 @@ impl TableCompletionRetainedBytes {
         if let Some(view) = &source.mv_view {
             let ordinals = &view.storage_ordinals;
             self.add_allocation::<usize>(ordinals.len());
-        }
-        self.add_allocation::<novarocks_connector_types::ConnectorRetiredReadField>(
-            source.retired_read_fields.capacity(),
-        );
-        for field in &source.retired_read_fields {
-            self.add_string_vec(&field.field_path);
         }
         self.add_allocation::<Vec<String>>(source.ukfk_facts.unique_constraints.capacity());
         for constraint in &source.ukfk_facts.unique_constraints {

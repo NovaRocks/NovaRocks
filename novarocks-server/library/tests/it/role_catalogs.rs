@@ -127,27 +127,3 @@ fn deployable_coordinator_reads_the_default_catalog_directory_before_starting() 
     fs::write(orders, REST_DEFINITION).unwrap();
     assert_eq!(coordinator_catalog_names(&etc), ["orders"]);
 }
-
-#[test]
-fn deployable_roles_reject_retired_deployment_keys_in_the_sidecar() {
-    let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().join("data");
-    for role in ["fe", "be"] {
-        let etc = temp.path().join(role);
-        for (retired_key, value) in [
-            ("novarocks.catalog-source.mode", "dynamic-state-store"),
-            ("novarocks.connector.credentials.kind", "s3"),
-            (concat!("novarocks.", "native.port"), "8040"),
-        ] {
-            write_role(&etc, &data, role, "", &format!("{retired_key}={value}\n"));
-            let error = resolve_role(role, &etc)
-                .err()
-                .expect("retired deployment input must fail");
-            let visible = format!("{error:#}");
-            assert!(visible.contains("UnknownKey"), "{visible}");
-            assert!(visible.contains("novarocks.properties"), "{visible}");
-            assert!(visible.contains(retired_key), "{visible}");
-            assert!(!data.exists(), "preflight created the data directory");
-        }
-    }
-}

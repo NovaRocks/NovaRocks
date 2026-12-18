@@ -260,10 +260,6 @@ impl Scenario for MvStorageContract {
         ensure!(first == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         ensure!(state_first == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         select_catalog_and_namespace(context, &mut conn, CATALOG)?;
-        let deprecated = conn.execute(format!(
-            "CALL novarocks_mv_resume_management('{CATALOG}', '{NAMESPACE}', '{VIEW}', 'x', 'y', 'runner', 'retired')"
-        )).expect_err("the retired operator action must be refused");
-        let _ = mv_public_error(&deprecated)?;
         execute(
             context,
             &mut conn,

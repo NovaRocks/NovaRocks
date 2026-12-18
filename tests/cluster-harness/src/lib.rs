@@ -52,11 +52,7 @@ pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_dev_controls::{
-    QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
-    mv_known_committed_marker_path, mv_known_committed_trigger_path, parse_cleanup_fault_directive,
-    parse_runner_rfo_kind,
-};
+use novarocks_dev_controls::{mv_known_committed_marker_path, mv_known_committed_trigger_path};
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject,
     RpcEndpointConnector, RpcProcessIdentity, RpcTlsMaterial, RpcTransportMode, RpcTrust,
@@ -1278,16 +1274,6 @@ impl BackendRpcFaultProxies {
     }
 }
 
-/// Lifecycle boundaries accepted by the distributed fault controls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryLifecyclePhase {
-    Staging,
-    Staged,
-    Starting,
-    Running,
-    TerminalRetained,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLifecycleStructuredSnapshot {
     /// The immutable execution identity used to correlate all values below.
@@ -1998,29 +1984,6 @@ fn decode_runtime_filter_totals(
                 _ => bail!("unknown runtime-filter totals unavailable reason {reason:?}"),
             };
             Ok(RuntimeFilterTerminalTotalsTelemetry::Unavailable(reason))
-        }
-    }
-}
-
-impl QueryLifecyclePhase {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "staging" => Some(Self::Staging),
-            "staged" => Some(Self::Staged),
-            "starting" => Some(Self::Starting),
-            "running" => Some(Self::Running),
-            "terminal-retained" => Some(Self::TerminalRetained),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Staging => "staging",
-            Self::Staged => "staged",
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::TerminalRetained => "terminal-retained",
         }
     }
 }
@@ -2948,12 +2911,6 @@ pub trait TestClusterOwner: Send {
     fn supports_fault_injection(&self) -> bool {
         false
     }
-    fn arm_cleanup_fault(&mut self, kind: &str) -> Result<()> {
-        bail!("connector cleanup fault is unsupported by this server mode (kind={kind})")
-    }
-    fn clear_cleanup_faults(&mut self) -> Result<()> {
-        Ok(())
-    }
     fn supports_query_execution_resource_oracle(&self) -> bool {
         false
     }
@@ -3213,12 +3170,6 @@ pub trait TestClusterOwner: Send {
             || self.query_lifecycle_structured_snapshot(),
         )
     }
-    fn release_query_lifecycle_phase_fault(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "lifecycle phase fault release is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
     fn armed_query_lifecycle_fault_token(
         &self,
         index: usize,
@@ -3228,42 +3179,8 @@ pub trait TestClusterOwner: Send {
             "query lifecycle fault token is unsupported by this server mode (index={index}, kind={kind})"
         )
     }
-    fn arm_terminal_ack_drop(&mut self, index: usize) -> Result<()> {
-        bail!("TerminalAck drop is unsupported by this server mode (index={index})")
-    }
-    fn arm_terminal_snapshot_conflict(&mut self, index: usize) -> Result<()> {
-        bail!("TerminalSnapshot conflict is unsupported by this server mode (index={index})")
-    }
-    /// Arms one stable RFO-8R2 owner-local lifecycle fault. The harness owns
-    /// token publication and cleanup; application code alone claims the arm.
-    fn arm_query_lifecycle_fault(&mut self, index: usize, kind: &'static str) -> Result<()> {
-        bail!(
-            "query lifecycle fault is unsupported by this server mode (index={index}, kind={kind})"
-        )
-    }
-    fn arm_kill_query_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "KILL QUERY lifecycle phase fault is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
     fn arm_mv_known_committed(&mut self) -> Result<()> {
         bail!("MV known-committed publication barrier is unsupported by this server mode")
-    }
-    /// Arms the existing FE-owned phase barrier for a runner-owned BE kill.
-    /// The trigger is released by `release_be_kill_at_lifecycle_phase` after
-    /// the harness has killed its selected BE process.
-    fn arm_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "BE lifecycle phase kill is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
-    fn release_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "BE lifecycle phase kill release is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
     }
     fn be_count(&self) -> usize {
         0
@@ -3359,53 +3276,12 @@ impl QueryLifecycleFaultFiles {
         })
     }
 
-    fn terminal_ack_drop_path(&self, index: usize) -> Result<PathBuf> {
-        self.be_path(index, QueryLifecycleFaultKind::TerminalAckDrop)
-    }
-
-    fn terminal_snapshot_conflict_path(&self, index: usize) -> Result<PathBuf> {
-        self.be_path(index, QueryLifecycleFaultKind::TerminalSnapshotConflict)
-    }
-
-    fn rfo_8r2_fault_path(&self, index: usize, kind: &'static str) -> Result<PathBuf> {
-        let kind = parse_runner_rfo_kind(kind).ok_or_else(|| {
-            anyhow::anyhow!("unsupported RFO-8R2 query lifecycle fault kind {kind}")
-        })?;
-        self.be_path(index, kind)
-    }
-
-    fn kill_query_at_phase_path(&self, phase: QueryLifecyclePhase) -> PathBuf {
-        self.root
-            .join(format!("kill-query-at-{}.trigger", phase.as_str()))
-    }
-
     fn mv_known_committed_trigger_path(&self) -> PathBuf {
         mv_known_committed_trigger_path(&self.root)
     }
 
     fn mv_known_committed_marker_path(&self) -> PathBuf {
         mv_known_committed_marker_path(&self.root)
-    }
-
-    fn publish_terminal_ack_drop(&self, index: usize) -> Result<String> {
-        self.publish(self.terminal_ack_drop_path(index)?, index)
-    }
-
-    fn publish_terminal_snapshot_conflict(&self, index: usize) -> Result<String> {
-        self.publish(self.terminal_snapshot_conflict_path(index)?, index)
-    }
-
-    fn publish_rfo_8r2_fault(&self, index: usize, kind: &'static str) -> Result<String> {
-        self.publish(self.rfo_8r2_fault_path(index, kind)?, index)
-    }
-
-    fn publish_kill_query_at_phase(&self, phase: QueryLifecyclePhase) -> Result<String> {
-        self.publish_fields(
-            self.kill_query_at_phase_path(phase),
-            self.be_count,
-            "phase",
-            phase.as_str(),
-        )
     }
 
     fn release_mv_known_committed(&self) -> Result<()> {
@@ -3426,31 +3302,13 @@ impl QueryLifecycleFaultFiles {
                 )
             })?;
         }
-        self.publish_fields(
-            self.mv_known_committed_trigger_path(),
-            self.be_count,
-            "phase",
-            "known-committed",
-        )
-    }
-
-    fn publish(&self, path: PathBuf, identity: usize) -> Result<String> {
-        let token = next_fragment_failure_token(identity);
-        let contents = format!("token={token}\nbackend_index={identity}\n");
-        publish_query_lifecycle_fault_token(&path, &token, contents.as_bytes())?;
-        Ok(token)
-    }
-
-    fn publish_fields(
-        &self,
-        path: PathBuf,
-        identity: usize,
-        field: &str,
-        value: impl std::fmt::Display,
-    ) -> Result<String> {
-        let token = next_fragment_failure_token(identity);
-        let contents = format!("token={token}\n{field}={value}\n");
-        publish_query_lifecycle_fault_token(&path, &token, contents.as_bytes())?;
+        let token = next_fragment_failure_token(self.be_count);
+        let contents = format!("token={token}\nphase=known-committed\n");
+        publish_query_lifecycle_fault_token(
+            &self.mv_known_committed_trigger_path(),
+            &token,
+            contents.as_bytes(),
+        )?;
         Ok(token)
     }
 
@@ -3467,16 +3325,6 @@ impl QueryLifecycleFaultFiles {
         }
         Ok(())
     }
-
-    fn be_path(&self, index: usize, kind: QueryLifecycleFaultKind) -> Result<PathBuf> {
-        if index >= self.be_count {
-            bail!(
-                "BE index {index} is out of bounds for query lifecycle fault scope with {} BE(s)",
-                self.be_count
-            );
-        }
-        Ok(lifecycle_arm_path(&self.root, index, kind))
-    }
 }
 
 impl Drop for QueryLifecycleFaultFiles {
@@ -3484,60 +3332,6 @@ impl Drop for QueryLifecycleFaultFiles {
         if !self.retain_directory {
             let _ = fs::remove_dir_all(&self.root);
         }
-    }
-}
-
-struct CleanupFaultFiles {
-    root: PathBuf,
-}
-
-impl CleanupFaultFiles {
-    fn new(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root)
-            .with_context(|| format!("create connector cleanup fault scope {}", root.display()))?;
-        Ok(Self {
-            root: root.to_path_buf(),
-        })
-    }
-
-    fn root(&self) -> &Path {
-        &self.root
-    }
-
-    fn arm(&self, kind: &str) -> Result<()> {
-        let kind = parse_cleanup_fault_directive(kind)
-            .ok_or_else(|| anyhow::anyhow!("unsupported connector cleanup fault {kind}"))?;
-        let path = cleanup_trigger_path(&self.root, kind);
-        let token = next_fragment_failure_token(0);
-        publish_query_lifecycle_fault_token(&path, &token, token.as_bytes())
-            .with_context(|| format!("publish connector cleanup fault {}", kind.directive_name()))
-    }
-
-    fn clear(&self) -> Result<()> {
-        match fs::remove_dir_all(&self.root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "clear connector cleanup fault scope {}",
-                        self.root.display()
-                    )
-                });
-            }
-        }
-        fs::create_dir_all(&self.root).with_context(|| {
-            format!(
-                "recreate connector cleanup fault scope {}",
-                self.root.display()
-            )
-        })
-    }
-}
-
-impl Drop for CleanupFaultFiles {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -3552,7 +3346,6 @@ pub struct CrossProcessCluster {
     fragment_failure_tokens: Vec<Option<String>>,
     query_lifecycle_fault_files: QueryLifecycleFaultFiles,
     query_lifecycle_fault_tokens: BTreeMap<(usize, &'static str), String>,
-    cleanup_fault_files: Option<CleanupFaultFiles>,
     launch_profile: LaunchProfile,
     runtime_dir: PathBuf,
     runtime: CrossProcessRuntime,
@@ -3881,7 +3674,6 @@ impl CrossProcessCluster {
         if let Some(plan) = &mut test_sessions {
             plan.validate_and_freeze(cluster_size)?;
         }
-        let cleanup_faults_enabled = false;
         let mut fe_environment = child_environment.fe;
         let mut be_environments = resolve_be_environments(
             &child_environment.be,
@@ -3959,17 +3751,9 @@ impl CrossProcessCluster {
             .and_then(|plan| plan.transport("query-lifecycle-faults"))
             .map(Path::to_path_buf)
             .unwrap_or_else(|| runtime_dir.path().join("query-lifecycle-faults"));
-        let cleanup_transport = test_sessions
-            .as_ref()
-            .and_then(|plan| plan.transport("connector-cleanup-faults"))
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| runtime_dir.path().join("connector-cleanup-faults"));
         let mut query_lifecycle_fault_files =
             QueryLifecycleFaultFiles::new(&query_transport, cluster_size)?;
         query_lifecycle_fault_files.retain_directory = test_sessions.is_some();
-        let cleanup_fault_files = cleanup_faults_enabled
-            .then(|| CleanupFaultFiles::new(&cleanup_transport))
-            .transpose()?;
 
         // Build runtime port record from reserved ports (before releasing any).
         let mut runtime = match (&reserved, published) {
@@ -4301,7 +4085,6 @@ impl CrossProcessCluster {
             fragment_failure_tokens: vec![None; cluster_size],
             query_lifecycle_fault_files,
             query_lifecycle_fault_tokens: BTreeMap::new(),
-            cleanup_fault_files,
             launch_profile,
             runtime_dir: runtime_dir.into_path(),
             runtime,
@@ -5313,27 +5096,6 @@ impl TestClusterOwner for CrossProcessCluster {
         true
     }
 
-    fn arm_cleanup_fault(&mut self, kind: &str) -> Result<()> {
-        let files = self.cleanup_fault_files.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "connector cleanup fault scope was not enabled for this selected SQL case"
-            )
-        })?;
-        files.arm(kind)?;
-        println!(
-            "armed connector cleanup fault {kind} root={}",
-            files.root().display()
-        );
-        Ok(())
-    }
-
-    fn clear_cleanup_faults(&mut self) -> Result<()> {
-        if let Some(files) = &self.cleanup_fault_files {
-            files.clear()?;
-        }
-        Ok(())
-    }
-
     fn supports_query_execution_resource_oracle(&self) -> bool {
         true
     }
@@ -5704,68 +5466,6 @@ impl TestClusterOwner for CrossProcessCluster {
         self.be_processes.len()
     }
 
-    fn arm_terminal_ack_drop(&mut self, index: usize) -> Result<()> {
-        self.ensure_be_index(index)?;
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_terminal_ack_drop(index)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, "terminal-ack-drop"), token.clone());
-        println!(
-            "armed TerminalAck drop for cross-process BE[{index}] token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .terminal_ack_drop_path(index)?
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_terminal_snapshot_conflict(&mut self, index: usize) -> Result<()> {
-        self.ensure_be_index(index)?;
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_terminal_snapshot_conflict(index)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, "terminal-snapshot-conflict"), token.clone());
-        println!(
-            "armed TerminalSnapshot conflict for cross-process BE[{index}] token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .terminal_snapshot_conflict_path(index)?
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_query_lifecycle_fault(&mut self, index: usize, kind: &'static str) -> Result<()> {
-        self.ensure_be_index(index)?;
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_rfo_8r2_fault(index, kind)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, kind), token.clone());
-        println!(
-            "armed RFO-8R2 query lifecycle fault kind={kind} for cross-process BE[{index}] token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .rfo_8r2_fault_path(index, kind)?
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_kill_query_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_kill_query_at_phase(phase)?;
-        println!(
-            "armed KILL QUERY at lifecycle phase={} token={token} trigger={}",
-            phase.as_str(),
-            self.query_lifecycle_fault_files
-                .kill_query_at_phase_path(phase)
-                .display()
-        );
-        Ok(())
-    }
-
     fn arm_mv_known_committed(&mut self) -> Result<()> {
         let token = self
             .query_lifecycle_fault_files
@@ -5777,44 +5477,6 @@ impl TestClusterOwner for CrossProcessCluster {
                 .display()
         );
         Ok(())
-    }
-
-    fn arm_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        // `record_lifecycle_phase_marker_for_execution` is a shared FE-owned
-        // barrier. Its kill-query trigger name describes the historical
-        // consumer, not the runner action; this caller kills a BE after the
-        // same immutable phase marker and releases that trigger itself.
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_kill_query_at_phase(phase)?;
-        println!(
-            "armed BE kill at lifecycle phase={} token={token} trigger={}",
-            phase.as_str(),
-            self.query_lifecycle_fault_files
-                .kill_query_at_phase_path(phase)
-                .display()
-        );
-        Ok(())
-    }
-
-    fn release_query_lifecycle_phase_fault(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let path = self
-            .query_lifecycle_fault_files
-            .kill_query_at_phase_path(phase);
-        remove_fragment_failure_file(&path).with_context(|| {
-            format!(
-                "release KILL QUERY lifecycle phase fault {}",
-                phase.as_str()
-            )
-        })
-    }
-
-    fn release_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let path = self
-            .query_lifecycle_fault_files
-            .kill_query_at_phase_path(phase);
-        remove_fragment_failure_file(&path)
-            .with_context(|| format!("release BE kill lifecycle phase barrier {}", phase.as_str()))
     }
 
     fn worker_process_id(&self, index: usize) -> Result<novarocks_cluster_types::WorkerProcessId> {
@@ -6447,7 +6109,6 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
         "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-        "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
         "NOVAROCKS_SQL_TEST_RPC_REGISTRY_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_TASK_PREPARATION_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
@@ -6468,8 +6129,6 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
     for name in TEST_ENVIRONMENT {
         command.env_remove(name);
     }
-    command.env_remove(novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV);
-    command.env_remove(novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV);
 }
 
 struct ProcessLaunch<'a> {
@@ -7310,9 +6969,6 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-            "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             command.env(name, "must-be-removed");
         }
@@ -7323,9 +6979,6 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-            "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             let is_set = command
                 .get_envs()
@@ -8614,7 +8267,7 @@ mod tests {
     }
 
     #[test]
-    fn query_lifecycle_fault_files_publish_isolated_tokens_and_clean_up_on_drop() {
+    fn mv_publication_trigger_is_exclusive_until_release_and_cleans_up_on_drop() {
         let root = std::env::temp_dir().join(format!(
             "novarocks-query-lifecycle-fault-test-{}",
             next_fragment_failure_token(99)
@@ -8623,103 +8276,28 @@ mod tests {
         let trigger_dir = root.join("query-lifecycle-faults");
         let paths = QueryLifecycleFaultFiles::new(&trigger_dir, 3)
             .expect("create query lifecycle fault paths");
-        let snapshot_conflict_token = paths
-            .publish_terminal_snapshot_conflict(1)
-            .expect("publish terminal snapshot conflict token");
-        let terminal_ack_token = paths
-            .publish_terminal_ack_drop(2)
-            .expect("publish terminal ack token");
-        let phase_token = paths
-            .publish_kill_query_at_phase(QueryLifecyclePhase::Starting)
-            .expect("publish phase fault");
-
-        assert_ne!(snapshot_conflict_token, terminal_ack_token);
-        assert_eq!(
-            fs::read_to_string(
-                paths
-                    .terminal_snapshot_conflict_path(1)
-                    .expect("snapshot conflict path")
-            )
-            .expect("read snapshot conflict token"),
-            format!("token={snapshot_conflict_token}\nbackend_index=1\n")
-        );
-        assert!(
-            !paths
-                .terminal_snapshot_conflict_path(0)
-                .expect("snapshot conflict path 0")
-                .exists()
-        );
-        assert!(
-            !paths
-                .terminal_ack_drop_path(1)
-                .expect("terminal ack path 1")
-                .exists()
-        );
-        assert_eq!(
-            fs::read_to_string(paths.terminal_ack_drop_path(2).expect("terminal ack path"))
-                .expect("read terminal ack token"),
-            format!("token={terminal_ack_token}\nbackend_index=2\n")
-        );
-        assert_eq!(
-            fs::read_to_string(paths.kill_query_at_phase_path(QueryLifecyclePhase::Starting))
-                .expect("read phase token"),
-            format!("token={phase_token}\nphase=starting\n")
-        );
-
-        let first = paths.publish_mv_known_committed().unwrap();
-        assert!(paths.publish_mv_known_committed().is_err());
-        paths.release_mv_known_committed().unwrap();
-        let second = paths.publish_mv_known_committed().unwrap();
-        assert_ne!(first, second);
-        assert_eq!(
-            fs::read_to_string(paths.mv_known_committed_trigger_path()).unwrap(),
-            format!("token={second}\nphase=known-committed\n")
-        );
+        let token = paths
+            .publish_mv_known_committed()
+            .expect("publish MV trigger");
+        let trigger = paths.mv_known_committed_trigger_path();
+        let contents = format!("token={token}\nphase=known-committed\n");
+        assert_eq!(fs::read_to_string(&trigger).unwrap(), contents);
         let duplicate = paths
-            .publish_terminal_snapshot_conflict(1)
+            .publish_mv_known_committed()
             .expect_err("an armed trigger must not be clobbered");
         assert!(
             format!("{duplicate:#}").contains("publish query lifecycle fault trigger"),
             "unexpected duplicate error: {duplicate:#}"
         );
-
+        assert_eq!(fs::read_to_string(&trigger).unwrap(), contents);
+        paths.release_mv_known_committed().unwrap();
+        assert!(!trigger.exists());
+        assert_ne!(paths.publish_mv_known_committed().unwrap(), token);
         drop(paths);
         assert!(
             !trigger_dir.exists(),
             "dropping the runner-owned fault scope must remove every trigger"
         );
-        fs::remove_dir(&root).expect("remove empty temp root");
-    }
-
-    #[test]
-    fn rfo_8r2_fault_arm_uses_the_same_tokenized_scope_and_rejects_unknown_kinds() {
-        let root = std::env::temp_dir().join(format!(
-            "novarocks-rfo-8r2-fault-test-{}",
-            next_fragment_failure_token(99)
-        ));
-        fs::create_dir_all(&root).expect("create temp root");
-        let trigger_dir = root.join("query-lifecycle-faults");
-        let paths = QueryLifecycleFaultFiles::new(&trigger_dir, 3).expect("create fault paths");
-        let token = paths
-            .publish_rfo_8r2_fault(2, "runtime-filter-contribution-ack-drop")
-            .expect("publish RFO-8R2 arm");
-        assert_eq!(
-            fs::read_to_string(
-                paths
-                    .rfo_8r2_fault_path(2, "runtime-filter-contribution-ack-drop")
-                    .expect("fault path"),
-            )
-            .expect("read fault arm"),
-            format!("token={token}\nbackend_index=2\n")
-        );
-        let error = paths
-            .publish_rfo_8r2_fault(0, "not-a-rfo-8r2-fault")
-            .expect_err("unknown fault kind must not publish a file");
-        assert!(
-            format!("{error:#}").contains("unsupported RFO-8R2 query lifecycle fault kind"),
-            "unexpected error: {error:#}"
-        );
-        drop(paths);
         fs::remove_dir(&root).expect("remove empty temp root");
     }
 

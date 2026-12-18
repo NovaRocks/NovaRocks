@@ -24,8 +24,7 @@ use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsSc
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_dev_controls::{
-    QueryLifecycleFaultKind, cleanup_fault_directive_names, parse_cleanup_fault_directive,
-    parse_runner_rfo_kind, runner_rfo_kind_names,
+    QueryLifecycleFaultKind, parse_runner_rfo_kind, runner_rfo_kind_names,
 };
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
@@ -150,40 +149,6 @@ fn legacy_name_line_has_sequential_tag(line: &str) -> bool {
     }
     body.split_whitespace()
         .any(|token| token.eq_ignore_ascii_case("@sequential"))
-}
-
-/// `<mv>,catalog=<catalog>,database=<database>`.
-///
-/// Every part is required: a declaration names one exact target, and a
-/// defaulted catalog or database would let a case resume something other than
-/// the MV it just closed.
-fn parse_mv_resume_management(raw: &str) -> anyhow::Result<MvResumeManagementDirective> {
-    let mut parts = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty());
-    let mv = parts
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("@mv_resume_management requires an MV name"))?
-        .to_string();
-    let mut catalog = None;
-    let mut database = None;
-    for part in parts {
-        if let Some(value) = part.strip_prefix("catalog=") {
-            catalog = Some(value.to_string());
-        } else if let Some(value) = part.strip_prefix("database=") {
-            database = Some(value.to_string());
-        } else {
-            bail!("@mv_resume_management does not understand `{part}`");
-        }
-    }
-    Ok(MvResumeManagementDirective {
-        mv,
-        catalog: catalog
-            .ok_or_else(|| anyhow::anyhow!("@mv_resume_management requires catalog=<catalog>"))?,
-        database: database
-            .ok_or_else(|| anyhow::anyhow!("@mv_resume_management requires database=<database>"))?,
-    })
 }
 
 fn parse_imv_stateless_rebuild(raw: &str) -> anyhow::Result<ImvStatelessDirective> {
@@ -488,28 +453,6 @@ fn parse_query_lifecycle_fault(raw: &str) -> anyhow::Result<QueryLifecycleFaultD
     Ok(QueryLifecycleFaultDirective { kind, be_index })
 }
 
-fn parse_kill_be_at_lifecycle_phase(raw: &str) -> anyhow::Result<KillBeAtLifecyclePhaseDirective> {
-    let (be_index, phase) = raw.split_once(',').ok_or_else(|| {
-        anyhow::anyhow!("@kill_be_at_lifecycle_phase requires <be_index>,<phase>; received {raw:?}")
-    })?;
-    let be_index = be_index
-        .trim()
-        .parse::<usize>()
-        .with_context(|| format!("invalid kill_be_at_lifecycle_phase BE index {be_index:?}"))?;
-    let phase = QueryLifecyclePhase::parse(phase.trim()).ok_or_else(|| {
-        anyhow::anyhow!(
-            "invalid kill_be_at_lifecycle_phase phase {phase:?}; expected terminal-retained"
-        )
-    })?;
-    if phase != QueryLifecyclePhase::TerminalRetained {
-        bail!(
-            "invalid kill_be_at_lifecycle_phase phase {}; expected terminal-retained",
-            phase.as_str()
-        );
-    }
-    Ok(KillBeAtLifecyclePhaseDirective { be_index, phase })
-}
-
 /// Resolve the exact registered log marker and validate any field filters.
 /// SQL case loading calls this before observation grants can be planned.
 pub(crate) fn parse_observation_marker(
@@ -802,11 +745,6 @@ fn parse_meta_with_name_binding(
             "normalize_explain_timing" => {
                 meta.normalize_explain_timing = parse_bool(&raw_value)?;
             }
-            "catalog" => {
-                bail!(
-                    "@catalog metadata is no longer supported; use suite init.sql metadata instead"
-                );
-            }
             "tags" => {
                 meta.tags = raw_value
                     .split(',')
@@ -864,17 +802,6 @@ fn parse_meta_with_name_binding(
             }
             "kill_fe_after_step" => {
                 meta.kill_fe_after_step = parse_bool(&raw_value)?;
-            }
-            "cleanup_fault" => {
-                if parse_cleanup_fault_directive(&raw_value).is_none() {
-                    bail!(
-                        "invalid cleanup_fault: {raw_value}; expected one of {}",
-                        cleanup_fault_directive_names()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                }
-                meta.cleanup_fault = Some(raw_value);
             }
             "publication_catalog_fault" => {
                 meta.publication_catalog_fault = Some(parse_publication_catalog_fault(&raw_value)?);
@@ -942,12 +869,6 @@ fn parse_meta_with_name_binding(
                 parse_observation_marker(&raw_value).with_context(|| format!("@{key}: {line}"))?;
                 meta.cancel_query_after_be_log_contains = Some(raw_value);
             }
-            "terminal_snapshot_conflict_be_index" => {
-                let value = raw_value.parse::<usize>().with_context(|| {
-                    format!("invalid terminal_snapshot_conflict_be_index: {raw_value}")
-                })?;
-                meta.terminal_snapshot_conflict_be_index = Some(value);
-            }
             "task_update_replay_barrier" => {
                 anyhow::ensure!(
                     meta.task_update_replay_barrier.is_none(),
@@ -989,20 +910,6 @@ fn parse_meta_with_name_binding(
                     .runtime_filter_totals_at_least
                     .push(parse_runtime_filter_total_at_least(&raw_value)?);
             }
-            "kill_query_at_lifecycle_phase" => {
-                meta.kill_query_at_lifecycle_phase = QueryLifecyclePhase::parse(&raw_value)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "invalid kill_query_at_lifecycle_phase: {raw_value}; expected staging, staged, starting, running, or terminal-retained"
-                        )
-                    })
-                    .map(Some)?;
-            }
-            "kill_be_at_lifecycle_phase" => {
-                meta.kill_be_at_lifecycle_phase =
-                    Some(parse_kill_be_at_lifecycle_phase(&raw_value)?);
-            }
-
             "iceberg_orphan_fixture" => {
                 if raw_value.is_empty() {
                     bail!("@iceberg_orphan_fixture requires [catalog.]namespace.table");
@@ -1042,9 +949,6 @@ fn parse_meta_with_name_binding(
             }
             "imv_stateless_rebuild" => {
                 meta.imv_stateless_rebuild = Some(parse_imv_stateless_rebuild(&raw_value)?);
-            }
-            "mv_resume_management" => {
-                meta.mv_resume_management = Some(parse_mv_resume_management(&raw_value)?);
             }
             "mv_rest_document_graph" => {
                 if raw_value.is_empty() {
@@ -1458,10 +1362,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .or(base.restart_be_after_establish_participation_index),
         restart_fe_after_step: override_meta.restart_fe_after_step || base.restart_fe_after_step,
         kill_fe_after_step: override_meta.kill_fe_after_step || base.kill_fe_after_step,
-        cleanup_fault: override_meta
-            .cleanup_fault
-            .clone()
-            .or_else(|| base.cleanup_fault.clone()),
         publication_catalog_fault: override_meta
             .publication_catalog_fault
             .or(base.publication_catalog_fault),
@@ -1492,9 +1392,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .kill_fe_after_be_log_contains
             .clone()
             .or_else(|| base.kill_fe_after_be_log_contains.clone()),
-        terminal_snapshot_conflict_be_index: override_meta
-            .terminal_snapshot_conflict_be_index
-            .or(base.terminal_snapshot_conflict_be_index),
         query_lifecycle_fault: override_meta
             .query_lifecycle_fault
             .or(base.query_lifecycle_fault),
@@ -1516,12 +1413,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
                 merge_lifecycle_structured_assertion(Some(base_assertion), override_assertion)
             }
         },
-        kill_query_at_lifecycle_phase: override_meta
-            .kill_query_at_lifecycle_phase
-            .or(base.kill_query_at_lifecycle_phase),
-        kill_be_at_lifecycle_phase: override_meta
-            .kill_be_at_lifecycle_phase
-            .or(base.kill_be_at_lifecycle_phase),
         iceberg_orphan_fixture: override_meta
             .iceberg_orphan_fixture
             .clone()
@@ -1544,10 +1435,6 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .imv_stateless_rebuild
             .clone()
             .or_else(|| base.imv_stateless_rebuild.clone()),
-        mv_resume_management: override_meta
-            .mv_resume_management
-            .clone()
-            .or_else(|| base.mv_resume_management.clone()),
         mv_rest_document_graph: override_meta
             .mv_rest_document_graph
             .clone()
@@ -2276,20 +2163,6 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn retired_iceberg_dictionary_directive_is_rejected() {
-        let error = parse_meta(
-            &["-- @iceberg_dictionary_output=true".to_owned()],
-            &meta_re(),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown directive @iceberg_dictionary_output")
-        );
-    }
-
-    #[test]
     fn parse_meta_collects_explain_contains() {
         let re = meta_re();
         let lines = vec![
@@ -2838,9 +2711,6 @@ mod opt5_directive_tests {
                 "-- @cancel_query_after_be_log_contains={} plan_node=0",
                 novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
             ),
-            "-- @terminal_snapshot_conflict_be_index=2".to_string(),
-            "-- @kill_query_at_lifecycle_phase=starting".to_string(),
-            "-- @kill_be_at_lifecycle_phase=2,terminal-retained".to_string(),
         ];
 
         let meta = parse_meta(&lines, &re).expect("parse query lifecycle fault directives");
@@ -2857,50 +2727,20 @@ mod opt5_directive_tests {
                 .as_str()
             )
         );
-        assert_eq!(meta.terminal_snapshot_conflict_be_index, Some(2));
-        assert_eq!(
-            meta.kill_be_at_lifecycle_phase,
-            Some(KillBeAtLifecyclePhaseDirective {
-                be_index: 2,
-                phase: QueryLifecyclePhase::TerminalRetained,
-            })
-        );
-        assert_eq!(
-            meta.kill_query_at_lifecycle_phase,
-            Some(QueryLifecyclePhase::Starting)
-        );
     }
 
     #[test]
     fn parse_meta_rejects_invalid_query_lifecycle_fault_number_with_context() {
         let re = meta_re();
-        for (directive, expected) in [
-            (
-                "restart_be_after_establish_participation_index=first",
-                "invalid restart_be_after_establish_participation_index: first",
-            ),
-            (
-                "terminal_snapshot_conflict_be_index=first",
-                "invalid terminal_snapshot_conflict_be_index: first",
-            ),
-        ] {
-            let error = parse_meta(&[format!("-- @{directive}")], &re)
-                .expect_err("invalid lifecycle directive must fail");
-            assert!(
-                format!("{error:#}").contains(expected),
-                "unexpected error for {directive}: {error:#}"
-            );
-        }
-
-        for directive in [
-            "kill_query_at_lifecycle_phase=after-start",
-            "kill_be_at_lifecycle_phase=1,after-start",
-        ] {
-            assert!(
-                parse_meta(&[format!("-- @{directive}")], &re).is_err(),
-                "invalid lifecycle directive must fail: {directive}"
-            );
-        }
+        let error = parse_meta(
+            &["-- @restart_be_after_establish_participation_index=first".into()],
+            &re,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("invalid restart_be_after_establish_participation_index: first")
+        );
     }
 
     #[test]
@@ -3203,44 +3043,6 @@ mod opt5_directive_tests {
     }
 
     #[test]
-    fn parse_meta_collects_mv_resume_management() {
-        let re = meta_re();
-        let lines = vec![
-            "-- @mv_resume_management=orders_mv,catalog=ice_rest,database=analytics".to_string(),
-        ];
-        let meta = parse_meta(&lines, &re).expect("parse");
-        let directive = meta.mv_resume_management.as_ref().expect("directive");
-
-        assert_eq!(directive.mv, "orders_mv");
-        assert_eq!(directive.catalog, "ice_rest");
-        assert_eq!(directive.database, "analytics");
-    }
-
-    #[test]
-    fn mv_resume_management_requires_an_exact_target() {
-        let re = meta_re();
-        for raw in [
-            "-- @mv_resume_management=orders_mv",
-            "-- @mv_resume_management=orders_mv,catalog=ice_rest",
-            "-- @mv_resume_management=orders_mv,database=analytics",
-        ] {
-            let error = parse_meta(&[raw.to_string()], &re)
-                .expect_err("a defaulted catalog or database could resume another target");
-            assert!(
-                error.to_string().contains("@mv_resume_management"),
-                "{raw}: {error}"
-            );
-        }
-
-        let error = parse_meta(
-            &["-- @mv_resume_management=mv,catalog=c,database=d,level=full".to_string()],
-            &re,
-        )
-        .expect_err("an unread part means the author stated something with no effect");
-        assert!(error.to_string().contains("level=full"), "{error}");
-    }
-
-    #[test]
     fn parse_meta_reports_invalid_fault_number_with_context() {
         let re = meta_re();
         let lines = vec!["-- @restart_be_delay_ms=soon".to_string()];
@@ -3295,8 +3097,6 @@ mod opt5_directive_tests {
             kill_fe_after_mv_known_committed: true,
             restart_be_after_establish_participation_index: Some(0),
             cancel_query_after_be_log_contains: Some("reader-open".to_string()),
-            terminal_snapshot_conflict_be_index: Some(1),
-            kill_query_at_lifecycle_phase: Some(QueryLifecyclePhase::Staging),
             ..QueryMeta::default()
         };
         let inherited = merge_meta(&base, &QueryMeta::default());
@@ -3309,17 +3109,10 @@ mod opt5_directive_tests {
             inherited.cancel_query_after_be_log_contains.as_deref(),
             Some("reader-open")
         );
-        assert_eq!(inherited.terminal_snapshot_conflict_be_index, Some(1));
-        assert_eq!(
-            inherited.kill_query_at_lifecycle_phase,
-            Some(QueryLifecyclePhase::Staging)
-        );
 
         let override_meta = QueryMeta {
             restart_be_after_establish_participation_index: Some(2),
             cancel_query_after_be_log_contains: Some("metadata-open".to_string()),
-            terminal_snapshot_conflict_be_index: Some(0),
-            kill_query_at_lifecycle_phase: Some(QueryLifecyclePhase::Running),
             ..QueryMeta::default()
         };
         let overridden = merge_meta(&base, &override_meta);
@@ -3331,11 +3124,6 @@ mod opt5_directive_tests {
         assert_eq!(
             overridden.cancel_query_after_be_log_contains.as_deref(),
             Some("metadata-open")
-        );
-        assert_eq!(overridden.terminal_snapshot_conflict_be_index, Some(0));
-        assert_eq!(
-            overridden.kill_query_at_lifecycle_phase,
-            Some(QueryLifecyclePhase::Running)
         );
     }
 
@@ -3669,21 +3457,6 @@ mod opt5_directive_tests {
                     be_index: 2,
                 },
             ]
-        );
-    }
-
-    #[test]
-    fn parse_meta_rejects_be_kill_before_terminal_retention() {
-        let re = meta_re();
-        let error = parse_meta(
-            &["-- @kill_be_at_lifecycle_phase=1,running".to_string()],
-            &re,
-        )
-        .expect_err("BE kill must wait for immutable terminal evidence");
-
-        assert!(
-            format!("{error:#}").contains("expected terminal-retained"),
-            "unexpected error: {error:#}"
         );
     }
 

@@ -38,4 +38,9 @@ SELECT * FROM ice_rest.cfg3i_schema_that_does_not_exist.items;
 SELECT * FROM ice_rest.${case_db}.cfg3i_absent_items;
 
 -- query 6
+-- @statement_stats=nodes=0
+-- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
+CALL ice_rest.system.unknown_proc(1 + 2);
+
+-- query 7
 SELECT 1 AS still_serving;

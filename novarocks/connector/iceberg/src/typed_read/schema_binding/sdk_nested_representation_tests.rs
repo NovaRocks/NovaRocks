@@ -271,9 +271,9 @@ async fn sdk_file_nested_binary_and_timestamptz_bind_to_sql_carriers() {
 }
 
 #[tokio::test]
-async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage() {
+async fn recursive_nominal_binary_sdk_file_preserves_nested_values_and_storage() {
     use crate::schema_mapping::nominal_declaration;
-    use arrow::array::{FixedSizeBinaryArray, Int32Array};
+    use arrow::array::{BinaryArray, Int32Array};
     use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType as D};
     let column = |name: &str, data_type| ConnectorColumnDefinition {
         name: name.into(),
@@ -282,8 +282,8 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
         default: None,
     };
     let columns = vec![
-        column("numbers", D::Array(Box::new(D::LargeInt))),
-        column("mapping", D::Map(Box::new(D::Int), Box::new(D::LargeInt))),
+        column("states", D::Array(Box::new(D::Hll))),
+        column("mapping", D::Map(Box::new(D::Int), Box::new(D::Bitmap))),
     ];
     let schema = Schema::builder()
         .with_fields(
@@ -300,7 +300,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
         schema,
         crate::iceberg::spec::PartitionSpec::unpartition_spec(),
         crate::iceberg::spec::SortOrder::unsorted_order(),
-        "memory://nested-largeint".into(),
+        "memory://nested-binary".into(),
         crate::iceberg::spec::FormatVersion::V3,
         std::collections::HashMap::from([(
             nominal_declaration::PROPERTY.into(),
@@ -313,28 +313,15 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
     .metadata;
     let table_schema = metadata.current_schema();
     let arrow = crate::scalar_integer_domain::metadata_sql_schema(&metadata, table_schema).unwrap();
-    let bytes = [
-        i128::MAX.to_be_bytes(),
-        i128::MIN.to_be_bytes(),
-        (-1_i128).to_be_bytes(),
-    ];
-    let values = |input: Vec<Option<&[u8]>>| -> ArrayRef {
-        Arc::new(
-            FixedSizeBinaryArray::try_from_sparse_iter_with_size(input.into_iter(), 16).unwrap(),
-        )
-    };
+    let bytes: [&[u8]; 3] = [b"short", b"longer binary value", &[0xff]];
+    let values = |input: Vec<Option<&[u8]>>| -> ArrayRef { Arc::new(BinaryArray::from(input)) };
     let DataType::List(item) = arrow.field(0).data_type() else {
         panic!("list");
     };
-    let numbers = ListArray::try_new(
+    let states = ListArray::try_new(
         item.clone(),
         OffsetBuffer::new(vec![0, 2, 2, 4].into()),
-        values(vec![
-            Some(&bytes[0]),
-            None,
-            Some(&bytes[1]),
-            Some(&bytes[2]),
-        ]),
+        values(vec![Some(bytes[0]), None, Some(bytes[1]), Some(bytes[2])]),
         Some(NullBuffer::from(vec![true, false, true])),
     )
     .unwrap();
@@ -348,7 +335,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
         fields.clone(),
         vec![
             Arc::new(Int32Array::from(vec![1, 2, 3])),
-            values(vec![Some(&bytes[0]), Some(&bytes[1]), None]),
+            values(vec![Some(bytes[0]), Some(bytes[1]), None]),
         ],
         None,
     )
@@ -361,7 +348,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
         *sorted,
     )
     .unwrap();
-    let input = RecordBatch::try_new(arrow, vec![Arc::new(numbers), Arc::new(mapping)]).unwrap();
+    let input = RecordBatch::try_new(arrow, vec![Arc::new(states), Arc::new(mapping)]).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let location = format!("file://{}", dir.path().display());
     let runtime = tokio::runtime::Handle::current();
@@ -426,7 +413,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
     let actual = list
         .values()
         .as_any()
-        .downcast_ref::<FixedSizeBinaryArray>()
+        .downcast_ref::<BinaryArray>()
         .unwrap();
     assert_eq!(actual.value(0), bytes[0]);
     assert!(actual.is_null(1));
@@ -435,11 +422,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
     let map = output[1].as_any().downcast_ref::<MapArray>().unwrap();
     assert_eq!(map.value_offsets(), &[0, 1, 1, 3]);
     assert!(map.is_null(1));
-    let actual = map
-        .values()
-        .as_any()
-        .downcast_ref::<FixedSizeBinaryArray>()
-        .unwrap();
+    let actual = map.values().as_any().downcast_ref::<BinaryArray>().unwrap();
     assert_eq!(actual.value(0), bytes[0]);
     assert_eq!(actual.value(1), bytes[1]);
     assert!(actual.is_null(2));
@@ -461,7 +444,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
             .child_at(0)
             .unwrap()
             .logical_type(),
-        novarocks_scalar_types::ValueLogicalType::LargeInt
+        novarocks_scalar_types::ValueLogicalType::Hll
     );
     assert_eq!(
         exact
@@ -470,7 +453,7 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
             .child_at(1)
             .unwrap()
             .logical_type(),
-        novarocks_scalar_types::ValueLogicalType::LargeInt
+        novarocks_scalar_types::ValueLogicalType::Bitmap
     );
     let sliced = scan.materialize(&batch.slice(1, 2), None, &facts).unwrap();
     let list = sliced[0].as_any().downcast_ref::<ListArray>().unwrap();

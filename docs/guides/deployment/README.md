@@ -100,29 +100,21 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 官方 chart 的探针命令、镜像路径和 worker 下线策略随上游部署而定。迁移 ConfigMap 后，应分别核对镜像入口、健康探针、SIGTERM 排空期限及配置与数据卷挂载。Trino 484 健康脚本依赖容器内命令和固定非零的本机主 HTTP 端口。使用 NovaRocks 进程的容器可按实际主监听配置 HTTP 探针。
 
-## 从旧版 NovaRocks 迁移
+## 检查部署与管理接口
 
-| 原入口或属性 | 当前入口或属性 |
+用 `bin/launcher run --etc-dir DIR --print-config` 核对当前目录。Worker 使用 `discovery.uri`
+指定 coordinator 的 HTTP(S) 公告入口。对 NovaRocks 未声明的角色键，按诊断中的文件和行号
+核对[角色配置](distributed.md#验证角色配置)和[配置支持矩阵](config-support.md)。
+
+| 管理入口 | 读取内容 |
 |---|---|
-| `standalone --role fe\|be --etc-dir DIR` | `bin/launcher run --etc-dir DIR` |
-| `standalone --role all-in-one --fe-etc-dir C --be-etc-dir W` | `novarocks all-in-one --coordinator-etc-dir C --worker-etc-dir W` |
-| `bin/novarocksctl` | 发行包的 `bin/launcher` 六命令，实例由同一数据根或显式 PID 路径定位 |
-| `novarocks.runtime.frontend-workload.*` | 仍支持的键迁到 `novarocks.runtime.coordinator-workload.*`。两套前缀下的 `restarts-per-work`、`old-attempts-per-work`、`old-attempts-limit`、`logical-replacement-reservation-ms` 都须删除。 |
-| `novarocks.server.frontend-{drain,cleanup}-timeout-ms` | `novarocks.server.coordinator-{drain,cleanup}-timeout-ms` |
-| `novarocks.runtime.task-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-worker-max-queued-{bytes,operations}` |
-| `novarocks.runtime.task-max-active-tasks-per-backend`、`novarocks.runtime.task-max-active-tasks-per-worker` | 删除。配置这些退役键会导致启动失败。 |
-| `novarocks.runtime.task-max-tasks-per-participation` | 删除。配置该退役键会导致启动失败。 |
-| `novarocks.runtime.task-query-backend-max-queued-{bytes,operations}` | `novarocks.runtime.task-query-worker-max-queued-{bytes,operations}` |
-| `novarocks.internal-communication.frontend-endpoint` | worker 的 `discovery.uri`，指向 coordinator 的主 HTTP(S) 公告入口 |
-| `novarocks.cluster.backend-announce-{initial-backoff-ms,interval-ms,lease-ttl-ms,max-backoff-ms}` | 移除。公告间隔与软状态期限由部署协议给出。 |
-| `/v1/frontend/state` | `/novarocks/v1/cluster`，schema 7，使用 `coordinator` 身份和 `cluster.eligible_worker_count` |
-| `/v1/frontend/backends` | `/novarocks/v1/workers`，schema 4，使用 `workers[]` 和 `conflicts[]` |
-| `/v1/memory/authority` | `/novarocks/v1/memory/authority`，schema 2 |
-| `/v1/catalogs/activity` | `/novarocks/v1/catalogs/activity`，schema 1 |
+| `/novarocks/v1/cluster` | schema 7 的 `coordinator` 身份和 `cluster.eligible_worker_count` |
+| `/novarocks/v1/workers` | schema 4 的 `workers[]` 和 `conflicts[]` |
+| `/novarocks/v1/memory/authority` | 内存仲裁，按响应中的 schema 读取 |
+| `/novarocks/v1/catalogs/activity` | 目录活动，按响应中的 schema 读取 |
 
 coordinator 默认允许 `global` 组同时运行 1000 条语句，另有 5000 条可排队。两项只在
-`config.properties` 设置。升级时先按[旧配置迁移表](distributed.md#从旧配置升级)删除失效的
-结果、准备、控制和账本设置。集群管理 schema 7 使用 `workload.governance.queued_queries`
+`config.properties` 设置。集群管理 schema 7 使用 `workload.governance.queued_queries`
 观察实际排队。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
 
 catalog 活动响应使用 schema 2。Exchange 发送指标和 DML 发布阶段同步改名，四个 Task 许可配置键保持不变。未结的 Iceberg 数据变更留在原进程核验，V4 证据不跨版本移交。详见[发送与发布观测](metrics-migration.md#发送与发布观测)。

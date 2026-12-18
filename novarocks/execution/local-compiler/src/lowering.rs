@@ -1215,9 +1215,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                let same = emitted
-                    .local_id()
-                    .is_some_and(|emitted| emitted.index() == nodes.len());
+                let same = emitted.local_id().index() == nodes.len();
                 work.step()?;
                 if !same {
                     return Err((FragmentCompileError::Invalid("join schedule differs")).into());
@@ -1241,10 +1239,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                if emitted
-                    .local_id()
-                    .is_none_or(|id| id.index() != nodes.len())
-                {
+                if emitted.local_id().index() != nodes.len() {
                     return Err(
                         (FragmentCompileError::Invalid("series node schedule differs")).into(),
                     );
@@ -1285,9 +1280,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                let same = emitted
-                    .local_id()
-                    .is_some_and(|emitted| emitted.index() == nodes.len());
+                let same = emitted.local_id().index() == nodes.len();
                 work.step()?;
                 if !same {
                     return Err(
@@ -1337,11 +1330,7 @@ fn lower_with_creation<
             allowed.insert(source_id);
             local_ids.insert(source, id);
             for (piece, emitted_node) in emitted.into_iter().enumerate() {
-                let emitted_id = emitted_node
-                    .local_id()
-                    .ok_or(FragmentCompileError::Invalid(
-                        "missing set operation local node identity",
-                    ))?;
+                let emitted_id = emitted_node.local_id();
                 if emitted_id.index() != nodes.len() {
                     return Err(
                         (FragmentCompileError::Invalid("set operation schedule differs")).into(),

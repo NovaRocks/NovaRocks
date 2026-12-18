@@ -859,8 +859,9 @@ fn source(layout: &StaticLayout) -> ProgramNode {
         _ => unreachable!("fixture source integer carrier"),
     };
     let batch = RecordBatch::try_new(layout.schema().clone(), vec![array]).unwrap();
-    ProgramNode::new(
-        10,
+    ProgramNode::new_local(
+        ProgramNodeId::new(0),
+        vec![],
         ProgramNodeKind::Values {
             values: StaticValues::try_new(batch, layout.clone()).unwrap(),
         },
@@ -942,19 +943,12 @@ fn program_result(
                 }
                 _ => {}
             }
-            match node.local_id() {
-                Some(id) => ProgramNode::new_local(
-                    id,
-                    node.physical_sources().to_vec(),
-                    kind,
-                    node.output_layout().clone(),
-                ),
-                None => ProgramNode::new(
-                    node.legacy_node_id().unwrap(),
-                    kind,
-                    node.output_layout().clone(),
-                ),
-            }
+            ProgramNode::new_local(
+                node.local_id(),
+                node.physical_sources().to_vec(),
+                kind,
+                node.output_layout().clone(),
+            )
         })
         .collect::<Vec<_>>();
     let units = if roots.is_empty() {
@@ -1029,8 +1023,9 @@ pub(crate) fn aggregate_node(
     program(
         vec![
             source(&output),
-            ProgramNode::new(
-                20,
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::Aggregate {
                     input: ProgramNodeId::new(0),
                     group_by: vec![crate::test_support::root(0, 0); group_roots],
@@ -1204,8 +1199,9 @@ pub(crate) fn window_program(
     program(
         vec![
             source(&output),
-            ProgramNode::new(
-                20,
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::Analytic {
                     input: ProgramNodeId::new(0),
                     partition_exprs: vec![],
@@ -1240,8 +1236,9 @@ fn prepared_window_graph(frame: Option<WindowFrame>) -> Result<Fixture, LocalPro
     let output = layout(1, DataType::Int64);
     let nodes = vec![
         source(&output),
-        ProgramNode::new(
-            20,
+        ProgramNode::new_local(
+            ProgramNodeId::new(1),
+            vec![],
             ProgramNodeKind::Analytic {
                 input: ProgramNodeId::new(0),
                 partition_exprs: vec![],
@@ -1388,8 +1385,9 @@ pub(crate) fn table_program(
     program(
         vec![
             source(&input),
-            ProgramNode::new(
-                20,
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::TableFunction {
                     input: ProgramNodeId::new(0),
                     function_name: "display_table_alias".into(),
@@ -1517,8 +1515,9 @@ pub(crate) fn writer_program(
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let nodes = vec![
         source(&data),
-        ProgramNode::new(
-            20,
+        ProgramNode::new_local(
+            ProgramNodeId::new(1),
+            vec![],
             ProgramNodeKind::TableWriter {
                 input: ProgramNodeId::new(0),
                 target,
@@ -1540,8 +1539,9 @@ pub(crate) fn writer_program(
             },
             intermediate.clone(),
         ),
-        ProgramNode::new(
-            30,
+        ProgramNode::new_local(
+            ProgramNodeId::new(2),
+            vec![],
             ProgramNodeKind::TableFinish {
                 count_mode: novarocks_result_types::FinishCountMode::WriterReported,
                 input_roles: novarocks_result_types::FinishInputs {
@@ -1901,8 +1901,9 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
     let fixture = program(
         vec![
             source(&input),
-            ProgramNode::new(
-                20,
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::Aggregate {
                     input: ProgramNodeId::new(0),
                     group_by: vec![],

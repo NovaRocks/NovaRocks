@@ -319,15 +319,6 @@ impl CaseRequirements {
             };
             let meta = &step.meta;
             ensure!(
-                meta.cleanup_fault.is_none()
-                    && meta.kill_query_at_lifecycle_phase.is_none()
-                    && meta.kill_be_at_lifecycle_phase.is_none()
-                    && meta.terminal_snapshot_conflict_be_index.is_none(),
-                "query {} requests an internal fault with no current product owner",
-                step.query_number,
-            );
-
-            ensure!(
                 !meta.kill_fe_after_step || !meta.restart_fe_after_step,
                 "query {}: kill_fe_after_step already restarts the coordinator",
                 step.query_number,
@@ -343,10 +334,6 @@ impl CaseRequirements {
             let be_index = [
                 meta.kill_be_index,
                 meta.restart_be_after_establish_participation_index,
-                meta.terminal_snapshot_conflict_be_index,
-                meta.kill_be_at_lifecycle_phase
-                    .as_ref()
-                    .map(|fault| fault.be_index),
                 meta.kill_be_after_be_log_contains
                     .as_ref()
                     .map(|fault| fault.be_index),

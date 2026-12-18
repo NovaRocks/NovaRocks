@@ -316,7 +316,7 @@ fn authored_logical_metadata_conflicts_and_wrong_uuid_carriers_fail() {
         Field::new("u", DataType::FixedSizeBinary(16), true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
                 NR_LOGICAL_TYPE_KEY.into(),
-                "largeint".into(),
+                "hll".into(),
             )]),
         ),
         Field::new("u", DataType::FixedSizeBinary(16), true).with_metadata(

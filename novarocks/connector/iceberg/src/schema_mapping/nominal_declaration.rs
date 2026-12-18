@@ -33,7 +33,6 @@ const MAX_DECLARATION_BYTES: usize = 1 << 20;
 pub(crate) enum NominalSourceDomain {
     Hll,
     Bitmap,
-    LargeInt,
 }
 pub(crate) type NominalSourceDeclarations = BTreeMap<i32, NominalSourceDomain>;
 
@@ -45,14 +44,12 @@ impl NominalSourceDomain {
         match self {
             Self::Hll => "hll",
             Self::Bitmap => "bitmap",
-            Self::LargeInt => "largeint",
         }
     }
     pub(crate) fn parse(name: &str) -> Result<Self, ConnectorError> {
         match name {
             "hll" => Ok(Self::Hll),
             "bitmap" => Ok(Self::Bitmap),
-            "largeint" => Ok(Self::LargeInt),
             _ => Err(corrupt("Iceberg frozen nominal declaration is invalid")),
         }
     }
@@ -60,13 +57,11 @@ impl NominalSourceDomain {
         match self {
             Self::Hll => ValueLogicalType::Hll,
             Self::Bitmap => ValueLogicalType::Bitmap,
-            Self::LargeInt => ValueLogicalType::LargeInt,
         }
     }
     pub(crate) fn validate_storage(self, ty: &Type) -> Result<(), ConnectorError> {
         let valid = match self {
             Self::Hll | Self::Bitmap => matches!(ty, Type::Primitive(PrimitiveType::Binary)),
-            Self::LargeInt => matches!(ty, Type::Primitive(PrimitiveType::Fixed(16))),
         };
         if valid {
             Ok(())
@@ -92,7 +87,6 @@ pub(crate) struct TableNominalDocument {
 enum DeclaredDomain {
     Hll,
     Bitmap,
-    LargeInt,
     TinyInt,
     SmallInt,
 }
@@ -101,7 +95,6 @@ impl DeclaredDomain {
         match self {
             Self::Hll => Some(NominalSourceDomain::Hll),
             Self::Bitmap => Some(NominalSourceDomain::Bitmap),
-            Self::LargeInt => Some(NominalSourceDomain::LargeInt),
             _ => None,
         }
     }
@@ -144,10 +137,6 @@ impl TableNominalDocument {
                         DeclaredDomain::Hll | DeclaredDomain::Bitmap => matches!(
                             field.field_type.as_ref(),
                             Type::Primitive(PrimitiveType::Binary)
-                        ),
-                        DeclaredDomain::LargeInt => matches!(
-                            field.field_type.as_ref(),
-                            Type::Primitive(PrimitiveType::Fixed(16))
                         ),
                         DeclaredDomain::TinyInt | DeclaredDomain::SmallInt => matches!(
                             field.field_type.as_ref(),
@@ -296,96 +285,6 @@ pub(crate) fn validate_frozen_schema(
     Ok(())
 }
 
-/// Inspect only the selected occurrence and its descendants. The enclosing
-/// relation has already validated its frozen nominal declarations and source
-/// schema before this SQL admission check.
-pub(crate) fn retired_largeint_field<'a, E>(
-    field: &'a crate::iceberg::spec::NestedField,
-    declarations: &NominalSourceDeclarations,
-    work: &mut impl FnMut() -> Result<(), E>,
-) -> Result<Option<&'a crate::iceberg::spec::NestedField>, E> {
-    if declarations.is_empty() {
-        return Ok(None);
-    }
-    work()?;
-    if is_retired_read_field(field.id, declarations) {
-        return Ok(Some(field));
-    }
-    match field.field_type.as_ref() {
-        Type::Struct(children) => {
-            for child in children.fields() {
-                if let Some(retired) = retired_largeint_field(child, declarations, work)? {
-                    return Ok(Some(retired));
-                }
-            }
-        }
-        Type::List(list) => return retired_largeint_field(&list.element_field, declarations, work),
-        Type::Map(map) => {
-            if let Some(key) = retired_largeint_field(&map.key_field, declarations, work)? {
-                return Ok(Some(key));
-            }
-            return retired_largeint_field(&map.value_field, declarations, work);
-        }
-        Type::Primitive(_) | Type::Variant(_) => {}
-    }
-    Ok(None)
-}
-
-/// The declaration that makes one Iceberg field unreadable as a SQL value.
-pub(crate) fn is_retired_read_field(
-    field_id: i32,
-    declarations: &NominalSourceDeclarations,
-) -> bool {
-    declarations.get(&field_id) == Some(&NominalSourceDomain::LargeInt)
-}
-
-pub(crate) fn visit_retired_read_fields<'a, E>(
-    field: &'a crate::iceberg::spec::NestedField,
-    declarations: &NominalSourceDeclarations,
-    path: &mut Vec<&'a str>,
-    visit: &mut impl FnMut(&[&'a str], &'a crate::iceberg::spec::NestedField),
-    work: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    work()?;
-    path.push(field.name.as_str());
-    if is_retired_read_field(field.id, declarations) {
-        visit(path, field);
-    }
-    match field.field_type.as_ref() {
-        Type::Struct(children) => {
-            for child in children.fields() {
-                visit_retired_read_fields(child, declarations, path, visit, work)?;
-            }
-        }
-        Type::List(list) => {
-            visit_retired_read_fields(&list.element_field, declarations, path, visit, work)?;
-        }
-        Type::Map(map) => {
-            visit_retired_read_fields(&map.key_field, declarations, path, visit, work)?;
-            visit_retired_read_fields(&map.value_field, declarations, path, visit, work)?;
-        }
-        Type::Primitive(_) | Type::Variant(_) => {}
-    }
-    path.pop();
-    Ok(())
-}
-
-pub(crate) fn retired_largeint_error(
-    table: &novarocks_connector_api::connector::read_stack::SchemaTableName,
-    field: &crate::iceberg::spec::NestedField,
-) -> ConnectorError {
-    ConnectorError::new(
-        ConnectorErrorKind::Unsupported,
-        format!(
-            "Iceberg table {}.{} field {} (ID {}) uses retired SQL type LARGEINT; migrate the field to a supported type",
-            table.schema_name(),
-            table.table_name(),
-            field.name,
-            field.id,
-        ),
-    )
-}
-
 /// This versioned provider namespace cannot be set by property mutations.
 pub(crate) fn reserved_property(key: &str) -> bool {
     key.starts_with(VERSIONED_PREFIX)
@@ -417,6 +316,7 @@ fn decode_properties<E: From<ConnectorError>>(
         None => Ok(BTreeMap::new()),
     }
 }
+// Design: ADR-0346 (docs/adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)
 fn decode_checked<E: From<ConnectorError>>(
     raw: &str,
     check: &dyn Fn(crate::scalar_integer_domain::CheckPoint) -> Result<(), E>,
@@ -552,7 +452,6 @@ pub(crate) fn encode_views(
             match domain {
                 NominalSourceDomain::Hll => DeclaredDomain::Hll,
                 NominalSourceDomain::Bitmap => DeclaredDomain::Bitmap,
-                NominalSourceDomain::LargeInt => DeclaredDomain::LargeInt,
             },
         );
     }
@@ -636,7 +535,6 @@ pub(crate) fn append_definition(
     let domain = match definition {
         D::Hll => Some(NominalSourceDomain::Hll),
         D::Bitmap => Some(NominalSourceDomain::Bitmap),
-        D::LargeInt => Some(NominalSourceDomain::LargeInt),
         _ => None,
     };
     if let Some(domain) = domain {
@@ -779,7 +677,6 @@ fn project_field(
         // provider's SQL read declaration owns one exact storage projection.
         let expected = match domain {
             NominalSourceDomain::Hll | NominalSourceDomain::Bitmap => DataType::Binary,
-            NominalSourceDomain::LargeInt => DataType::FixedSizeBinary(16),
         };
         if projected.data_type() != &expected {
             return Err(corrupt("Iceberg nominal source SQL carrier differs"));
@@ -835,26 +732,19 @@ mod tests {
         );
         let properties = HashMap::from([(
             PROPERTY.into(),
-            encode(&BTreeMap::from([
-                (7, NominalSourceDomain::Hll),
-                (8, NominalSourceDomain::LargeInt),
-            ]))
-            .unwrap(),
+            encode(&BTreeMap::from([(7, NominalSourceDomain::Hll)])).unwrap(),
         )]);
         assert_eq!(
             from_properties(&schema, &properties).unwrap(),
-            BTreeMap::from([
-                (7, NominalSourceDomain::Hll),
-                (8, NominalSourceDomain::LargeInt)
-            ])
+            BTreeMap::from([(7, NominalSourceDomain::Hll),])
         );
         let invalid = HashMap::from([(
             PROPERTY.into(),
-            encode(&BTreeMap::from([(7, NominalSourceDomain::LargeInt)])).unwrap(),
+            encode(&BTreeMap::from([(8, NominalSourceDomain::Bitmap)])).unwrap(),
         )]);
         let error = from_properties(&schema, &invalid).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-        assert!(error.message().contains("7"));
+        assert!(error.message().contains("8"));
     }
 }
 

@@ -191,9 +191,8 @@ fn truncate_and_comment_keep_qualified_names_and_null_distinct_from_empty_text()
 }
 
 #[test]
-fn legacy_or_misshaped_alter_forms_are_rejected_as_syntax() {
+fn malformed_alter_statements_are_rejected_as_syntax() {
     for source in [
-        "ALTER TABLE t SET TBLPROPERTIES ('k' = 'v')",
         "ALTER TABLE t SET PROPERTIES (k = 'v')",
         "ALTER TABLE IF EXISTS t SET PROPERTIES k = 'v'",
         "ALTER TABLE IF EXISTS t EXECUTE p",

@@ -3048,7 +3048,6 @@ dependencies = [
 name = "novarocks-catalog"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "bytes",
  "futures",
  "hex",
@@ -3059,7 +3058,6 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-iceberg",
- "novarocks-starrocks",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4083,7 +4081,6 @@ name = "novarocks-server"
 version = "0.1.0"
 dependencies = [
  "libc",
- "novarocks-dev-controls",
  "novarocks-observation-markers",
  "novarocks-server-application",
  "novarocks-test-support",

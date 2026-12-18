@@ -40,7 +40,6 @@ use crate::{
 pub enum ProviderLinkError {
     Control(CompileControlError),
     ValueType(ValueTypeError),
-    LegacyScan(ProgramNodeId),
     MissingWriterRecipe(ProgramNodeId),
     UnexpectedWriterRecipe(ProgramNodeId),
     ColumnCount(ProgramNodeId),
@@ -114,10 +113,9 @@ fn validate_core(
         work.step()?;
         match kind {
             ProgramNodeKind::Scan { source, .. } => {
-                let compiled = source.compiled().ok_or(ProviderLinkError::LegacyScan(id))?;
                 validate_read(
                     id,
-                    compiled.frozen().public_facts(),
+                    source.frozen().public_facts(),
                     node.output_layout(),
                     channels,
                     work,

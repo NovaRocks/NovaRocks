@@ -147,18 +147,6 @@ pub(super) fn publish(
         } else {
             nominal.unwrap_or(&empty)
         };
-        if let Some(table) = sql_table_name(relation)
-            && let Some(field) = crate::schema_mapping::nominal_declaration::retired_largeint_field(
-                source,
-                column_nominals,
-                &mut || creation.work(1),
-            )?
-        {
-            return Err(
-                crate::schema_mapping::nominal_declaration::retired_largeint_error(table, field)
-                    .into(),
-            );
-        }
         let declared = match column
             .table_changes_role()
             .and_then(TableChangesColumnRole::temporal_type)

@@ -59,9 +59,8 @@ Its production runtime is the NovaRocks FE/BE role model:
   - Paimon 读取已暂停：catalog 配置与投影保留，目录和读取操作明确返回 Unsupported，
     不进入 pure catalogue。恢复须待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，
     并重新满足 ADR-0138 的授权读取边界；见 ADR-0204。
-  - StarRocks is retired: its source remains for reference, but it has no active
-    read capability and `[connector.starrocks]` is rejected at configuration
-    parsing.
+  - StarRocks is retired. Its source remains for reference. The server
+    registers no StarRocks provider or read capability.
 
 Columnar processing is centered on Arrow `RecordBatch` / `Chunk`.
 
@@ -154,6 +153,17 @@ SQL client
    依据（协议或格式、真实实现边界、测量、业界共识），“更安全”“更有界”不算依据，路径上已有的限制同样复核。
    本条不放宽第 1、2 条：结果、类型元数据和失败语义仍须准确。判断方法见 workbench
    `workflow-contract.md` §2.2。
+
+10. **首次正式发布前的退役原则**
+    NovaRocks 目前没有兼容自身历史版本的义务。退役功能时，在同一变更中清除专属接口、配置声明、旧类型、
+    读写路径、生成物、测试指令、夹具和专属测试。旧输入走现行的未知参数、未知名称、格式或协议错误路径。
+    不为识别旧名而注册它，不留迁移提示、回退实现或专门拒绝旧版本的分支。若删除后会静默接受错误输入，
+    先补齐当前契约的通用校验，禁止猜测类型、忽略语义标记或改写用户数据。
+
+    旧输入抽查和残留搜索只在退役时做一次，证据留在该次验证记录。长期测试只保护现行行为。混合用例保留
+    真实的结果、权限、失败、重放和清理验证，不固化退役名单或历史报错。继续遵守外部格式与协议、当前
+   持久数据和暂时停用能力的契约，保留必要的字段预留，已退役的编号不复用。确有跨版本需求时，先明确消费者、
+    版本范围、迁移方式和退出条件，再决定兼容机制。见 Workbench `workflow-contract.md` §2.3、§8.4。
 
 ---
 
@@ -787,7 +797,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    (`novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs`), so no frame
    can precede the receiver that counts it.
 3. 活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
-   旧双向 `Exchange` 保留 Retired 空入口并直接返回 `unimplemented`；`ExchangeUnary` 已删除，旧消息字段永久 reserved。
+   入口对不可用方法统一返回 `unimplemented`。当前 IDL 中旧双向 `Exchange` 占位由 CPA-10 清理，
+   已删除的消息字段继续预留编号和名称。
    adapter 经 Worker 准确 claim 后接原接收 port：先拿唯一资格再运行原 decoder，重复只读累计事实；
    解码失败即使原 RPC 应答未知也交原 Task owner。退休不提前回收仍在解码的 slot。
 4. The exchange source operator
@@ -1006,7 +1017,7 @@ SQL suites. The Codex workspace manifest at
 专用 CI 可明确授权独占重置，一般开发在人工独占窗口使用该项目。
 规则见 [ADR-0323](docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
-Start standalone against the generated config:
+Start all-in-one with the generated role directories.
 
 ```bash
 source docker/iceberg-rest/runtime/local/env.sh
@@ -1050,9 +1061,9 @@ coordinator 绑定 Trino 客户端监听后，在 stdout 发出
 后台启动的编排必须等到这一行再连接，端口取本次实际 marker；不能只探测一个可能已被其他进程占用的端口。
 `NOVA_ENV_TRINO_PORT` 是本地 fixture 导出的 Trino 端口。
 
-SQL runner 经 Trino HTTP 协议运行；生成配置的 `[cluster]` 使用 `host`、`trino_port`、`user`，拒绝旧 `port`、`password`。命令行使用 `--trino-port`，不再接受 MySQL、参照或 diff 参数。golden 与语料会话声明见 [SQL README](tests/sql/README.md#golden-格式)。
-正向用例使用 [Trino SQL](tests/sql/README.md#sql-方言与用例作者)。退役语法用于具名拒绝用例，
-runner 负责分句，`@expect_trino_error` 比较实际协议错误。
+SQL runner 经 Trino HTTP 协议运行。生成配置的 `[cluster]` 使用 `host`、`trino_port`、`user`，命令行使用 `--trino-port`。golden 与语料会话声明见 [SQL README](tests/sql/README.md#golden-格式)。
+用例遵循 [Trino SQL](tests/sql/README.md#sql-方言与用例作者)。runner 负责分句，`@expect_trino_error` 比较实际协议错误。
+负向用例要说明当前保护的解析、名称解析、能力或执行边界。按第 3 节第 10 条处理历史拼写和已删除的函数名。
 
 Run SQL tests with the generated runner config:
 
@@ -1174,7 +1185,7 @@ It requires a running NovaRocks FE with the Trino HTTP entrypoint. Do not assume
 workspaces; source `docker/iceberg-rest/runtime/local/env.sh` when that
 entry exists.
 
-**Start standalone (no external FE needed):**
+**Start the all-in-one test supervisor**
 
 Use the generated FE and BE role directories or copy
 `novarocks-coordinator.example/` and `novarocks-worker.example/`. Load the fixture environment

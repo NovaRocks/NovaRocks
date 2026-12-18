@@ -29,16 +29,6 @@ pub struct QueryLifecycleFaultDirective {
     pub be_index: usize,
 }
 
-/// A runner-owned BE process fault released only after the coordinator reaches a
-/// stable lifecycle barrier. The phase trigger is deliberately separate from
-/// the BE action: the coordinator owns the phase marker while the harness owns
-/// process lifetime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KillBeAtLifecyclePhaseDirective {
-    pub be_index: usize,
-    pub phase: QueryLifecyclePhase,
-}
-
 /// A runner-owned BE process kill released once a runner-owned BE log shows a
 /// new matching line.
 ///
@@ -207,20 +197,6 @@ impl ImvStatelessLevel {
     }
 }
 
-/// One `novarocks_mv_resume_management` declaration, made the way an operator
-/// makes it.
-///
-/// The challenge and the isolated incarnation are only knowable at run time,
-/// from the status this process just issued, so a case cannot spell them out.
-/// The directive reads them back and then runs the real command; it invents
-/// nothing the operator would not have typed.
-#[derive(Debug, Clone)]
-pub struct MvResumeManagementDirective {
-    pub mv: String,
-    pub catalog: String,
-    pub database: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImvStatelessDirective {
     pub mv: String,
@@ -360,8 +336,6 @@ pub struct QueryMeta {
     /// Kill the original runner-owned coordinator after this statement completes,
     /// observe its exit, and launch its successor.
     pub kill_fe_after_step: bool,
-    /// One runner-owned, coordinator-only connector-cleanup fault token.
-    pub cleanup_fault: Option<String>,
     /// One bounded runner-owned fault for the next matching standard Iceberg
     /// REST publication request. The SQL case never names an operation id.
     pub publication_catalog_fault: Option<PublicationCatalogFaultDirective>,
@@ -395,9 +369,6 @@ pub struct QueryMeta {
     /// the coordinator to die at, instead of a phase whose marker belongs to
     /// one protocol.
     pub kill_fe_after_be_log_contains: Option<String>,
-    /// Inject a second valid-but-different participant snapshot at FE ingress
-    /// before ACK, proving same-identity conflicts fail closed.
-    pub terminal_snapshot_conflict_be_index: Option<usize>,
     /// One RFO-8R2 owner-local lifecycle fault. The first field names the
     /// stable arm and the second scopes it to one runner-owned BE.
     pub query_lifecycle_fault: Option<QueryLifecycleFaultDirective>,
@@ -410,10 +381,6 @@ pub struct QueryMeta {
     /// Typed outcome/source assertion for RFO-8R2 resilience cases. It is
     /// intentionally separate from `expect_error` and log assertions.
     pub query_lifecycle_structured_assertion: Option<QueryLifecycleStructuredAssertion>,
-    pub kill_query_at_lifecycle_phase: Option<QueryLifecyclePhase>,
-    /// Kill one BE only after FE has retained an immutable participant outcome
-    /// for the requested lifecycle phase.
-    pub kill_be_at_lifecycle_phase: Option<KillBeAtLifecyclePhaseDirective>,
     /// Before this step, resolve a REST-catalog table and write one real,
     /// deliberately unreferenced MinIO object below its data directory.
     pub iceberg_orphan_fixture: Option<String>,
@@ -434,11 +401,6 @@ pub struct QueryMeta {
     /// `Package`) — i.e. its lake-metadata is sufficient to reproduce
     /// current contents without relying on in-process incremental state.
     pub imv_stateless_rebuild: Option<ImvStatelessDirective>,
-    /// Retire a target's management barrier the way an operator does: read the
-    /// status this process issues, then declare the incarnation it names
-    /// isolated. It asserts the barrier was there, so a case cannot pass by
-    /// resuming a target nothing had closed.
-    pub mv_resume_management: Option<MvResumeManagementDirective>,
     /// Inspect the isolated REST target after publication and prove that every
     /// retained publication resolves B/D/L in current properties; count carried
     /// slot snapshots separately and reject document sidecar objects.
@@ -487,8 +449,6 @@ impl SqlErrorTier {
         }
     }
 }
-
-pub use novarocks_cluster_harness::QueryLifecyclePhase;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationCatalogAction {

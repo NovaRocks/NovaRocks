@@ -15,28 +15,38 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Retired declarations fail before a cast, calculation, or table write.
-
 -- query 1
--- @expect_trino_error=TYPE_NOT_FOUND,USER_ERROR
-CREATE TABLE ${case_db}.retired_n (id INTEGER, d DECIMAL(38,15), n LARGEINT) WITH (format_version = 3);
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SHOW CREATE SCHEMA reject_ice.reject_ns;
 
 -- query 2
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(DECIMAL '1.25' AS DECIMAL(38,15)) + CAST('170141183460469231731687303715884105727' AS LARGEINT);
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SHOW CREATE FUNCTION reject_ice.reject_ns.f;
 
 -- query 3
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(DECIMAL '1.25' AS DECIMAL(38,15)) - CAST('-170141183460469231731687303715884105728' AS LARGEINT);
+-- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
+SHOW TABLES FROM trc7_missing_catalog.reject_ns;
 
 -- query 4
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(1 AS DECIMAL(38,15)) * CAST(1 AS LARGEINT);
+-- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
+SHOW SCHEMAS FROM trc7_missing_catalog;
 
 -- query 5
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(1 AS DECIMAL(38,15)) / CAST(1 AS LARGEINT);
+-- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
+SHOW COLUMNS FROM trc7_missing_catalog.reject_ns.t;
 
 -- query 6
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(1 AS DECIMAL(38,15)) % CAST(1 AS LARGEINT);
+-- @expect_trino_error=CATALOG_NOT_FOUND,USER_ERROR
+DESCRIBE trc7_missing_catalog.reject_ns.t;
+
+-- query 7
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SHOW STATS FOR (SELECT 1 AS id);
+
+-- query 8
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SHOW CURRENT ROLES FROM reject_ice;
+
+-- query 9
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SHOW ROLE GRANTS FROM reject_ice;

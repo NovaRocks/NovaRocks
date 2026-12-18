@@ -973,20 +973,14 @@ mod tests {
     fn both_role_projections_share_one_manifest() {
         let manifest = ServerProviderManifest::seal().expect("server provider manifest");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let directory = tempfile::tempdir().expect("role configuration directory");
-        let prepare_config = |role, filename| {
+        let prepare_config = |role| {
             let mut config = NovaRocksConfig::default();
             config.cluster.role = role;
-            config.prepared_catalogs = Some(
-                config
-                    .catalog
-                    .prepare_with_env(role, &directory.path().join(filename), None, |_| None)
-                    .expect("role catalog preflight"),
-            );
+            config.prepared_catalogs = Some(PreparedCatalogDeployment::Static(Default::default()));
             config
         };
-        let fe_config = prepare_config(ClusterRole::Coordinator, "fe.toml");
-        let be_config = prepare_config(ClusterRole::Worker, "be.toml");
+        let fe_config = prepare_config(ClusterRole::Coordinator);
+        let be_config = prepare_config(ClusterRole::Worker);
         let filesystem = crate::composition::compose_connector_file_planning_resources(
             &fe_config,
             runtime.handle().clone(),

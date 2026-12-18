@@ -101,13 +101,6 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     assert!(!String::from_utf8(output.stdout).unwrap().contains(SECRET));
     assert!(!pair.runtime.path().join("data").exists());
     assert!(!pair.runtime.path().join("logs").exists());
-    assert!(
-        !pair
-            .runtime
-            .path()
-            .join("data/fe/novarocks/coordinator-state.sqlite")
-            .exists()
-    );
 
     let config = pair.fe_config.path().join("config.properties");
     let original = std::fs::read_to_string(&config).unwrap();
@@ -166,7 +159,7 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
     std::fs::write(config, original).unwrap();
 
     pair.release_fe();
-    let mut process = spawn_novarocks("fe", pair.fe_config.path(), &[]);
+    let mut process = spawn_novarocks("fe", pair.fe_config.path());
     let log = process.log_contents().unwrap();
     for expected in table.lines() {
         assert!(

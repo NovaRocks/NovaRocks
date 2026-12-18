@@ -102,18 +102,12 @@ def local_role_bindings(output, workspace):
         state = {"ports": choose_ports(LOCAL_RANGES, offset), "shared_secret": secrets.token_urlsafe(32)}
         text_file(output, state_path.name, json.dumps(state, sort_keys=True) + "\n")
     ports = state["ports"]
-    # Earlier worktrees reserved an additional loopback SQL port. Retire
-    # only that allocation after validating the entire existing binding.
-    previous = set(ports) == set(LOCAL_RANGES) | {"trino"}
-    if (not previous and set(ports) != set(LOCAL_RANGES)) or len(set(ports.values())) != len(ports):
+    if set(ports) != set(LOCAL_RANGES) or len(set(ports.values())) != len(ports):
         raise ValueError(f"invalid role port map in {state_path}")
     for key in ports:
         port(ports, key, 0)
     if not isinstance(state["shared_secret"], str) or not state["shared_secret"]:
         raise ValueError(f"missing role trust material in {state_path}")
-    if previous:
-        del ports["trino"]
-        text_file(output, state_path.name, json.dumps(state, sort_keys=True) + "\n")
     return state
 
 

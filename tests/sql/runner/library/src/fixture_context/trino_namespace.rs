@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{delta_identity_parts, render_delta_identity, replace_references};
-use crate::catalog_symbol::{mv_management_status_literals, quoted, trino_catalog_source};
+use crate::catalog_symbol::{quoted, trino_catalog_source};
 use crate::source_map::{SourceEdit, SourceMap};
 use anyhow::{Context, Result, ensure};
 use novarocks_sql_parser::{Span, ast::*, parser};
@@ -252,17 +252,20 @@ impl NamespaceFields<'_> {
     }
 
     fn call_namespaces(&mut self, call: &TrinoCall) {
-        if let Some([_, namespace, _]) = mv_management_status_literals(call)
-            && let LiteralKind::String(value) = &namespace.kind
+        let [_, schema, procedure] = call.name.parts.as_slice() else {
+            return;
+        };
+        if !schema.value.eq_ignore_ascii_case("system")
+            || !(procedure
+                .value
+                .eq_ignore_ascii_case("novarocks_imv_stateless_rebuild")
+                || procedure
+                    .value
+                    .eq_ignore_ascii_case("novarocks_mv_document_expiry"))
+            || call.arguments.iter().any(|arg| arg.name.is_none())
         {
-            self.call_literal(namespace, value, 0..value.len());
             return;
         }
-        if call.name.parts.len() != 3 || call.arguments.iter().any(|arg| arg.name.is_none()) {
-            return;
-        }
-        // Keep the original Spark CALL owner for supported and deliberately
-        // rejected procedure names. Only its named table literal is eligible.
         let mut tables = call.arguments.iter().filter(|arg| {
             arg.name
                 .as_ref()
@@ -283,19 +286,14 @@ impl NamespaceFields<'_> {
         let Some((qualifier, table)) = value.rsplit_once('.') else {
             return;
         };
-        let (start, namespace) = qualifier
-            .rsplit_once('.')
-            .map_or((0, qualifier), |(catalog, namespace)| {
-                (catalog.len() + 1, namespace)
-            });
         let simple = |name: &str| {
             !name.is_empty()
                 && name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         };
-        if simple(namespace) && simple(table) && (start == 0 || simple(&qualifier[..start - 1])) {
-            self.call_literal(literal, value, start..qualifier.len());
+        if simple(qualifier) && simple(table) {
+            self.call_literal(literal, value, 0..qualifier.len());
         }
     }
 

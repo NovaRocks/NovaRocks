@@ -17,7 +17,6 @@
 
 //! Typed materialized-view refresh lifecycle contracts.
 
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -40,49 +39,6 @@ pub struct RefreshRequest {
 #[derive(Clone, Debug)]
 pub struct RefreshPlan {
     pub contract: RefreshPlanContract,
-}
-
-#[derive(Clone, Debug)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-pub struct RefreshOutcome {
-    pub identity: novarocks_sql::compiler::MvIdentity,
-    pub target: MvTarget,
-    pub rows: Option<i64>,
-    pub base_snapshots: BTreeMap<String, i64>,
-    pub base_table_object_ids: BTreeMap<String, novarocks_connector_types::ConnectorTableObjectId>,
-    pub target_snapshot_id: Option<i64>,
-    pub backend_outcome: BackendRefreshOutcome,
-}
-
-#[derive(Clone, Debug)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-pub enum BackendRefreshOutcome {
-    StarRocks(StarRocksTableRefreshOutcome),
-    Iceberg(IcebergRefreshOutcome),
-}
-
-#[derive(Clone, Debug, Default)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-pub struct StarRocksTableRefreshOutcome {
-    pub completed_inside_execute: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-pub struct IcebergRefreshOutcome {
-    pub completed_inside_execute: bool,
 }
 
 #[derive(Clone)]
@@ -192,7 +148,6 @@ impl Error for RefreshError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mv::domain::model::MvStorageEngine;
 
     #[test]
     fn refresh_error_formats_message_with_kind() {
@@ -202,31 +157,6 @@ mod tests {
         assert_eq!(error.to_string(), "refresh planning failed");
     }
 
-    #[test]
-    fn storage_engine_maps_to_backend_name() {
-        assert_eq!(MvStorageEngine::StarRocks.as_sql_str(), "starrocks");
-        assert_eq!(MvStorageEngine::StarRocks.backend_name(), "starrocks");
-        assert_eq!(MvStorageEngine::Iceberg.as_sql_str(), "iceberg");
-        assert_eq!(MvStorageEngine::Iceberg.backend_name(), "iceberg");
-        let err = MvStorageEngine::from_sql_str("starrocks").unwrap_err();
-        assert!(err.contains("storage_engine='starrocks'"), "err={err}");
-        assert_eq!(
-            MvStorageEngine::from_sql_str("iceberg").unwrap(),
-            MvStorageEngine::Iceberg
-        );
-        // Regression assertion: the legacy `"managed"` alias is no longer
-        // accepted after the catalog rename. Do not change to "starrocks"
-        // here — that's a valid value and would make the unwrap_err() panic.
-        assert!(
-            MvStorageEngine::from_sql_str("managed")
-                .unwrap_err()
-                .contains("unknown materialized view storage_engine"),
-        );
-        assert_eq!(
-            MvStorageEngine::from_sql_str("duckdb").unwrap_err(),
-            "unknown materialized view storage_engine `duckdb`"
-        );
-    }
     #[test]
     fn refresh_compile_projection_preserves_the_original_analysis_code() {
         use novarocks_functions::{FunctionBindingError, FunctionOverloadId};

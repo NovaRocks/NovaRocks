@@ -78,16 +78,23 @@ fn graph(
     };
     LocalProgramGraph::try_new(
         vec![
-            ProgramNode::new(
-                10,
+            ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::Values {
                     values: values.clone(),
                 },
                 layout.clone(),
             ),
-            ProgramNode::new(11, ProgramNodeKind::Values { values }, layout.clone()),
-            ProgramNode::new(
-                20,
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
+                ProgramNodeKind::Values { values },
+                layout.clone(),
+            ),
+            ProgramNode::new_local(
+                ProgramNodeId::new(2),
+                vec![],
                 ProgramNodeKind::Join {
                     left: ProgramNodeId::new(0),
                     right: ProgramNodeId::new(1),
