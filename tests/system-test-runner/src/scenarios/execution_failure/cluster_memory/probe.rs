@@ -83,8 +83,17 @@ impl Probe {
         self.loads()
             .into_iter()
             .flat_map(|load| load.queries)
-            .map(|query| {
+            .enumerate()
+            .map(|(index, query)| {
                 let mut spec = observed_statement(&query.sql);
+                if self == Self::Drain && index == 0 {
+                    spec.faults.push((pool_drain::SOURCE, pool_drain::HOLD));
+                    spec.observations.push((
+                        pool_drain::SOURCE,
+                        ObservationAction::ExchangeSnapshot.as_str(),
+                        None,
+                    ));
+                }
                 if self != Self::Process {
                     spec.observations
                         .push((0, ObservationAction::ExchangeSnapshot.as_str(), None));
@@ -285,7 +294,7 @@ fn stream(log: &str, stdout: bool) -> Result<&str> {
         .context("missing managed log streams")?;
     Ok(if stdout { out } else { err })
 }
-fn since<'a>(snapshot: &'a str, earlier: &str, stdout: bool) -> Result<&'a str> {
+pub(super) fn since<'a>(snapshot: &'a str, earlier: &str, stdout: bool) -> Result<&'a str> {
     let current = stream(snapshot, stdout)?;
     let prefix = stream(earlier, stdout)?;
     current
@@ -294,11 +303,15 @@ fn since<'a>(snapshot: &'a str, earlier: &str, stdout: bool) -> Result<&'a str> 
 }
 
 fn lines(log: &str) -> Vec<Value> {
+    records(log, &[EXCHANGE_SNAPSHOT, ROOT_QUEUE_PROGRESS])
+}
+
+pub(super) fn records(log: &str, markers: &[&str]) -> Vec<Value> {
     log.lines()
         .filter_map(|line| {
             let mut parts = line.split_ascii_whitespace();
             let marker = parts.next()?;
-            if marker != EXCHANGE_SNAPSHOT && marker != ROOT_QUEUE_PROGRESS {
+            if !markers.contains(&marker) {
                 return None;
             }
             let mut fields = json!({"marker":marker});
@@ -319,7 +332,7 @@ pub(super) fn num(row: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("missing {key} in {row}"))
 }
 
-fn pause_for(context: &ScenarioContext, duration: Duration) -> Result<()> {
+pub(super) fn pause_for(context: &ScenarioContext, duration: Duration) -> Result<()> {
     thread::sleep(
         context
             .remaining("observe original memory workload")?
@@ -351,6 +364,10 @@ impl Probe {
         let initial_fe = context.handle().fe_log_contents()?;
         let mut clients: Vec<Client> = Vec::new();
         let mut paused = None;
+        let mut held_token = None;
+        let source = (load.name == "drain")
+            .then(|| context.handle().be_current_log_contents(pool_drain::SOURCE))
+            .transpose()?;
         let origin = Instant::now();
         let mut launch_clock = origin;
         let mut result = (|| {
@@ -456,7 +473,18 @@ impl Probe {
                 }
                 h.timeline
                     .push(json!({"event":"submit","client":i,"us":origin.elapsed().as_micros()}));
-                clients.push(Client::begin(context, intent.take(offset + i)?, pause)?);
+                let selected = intent.take(offset + i)?;
+                if source.is_some() && i == 0 {
+                    held_token = Some(selected.token.clone());
+                }
+                clients.push(Client::begin(context, selected, pause)?);
+                if let Some(source) = source.as_deref()
+                    && i == 0
+                {
+                    let dispatch =
+                        pool_drain::await_dispatch(context, &clients[0], check, source, &initial)?;
+                    h.timeline.push(json!({"event":"dispatch","stream":dispatch,"us":origin.elapsed().as_micros()}));
+                }
                 if query.pause {
                     let (pages, rows) = paused
                         .as_ref()
@@ -476,13 +504,40 @@ impl Probe {
                         paused.take().unwrap().1.send(())?;
                     }
                 } else if paused.is_some() {
+                    ensure!(
+                        clients.iter().all(|c| !c.reader.is_finished()),
+                        "drain client exited before release"
+                    );
                     let log = context.handle().be_current_log_contents(0)?;
                     let fresh = since(&log, &initial, true)?;
                     if fresh.contains("event=growth_park ")
-                        || clients.iter().skip(1).all(|c| c.reader.is_finished())
+                        && let Some(binding) =
+                            context.handle().selected_execution_observation_binding(
+                                0,
+                                ObservationAction::ExchangeSnapshot.as_str(),
+                                &clients[2].selected.token,
+                                None,
+                            )?
                     {
-                        h.timeline.push(json!({"event":"resume","us":origin.elapsed().as_micros(),"observed":lines(fresh).len()}));
-                        paused.take().unwrap().1.send(())?;
+                        ensure!(
+                            binding.attempt_id == 1
+                                && binding.worker_process_id == check.workers[0].to_string(),
+                            "unexpected aggregate binding"
+                        );
+                        let events = lines(fresh);
+                        let id = json!([binding.query_id_hi, binding.query_id_lo]);
+                        if let Some(park) =
+                            pool_drain::live_park(&events, &binding.worker_process_id, &id)?
+                        {
+                            h.timeline.push(json!({"event":"resume","us":origin.elapsed().as_micros(),"observed":events.len(),"park":park}));
+                            pool_drain::release(
+                                context,
+                                held_token.as_deref().context("missing sender")?,
+                                false,
+                            )?;
+                            held_token = None;
+                            paused.take().unwrap().1.send(())?;
+                        }
                     }
                 }
                 pause_for(context, Duration::from_millis(25))?;
@@ -490,6 +545,9 @@ impl Probe {
             check.read(context, origin, &mut h.samples)?;
             Ok(())
         })();
+        if let Some(token) = held_token {
+            result = combine(result, pool_drain::release(context, &token, true));
+        }
         drop(paused);
         let aborting = result.is_err();
         for (index, client) in clients.into_iter().enumerate() {
@@ -718,40 +776,44 @@ impl History {
                 && row["query_low"] == low
                 && row["parks"] == "1"
         }) {
-            ensure!(
-                num(park, "remaining_bytes")? > 0
-                    && num(park, "registration_q")? >= num(park, "registration_e")?
-                    && num(park, "attempt")? == 1
-                    && park["process"] == self.cycles[0]["process"],
-                "growth not restricted {park}"
-            );
-            let end = self
-                .events
-                .iter()
-                .find(|row| {
-                    row["growth_id"] == park["growth_id"]
-                        && (row["event"] == "growth_allowed" || row["event"] == "growth_abandoned")
-                })
-                .context("no end for original growth")?;
-            for key in [
-                "process",
-                "stage",
-                "task",
-                "operator",
-                "remaining_bytes",
-                "query_high",
-                "query_low",
-            ] {
-                ensure!(
-                    !park[key].is_null() && park[key] == end[key],
-                    "registration changed"
-                );
-            }
-            let (start, finish) = (num(park, "at_ns")?, num(end, "at_ns")?);
-            ensure!(finish > start, "nonpositive park interval");
-            windows.push((start, finish, end["event"] == "growth_allowed"));
+            windows.push(self.window(park)?);
         }
         Ok(windows)
+    }
+
+    pub fn window(&self, park: &Value) -> Result<(u64, u64, bool)> {
+        ensure!(
+            num(park, "remaining_bytes")? > 0
+                && num(park, "registration_q")? >= num(park, "registration_e")?
+                && num(park, "attempt")? == 1
+                && park["process"] == self.cycles[0]["process"],
+            "growth not restricted {park}"
+        );
+        let end = self
+            .events
+            .iter()
+            .find(|row| {
+                row["growth_id"] == park["growth_id"]
+                    && (row["event"] == "growth_allowed" || row["event"] == "growth_abandoned")
+            })
+            .context("no end for original growth")?;
+        for key in [
+            "process",
+            "stage",
+            "task",
+            "operator",
+            "remaining_bytes",
+            "query_high",
+            "query_low",
+        ] {
+            ensure!(
+                !park[key].is_null() && park[key] == end[key],
+                "registration changed"
+            );
+        }
+        let (start, finish) = (num(park, "at_ns")?, num(end, "at_ns")?);
+        ensure!(finish > start, "nonpositive park interval");
+        Ok((start, finish, end["event"] == "growth_allowed"))
     }
     fn validate(&self, check: &Check, Layout(bound, h, _): Layout, node: usize) -> Result<()> {
         let p = bound * MIB * 9 / 10;
