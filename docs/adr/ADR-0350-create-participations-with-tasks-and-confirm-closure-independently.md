@@ -1,5 +1,5 @@
 ---
-id: ADR-0349
+id: ADR-0350
 title: "Create participations with tasks and confirm closure independently"
 domain: [distributed-query-lifecycle, memory-governance]
 status: active

@@ -867,7 +867,7 @@ pub enum FilterSeal {
 }
 
 #[derive(Debug)]
-// Design: ADR-0349 (docs/adr/ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md)
+// Design: ADR-0350 (docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)
 pub struct ParticipationCore {
     identity: ParticipationRef,
     generation: NonZeroU64,

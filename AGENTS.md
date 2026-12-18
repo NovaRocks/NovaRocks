@@ -305,7 +305,7 @@ SQL client
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
   `effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
   普通发送在原期限内等连接就绪，按原参与发送历史中止。`rpc/data_runtime/subscription.rs`
-  为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0349。
+  为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0350。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
@@ -886,7 +886,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    每个参与一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
 5. Release 和 Abort 在参与封闭时确认。最终计数由原 Task 实际停止后发布。
    关闭已确认且计数齐备时，有需求的运行时过滤器信息按参与共用一次
-   `GetFinalParticipationInfo` 短读。详见 [ADR-0349](docs/adr/ADR-0349-create-participations-with-tasks-and-confirm-closure-independently.md)。
+   `GetFinalParticipationInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，由 Query Application 原语句 owner
    续接 RPC `AbortParticipation`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
    PROCESSLIST 在准入时 typed 拒绝。取消不代替原本地编排、远端 Unknown publication
