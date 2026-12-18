@@ -84,7 +84,7 @@ Known limits:
 
 Application ownership, dependency direction, logical-execution lifecycle and
 the separation between responsibility, output, and resource release are
-described in the [application domains guide](docs/guides/architecture/application-domains.md).
+described in the [application domains guide](docs/zh/developer-guide/architecture/application-domains.md).
 
 ### Coordinator and Worker Roles
 
@@ -257,7 +257,7 @@ See the [suite index](tests/sql/correctness/README.md) for coverage and the
 
 The root workspace builds the FE/BE runtime, the Iceberg Connector, and
 the suspended Paimon Connector contract and binding crate without a StarRocks
-server toolchain. Use the [test workflow](docs/guides/development/test-governance.md)
+server toolchain. Use the [test workflow](docs/zh/developer-guide/testing/test-governance.md)
 to prepare the workspace and run owner-specific tests.
 
 ```bash

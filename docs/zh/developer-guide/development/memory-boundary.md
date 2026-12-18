@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # Memory 核心边界
 
 `novarocks/resource/memory`（`novarocks-memory`）承载不依赖执行载体的内存责任、容量与生命周期事实。核心的 normal dependency closure 为空。Arrow、SQL、调度器与 async runtime 均由各自应用或适配 owner 持有。
@@ -24,14 +43,14 @@ driver 通过 `run_with_boundaries` 借用 `MemoryContextGuard`，在步界读�
 `set_bytes` 提高余额前核对完整目标及差额，
 `try_set_bytes` 额外检查池余量。真实分配在原同步范围内抵扣，退出退余，释放按原来源退款。
 节点与 Query 的未兑现汇总已包含在已计中。Exchange 授信和 Root 发送位置只控制协议窗口。
-即使已经 ACK，存活的发送别名仍持有真实分配。见 [ADR-0337](../../adr/ADR-0337-account-query-growth-before-allocation.md)。
+即使已经 ACK，存活的发送别名仍持有真实分配。见 [ADR-0337](../../../adr/ADR-0337-account-query-growth-before-allocation.md)。
 
 例如旧表占 64 KiB，新表登记 96 KiB 后峰值为 160 KiB。实际分配 80 KiB，
 操作结束退回剩余 16 KiB，已计为 144 KiB。旧表释放后剩下 80 KiB。
-见 [增长与嵌套绑定测试](../../../novarocks/resource/memory/tests/it/query_context.rs)、
-[异步绑定测试](../../../novarocks/resource/memory/tests/it/attribution_future_scope.rs)、
-[实例峰值测试](../../../novarocks/execution/kernel/src/runtime/task_measurements/instance_tests.rs)
-与 [ADR-0339](../../adr/ADR-0339-name-memory-contexts-by-lifetime.md)。
+见 [增长与嵌套绑定测试](../../../../novarocks/resource/memory/tests/it/query_context.rs)、
+[异步绑定测试](../../../../novarocks/resource/memory/tests/it/attribution_future_scope.rs)、
+[实例峰值测试](../../../../novarocks/execution/kernel/src/runtime/task_measurements/instance_tests.rs)
+与 [ADR-0339](../../../adr/ADR-0339-name-memory-contexts-by-lifetime.md)。
 
 ## 池满与物理压力
 
@@ -47,7 +66,7 @@ Task 子树达到 1 MiB 的 driver 停止新摄取。登记后复查余量、保
 `pressure::decide` 从进程布局和同阶段样本推导有效容量。仅校正和本地保护扣除未兑现余额。
 Worker 抓取读取最近完成周期的分配器样本及原时间，实时池和缓存指标各自取样。
 系统分配器下保留池等待和 FE 仲裁，缺少 jemalloc 物理校正、回收及进程兜底。
-见 [ADR-0345](../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
+见 [ADR-0345](../../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
 
 ## 稳定归属与残留
 
@@ -58,7 +77,7 @@ Worker 抓取读取最近完成周期的分配器样本及原时间，实时池�
 
 ## 分配归属与进程观测
 
-Server 的 `GLOBAL` 已安装 `AttributingAllocator<Jemalloc>`；`--no-default-features` 使用同一协议的 `AttributingAllocator<System>` 诊断构建。`CountingAllocator` 保留为进程计数对照，`AllocatorSnapshot` 原字段继续有效。选择在链接期固定，jemalloc 配置、RSS/cgroup 和读数质量由 [ADR-0163](../../adr/ADR-0163-jemalloc-process-allocator-and-cgroup-memory-bound.md) 保持独立。
+Server 的 `GLOBAL` 已安装 `AttributingAllocator<Jemalloc>`；`--no-default-features` 使用同一协议的 `AttributingAllocator<System>` 诊断构建。`CountingAllocator` 保留为进程计数对照，`AllocatorSnapshot` 原字段继续有效。选择在链接期固定，jemalloc 配置、RSS/cgroup 和读数质量由 [ADR-0163](../../../adr/ADR-0163-jemalloc-process-allocator-and-cgroup-memory-bound.md) 保持独立。
 
 请求 <512 B 只计进程 small 段，不读 TLS。≥512 B 保持原对齐，在用户请求尾部增加 8 B token。tagged 请求事实包含实际尾部。底层 allocate/free/realloc 使用匹配的 Layout，失败保留旧块和原事实。普通小对象跨入 tagged 时依序使用 explicit、ambient、unattributed。
 
@@ -76,19 +95,19 @@ TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、
 
 进程 small/tagged 计数、三类 tagged/R1 small、按角色的 unattributed、有符号盲区和对账、metadata 估计及绑定线程数分列。按查询/服务观测区另报容量、active、residual retained、pending reclaim，残留保留记录上的 tagged 与 R1 small 字节分别展示。RSS/cgroup/jemalloc 与请求/责任事实不能相加。池、Query 和残留 gauge 读取实时计数。
 
-完整合同见 [ADR-0167](../../adr/ADR-0167-size-banded-allocation-attribution.md) 与其部分替代 [ADR-0197](../../adr/ADR-0197-observation-owner-shards-and-coverage-shadow.md)，验证入口见 [memory tests](../../../novarocks/resource/memory/tests/README.md)。当前阶段仅维护功能与数据正确性，归属/资金测量载体已退出；历史 Linux 成本结论仍只能按其原输入和版本解释，不能补为当前通过。Loom/Miri 与 unsafe 地址、别名和生命周期要求保留；本地 smoke、模型完成及文档检查不代替 Miri 地址验证。分片的争用收益尚未测量，线程选片正确不证明性能收益。
+完整合同见 [ADR-0167](../../../adr/ADR-0167-size-banded-allocation-attribution.md) 与其部分替代 [ADR-0197](../../../adr/ADR-0197-observation-owner-shards-and-coverage-shadow.md)，验证入口见 [memory tests](../../../../novarocks/resource/memory/tests/README.md)。当前阶段仅维护功能与数据正确性，归属/资金测量载体已退出；历史 Linux 成本结论仍只能按其原输入和版本解释，不能补为当前通过。Loom/Miri 与 unsafe 地址、别名和生命周期要求保留；本地 smoke、模型完成及文档检查不代替 Miri 地址验证。分片的争用收益尚未测量，线程选片正确不证明性能收益。
 
 ## 执行结构的独立持有
 
 递归类型、schema 与投影的构造责任由实际 BE 作者承担，FE 保持纯构造。独立 FVT/child/field/schema 的小型 storage hold 只保活自己的有限结构；它不授予下一次分配权，也不能把整个 query 或构造主账挂在晚到引用上。共享不可变对象不重计 payload，真实最后引用退出才释放相应责任。此接缝与 allocator 归属、RSS 和 M07 result window 分别成立。
 
-使用方式见 [执行类型与构造责任](typed-execution-types.md)，长期裁决见 [ADR-0176](../../adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)。文档不代替实际 producer/consumer、原拒绝和最后引用退出的功能验证。
+使用方式见 [执行类型与构造责任](typed-execution-types.md)，长期裁决见 [ADR-0176](../../../adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)。文档不代替实际 producer/consumer、原拒绝和最后引用退出的功能验证。
 
 ## 容量检查与工具链升级
 
 修改容量检查前，先核对调用方使用的单位。编解码按公开条目、长度和操作数预检，显式扩容按实际请求检查，外部库的普通暂存量允许估计。已有容器的 `capacity()` 只描述元素容量。不要把标准库的私有布局或一次测得的峰值用作硬上限。实际分配、查询越限与最后释放仍由原作用域观察。
 
-升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0342](../../adr/ADR-0342-base-resource-limits-on-public-inputs.md)。
+升级时在工作树根目录核对 `rustup show active-toolchain`、`rustc -Vv` 和 `cargo -Vv`，复验容量边界、原错误、别名与释放。工具链身份保留在构建记录中。直接依赖的来源检查仍需单独核对。见 [ADR-0342](../../../adr/ADR-0342-base-resource-limits-on-public-inputs.md)。
 
 ## 依赖方向的 review
 
@@ -98,4 +117,4 @@ TLS 是无需析构的 const `Cell`，线程只有一个 Q=1 MiB 槽。切槽、
 - 核心 dev closure 不引入 `novarocks-*`、`arrow*` 或 `tokio`，中立测试工具可以进入；从 dev 根边进入后继续审查 helper 的 normal 传递闭包及可选能力。
 - build dependency 只取得构建宿主能力；不要将它与产品 normal 能力或 dev 隔离混为一谈。
 
-边界由 crate 结构与 review 维持，CI 不做依赖边界检查。图本身也不能判断一个只用算术实现的策略是否属于核心，更不能代替生命周期、并发和地址安全验证。依赖治理的职责与取舍见 [ADR-0190](../../adr/ADR-0190-dependency-direction-by-structure-and-review.md)；crate 隔离原则见 [ADR-0058](../../adr/ADR-0058-crate-boundaries-enforce-isolation-not-source-shape-guards.md)。
+边界由 crate 结构与 review 维持，CI 不做依赖边界检查。图本身也不能判断一个只用算术实现的策略是否属于核心，更不能代替生命周期、并发和地址安全验证。依赖治理的职责与取舍见 [ADR-0190](../../../adr/ADR-0190-dependency-direction-by-structure-and-review.md)；crate 隔离原则见 [ADR-0058](../../../adr/ADR-0058-crate-boundaries-enforce-isolation-not-source-shape-guards.md)。

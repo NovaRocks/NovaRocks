@@ -1,6 +1,25 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # 执行类型、来源投影与构造责任
 
-长期裁决见 [ADR-0176](../../adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)。本指南说明调用方如何选择已有类型 API；功能验收与性能结论由实际验证材料提供。
+长期裁决见 [ADR-0176](../../../adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)。本指南说明调用方如何选择已有类型 API；功能验收与性能结论由实际验证材料提供。
 
 ## 先选择事实作者
 
@@ -23,7 +42,7 @@ compiled package 的 writer 专有配额、来源核算与兼容边界见 [Compi
 
 纯 FE 入口保持已有结构限额、取消与 deadline 控制，不提供 memory creator。调用方选择纯入口时传 `None`，不能创建无限配额、成功 no-op scope 或 FE query lease 来满足类型签名。
 
-BE 已有 owner 提供 `ValueSchemaCreationFactory<H>`。一次实体或操作通过 `begin_scope` 获得 `ValueSchemaCreationScope<H>`；该 scope 在作者分配前处理 `request_layout` 或有根据的 `observe_opaque_upper_bound`。需要观察 scope 自身 holder 时使用 `begin_scope_observed`，其观察错误和 creator 错误仍是两种原始类型。第三方内部对象的有界估计遵循 [ADR-0170](../../adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)，不另建容器布局副本。
+BE 已有 owner 提供 `ValueSchemaCreationFactory<H>`。一次实体或操作通过 `begin_scope` 获得 `ValueSchemaCreationScope<H>`；该 scope 在作者分配前处理 `request_layout` 或有根据的 `observe_opaque_upper_bound`。需要观察 scope 自身 holder 时使用 `begin_scope_observed`，其观察错误和 creator 错误仍是两种原始类型。第三方内部对象的有界估计遵循 [ADR-0170](../../../adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)，不另建容器布局副本。
 
 `storage_lifetime` 是小型有限责任保活，不能授权后续 allocation。独立 schema、field、child、FVT 或 Arrow 投影引用必须保留实际 backing 所需的责任；不持有整个 query、factory 或无关主账。持有对象按原 owner 回收，不能在 terminal/cancel 发布时提前归还。临时 expected 类型和只用于比较的拥有对象优先改为借用原完整声明；确实创建临时结构时使用临时 scope，不能让准备产物保留它。
 

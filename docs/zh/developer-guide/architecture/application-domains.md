@@ -21,13 +21,13 @@ under the License.
 
 本文是修改 NovaRocks FE/BE 应用层时的入口指南。它说明谁拥有可变
 状态、谁决定重试、谁交付结果、谁收敛资源；它不是 wire 协议或 Connector
-实现指南。架构裁决以 [ADR-0144](../../adr/ADR-0144-application-domains-follow-stable-ownership-seams.md)、
-[ADR-0145](../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
-[ADR-0161](../../adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)、
-[ADR-0198](../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)、
-[ADR-0340](../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md) 和
-[ADR-0147](../../adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
-为准；执行与句柄词汇遵循 [ADR-0216](../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
+实现指南。架构裁决以 [ADR-0144](../../../adr/ADR-0144-application-domains-follow-stable-ownership-seams.md)、
+[ADR-0145](../../../adr/ADR-0145-freeze-query-semantics-before-attempt-access.md)、
+[ADR-0161](../../../adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)、
+[ADR-0198](../../../adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md)、
+[ADR-0340](../../../adr/ADR-0340-query-failure-isolation-and-bounded-waits.md) 和
+[ADR-0147](../../../adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
+为准；执行与句柄词汇遵循 [ADR-0216](../../../adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)。
 Task 的 wire/lifecycle、创建载体、按 identity 重放与一次激活以 ADR-0161 为准。
 ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路径退役后的组合，
 不构成整族分布式验收或最终验证完成证明。ADR 保持 implementation pending，已记录失败仍须单独处置。
@@ -52,8 +52,9 @@ Statistics 的 Action 与只读入口在 Frontend 的
 `novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
 编排，数据步骤借共享分布式计算，控制/publication 由相应原 Source 推进；
 `query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。FE 的
-`novarocks/server/coordinator/src/mv/service.rs` 组装就绪检查、Provider activation 与领域服务，
-`novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
+[Coordinator MV 服务](../../../../novarocks/server/coordinator/src/mv/service.rs)组合改写、Provider 激活和[领域服务](../../../../novarocks/maintenance/mv/src/service.rs)。
+[进程内改写索引](../../../../novarocks/maintenance/mv/src/rewrite_index.rs)保存候选，使用时仍须按本条语句验证湖上状态。
+
 未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终分布式接线、全工作区验证和
 失败处置仍须逐项取证。
 
@@ -111,7 +112,7 @@ predicate 或恢复承诺。无法证明 credential/delegation 覆盖冻结对�
 执行资格；实际签名的消费节点持有进程级 `StorageAuthority`，按需取得或续期材料，并可在
 等价的 catalog generation、scope 和能力路径下跨查询复用。FE 的 metadata principal
 与 BE 的数据访问 principal 分开；FE 不下发执行 secret，也没有跨节点轮换屏障。见
-[ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)。
+[ADR-0151](../../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)。
 
 外部效果会改变观察边界。执行跨过创建、提交或发布等不可逆效果后，后续 descriptor
 观察必须使用新的 request/provider scope；不得让 effect 前的 catalog/metadata cache 把
@@ -127,7 +128,7 @@ effect 后的验证伪装成同一次观察。
 两个表达式 crate 的生产依赖止于 Functions、中立契约和 Arrow。关系调用及 writer 物化输入
 使用原关系上下文，函数绑定由 wire 修订号 27 的 package 表共享。FE 的必需常量经同一纯编译
 入口接受零端口单根单元，并沿原语句工作范围调用 Execution 的求值器。见
-[ADR-0238](../../adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
+[ADR-0238](../../../adr/ADR-0238-self-contained-expression-units-and-explicit-environments.md)。
 
 `novarocks/execution/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
 和 binding requirements 都是静态事实，不持有 scan、writer、Connector 或异步运行能力。
@@ -142,13 +143,13 @@ Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继�
 Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入需求后才可开放；
 失败不能伪装成正常撤回。每个 Participation 使用一条服务端覆盖观察流。订阅携带非零
 generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前缀。
-见 [ADR-0315](../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
+见 [ADR-0315](../../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
 
 `novarocks/worker/src/control_runtime/preparation.rs` 按实际准备线程排队，接管一次并允许撤回。
 任务已安装或终止时，仍须按原工作观察输入和临时数据的实际释放。
 FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留原位置。
 安装、终止证据或永久放弃才归还。成员登记不再携带准备位置。
-见 [ADR-0335](../../adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)。
+见 [ADR-0335](../../../adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)。
 
 这些路径说明当前所有权边界，最终验收仍须按下文分层报告实际测试证据。
 
@@ -199,7 +200,7 @@ FE 在启动写出前登记有限的未接收产物责任。BE seal 前建立稳
 session。进程崩溃可能丢失清单，不承诺确定回收。分离工作不获得新的删除权。
 原操作只清理其有权删除的准确对象。无表锚 CTAS 扫描已退役。
 显式 `ALTER TABLE … EXECUTE remove_orphan_files` 根据原表、固定保留期、完整有效集合与目录保护
-筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../../zh/user-guide/connectors/iceberg/maintenance.md)。
+筛选候选对象。每次真实的批删或单文件调用另须取得原语句授权，见[维护指南](../../user-guide/connectors/iceberg/maintenance.md)。
 
 资源只有实际 owner：CPU pool 拥有 worker 和队列，Transport 拥有 process/target 的
 queued bytes/items，Workload 持有原语句许可并观察仍活结果字节。完整 D 与原 factory
@@ -234,14 +235,14 @@ Unknown 保留原 journal、未决对象和仍活数据，已实际退出的物�
 受终止期限约束。正常分页背压和单纯等待远端事实不计入本地清理。
 BE 的 `local_activity.rs` 只调整本地观察与排空集合，退出未决不触发提前退休。
 Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒，不能重复启动该阶段。
-执行与内存责任持续到真实退出，见[分离工作排查](../../zh/user-guide/administration/metrics-migration.md#按查询定位)。
+执行与内存责任持续到真实退出，见[分离工作排查](../../user-guide/administration/metrics-migration.md#按查询定位)。
 
 ## 构造、关闭与验证
 
 Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
-关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../../zh/user-guide/administration/lifecycle.md#启停顺序)。
+关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../../user-guide/administration/lifecycle.md#启停顺序)。
 all-in-one 沿用相同角色，不增加进程内直调路径。
 
 验证必须分层报告：crate/contract guard 证明依赖和构造边界；focused test 证明具体 owner

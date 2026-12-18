@@ -28,7 +28,7 @@ under the License.
 - [开发者手册](zh/developer-guide/README.md)面向贡献者。说明模块责任、源码入口、验证方法和贡献流程。
 - [架构决策](adr/README.md)和[技术博客](blog/)独立维护。历史文章中的能力描述有版本背景，当前产品说明以代码和验证为准。
 - `docs/guides/` 中的现有专题按章节迁移。新手册使用 `docs/zh/user-guide/` 和 `docs/zh/developer-guide/`。目录入口为 `README.md`，其余页面和目录使用英文 `kebab-case`。英文译文可发布时再在 `docs/en/` 使用相同相对路径，不建空页。
-- 测试输入、独立预期和工具随消费它们的测试维护，例如 [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](guides/development/test-governance.md)。
+- 测试输入、独立预期和工具随消费它们的测试维护，例如 [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](zh/developer-guide/testing/test-governance.md)。
 - 设计、计划和交接材料按[仓库工作流约定](../AGENTS.md#12-project-development-workflow-and-knowledge-base)和 [Workbench 工作流契约](../.agents/skills/workbench/skills/workbench/references/workflow-contract.md)存入项目文档根 `DOC_ROOT` 的 `workflow/` 子目录。优先使用当前请求或已有记录指定的文档根，没有可用记录时回退到 `docs/workbench/`。不要在手册中放入计划、临时验证记录或私有路径。
 - 不在 `docs/` 下新增顶层的 `testing/`、`workflow/` 或 `superpowers/`。如需整理旧 `docs/design/`，其中只保留 `specs/` 和 `plans/` 两个一级目录。
 

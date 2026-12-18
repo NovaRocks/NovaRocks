@@ -14,7 +14,7 @@ provenance:
   - "discussion: 2026-11-12 Rust test organization methodology: placement, dependency direction, fixtures and growth"
   - "discussion: 2026-11-17 finalization after the cross-owner, white-box tree and integration target pilots"
 code-anchors:
-  - "docs/guides/development/rust-test-organization.md (operating rules and placement procedure)"
+  - "docs/zh/developer-guide/testing/rust-test-organization.md (operating rules and placement procedure)"
   - "novarocks/value-arrays/src/storage/mod.rs (single cfg(test) tests entry in a production module)"
   - "novarocks/value-arrays/src/storage/tests.rs (white-box test file outside the production file)"
   - "novarocks/functions/src/cast/tests.rs (root of a white-box test tree whose topics live in cast/tests/)"
@@ -38,7 +38,7 @@ code-anchors:
 
 ## 背景与执行事实
 
-操作规则在 `docs/guides/development/rust-test-organization.md`。本条记录这些规则背后的模型和裁决。
+操作规则在 [Rust 测试组织](../zh/developer-guide/testing/rust-test-organization.md)。本条记录这些规则背后的模型和裁决。
 本条随试行规则在 PR #1304 合入，经三个试点（PR #1307 跨 owner 归位与接缝、PR #1308 白盒测试树、PR #1313 集成目标）后原地定稿。
 
 **Cargo 给出的四种位置，各有不同的可见性与链接代价。**

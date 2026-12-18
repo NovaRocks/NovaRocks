@@ -19,6 +19,8 @@ under the License.
 
 # Baseline unit-test repair and Paimon test suspension
 
+> 历史记录，仅说明下文所列版本和输入。当前验证流程见[选择测试](../README.md)和[测试治理](../test-governance.md)。
+
 This follow-up starts from origin/main `4c6df1089` after PR #1215. The user
 requested repair of its exact 26 recorded component failures and suspension of
 NovaRocks Paimon tests without deleting their assets. The earlier G2 raw FAIL

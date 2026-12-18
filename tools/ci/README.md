@@ -189,7 +189,7 @@ to an owner domain or the full Workspace. SQL and System use the plan's declared
 functionality plus exact members selected by changed native inputs and explicit
 container explanations. The native runners list every selection reason and retain
 paused members. Use the version 1 `novarocks-verification` declaration format in
-the [test governance guide](../../docs/guides/development/test-governance.md#功能声明发现与开发入口).
+the [test governance guide](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口).
 
 Admission uses its own enabled regular collection and current-attempt merge-group
 evidence. Joint full verification owns regression discovery outside the declared
@@ -292,7 +292,7 @@ subsequent invocation checks its actual template against those inputs.
 [dispositions.json](baselines/dispositions.json) supplies expiring, owned exact SQL
 failure fingerprints and quarantine records. It does not rewrite raw failures or
 excuse missing execution, diagnostic-only verification or cleanup violations.
-[Layer rules](../../docs/guides/development/test-governance.md#三层验证与证据组合)
+[Layer rules](../../docs/zh/developer-guide/testing/test-governance.md#三层验证与证据组合)
 define eligible evidence and conclusion wording. Local paths and local admission
 rehearsals remain local. Formal current-attempt evidence comes only from the
 Admission workflow and its GitHub check; cross-run formal reuse is not enabled.
@@ -392,8 +392,8 @@ for test in tools/ci/tests/verification-*-test.py; do python3 "$test" || exit 1;
 ## Dependency and lint policy
 
 Dependency direction belongs to crate structure and review, following the
-[SPI](../../docs/guides/development/spi-boundary.md) and
-[Memory](../../docs/guides/development/memory-boundary.md) guides and
+[SPI](../../docs/zh/developer-guide/development/spi-boundary.md) and
+[Memory](../../docs/zh/developer-guide/development/memory-boundary.md) guides and
 [ADR-0190](../../docs/adr/ADR-0190-dependency-direction-by-structure-and-review.md). CI does not add dependency-boundary,
 source-shape or product-prerequisite checks.
 

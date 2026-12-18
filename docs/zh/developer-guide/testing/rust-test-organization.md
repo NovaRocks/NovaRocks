@@ -22,7 +22,7 @@ under the License.
 本指南回答写一个 Rust 测试之前的四个问题：它放在哪个 crate 的哪个位置，它可以依赖谁，它的输入由谁提供，
 以及它怎样加进已有的测试而不是另起一个文件。改动代码时碰到旧布局的测试，怎样把它迁到这套规则下，也写在这里。
 理由、被否决的方案和重新评估的条件在
-[ADR-0229](../../adr/ADR-0229-rust-test-placement-dependency-direction-and-fixture-ownership.md)，这里只写操作。
+[ADR-0229](../../../adr/ADR-0229-rust-test-placement-dependency-direction-and-fixture-ownership.md)，这里只写操作。
 
 本指南是这些规则的唯一完整表述。`AGENTS.md` 和 [test-governance](test-governance.md) 里只有入口与摘要；
 摘要与本指南不一致时以本指南为准。ADR-0229 记录裁决；本指南与它不一致时以 ADR 为准，并在同一个改动里修订本指南。
@@ -183,8 +183,7 @@ nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名
 
 第 3 问优先。Loom 模型如果同时需要私有项，留在 `src/`，放进被测模块测试树里按模式门控的模块，例如在
 `foo/tests.rs` 里声明 `#[cfg(loom)] mod loom;`，不为了成为独立 target 而放宽可见性。独立 target 的现有例子是
-`novarocks/control-runtime/tests/loom/main.rs`（6 个模型族是它的子模块）；`src/` 内现有的
-`novarocks/resource/memory/src/lane_loom.rs` 等由 `lib.rs` 逐个声明的平铺文件属于旧布局，不作范例。
+[Control Runtime 的 Loom target](../../../../novarocks/control-runtime/tests/loom/main.rs)。需要模块私有项的模型可参考[内存 lane 下的模型](../../../../novarocks/resource/memory/src/lane/tests/loom.rs)。
 
 全局 allocator 作用于整个测试二进制，一个二进制只能有一个。白盒测试声明的 allocator 对这个 crate 的全部 lib 单元测试生效，
 所以它必须转发给 `System`，只在当前测试经线程局部开关启用时计数或注入失败，其余测试不受影响。
@@ -354,7 +353,7 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 | owner | 输入契约 | 允许依赖的生产者 | 生产组合点 | 依据 |
 |---|---|---|---|---|
 | `novarocks-execution` | `LocalProgram`（`novarocks-local-program`） | `novarocks-local-compiler`，及其生产闭包内的 `novarocks-physical-plan` | BE 一侧 `novarocks-native-adapter` 负责编译并绑定本地程序 | Execution 的算子、管线和宿主测试经物理计划片段与局部编译器取得 `LocalProgram` |
-| 消费函数目录的 Expression、SQL、Query、Coordinator、MV、LocalCompiler、LocalProgram、Execution 和 Native Adapter | `novarocks-functions` 的 `EngineFunctionCatalog`、`PureEngineFunctionCatalog` 及所选绑定 | 测试调用涉及的 `novarocks-*-functions` 族包，不含组装包 | Server 在 `compiled_composition.rs` 通过 `FunctionBundleContributor::contribute` 的产物组装语句目录与受检目录，分别交给原 FE、BE 路径 | 契约在各自生产闭包内。真实重载的签名、算法与声明来源只能由相应族提供，框架自身无法构造该作者。族包的生产依赖不含 FE 或 BE 应用。测试用 `bundle_metadata`、`installed_bundles` 或 `scalar_subset` 只取所需输入。 |
+| 消费函数目录的 Expression、SQL、Query、Coordinator、MV、LocalCompiler、LocalProgram、Execution 和 Native Adapter | `novarocks-functions` 的 `EngineFunctionCatalog`、`PureEngineFunctionCatalog` 及所选绑定 | 测试调用涉及的 `novarocks-*-functions` 族包，不含组装包 | Server 在 `composition.rs` 和 `compiled_composition.rs` 通过 `FunctionBundleContributor::contribute` 的产物组装语句目录与受检目录，分别交给原 FE、BE 路径 | 契约在各自生产闭包内。真实重载的签名、算法与声明来源只能由相应族提供，框架自身无法构造该作者。族包的生产依赖不含 FE 或 BE 应用。测试用 `bundle_metadata`、`installed_bundles` 或 `scalar_subset` 只取所需输入。 |
 
 新增一行需要同时满足四个条件，并在改动中给出证据：
 
@@ -399,14 +398,7 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
    说明真实编译产物具有那份输入所假设的形状。拆分要给出断言对应。
 3. 只有性质本身跨接缝、无法拆开时，才在那一侧加开发 cfg 门控的 `*_for_test` 薄入口。
 
-**过渡期的依赖。** 接缝 package 与 SQL 的编译输入建立之前，Execution 里已有不少测试依赖这些输入与链路 helper。
-它们尚未迁走，Execution 因此暂时 dev 依赖 `novarocks-sql-testkit` 与接缝 package 的 lib，并在原位置保留转调，
-例如 `novarocks/execution/kernel/src/exec/expr/sql_test_source.rs` 从 `novarocks-sql-testkit` 转出 SQL 输入与单元定义视图，
-从 `tests/compile-to-execute` 的 lib 转出编译结果视图。Execution 的 dev 依赖里，除生产者表中的
-`novarocks-local-compiler` 与 `novarocks-physical-plan` 外，其余 workspace 成员都越出允许范围，包括 `novarocks-sql`、
-`novarocks-sql-parser`、`novarocks-query`、`novarocks-plan-codec` 等。新测试不经由转调，也不使用这些依赖；
-转调与依赖在最后的使用方随改动迁走时删除，已经没有使用方的依赖直接删除。它们迁走之前，改这些 crate 仍会选中
-Execution 及其下游的测试。
+**过渡期的依赖。** Execution 的部分存量测试仍使用 SQL testkit 和跨模块编译产物，例如[标量内存的 SQL 输入](../../../../novarocks/execution/kernel/src/exec/expr/runtime_scalar_memory_actual_sql_tests.rs)。现有 dev 依赖可从 [Cargo 清单](../../../../novarocks/execution/kernel/Cargo.toml)核对。新测试按上面的生产者表和接缝规则选择输入，避免继承跨层依赖。旧测试迁移后，检查能否删除已没有使用方的依赖。
 
 ## fixture 归属阶梯
 
@@ -448,8 +440,8 @@ testkit 构造领域输入，也可以承载跨实现共用的行为测试，预
 一份要给 owner 之外的测试使用的支持代码，按顺序判断它放在哪里。owner 自己的 `tests/it/` 也算 owner 之外，它是另一个 crate。
 
 1. 它是运行期的控制或观察接缝吗，例如 `with_test_controls`、观察器、故障钩子？是，则不属于本指南，按
-   [测试控制 ADR-0175](../../adr/ADR-0175-test-capabilities-and-finite-role-authorization.md) 与
-   [ADR-0181](../../adr/ADR-0181-unified-development-capabilities-and-executable-provenance.md)。
+   [测试控制 ADR-0175](../../../adr/ADR-0175-test-capabilities-and-finite-role-authorization.md) 与
+   [ADR-0181](../../../adr/ADR-0181-unified-development-capabilities-and-executable-provenance.md)。
 2. 它必须触及 owner 的私有项吗？是，则在 owner 内放开发 cfg 门控、以 `_for_test` 结尾的 `pub` 函数，只转调私有项，
    不写输入构造逻辑。例如 `novarocks/execution/kernel/src/exec/operators/compiled_expression.rs` 的
    `prepare_project_factory_for_test`，供 RPC 适配器的测试使用。如果这份支持本身是一份被 owner 白盒测试共用的输入构造，
@@ -661,9 +653,9 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 下面的用例演示判定程序。A～D、J～L、O、P 取自现有代码，其余是假设的新测试。
 
 **A：SQL 编译 `SELECT concat(a,b,c) FROM t` 后检查计划的参数个数与类型顺序。**
-现位于 `novarocks/execution/kernel/src/exec/expr/f3_concat_trim_sql_boundary_tests.rs`。第 1 问：它只调用 SQL 编译器这一个入口，
+这里假设断言只检查 SQL 编译结果。第 1 问：它只调用 SQL 编译器这一个入口，
 之后只是读取产物，owner 是 SQL。第 2 问：只需要 SQL 闭包内的 crate。第 3 问：断言与输入都能经 SQL 的公共 API 表达。
-第 4 问：不需要。结果：SQL 的 `tests/it/`，输入取自 `novarocks-sql-testkit`。它目前是存量，由改动到它的任务迁走。
+第 4 问：不需要。结果：SQL 的 `tests/it/`，输入取自 `novarocks-sql-testkit`。涉及真实跨层产物的用例见[编译到执行的参数对应测试](../../../../tests/compile-to-execute/tests/it/scalar_catalogue/concat_trim.rs)，求值器测试见[表达式测试](../../../../novarocks/scalar/expression/tests/it/concat_trim.rs)。
 
 **B：构造只含 `concat` 根的单元，检查求值器按编译后的输入序号读列，并把输出行与稀疏选择一一对应。**
 这是原 `c12_p2_concat_actual_compiled_slots_and_sparse_null_match_v1` 走查的表达式性质。
@@ -675,7 +667,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 沿链的求值入口由 `novarocks-expression` 提供。SQL 与 Plan Codec 越出 Expression 的测试允许范围。
 期望值相对原 SQL 文本陈述，结果归接缝 package 的 `tests/compile-to-execute/tests/it/signed_cast_nullability.rs`。
 测试通过 `try_new_with_allocator` 和计数分配器观察求值结束后的分配结算。
-真实查询资金的准入与结算继续由 `novarocks/execution/kernel/src/runtime/scalar_memory_tests.rs` 断言，
+真实查询资金的准入与结算继续由 [运行时标量内存测试](../../../../novarocks/execution/kernel/src/runtime/scalar_memory/tests.rs) 断言，
 `Chunk` 输入适配的来源观察归 `novarocks/execution/kernel/src/exec/operators/compiled_expression/tests/input_adapter.rs`。
 
 **D：Query Application 冻结 SQL 产出的结果声明，并拒绝与声明不符的输出。**
@@ -736,7 +728,7 @@ nextest 用 binary ID 标识测试：lib 单元测试是 `<package>`，集成 ta
 **P：从物理计划片段经局部编译器取输入，检查 Execution 写入布局的路由。**
 现位于 `tests/compile-to-execute/tests/it/write_layout.rs`。第 1 问：最下游是 Execution。第 2 问：输入来自 Execution 的
 输入契约生产者，不从 SQL 文本出发，不穿过“编译到执行”接缝。结果：owner 是 Execution；它要用 Execution 的私有入口，
-所以放在 Execution 的白盒测试树里，函数目录输入取自事实 owner Functions。它目前是存量，由改动到它的任务迁走。
+所以放在 Execution 的白盒测试树里，函数目录输入取自事实 owner Functions。涉及真实跨层产物的用例见[编译到执行的参数对应测试](../../../../tests/compile-to-execute/tests/it/scalar_catalogue/concat_trim.rs)，求值器测试见[表达式测试](../../../../novarocks/scalar/expression/tests/it/concat_trim.rs)。
 
 **Q：新增一个测试，它的主题目前只在一个平铺的旧文件 `foo_tests.rs` 里有。**
 第 5 问：旧布局的文件不再接收新用例。结果：按第 3 问放到规范位置，主题文件按行为轴新建；可以在同一个改动里

@@ -1,6 +1,25 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # Compiled package 的容量准入与来源事实
 
-[ADR-0185](../../adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md) 规定唯一 compiled 静态计划路径及 FE/BE 共用冻结政策。本指南说明当前写出配方的准入方式；codec 政策一致不代表其中每一个经验数值都由协议规定。
+[ADR-0185](../../../adr/ADR-0185-compiled-packages-are-the-sole-static-plan-path.md) 规定唯一 compiled 静态计划路径及 FE/BE 共用冻结政策。本指南说明当前写出配方的准入方式；codec 政策一致不代表其中每一个经验数值都由协议规定。
 
 ## 专有配额与实际输入分开
 
@@ -16,6 +35,6 @@
 
 ## 同政策角色与失败身份
 
-FE 和 BE 在同一发布中使用同一套冻结容量政策。FE 在放置新任务时核对发布版本，接收端按当前包结构和真实资源预算检查输入。历史计划格式随已排空的部署退出。见 [ADR-0309](../../adr/ADR-0309-scope-native-execution-formats-to-the-release.md)。
+FE 和 BE 在同一发布中使用同一套冻结容量政策。FE 在放置新任务时核对发布版本，接收端按当前包结构和真实资源预算检查输入。历史计划格式随已排空的部署退出。见 [ADR-0309](../../../adr/ADR-0309-scope-native-execution-formats-to-the-release.md)。
 
 取消、deadline、真实资源不足保留原 typed 首因；无法表示的 Layout/算术拒绝不能改成成功。准入、冻结往返和实际 provider 写入分层验证：codec 往返通过不证明分布式写入、发布或清理完成。

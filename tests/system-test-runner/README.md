@@ -7,7 +7,7 @@ failure reporting. `novarocks-cluster-harness` remains the only application owne
 Shared test-support owns the exact OS Child/process-group/wait mechanics through
 its independent payload monitor.
 
-Follow [test governance](../../docs/guides/development/test-governance.md) for
+Follow [test governance](../../docs/zh/developer-guide/testing/test-governance.md) for
 asset admission, approval snapshots, new exclusive attempt roots, retention and
 report interpretation. Pass a fresh root through the existing `--artifact-root`;
 the runner's `create_dir_all` does not enforce exclusive ownership. Existing
@@ -83,11 +83,11 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 新增不随进程退出消失的资源 owner 时，必须在产生首个外部副作用前调用 cluster-harness 的 `resource_registration::register(root, owner, id, label)`，并在所有成功、失败和 shutdown 路径用 `Registration::settle` 写出实际清理结果。`list/collect` 递归观察本次 PID 新登记的资源；损坏/未知 owner 和未 settlement 保持 unsettled，cleanup_failed 不得被幂等 shutdown 覆盖。句柄 Drop 不代表释放。现有隔离 REST/MinIO 的登记覆盖 Compose 项目和私有 runtime；hook 镜像构建纳入登记范围，但释放记录不证明构建镜像已回收，也不新增镜像删除权。
 
-登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 ## 产物与有限授权
 
-普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
+普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 
 ## 受管角色、诊断与材料
 
@@ -279,7 +279,7 @@ range/planning输入准备与校验见保留的 [range fixture](../benchmarks/ue
 
 结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按provider/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
-常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
+常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/zh/developer-guide/testing/test-governance.md#原生-rust-执行进程回收与原始结果)。
 
 ### MV 改写候选对账
 

@@ -195,7 +195,7 @@ groups:
           summary: "Allocation attribution lifetime fault on {{ $labels.instance }}"
 ```
 
-unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复核承担；指标可读、分布式场景通过或 smoke 不代替它们。当前阶段仅维护功能与数据正确性，旧内存测量入口已退出，不作 Linux 性能达标结论。详见 [memory 核心边界](../../../guides/development/memory-boundary.md) 与 [memory tests](../../../../novarocks/resource/memory/tests/README.md)。
+unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复核承担；指标可读、分布式场景通过或 smoke 不代替它们。当前阶段仅维护功能与数据正确性，旧内存测量入口已退出，不作 Linux 性能达标结论。详见 [memory 核心边界](../../developer-guide/development/memory-boundary.md) 与 [memory tests](../../../../novarocks/resource/memory/tests/README.md)。
 
 ## Worker 内存配置
 

@@ -19,6 +19,8 @@ under the License.
 
 # TST-G2 validation status
 
+> 历史记录，仅说明下文所列版本和输入。当前验证流程见[选择测试](../README.md)和[测试治理](../test-governance.md)。
+
 This is the local validation record for the TST-G2 implementation as of
 2026-10-14. The user authorized PR delivery with the remaining validation
 deferred and known failures recorded. The original acceptance criteria remain
@@ -54,7 +56,7 @@ repository or evidence uploaded with the PR.
 The variant builds and mixed-build cases below are historical results for the
 recorded source boundary. Current CI prepares a single Server and checks release
 version at FE placement. The current drain-and-replacement scenario uses that
-same Server for every process. [ADR-0295](../../adr/ADR-0295-admit-native-backends-by-release-version.md)
+same Server for every process. [ADR-0295](../../../../adr/ADR-0295-admit-native-backends-by-release-version.md)
 
 ## Completed verification
 
