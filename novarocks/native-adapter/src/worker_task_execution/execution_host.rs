@@ -11310,7 +11310,7 @@ pub(crate) mod tests {
                 connector.kind(),
                 novarocks_connector_types::ConnectorErrorKind::Internal
             );
-            assert_eq!(connector.message(), "fixture page connector is never read");
+            assert_eq!(connector.message(), "fixture page provider is never read");
             assert!(!connector.retryable_before_progress());
             drop(accepted);
             drop(stop_subscription);
