@@ -23,51 +23,20 @@ under the License.
 
 ## 目录规则
 
-`dev-workflow` 在当前请求和 memory 都没有可用外部文档根时，以 `docs/workflow/` 为 fallback `DOC_ROOT`。
-该目录使用自身的 `specs/`、`plans/`、`archive/` 和可选 `umbrella/` 布局；此时不要把这些文件重定向到
-`docs/design/`。
-
-1. `docs/design/` 一级目录只能包含两个子目录：
-   - `docs/design/specs/`
-   - `docs/design/plans/`
-
-2. 不要在 `docs/design/` 根目录直接新增 Markdown 文件。
-
-3. 不要创建或恢复以下目录：
-   - `docs/superpowers/`
-   - `docs/design/notes/`
-   - `docs/design/spikes/`
-
-4. 如果工具、skill、模板或旧计划要求写入 `docs/superpowers/...`，在本仓库中必须改写为：
-   - spec/design 文档写入 `docs/design/specs/`
-   - implementation plan、roadmap、status、summary、recon、handoff 文档写入 `docs/design/plans/`
-
-## 文档分类
-
-- 设计/spec 文档放在 `docs/design/specs/`。
-  - 推荐命名：`YYYY-MM-DD-<topic>-design.md`
-  - 例外：roadmap、diagnosis 等若本质是设计输入，也可以放在 `specs/`，但不要放在 `docs/design/` 根目录。
-
-- 实施计划、执行记录、状态、PR summary、recon findings、handoff 放在 `docs/design/plans/`。
-  - 推荐命名：`YYYY-MM-DD-<topic>.md`
-
-- 面向用户的技术博客放在 `docs/blog/`，教程和部署指南放在 `docs/guides/`，不要混入 `docs/design/`。
+- 教程和部署指南放在 `docs/guides/`，技术博客放在 `docs/blog/`，架构决定放在 `docs/adr/`。
+- 测试输入、独立预期和配套工具跟随消费它们的测试维护，例如
+  [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](guides/development/test-governance.md)。
+- 设计、计划和交接材料按 [Workbench 工作流契约](../.agents/skills/workbench/skills/workbench/references/workflow-contract.md)
+  选择项目文档根 `DOC_ROOT`。优先使用当前请求或已有记录指定的外部文档根，无可用记录时回退到
+  `docs/workbench/`。开发产物放在该根下的 `workflow/` 中。
+- 不在 `docs/` 下另建顶层的 testing 或 workflow 目录，也不恢复 `docs/superpowers/`。
+- 若需要整理旧的 `docs/design/`，其一级目录仍只允许 `specs/` 和 `plans/`。
+  将旧的 spikes 归入设计输入，将 notes、状态和交接记录归入计划目录。不要在一级目录散放文件。
 
 ## 移动和引用修正
 
-整理文档时，如果发现旧路径，必须同步修正引用：
-
-- `docs/superpowers/specs/` -> `docs/design/specs/`
-- `docs/superpowers/plans/` -> `docs/design/plans/`
-- `docs/design/notes/` -> `docs/design/plans/`
-- `docs/design/spikes/` -> `docs/design/specs/`
-- `docs/design/<file>.md` 根目录散落文件 -> 按文档性质移动到 `specs/` 或 `plans/`
-
-如果目标目录已经有同名文件，不要直接覆盖。先比较内容：
-
-- 内容相同：删除旧路径副本。
-- 只有路径引用差异：保留 `docs/design/...` 中引用已修正的版本，删除旧路径副本。
-- 内容不同：合并有意义的新增内容后再删除旧路径副本。
+移动文件时同步修正链接、编译期引用、脚本及测试输入清单。遇到同名文件先比较内容，
+相同的只保留一份，有差异的合并有效内容后再删除旧路径副本。核对固定输入关联的路径和摘要。
 
 ## 语言和风格
 
@@ -77,14 +46,17 @@ under the License.
 
 ## 完成前检查
 
-涉及 `docs/` 结构的变更，在结束前至少运行：
+涉及 `docs/` 结构的变更，在结束前检查目录和引用。
 
 ```bash
 git diff --check
-test "$(find docs/design -mindepth 1 -maxdepth 1 -print | sort | tr '\n' ' ')" = "docs/design/plans docs/design/specs "
-test ! -d docs/superpowers
-rg -n "docs/superpowers|docs/design/(notes/|spikes/|[^/]+\\.md)" docs src tests -g '!docs/AGENTS.md'
+for name in testing workflow superpowers; do
+  test ! -d "docs/$name" || exit 1
+done
+if test -d docs/design; then
+  test "$(find docs/design -mindepth 1 -maxdepth 1 -print | sort | tr '\n' ' ')" = "docs/design/plans docs/design/specs "
+fi
+git grep -nE 'docs/(testing/|workflow/|superpowers/|design/(notes/|spikes/|[^/]+\.md))' -- docs novarocks tests ':!docs/AGENTS.md'
 ```
 
-最后一条扫描必须无命中。`docs/design/notes/...`、`docs/design/spikes/...`、
-`docs/superpowers/...`、`docs/design/<file>.md` 根目录引用都必须修正。
+最后一条扫描应无命中（退出码 1）。

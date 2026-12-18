@@ -52,7 +52,7 @@
   ],
   "remaining": "Corrected supported SQL surface frozen before v7; prior runs and the unsupported-surface failure remain in evidence. Deadline/stop, OpenDAL and real cross-provider CL acceptance remain pending.",
   "correction_of": {
-    "path": "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v1.json",
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v1.json",
     "sha256": "b161c0ec87caf7eacb72fe2da7bd6d4fb3da2e7e1cb965ab87407cc1714185a2",
     "reason": "v6 reached an unsupported SHOW TABLES parser surface. Exact 65536 listing acceptance uses the existing supported SHOW VIEWS surface; normal N/M/concurrency, all numeric boundaries, and refusal gates remain identical."
   }

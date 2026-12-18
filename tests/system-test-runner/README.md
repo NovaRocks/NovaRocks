@@ -15,6 +15,9 @@ ignored report directories and the commands below remain supported. Preserve
 unresolved failure materials and record the actual output location; a local
 path is not a shared evidence handoff.
 
+结果交付和外部列表的固定输入及自检命令见[有界结果交付测试资产](fixtures/mem-1-m07/README.md)。
+[Root 结果协议样例](fixtures/trc-3/)由结果交付场景在编译时加载。
+
 先准备主图并绑定真实程序：
 
 ```bash

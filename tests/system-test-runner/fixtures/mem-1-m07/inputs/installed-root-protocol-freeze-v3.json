@@ -30,8 +30,8 @@
   "max_identity_candidates": 8,
   "max_wait_millis": 100,
   "correction_of": {
-    "path": "docs/testing/mem-1-m07/inputs/installed-root-protocol-freeze-v2.json",
-    "sha256": "fffb058f2b1be06821b01727dafec5dc665a6c68b479504727033102ba583a58",
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/installed-root-protocol-freeze-v2.json",
+    "sha256": "d49eda4d6062e62bfc238f59d2bd12f76d6b5dcd88aeaf9698ac65c63d6ab29f",
     "reason": "V2 native zero ACK passed but FinalAck assumed optional piggyback End after Data2. Actual legal producer uses standalone End; v3 explicitly fetches and verifies End3 before ACK3, as the existing contract allows. Row/caps/absolute deadline unchanged; no producer changes or retry fallback."
   }
 }

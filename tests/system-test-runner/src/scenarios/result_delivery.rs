@@ -228,7 +228,7 @@ impl Scenario for RootReadRefusal {
             "root refusal requires 1FE+3BE"
         );
         let manifest: RefusalManifest = serde_json::from_str(include_str!(
-            "../../../../docs/testing/trc-3/root-read-refusal-v3.json"
+            "../../fixtures/trc-3/root-read-refusal-v3.json"
         ))?;
         ensure!(
             manifest.schema_version == 3
@@ -410,7 +410,7 @@ mod root_refusal_v3_tests {
 
     fn freeze() -> RefusalManifest {
         serde_json::from_str(include_str!(
-            "../../../../docs/testing/trc-3/root-read-refusal-v3.json"
+            "../../fixtures/trc-3/root-read-refusal-v3.json"
         ))
         .unwrap()
     }

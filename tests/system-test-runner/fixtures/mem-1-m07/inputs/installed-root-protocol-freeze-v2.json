@@ -29,7 +29,7 @@
   "max_identity_candidates": 8,
   "max_wait_millis": 100,
   "correction_of": {
-    "path": "docs/testing/mem-1-m07/inputs/installed-root-protocol-freeze-v1.json",
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/installed-root-protocol-freeze-v1.json",
     "sha256": "aed1b7c70236be9fca6c870d6bca4963b4b637e7ab9c56d1b254c96d0b0f9564",
     "reason": "Pre-native integration audit found max_wait_millis=0 violates the frozen positive RootRead wait contract. Freeze a valid 100ms request wait; all row inputs, operation chain, caps and absolute deadlines remain unchanged. V1 native was never executed."
   }

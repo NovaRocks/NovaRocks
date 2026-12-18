@@ -1,8 +1,8 @@
 # 有界结果交付测试资产
 
 本目录维护结果协议与外部列表测试使用的固定输入、独立预期和可运行工具。
-测试实现与场景入口见 [System Test Runner](../../../tests/system-test-runner/README.md)。
-第三方库边界见 [ADR-0170](../../adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)。
+测试实现与场景入口见 [System Test Runner](../../README.md)。
+第三方库边界见 [ADR-0170](../../../../docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)。
 
 ## 固定输入
 
@@ -23,9 +23,9 @@
 工具需要 Python 3.10 或更新版本；本地验证使用 Python 3.11。
 
 ```bash
-python3 docs/testing/mem-1-m07/scripts/check_profile.py
-python3 docs/testing/mem-1-m07/scripts/transport_envelope.py
-python3 docs/testing/mem-1-m07/oracles/result_delivery_wire_oracle.py
+python3 tests/system-test-runner/fixtures/mem-1-m07/scripts/check_profile.py
+python3 tests/system-test-runner/fixtures/mem-1-m07/scripts/transport_envelope.py
+python3 tests/system-test-runner/fixtures/mem-1-m07/oracles/result_delivery_wire_oracle.py
 ```
 
 传输报告中的 `coefficients` 与 `total_bytes` 为 `null`，表示测量尚未冻结，不能按零计算。
@@ -33,14 +33,14 @@ python3 docs/testing/mem-1-m07/oracles/result_delivery_wire_oracle.py
 
 真实 REST 列表场景直接调用下面两个工具；执行绑定、原始观测及输出均写入 Git 外：
 
-- [prepare_real_rest_cl.py](../../../tests/system-test-runner/tools/prepare_real_rest_cl.py)：核对显式冻结绑定，准备、独立核验和清理私有数据。
+- [prepare_real_rest_cl.py](../../tools/prepare_real_rest_cl.py)：核对显式冻结绑定，准备、独立核验和清理私有数据。
 - [observe_real_rest_cl.py](scripts/observe_real_rest_cl.py)：按绑定启动透明观测器，保留实际请求与退出事实。
 
 工具的本地自检可以独立运行，不启动真实 REST/HMS fixture：
 
 ```bash
 python3 tests/system-test-runner/tools/prepare_real_rest_cl.py --self-test
-python3 docs/testing/mem-1-m07/scripts/observe_real_rest_cl.py --self-test
+python3 tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl.py --self-test
 ```
 
 场景从已启动的私有 fixture 读取 Compose 项目、实际 REST 端点、warehouse 和镜像 ID，

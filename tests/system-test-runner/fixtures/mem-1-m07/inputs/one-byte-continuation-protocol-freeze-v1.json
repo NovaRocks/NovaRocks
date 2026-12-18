@@ -25,8 +25,8 @@
   "max_identity_candidates": 8,
   "max_wait_millis": 100,
   "correction_of": {
-    "path": "docs/testing/mem-1-m07/inputs/installed-root-protocol-freeze-v3.json",
-    "sha256": "60425f90a0f7f6da0f81f85702e967d093c1360dcbbfc162e5c4d301c41054d8",
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/installed-root-protocol-freeze-v3.json",
+    "sha256": "b4df1a9b412515a11946c33e986e87df8574f154271d8f366a3764a7e833f47e",
     "reason": "Independent legal one-byte continuation coverage, preserving all capacity and phase bounds. Existing v3 input and its receipts remain unchanged."
   }
 }

@@ -81,15 +81,15 @@ impl Case {
     fn freeze(self) -> &'static str {
         match self {
             Self::Profile => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-profile-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-profile-v2.json")
             }
-            Self::Kind => include_str!("../../../../docs/testing/trc-3/root-reply-kind-v2.json"),
+            Self::Kind => include_str!("../../fixtures/trc-3/root-reply-kind-v2.json"),
             Self::Prefix => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-prefix-only-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-prefix-only-v2.json")
             }
-            Self::PrefixSuffix => include_str!(
-                "../../../../docs/testing/trc-3/root-reply-valid-row-prefix-suffix-v2.json"
-            ),
+            Self::PrefixSuffix => {
+                include_str!("../../fixtures/trc-3/root-reply-valid-row-prefix-suffix-v2.json")
+            }
         }
     }
 }
