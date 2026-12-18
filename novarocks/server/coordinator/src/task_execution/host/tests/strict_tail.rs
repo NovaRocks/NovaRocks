@@ -236,7 +236,7 @@ impl StrictTail {
                     EffectBody::Publish(publication) => {
                         assert_eq!(
                             step.selection,
-                            InputSelection::Only(self.sources.publication)
+                            InputSelection::Prefer(self.sources.publication)
                         );
                         let applied = self.publication.publish(&publication, None).unwrap();
                         feedback = Some(self.applied(effect.id, applied));
@@ -247,7 +247,7 @@ impl StrictTail {
                     {
                         assert_eq!(
                             step.selection,
-                            InputSelection::Only(self.sources.publication)
+                            InputSelection::Prefer(self.sources.publication)
                         );
                         assert_eq!(port.action, effect.id);
                         let AttemptToLogicalBody::RootStatus(original) = &port.body else {
@@ -276,7 +276,7 @@ impl StrictTail {
                     {
                         assert_eq!(
                             step.selection,
-                            InputSelection::Only(self.sources.publication)
+                            InputSelection::Prefer(self.sources.publication)
                         );
                         return Some(effect);
                     }
@@ -831,13 +831,19 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         assert!(Arc::ptr_eq(&projected_withdrawals, &reply.withdrawals));
         let paused = tail.input(sources.actor, AttemptInput::Timer);
         assert!(paused.effects.is_empty() && paused.round_result == Some(Ok(())));
-        assert_eq!(paused.selection, InputSelection::Only(sources.publication));
+        assert_eq!(
+            paused.selection,
+            InputSelection::Prefer(sources.publication)
+        );
         let foreign = tail.applied(
             AttemptActionId::new(id(9000)),
             PublicationApplied::SealResult,
         );
         assert!(foreign.effects.is_empty() && foreign.round_result == Some(Ok(())));
-        assert_eq!(foreign.selection, InputSelection::Only(sources.publication));
+        assert_eq!(
+            foreign.selection,
+            InputSelection::Prefer(sources.publication)
+        );
         assert!(
             tail.terminal().is_none(),
             "the AP parks AwaitSeal until feedback for its exact action"

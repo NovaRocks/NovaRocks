@@ -177,7 +177,7 @@ impl Driver {
             assert!(published.len() <= 1);
             let applied = published.pop();
             match (step.selection, applied) {
-                (InputSelection::Only(source), Some(fact))
+                (InputSelection::Prefer(source), Some(fact))
                     if source == self.sources.publication =>
                 {
                     step = self.synthetic(now, source, AttemptInput::Executor(fact));

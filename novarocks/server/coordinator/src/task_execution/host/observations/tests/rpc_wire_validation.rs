@@ -427,7 +427,7 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
             });
             effects.extend(result.effects);
             match (result.selection, ack) {
-                (InputSelection::Only(selected), Some((effect, applied))) => {
+                (InputSelection::Prefer(selected), Some((effect, applied))) => {
                     assert_eq!(selected, sources.publication);
                     source = selected;
                     input = AttemptInput::Executor(ExecutorFact::PublicationApplied {

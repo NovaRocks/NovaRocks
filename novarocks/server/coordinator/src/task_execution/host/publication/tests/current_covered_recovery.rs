@@ -330,16 +330,14 @@ impl TestActor for CurrentCore {
                             CoordinatorEffect::Attempt(AttemptEffectEnvelope::new(effect)),
                         )
                         .unwrap();
-                        match result.selection {
-                            InputSelection::Only(source) => step.select_input_source_with_owner(
-                                producer(source),
-                                producer(self.sources.owner),
-                            ),
-                            InputSelection::Prefer(source) => step.prefer_input_source_with_owner(
-                                producer(source),
-                                producer(self.sources.owner),
-                            ),
-                        }
+                        assert_eq!(
+                            result.selection,
+                            InputSelection::Prefer(self.sources.publication)
+                        );
+                        step.prefer_input_source_with_owner(
+                            producer(self.sources.publication),
+                            producer(self.sources.owner),
+                        );
                         return;
                     }
                     EffectBody::Publish(Publication::Counter(_)) => {
@@ -407,14 +405,8 @@ impl TestActor for CurrentCore {
                 }
             }
             let continuation = match (result.selection, applied) {
-                (
-                    InputSelection::Only(selected) | InputSelection::Prefer(selected),
-                    Some((effect, applied)),
-                ) => {
-                    if matches!(result.selection, InputSelection::Prefer(_)) {
-                        assert!(result.stop_producing);
-                        assert!(matches!(applied, PublicationApplied::ProtocolBatch { .. }));
-                    }
+                (InputSelection::Prefer(selected), Some((effect, applied))) => {
+                    assert!(matches!(applied, PublicationApplied::ProtocolBatch { .. }));
                     assert_eq!(selected, self.sources.publication);
                     Some((
                         selected,
@@ -424,6 +416,7 @@ impl TestActor for CurrentCore {
                         }),
                     ))
                 }
+                (_, Some(_)) => panic!("the original publication must retain priority"),
                 (InputSelection::Only(selected), None) if selected == self.sources.actor => {
                     Some((selected, AttemptInput::Timer))
                 }

@@ -2670,7 +2670,7 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
             assert!(publications.len() <= 1);
             let applied = publications.pop();
             let (source, value) = match (result.selection, applied) {
-                (InputSelection::Only(source), Some((effect, applied)))
+                (InputSelection::Prefer(source), Some((effect, applied)))
                     if source == self.sources.publication =>
                 {
                     (
