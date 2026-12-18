@@ -2125,10 +2125,7 @@ impl<'a> super::AnalyzerContext<'a> {
         original_arguments: &[&ast::Expr],
         scope: &AnalyzerScope,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if matches!(
-            original_name.as_str(),
-            "row" | "\"row\"" | "named_struct" | "\"named_struct\""
-        ) {
+        if matches!(original_name.as_str(), "row" | "\"row\"") {
             return Err(AnalyzeError::unknown_function(
                 format!("Unknown function: {original_name}"),
                 func.span,

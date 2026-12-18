@@ -68,7 +68,7 @@ pub(crate) fn is_literal_expr(expr: &ast::Expr) -> bool {
                     printer::print_object_name(&function.name)
                         .to_ascii_lowercase()
                         .as_str(),
-                    "array" | "map" | "row" | "named_struct" | "json_parse"
+                    "array" | "map" | "row" | "json_parse"
                 )
                 && function
                     .arguments
@@ -201,9 +201,8 @@ fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
                     && admission_literal_shape(&function.arguments[0].value) == Some(String))
                 .then_some(String);
             }
-            if !matches!(name.as_str(), "array" | "row" | "map" | "named_struct")
-                || (matches!(name.as_str(), "map" | "named_struct")
-                    && function.arguments.len() % 2 != 0)
+            if !matches!(name.as_str(), "array" | "row" | "map")
+                || (name == "map" && !function.arguments.len().is_multiple_of(2))
             {
                 return None;
             }
@@ -422,8 +421,8 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("requires UNION ALL"), "{error}");
 
-        let old = convert("INSERT INTO t SELECT parse_json('42')").unwrap();
-        assert!(!literal_query(&old.source));
-        assert!(!admission_literal_query(&old.source));
+        let ordinary = convert("INSERT INTO t SELECT lower('A')").unwrap();
+        assert!(!literal_query(&ordinary.source));
+        assert!(!admission_literal_query(&ordinary.source));
     }
 }

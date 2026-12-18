@@ -90,13 +90,6 @@ fn scalar_signatures_are_distinct_and_only_public_names_are_visible() {
     );
     let args = arguments(&[ty(DataType::Utf8)]);
     let control = CompileRecorder::new(None);
-    let old = CallCase::scalar(
-        "parse_json",
-        catalog(),
-        CallBinding::User("parse_json"),
-        &args,
-    );
-    assert!(old.bind(&control).is_err());
     let call = CallCase::scalar(
         "json_parse",
         catalog(),

@@ -33,7 +33,6 @@ fn supported(binding: &ResolvedFunctionBinding) -> bool {
             "builtin.scalar/__array_literal/v1"
                 | "builtin.scalar/map/v1"
                 | "builtin.scalar/row/v1"
-                | "builtin.scalar/named_struct/v1"
                 | "builtin.scalar/__struct_subfield/v1"
                 | "builtin.scalar/__row_field/v1"
                 | "builtin.scalar/__array_element_at/v1"

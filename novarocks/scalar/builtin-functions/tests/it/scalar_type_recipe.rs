@@ -428,52 +428,31 @@ impl PureCompileControl for Trace {
     }
 }
 
-fn dynamic_named_arguments() -> [FunctionArgument; 2] {
+fn array_field_arguments() -> [FunctionArgument; 2] {
+    let payload = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let row =
+        novarocks_functions::signature::declared_struct(vec![("payload".into(), payload)], false)
+            .unwrap();
     [
+        FunctionArgument::Value {
+            value_type: novarocks_functions::signature::declared_list(&row, false).unwrap(),
+            constant: None,
+        },
         FunctionArgument::Value {
             value_type: FunctionValueType::new(DataType::Utf8, false),
             constant: Some(utf8("payload", false)),
         },
-        FunctionArgument::Value {
-            value_type: FunctionValueType::try_with_logical_type(
-                DataType::LargeBinary,
-                false,
-                ValueLogicalType::Json,
-            )
-            .unwrap(),
-            constant: None,
-        },
     ]
 }
-fn trusted_named_binding(
-    catalog: &novarocks_functions::EngineFunctionCatalog,
-    args: &[FunctionArgument],
-) -> novarocks_functions::ResolvedFunctionBinding {
-    let function =
-        novarocks_functions::FunctionId::try_new("builtin.scalar/named_struct/v1").unwrap();
-    let overload = catalog
-        .definition_by_id(&function)
-        .unwrap()
-        .binding_declaration()
-        .unwrap()
-        .overloads()[0]
-        .identity
-        .clone();
-    catalog
-        .resolve_bound_trusted_at_overload(
-            &function,
-            FunctionKind::Scalar,
-            &overload,
-            request(args),
-            &Control,
-        )
-        .unwrap()
-}
-
 #[test]
-fn dynamic_created_validation_retains_original_named_and_map_value_domains() {
+fn dynamic_created_validation_retains_array_field_and_map_value_domains() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
-    let named = dynamic_named_arguments();
+    let projection = array_field_arguments();
     let key = FunctionValueType::new(DataType::Utf8View, false);
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
@@ -491,12 +470,19 @@ fn dynamic_created_validation_retains_original_named_and_map_value_domains() {
             constant: None,
         },
     ];
-    let named_binding = trusted_named_binding(&catalog, &named);
+    let projection_binding = catalog
+        .resolve_bound_user(
+            "__array_struct_subfield",
+            FunctionKind::Scalar,
+            request(&projection),
+            &Control,
+        )
+        .unwrap();
     let map_binding = catalog
         .resolve_bound_user("map", FunctionKind::Scalar, request(&map), &Control)
         .unwrap();
     for (bound, args, child_index) in [
-        (named_binding, named.as_slice(), 0),
+        (projection_binding, projection.as_slice(), 0),
         (map_binding, map.as_slice(), 1),
     ] {
         let before = bound.selected.clone();
@@ -568,8 +554,15 @@ impl novarocks_scalar_types::ValueSchemaCreationScope<CreatedRefusal> for Refusa
 #[test]
 fn dynamic_created_validation_first_refusal_and_control_have_no_tail() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
-    let args = dynamic_named_arguments();
-    let bound = trusted_named_binding(&catalog, &args);
+    let args = array_field_arguments();
+    let bound = catalog
+        .resolve_bound_user(
+            "__array_struct_subfield",
+            FunctionKind::Scalar,
+            request(&args),
+            &Control,
+        )
+        .unwrap();
     let (facts, mut scope) = RequestScope::new(None);
     let control = Trace::default();
     created_map_validation(&catalog, &bound, &args, &mut scope, &control).unwrap();

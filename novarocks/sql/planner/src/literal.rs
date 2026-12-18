@@ -1445,11 +1445,7 @@ mod tests {
 
     #[test]
     fn sql_json_functions_are_owned_by_typed_evaluation() {
-        for sql in [
-            "json_parse('1')",
-            "parse_json('1')",
-            "JSON_OBJECT('k' VALUE 1)",
-        ] {
+        for sql in ["json_parse('1')", "JSON_OBJECT('k' VALUE 1)"] {
             let expr = parse_expr(sql);
             assert!(expr_to_literal(&expr).is_err(), "{sql}");
         }

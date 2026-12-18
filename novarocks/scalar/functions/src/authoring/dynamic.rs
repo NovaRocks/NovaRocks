@@ -31,12 +31,10 @@ use crate::{
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl, ValueLogicalType};
-use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub enum DynamicShape {
     Field { array: bool },
-    NamedFields,
     Expected { boolean: bool },
     FirstWithCommonComparison,
 }
@@ -85,28 +83,6 @@ pub fn registration(
         implementations: registered.implementations,
     })
 }
-fn dynamic_argument_data_types_with_creation<H>(
-    request: FunctionBindingRequest<'_>,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<Vec<DataType>, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| {
-        cx.array::<DataType>(request.arguments.len())
-    })?;
-    let mut types = Vec::with_capacity(request.arguments.len());
-    for argument in request.arguments {
-        work.step()?;
-        types.push(match argument {
-            FunctionArgument::Value { value_type, .. } => value_type.data_type().clone(),
-            FunctionArgument::Lambda { result_type, .. } => result_type.data_type().clone(),
-            FunctionArgument::CandidateGroup { .. } => {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-        });
-    }
-    Ok(types)
-}
-
 fn utf8_constant<'a>(
     argument: Option<&'a FunctionArgument>,
     work: &mut CompileCheckpoints<'_>,
@@ -122,25 +98,20 @@ fn utf8_constant<'a>(
     Ok(text)
 }
 
-fn struct_field_type(
+fn field_ordinal(
     data_type: &DataType,
-    field_name: &str,
+    name: &str,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<DataType>, FunctionBindingError> {
+) -> Result<usize, FunctionBindingError> {
     let DataType::Struct(fields) = data_type else {
-        return Ok(None);
+        return Err(FunctionBindingError::NoMatchingOverload);
     };
-    let ordinal = super::struct_field_resolution::resolve_struct_field_ordinal_observed(
-        fields,
-        field_name,
-        || work.step().map_err(FunctionBindingError::Control),
-    )?
+    super::struct_field_resolution::resolve_struct_field_ordinal_observed(fields, name, || {
+        work.step().map_err(FunctionBindingError::Control)
+    })?
     .ok_or_else(|| {
-        FunctionBindingError::InvalidBinding(
-            format!("struct field '{field_name}' does not exist").into(),
-        )
-    })?;
-    Ok(Some(fields[ordinal].data_type().clone()))
+        FunctionBindingError::InvalidBinding(format!("struct field '{name}' does not exist").into())
+    })
 }
 
 pub fn array_struct_subfield_ordinal(
@@ -155,50 +126,9 @@ pub fn array_struct_subfield_ordinal(
     let DataType::List(item) = value_type.data_type() else {
         return Err(FunctionBindingError::NoMatchingOverload);
     };
-    let DataType::Struct(fields) = item.data_type() else {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    };
-    super::struct_field_resolution::resolve_struct_field_ordinal_observed(fields, name, || {
-        work.step().map_err(FunctionBindingError::Control)
-    })?
-    .ok_or_else(|| {
-        FunctionBindingError::InvalidBinding(format!("struct field '{name}' does not exist").into())
-    })
+    field_ordinal(item.data_type(), name, work)
 }
 
-fn list_type_with_construction<E>(
-    item: DataType,
-    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<DataType, crate::scalar_construction::Failure<E>> {
-    Ok(DataType::List(creation.field("item", item, true)?))
-}
-fn full_list_item_with_creation<H>(
-    ty: &FunctionValueType,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
-    if ty.logical_type() != ValueLogicalType::Physical {
-        return Err(FunctionBindingError::NoMatchingOverload.into());
-    }
-    match ty.data_type() {
-        DataType::List(_) => with_binding_creation(creation, work, |cx| cx.child(ty, 0))?
-            .ok_or_else(|| FunctionBindingError::NoMatchingOverload.into()),
-        DataType::Null => with_binding_creation(creation, work, |cx| {
-            cx.value(DataType::Null, true, ValueLogicalType::Physical)
-        }),
-        _ => Err(FunctionBindingError::NoMatchingOverload.into()),
-    }
-}
-
-fn dynamic_value<H>(
-    ty: DataType,
-    nullable: bool,
-    domain: ValueLogicalType,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| cx.value(ty, nullable, domain))
-}
 fn dynamic_nullable<H>(
     ty: &FunctionValueType,
     nullable: bool,
@@ -207,27 +137,6 @@ fn dynamic_nullable<H>(
 ) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
     with_binding_creation(creation, work, |cx| cx.nullable(ty, nullable))
 }
-fn dynamic_list<H>(
-    item: &FunctionValueType,
-    nullable: bool,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| {
-        crate::signature::declared_list_with_construction(item, nullable, cx)
-    })
-}
-fn dynamic_struct<H>(
-    fields: Vec<(String, FunctionValueType)>,
-    nullable: bool,
-    work: &mut CompileCheckpoints<'_>,
-    creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
-) -> Result<FunctionValueType, FunctionBindingCreationFailure<H>> {
-    with_binding_creation(creation, work, |cx| {
-        crate::signature::declared_struct_with_construction(fields, nullable, cx)
-    })
-}
-
 fn bind_dynamic_scalar_result_with_creation<H>(
     shape: DynamicShape,
     request: FunctionBindingRequest<'_>,
@@ -246,157 +155,67 @@ fn bind_dynamic_scalar_result_with_creation<H>(
         binding_control::value_type(result, work)?;
         return Ok(result.clone());
     }
-    let argument_types =
-        dynamic_argument_data_types_with_creation(request, work, borrow_creator(&mut creation))?;
-    let result = match shape {
-        DynamicShape::Field { array: false } => {
-            let Some(field_name) = utf8_constant(request.arguments.get(1), work)? else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            struct_field_type(
-                argument_types.first().unwrap_or(&DataType::Null),
-                field_name,
-                work,
-            )?
-            .ok_or(FunctionBindingError::NoMatchingOverload)?
-        }
-        DynamicShape::Field { array: true } => {
-            let Some(field_name) = utf8_constant(request.arguments.get(1), work)? else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            let Some(DataType::List(item)) = argument_types.first() else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            let field_type = struct_field_type(item.data_type(), field_name, work)?
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                list_type_with_construction(field_type, cx)
-            })?
-        }
-        DynamicShape::NamedFields => {
-            if request.arguments.is_empty() || !request.arguments.len().is_multiple_of(2) {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.array::<Arc<arrow_schema::Field>>(request.arguments.len() / 2)
-            })?;
-            let mut fields = Vec::with_capacity(request.arguments.len() / 2);
-            for pair in request.arguments.as_chunks::<2>().0 {
-                work.step()?;
-                let Some(field_name) = utf8_constant(pair.first(), work)? else {
-                    return Err(FunctionBindingError::NoMatchingOverload.into());
-                };
-                let FunctionArgument::Value { value_type, .. } = &pair[1] else {
-                    return Err(FunctionBindingError::NoMatchingOverload.into());
-                };
-                fields.push(with_binding_creation(
-                    borrow_creator(&mut creation),
-                    work,
-                    |cx| cx.field(field_name, value_type.data_type().clone(), true),
-                )?);
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.arc_slice::<Arc<arrow_schema::Field>>(fields.len())
-            })?;
-            DataType::Struct(fields.into())
-        }
-        DynamicShape::Expected { .. } | DynamicShape::FirstWithCommonComparison => {
-            unreachable!("result supplied before field binding")
-        }
+    let DynamicShape::Field { array } = shape else {
+        unreachable!("comparison result supplied before field binding")
     };
-    let nullable = !matches!(shape, DynamicShape::NamedFields);
-    let value = |index: usize| -> Result<&FunctionValueType, FunctionBindingError> {
-        match request.arguments.get(index) {
-            Some(FunctionArgument::Value { value_type, .. }) => Ok(value_type),
-            _ => Err(FunctionBindingError::NoMatchingOverload),
-        }
+    let [
+        FunctionArgument::Value {
+            value_type: input, ..
+        },
+        field @ FunctionArgument::Value {
+            value_type: field_type,
+            ..
+        },
+        rest @ ..,
+    ] = request.arguments
+    else {
+        return Err(FunctionBindingError::NoMatchingOverload.into());
     };
-    let mut full_result = dynamic_value(
-        result,
-        nullable,
-        ValueLogicalType::Physical,
-        work,
-        borrow_creator(&mut creation),
-    )?;
-    match shape {
-        DynamicShape::NamedFields => {
-            let fields = {
-                with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                    cx.collected_vec::<(String, FunctionValueType)>(request.arguments.len() / 2)
-                })?;
-                request
-                    .arguments
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| {
-                        work.step()?;
-                        let name = utf8_constant(pair.first(), work)?
-                            .ok_or(FunctionBindingError::NoMatchingOverload)?;
-                        let FunctionArgument::Value { value_type, .. } = &pair[1] else {
-                            return Err(FunctionBindingError::NoMatchingOverload.into());
-                        };
-                        with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                            cx.array::<u8>(name.len())
-                        })?;
-                        Ok((name.to_string(), value_type.clone()))
-                    })
-                    .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?
-            };
-            full_result = dynamic_struct(
-                fields,
-                full_result.nullable(),
-                work,
-                borrow_creator(&mut creation),
-            )?;
+    for argument in rest {
+        work.step()?;
+        if matches!(argument, FunctionArgument::CandidateGroup { .. }) {
+            return Err(FunctionBindingError::NoMatchingOverload.into());
         }
-        DynamicShape::Field { array } => {
-            let name = utf8_constant(request.arguments.get(1), work)?
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            if value(1)?.logical_type() != ValueLogicalType::Physical {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            let source = if name.is_empty() {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            } else if array {
-                full_list_item_with_creation(value(0)?, work, borrow_creator(&mut creation))?
-            } else {
-                value(0)?.clone()
-            };
-            if source.logical_type() != ValueLogicalType::Physical {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            let DataType::Struct(fields) = source.data_type() else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            let ordinal = super::struct_field_resolution::resolve_struct_field_ordinal_observed(
-                fields,
-                name,
-                || work.step().map_err(FunctionBindingError::Control),
-            )?
-            .ok_or_else(|| {
-                FunctionBindingError::InvalidBinding(
-                    format!("struct field '{name}' does not exist").into(),
-                )
-            })?;
-            let projected = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.child(&source, ordinal)
-            })?
-            .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            if array {
-                full_result = dynamic_list(
-                    &projected,
-                    full_result.nullable(),
-                    work,
-                    borrow_creator(&mut creation),
-                )?;
-            } else {
-                full_result = projected;
-            }
-        }
-        _ => {}
     }
-    full_result = dynamic_nullable(&full_result, nullable, work, borrow_creator(&mut creation))?;
+    let name = utf8_constant(Some(field), work)?.ok_or(FunctionBindingError::NoMatchingOverload)?;
+    let row_type = if array {
+        let DataType::List(item) = input.data_type() else {
+            return Err(FunctionBindingError::NoMatchingOverload.into());
+        };
+        item.data_type()
+    } else {
+        input.data_type()
+    };
+    let ordinal = field_ordinal(row_type, name, work)?;
+    if name.is_empty()
+        || input.logical_type() != ValueLogicalType::Physical
+        || field_type.logical_type() != ValueLogicalType::Physical
+    {
+        return Err(FunctionBindingError::NoMatchingOverload.into());
+    }
+    // Select the declared child so nominal types survive the projection.
+    let full_result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
+        let row = if array {
+            let Some(item) = cx.child(input, 0)? else {
+                return Ok(None);
+            };
+            item
+        } else {
+            input.clone()
+        };
+        if row.logical_type() != ValueLogicalType::Physical {
+            return Ok(None);
+        }
+        cx.child(&row, ordinal)
+    })?
+    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+    let full_result = if array {
+        with_binding_creation(creation, work, |cx| {
+            crate::signature::declared_list_with_construction(&full_result, true, cx)
+        })?
+    } else {
+        dynamic_nullable(&full_result, true, work, creation)?
+    };
     binding_control::value_type(&full_result, work)?;
     Ok(full_result)
 }
@@ -579,10 +398,10 @@ impl FunctionBindingResolver for DynamicResolver {
 }
 
 #[cfg(test)]
-fn fields_fixture() -> DynamicResolver {
+fn field_fixture(array: bool) -> DynamicResolver {
     DynamicResolver {
-        shape: DynamicShape::NamedFields,
-        overload: FunctionOverloadId::try_new("test.fields/(name,T,...)->row").unwrap(),
+        shape: DynamicShape::Field { array },
+        overload: FunctionOverloadId::try_new("test.field/(T,varchar)->U").unwrap(),
     }
 }
 #[cfg(test)]

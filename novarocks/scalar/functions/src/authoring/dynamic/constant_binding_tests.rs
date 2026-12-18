@@ -42,6 +42,20 @@ fn request(arguments: &[FunctionArgument]) -> FunctionBindingRequest<'_> {
     }
 }
 
+fn row(field: &str) -> FunctionArgument {
+    FunctionArgument::Value {
+        value_type: crate::signature::declared_struct(
+            vec![(
+                field.to_owned(),
+                FunctionValueType::new(DataType::Int64, false),
+            )],
+            false,
+        )
+        .unwrap(),
+        constant: None,
+    }
+}
+
 #[test]
 fn selected_text_ordinal_and_typed_null_are_actual_dynamic_binding_facts() {
     let strings = pool(
@@ -52,28 +66,19 @@ fn selected_text_ordinal_and_typed_null_are_actual_dynamic_binding_facts() {
         ])),
         FunctionValueType::new(DataType::Utf8, true),
     );
-    let resolver = super::fields_fixture();
-    let args = [
-        argument(strings.value(1).unwrap()),
-        FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Int64, false),
-            constant: None,
-        },
-    ];
+    let resolver = super::field_fixture(false);
+    let args = [row("actual"), argument(strings.value(1).unwrap())];
     let selected = resolver
         .resolve(request(&args), crate::binding_test_control())
         .unwrap();
     let FunctionResultType::Scalar(result) = &selected.result_type else {
         panic!("scalar");
     };
-    let DataType::Struct(fields) = result.data_type() else {
-        panic!("struct");
-    };
-    assert_eq!(fields[0].name(), "actual");
+    assert_eq!(result, &FunctionValueType::new(DataType::Int64, true));
     resolver
         .validate_selected(&selected, request(&args), crate::binding_test_control())
         .unwrap();
-    let null_args = [argument(strings.value(0).unwrap()), args[1].clone()];
+    let null_args = [args[0].clone(), argument(strings.value(0).unwrap())];
     assert!(matches!(
         resolver.resolve(request(&null_args), crate::binding_test_control()),
         Err(FunctionBindingError::NoMatchingOverload)
@@ -82,7 +87,7 @@ fn selected_text_ordinal_and_typed_null_are_actual_dynamic_binding_facts() {
 
 #[test]
 fn direct_family_gate_rejects_complete_source_domain_and_nullable_mismatch() {
-    let resolver = super::fields_fixture();
+    let resolver = super::field_fixture(false);
     for source in [
         FunctionValueType::new(DataType::Utf8, true),
         FunctionValueType::try_with_logical_type(
@@ -93,13 +98,10 @@ fn direct_family_gate_rejects_complete_source_domain_and_nullable_mismatch() {
         .unwrap(),
     ] {
         let args = [
+            row("name"),
             FunctionArgument::Value {
                 value_type: source,
                 constant: Some(utf8("name", false)),
-            },
-            FunctionArgument::Value {
-                value_type: FunctionValueType::new(DataType::Int64, false),
-                constant: None,
             },
         ];
         assert!(matches!(
@@ -130,7 +132,7 @@ impl PureCompileControl for Control {
 
 #[test]
 fn actual_selected_long_text_read_preserves_every_original_callback_and_primary_cause() {
-    let resolver = super::fields_fixture();
+    let resolver = super::field_fixture(false);
     let field_name = "x".repeat(320 * 1024);
     let values = pool(
         Arc::new(StringArray::from(vec![
@@ -140,13 +142,7 @@ fn actual_selected_long_text_read_preserves_every_original_callback_and_primary_
         ])),
         FunctionValueType::new(DataType::Utf8, true),
     );
-    let args = [
-        argument(values.value(1).unwrap()),
-        FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Int64, false),
-            constant: None,
-        },
-    ];
+    let args = [row(&field_name), argument(values.value(1).unwrap())];
     let good = Control::default();
     let selected = resolver.resolve(request(&args), &good).unwrap();
     let baseline = good.trace.lock().unwrap().clone();

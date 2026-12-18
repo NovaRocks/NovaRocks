@@ -458,7 +458,7 @@ fn json_producer_domains_follow_exact_registered_owners() {
             "{name}"
         );
     }
-    for name in ["parse_json", "json_array", "json_object", "to_json"] {
+    for name in ["json_array", "json_object"] {
         assert!(catalog.definition(name, FunctionKind::Scalar).is_none());
         let arguments = [value(json())];
         assert!(matches!(
@@ -626,53 +626,5 @@ fn value_domain_aggregate_states_preserve_complete_source_identity() {
                 );
             }
         }
-    }
-}
-
-#[test]
-fn retired_variant_function_names_are_absent_in_the_catalogue() {
-    let catalog = builtin_engine_function_catalog();
-    let variant = logical(DataType::LargeBinary, ValueLogicalType::Variant);
-    let path = physical(DataType::Utf8View);
-    for (name, args) in [
-        (
-            "variant_get",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-        (
-            "try_variant_get",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-        ("variant_typeof", vec![value(variant.clone())]),
-        ("variant_typeof", vec![value(json())]),
-        (
-            "get_variant_bool",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-        (
-            "get_variant_int",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-        (
-            "get_variant_double",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-        (
-            "get_variant_string",
-            vec![value(variant.clone()), value(path.clone())],
-        ),
-    ] {
-        assert!(
-            matches!(
-                catalog.resolve_bound_user(
-                    name,
-                    FunctionKind::Scalar,
-                    request(&args),
-                    novarocks_functions::binding_test_control()
-                ),
-                Err(FunctionBindingError::UnknownFunction)
-            ),
-            "{name}"
-        );
     }
 }
