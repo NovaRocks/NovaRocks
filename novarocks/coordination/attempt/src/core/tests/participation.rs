@@ -42,7 +42,7 @@ fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
         .unwrap();
     assert_eq!(
         step.selection,
-        InputSelection::Only(core.sources.publication)
+        InputSelection::Prefer(core.sources.publication)
     );
     assert!(
         core.handle(

@@ -145,18 +145,12 @@ impl AttemptCore for Core {
             self.drive_diagnostics()?;
             self.drive_convergence()?;
         }
-        let selection = if let Some((_, kind)) = self.publishing {
-            // After local cleanup starts, earlier publication receipts can
-            // still own process samples. Drain their replies while the late
-            // status batch awaits its own ACK. Root and seal publications
-            // retain their exclusive continuation.
-            if self.convergence.local_requested
-                && matches!(kind, PublicationApplied::ProtocolBatch { .. })
-            {
-                InputSelection::Prefer(self.sources.publication)
-            } else {
-                InputSelection::Only(self.sources.publication)
-            }
+        let selection = if self.publishing.is_some() {
+            // Older publication inputs can still own both result positions
+            // until their read confirmations or process samples are handled.
+            // Prefer the receipt, but let those inputs return their positions.
+            // Only the matching receipt clears the publication in applied().
+            InputSelection::Prefer(self.sources.publication)
         } else if self.terminal.waiting_for_process() {
             InputSelection::Only(self.sources.process)
         } else if self.backend_tail.is_some() {

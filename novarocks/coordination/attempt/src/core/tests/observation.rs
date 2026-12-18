@@ -548,3 +548,85 @@ fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_re
         assert!(!core.failure_counters);
     }
 }
+
+#[test]
+fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
+    let (mut core, participation, _) = active();
+    let opened = core.now;
+    let generation = id(1);
+    let source = core.sources.subscription;
+    core.handle(
+        opened,
+        claim(source),
+        AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
+            SubscriptionPhaseSnapshot {
+                participation,
+                generation,
+                opening_started_at: opened,
+                opened_at: Some(opened),
+            },
+        )),
+    )
+    .unwrap();
+    let due = core.subscriptions.next_deadline().unwrap();
+    core.now = due;
+    core.drive_observation().unwrap();
+    let request = core
+        .effects
+        .drain(..)
+        .find_map(|effect| match effect.body {
+            EffectBody::ConfirmReadState { token, .. } => Some(token),
+            _ => None,
+        })
+        .expect("the earlier publication requested read confirmation");
+
+    // Earlier input batches can still own both publication positions.
+    // Servicing their read replies must not acknowledge this RootStatus.
+    let (root, _) = core.issue().unwrap();
+    core.publishing = Some((root, PublicationApplied::RootStatus));
+    let waiting = core
+        .handle(due, claim(core.sources.actor), AttemptInput::Timer)
+        .unwrap();
+    assert_eq!(
+        waiting.selection,
+        InputSelection::Prefer(core.sources.publication)
+    );
+    let step = core
+        .handle(
+            due,
+            claim(source),
+            AttemptInput::Executor(ExecutorFact::ReadState(ReadStateSnapshot {
+                request,
+                participation,
+                generation,
+                snapshot_at: due,
+                opening_started_at: Some(opened),
+                opened_at: Some(opened),
+                had_liveness: true,
+                last_liveness_at: due,
+                pauses: ReadPauseCoverage {
+                    from: due,
+                    through: due,
+                    paused: Duration::ZERO,
+                },
+                reading_paused: false,
+                resume_revision: 0,
+                closed: false,
+                received_through_snapshot: ReceptionCoverage::Complete,
+            })),
+        )
+        .unwrap();
+    assert!(core.subscriptions.next_deadline().unwrap() > due);
+    assert!(step.effects.is_empty());
+    assert_eq!(core.publishing.unwrap().0, root);
+    core.handle(
+        due,
+        claim(core.sources.publication),
+        AttemptInput::Executor(ExecutorFact::PublicationApplied {
+            effect: root,
+            result: Ok(PublicationApplied::RootStatus),
+        }),
+    )
+    .unwrap();
+    assert!(core.publishing.is_none());
+}

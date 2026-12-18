@@ -114,7 +114,7 @@ pub(super) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
         .unwrap();
     assert_eq!(
         step.selection,
-        InputSelection::Only(core.sources.publication)
+        InputSelection::Prefer(core.sources.publication)
     );
     assert_eq!(step.effects.len(), 1);
     let step = core

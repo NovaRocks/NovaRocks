@@ -63,7 +63,7 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
     );
     assert_eq!(
         step.selection,
-        InputSelection::Only(run.sources.publication)
+        InputSelection::Prefer(run.sources.publication)
     );
     let cut = step
         .effects
@@ -79,7 +79,11 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
     );
     assert_eq!(
         before.selection,
-        InputSelection::Only(run.sources.publication)
+        InputSelection::Prefer(run.sources.publication)
+    );
+    assert!(
+        before.effects.is_empty(),
+        "a foreign ACK cannot advance the cut"
     );
     let applied = run.turn(
         run.sources.publication,
