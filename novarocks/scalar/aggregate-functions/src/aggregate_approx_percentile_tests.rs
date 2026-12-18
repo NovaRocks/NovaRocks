@@ -203,7 +203,6 @@ fn kernel(
         operation: match name {
             "percentile_approx" => ApproxPercentileOperation::Unweighted,
             "percentile_approx_weighted" => ApproxPercentileOperation::Weighted,
-            "percentile_union" => ApproxPercentileOperation::Union,
             _ => panic!("test requested an unknown immutable owner"),
         },
     }
@@ -291,6 +290,62 @@ fn final_output(
         &Control::default(),
     )
 }
+fn intermediate_output(
+    partial: &ApproxPercentileKernel,
+    state: &ApproxPercentileState,
+    host: Arc<Host>,
+    index: usize,
+) -> ArrayRef {
+    let host_dyn: Arc<dyn AggregateStateAllocator> = host;
+    let indices = [index];
+    let context = novarocks_functions::testkit::aggregate_emission_context(
+        &partial.contract,
+        &indices,
+        32,
+        Some(&host_dyn),
+    );
+    partial
+        .build_intermediate_evaluation_with_context(
+            std::iter::once(state),
+            &context,
+            &Control::default(),
+        )
+        .unwrap()
+}
+
+fn merged_output(name: &str, args: &[ArrayRef], host: Arc<Host>) -> ArrayRef {
+    let partial = kernel(name, types(args), AggregateKernelPhase::Partial);
+    let mut state = partial
+        .create_state_with_allocator(Some(host.clone()), &Control::default())
+        .unwrap();
+    update_selected(
+        &partial,
+        &mut state,
+        host.clone(),
+        args,
+        Selection::all(3),
+        &[17; 3],
+        &Control::default(),
+    )
+    .unwrap();
+    let output = intermediate_output(&partial, &state, host.clone(), 17);
+    let final_kernel = kernel(name, types(args), AggregateKernelPhase::Final);
+    let mut final_state = final_kernel
+        .create_state_with_allocator(Some(host.clone()), &Control::default())
+        .unwrap();
+    merge_selected(
+        &final_kernel,
+        &mut final_state,
+        host.clone(),
+        &output,
+        Selection::all(1),
+        &[17],
+        &Control::default(),
+    )
+    .unwrap();
+    final_output(&final_kernel, &final_state, host).unwrap()
+}
+
 #[test]
 fn approximate_percentile_owner_all_four_arities_decimal_and_list_rates() {
     let values = Arc::new(Int64Array::from(vec![Some(2), None, Some(4)])) as ArrayRef;
@@ -358,6 +413,11 @@ fn approximate_percentile_owner_all_four_arities_decimal_and_list_rates() {
                 )
                 .unwrap();
                 assert_eq!(actual.to_data(), expected.to_data());
+                assert_eq!(
+                    merged_output(name, &args, host.clone()).to_data(),
+                    actual.to_data(),
+                    "{name} optional={optional} list={list}"
+                );
                 drop(actual);
                 drop(state);
                 assert_eq!(host.ledger.lock().unwrap().bytes, 0);
@@ -517,21 +577,7 @@ fn approximate_percentile_owner_actual_v4_bug_merge_data_and_emission_domain() {
         &Control::default(),
     )
     .unwrap();
-    let host_dyn: Arc<dyn AggregateStateAllocator> = host.clone();
-    let indices = [19];
-    let context = novarocks_functions::testkit::aggregate_emission_context(
-        &partial.contract,
-        &indices,
-        32,
-        Some(&host_dyn),
-    );
-    let output = partial
-        .build_intermediate_evaluation_with_context(
-            std::iter::once(&state),
-            &context,
-            &Control::default(),
-        )
-        .unwrap();
+    let output = intermediate_output(&partial, &state, host.clone(), 19);
     let payload = output
         .as_any()
         .downcast_ref::<BinaryArray>()

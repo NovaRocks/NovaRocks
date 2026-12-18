@@ -137,7 +137,6 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/trino_approx_distinct`
 - `sql-case:aggregate/trino_exact_aggregates`
 - `sql-case:aggregate/trino_listagg`
-- `sql-case:aggregate/trino_retired_aggregate_syntax`
 - `sql-case:aggregate/weighted_percentile_cdf_controls`
 - `sql-case:complex-type/complex_any_value`
 - `sql-case:complex-type/complex_group_by`
@@ -570,6 +569,9 @@ Application of Iceberg delete records to reads across formats and snapshots
 
 - `system-scenario:connector/iceberg-delete-applicability` · [definition](../system-test-runner/src/scenarios/iceberg_delete_applicability.rs)
 - `system-scenario:connector/iceberg-delete-warm-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_delete_warm.rs)
+- `system-scenario:connector/iceberg-large-read-default` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-split-replay` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-static-read-expanded` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 
 ### `iceberg.dml`
 
@@ -1733,6 +1735,7 @@ Scalar function binding, admission, and general evaluation
 
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
+- `sql-case:function/function_call_visibility`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
 - `sql-case:function/function_named_arguments`
@@ -1740,7 +1743,6 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_typeof`
 - `sql-case:function/function_typeof_temporal`
 - `sql-case:function/function_uuid`
-- `sql-case:function/legacy_function_calls_retired`
 - `sql-case:function/murmur_numeric_text`
 
 ### `scalar-function.control`
@@ -1888,6 +1890,10 @@ SQL prepared-statement binding and parameter execution
 
 - `sql-case:project/trino_prepared_statements`
 
+**SQL secondary**
+
+- `sql-case:session/session_prepared_identity`
+
 ### `sql.session`
 
 SQL session configuration and property semantics
@@ -1896,7 +1902,7 @@ SQL session configuration and property semantics
 
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/session_admission_errors`
-- `sql-case:session/session_client_compat_statements`
+- `sql-case:session/session_prepared_identity`
 - `sql-case:session/session_property_registry`
 - `sql-case:session/trc5e_trino_session_semantics`
 

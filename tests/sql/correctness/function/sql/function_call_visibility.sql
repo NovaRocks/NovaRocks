@@ -15,26 +15,35 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
+-- Hidden scalars stay private. Unknown calls check ordinary arguments before
+-- reporting the missing function, without resolving an untyped lambda body.
+
 -- query 1
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT group_concat('a');
+-- @statement_stats=nodes=0
+SELECT assert_true(TRUE);
 
 -- query 2
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT string_agg('a', '|');
+-- @statement_stats=nodes=0
+SELECT assert_true(FALSE, 'internal check');
 
 -- query 3
--- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT array_agg_distinct(1);
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT assert_true(TRUE) OVER ();
 
 -- query 4
--- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT max_n(1, 2);
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT assert_true(missing_col, x -> x);
 
 -- query 5
--- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT approx_top_k(1);
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT not_registered(missing_col, x -> x);
 
 -- query 6
--- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
-SET SESSION group_concat_max_len = 10000;
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT not_registered(ARRAY[1], x -> missing_body);

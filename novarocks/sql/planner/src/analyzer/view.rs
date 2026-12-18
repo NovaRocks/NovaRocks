@@ -1958,8 +1958,8 @@ mod tests {
     }
 
     #[test]
-    fn stored_view_resolves_retired_variant_calls_through_public_analysis() {
-        let saved = "SELECT variant_typeof(CAST(1 AS VARIANT)) AS x";
+    fn stored_view_preserves_unknown_function_cause_and_source() {
+        let saved = "SELECT not_registered(1) AS x";
         let catalog = catalog(declaration(
             saved,
             "x",
@@ -1981,7 +1981,7 @@ mod tests {
             error
                 .to_user_error(Some(caller))
                 .message()
-                .contains("variant_typeof")
+                .contains("not_registered")
         );
     }
 

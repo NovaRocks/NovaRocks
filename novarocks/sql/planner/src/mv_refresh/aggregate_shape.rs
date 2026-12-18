@@ -266,10 +266,6 @@ fn classify_aggregate_call(
             single_expression_input(args, "COUNT(DISTINCT)")?,
         ),
         "count" if !function.distinct => count_input(args)?,
-        "count_distinct" if !function.distinct => (
-            AggregateFunctionKind::CountDistinct,
-            single_expression_input(args, "COUNT(DISTINCT)")?,
-        ),
         "approx_count_distinct" | "ndv" | "hll_ndv" if !function.distinct => (
             AggregateFunctionKind::ApproxCountDistinct,
             single_expression_input(args, "APPROX_COUNT_DISTINCT")?,

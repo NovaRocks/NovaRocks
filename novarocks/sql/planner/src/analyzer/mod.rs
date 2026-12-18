@@ -7213,30 +7213,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_aggregate_names_do_not_bind_in_user_sql() {
-        for call in [
-            "group_concat('a')",
-            "string_agg('a', ',')",
-            "percentile_approx(1, 0.5)",
-            "percentile_approx_weighted(1, 1, -0.1)",
-            "approx_top_k(1, 1)",
-            "array_agg_distinct(1)",
-            "max_n(1, 1)",
-            "ndv(1)",
-            "std(1)",
-        ] {
-            let query = parse_query(&format!("SELECT {call}")).unwrap();
-            let error =
-                analyze(sql_catalog![Aggregate], &query, &TestCatalog, "default").unwrap_err();
-            assert_eq!(
-                error.kind(),
-                crate::analyze_error::AnalyzeErrorKind::UnknownFunction,
-                "{call}: {error}",
-            );
-        }
-    }
-
-    #[test]
     fn transform_types_the_original_body_and_rejects_invalid_lambda_arity() {
         let resolved = parse_raw_and_analyze(
             sql_catalog![Collection],

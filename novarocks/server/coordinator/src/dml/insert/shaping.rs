@@ -335,22 +335,6 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
                             constrain_literal(value.value.clone(), &target_child(target, index)?)?;
                     }
                 }
-                ("named_struct", DataType::Struct(fields))
-                    if fields.len() * 2 == function.arguments.len() =>
-                {
-                    for (index, pair) in function
-                        .arguments
-                        .as_chunks_mut::<2>()
-                        .0
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        pair[1].value = constrain_literal(
-                            pair[1].value.clone(),
-                            &target_child(target, index)?,
-                        )?;
-                    }
-                }
                 ("map", DataType::Map(..)) => {
                     if let [keys, values] = function.arguments.as_mut_slice()
                         && matches!(keys.value, ast::Expr::Array(_))

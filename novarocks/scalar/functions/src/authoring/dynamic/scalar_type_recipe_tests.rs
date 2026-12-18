@@ -111,27 +111,29 @@ impl novarocks_scalar_types::ValueSchemaCreationScope<CreatedRefusal> for Reques
         self.admit(RequestEvent::Opaque(bytes), bytes)
     }
 }
-fn dynamic_named_arguments() -> [FunctionArgument; 2] {
+fn array_field_arguments() -> [FunctionArgument; 2] {
+    let payload = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let row = crate::signature::declared_struct(vec![("payload".into(), payload)], false).unwrap();
     [
+        FunctionArgument::Value {
+            value_type: crate::signature::declared_list(&row, false).unwrap(),
+            constant: None,
+        },
         FunctionArgument::Value {
             value_type: FunctionValueType::new(DataType::Utf8, false),
             constant: Some(crate::testkit::constants::utf8("payload", false)),
-        },
-        FunctionArgument::Value {
-            value_type: FunctionValueType::try_with_logical_type(
-                DataType::LargeBinary,
-                false,
-                ValueLogicalType::Json,
-            )
-            .unwrap(),
-            constant: None,
         },
     ]
 }
 #[test]
 fn dynamic_created_publisher_keeps_independent_argument_and_result_holds() {
-    let args = dynamic_named_arguments();
-    let resolver = fields_fixture();
+    let args = array_field_arguments();
+    let resolver = field_fixture(true);
     let (facts, mut scope) = RequestScope::new(None);
     let selected = resolver
         .resolve_with_creation(request(&args), Some(&mut scope), &Control)
@@ -140,6 +142,16 @@ fn dynamic_created_publisher_keeps_independent_argument_and_result_holds() {
     let FunctionResultType::Scalar(result) = &selected.result_type else {
         panic!("scalar result")
     };
+    assert!(result.nullable());
+    assert!(
+        result
+            .typed_binding()
+            .borrowed()
+            .child_at(0)
+            .unwrap()
+            .value_type()
+            .nullable()
+    );
     let independent_result = result.clone();
     drop(selected);
     drop(scope);

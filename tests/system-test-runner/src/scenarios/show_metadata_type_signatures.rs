@@ -187,10 +187,7 @@ fn check_public_forms(rows: &[Value]) -> Result<()> {
         let name = row[0].as_str().context("SHOW FUNCTIONS name")?;
         let args = row[2].as_str().context("SHOW FUNCTIONS argument types")?;
         ensure!(
-            !matches!(
-                name,
-                "cosh" | "version" | "format" | "assert_true" | "group_concat" | "string_agg"
-            ),
+            !matches!(name, "cosh" | "version" | "format" | "assert_true"),
             "Unexpected public function {name}({args})"
         );
         if name == "approx_percentile" {

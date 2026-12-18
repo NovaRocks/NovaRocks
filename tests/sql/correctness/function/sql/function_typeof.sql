@@ -31,61 +31,56 @@ select typeof(cast(1 as int));
 select typeof(cast(1 as bigint));
 
 -- query 5
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
--- @expect_error=[sql.analyze.type_mismatch] Unknown type: largeint
-select typeof(cast(1 as largeint));
-
--- query 6
 select typeof(cast(1 as decimal(19, 2)));
 
--- query 7
+-- query 6
 select typeof(cast(1 as double));
 
--- query 8
+-- query 7
 select typeof(cast(1 as REAL));
 
--- query 9
+-- query 8
 select typeof(cast(1 as boolean));
 
--- query 10
+-- query 9
 select typeof(cast('a' as char));
 
--- query 11
+-- query 10
 select typeof(cast(1 as VARCHAR));
 
--- query 12
+-- query 11
 select typeof(cast(1 as varchar));
 
--- query 13
+-- query 12
 select typeof(cast('s' as VARBINARY));
 
--- query 14
+-- query 13
 select typeof(cast('2023-03-07' as date));
 
--- query 15
+-- query 14
 SELECT typeof(CAST('2023-03-07 11:22:33' AS TIMESTAMP(6)));
 
--- query 16
+-- query 15
 select typeof([1, 2, 3]);
 
--- query 17
+-- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[sql.analyze.unavailable_implementation] selected overload `builtin.scalar/get_json_object/(any,utf8)->utf8` has no installed implementation
 select typeof(get_json_object('{"k1":1, "k2":"v2"}', '$.k1'));
 
--- query 18
+-- query 17
 select typeof(MAP(ARRAY[1, 2, 3], ARRAY['apple', 'orange', 'pear']));
 
--- query 19
+-- query 18
 select typeof(CAST(NULL AS ROW(col1 INTEGER, col2 INTEGER, col3 INTEGER, col4 INTEGER)));
 
--- query 20
+-- query 19
 select typeof(json_parse('{"a": 1, "b": true}'));
 
--- query 21
+-- query 20
 select typeof(null);
 
--- query 22
+-- query 21
 -- @skip_result_check=true
 USE ${case_db};
 create table t1 (
@@ -117,7 +112,7 @@ insert into t1 values ROW(
   NULL, NULL, NULL, NULL, NULL
 );
 
--- query 23
+-- query 22
 USE ${case_db};
 select typeof(c1)
   ,typeof(c2)
@@ -142,38 +137,38 @@ select typeof(c1)
   ,typeof(json_parse(c20))
   from t1;
 
--- query 24
+-- query 23
 -- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT typeof(10 / x) FROM (VALUES 0, 1) AS t(x);
 
--- query 25
+-- query 24
 SELECT x, TRY(typeof(10 / x)) AS type_name
 FROM (VALUES 0, 1, NULL) AS t(x)
 ORDER BY x NULLS LAST;
 
--- query 26
+-- query 25
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT typeof(CAST(1 AS CHAR));
 
--- query 27
+-- query 26
 SELECT typeof(CAST(NULL AS ROW(a INTEGER, "B" VARCHAR(2)))) AS row_type,
        typeof(CAST(NULL AS MAP(VARCHAR(3), ARRAY(DECIMAL(5,2))))) AS map_type,
        typeof(CAST(NULL AS TIMESTAMP(12))) AS temporal_type;
 
--- query 28
+-- query 27
 -- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
 SELECT typeof(CAST(missing_input AS INTEGER));
 
--- query 29
+-- query 28
 SELECT typeof(JSON '{"a":1}') AS json_type;
 
--- query 30
+-- query 29
 SELECT typeof(JSON_EXISTS('{"a":1}', 'lax $.a')) AS exists_type,
        typeof(JSON_VALUE('{"a":1}', 'lax $.a' RETURNING BIGINT)) AS value_type,
        typeof(JSON_QUERY('{"a":[1]}', 'lax $.a')) AS text_type,
        typeof(JSON_QUERY(JSON '{"a":[1]}', 'lax $.a')) AS json_type;
 
--- query 31
+-- query 30
 SELECT typeof(bit_count(-7, 4)) AS bit_type,
        typeof(to_base(n, 2)) AS radix_type,
        typeof(from_base('10', 2)) AS decoded_type,

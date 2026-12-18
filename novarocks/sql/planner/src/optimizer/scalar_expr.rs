@@ -668,7 +668,6 @@ fn scalar_display_name_with_parens(arena: &ScalarArena, expr: ScalarId) -> Strin
 
 fn canonical_agg_display_name(name: &str) -> &str {
     match name {
-        "string_agg" => "group_concat",
         "array_agg_distinct" => "array_agg",
         "variance_samp" => "var_samp",
         "variance_pop" => "var_pop",

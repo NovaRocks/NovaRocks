@@ -664,9 +664,35 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         ("assert_true(TRUE)", UnknownFunction, 7, 24),
         ("assert_true(TRUE) OVER ()", UnsupportedExpression, 7, 32),
         ("assert_true(missing_col,x -> x)", UnknownColumn, 19, 30),
-        ("group_concat(missing_col,x -> x)", UnknownColumn, 20, 31),
-        ("string_agg(missing_col,x -> x)", UnknownColumn, 18, 29),
-        ("not_registered(missing_col,x -> x)", UnknownFunction, 7, 41),
+        ("not_registered(missing_col,x -> x)", UnknownColumn, 22, 33),
+        (
+            "not_registered(x -> missing_body, missing_col)",
+            UnknownColumn,
+            41,
+            52,
+        ),
+        (
+            "not_registered(first_bad, x -> x, second_bad)",
+            UnknownColumn,
+            22,
+            31,
+        ),
+        (
+            "not_registered(ARRAY[1], x -> missing_body)",
+            UnknownFunction,
+            7,
+            50,
+        ),
+        ("not_registered(x -> missing_body)", UnknownFunction, 7, 40),
+        ("not_registered(1) WHERE false", UnknownFunction, 7, 24),
+        (
+            "not_registered(transform(ARRAY[1], x -> missing_inner), y -> y)",
+            UnknownColumn,
+            47,
+            60,
+        ),
+        ("max_n(missing_col, x -> x)", UnknownColumn, 13, 24),
+        ("max_n(1, 2)", UnknownFunction, 7, 18),
         ("format('%s',7)", UnavailableImplementation, 7, 21),
         ("cosh()", UnsupportedExpression, 7, 13),
         ("version()", UnsupportedExpression, 7, 16),
@@ -675,7 +701,7 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         let sql = format!("SELECT {expr}");
         let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
             try_sql_source_with_declared_fields_in(
-                installed![Numeric, Text, Json, System, Aggregate],
+                installed![Numeric, Text, Json, System, Aggregate, Collection],
                 &sql,
                 &[],
             )

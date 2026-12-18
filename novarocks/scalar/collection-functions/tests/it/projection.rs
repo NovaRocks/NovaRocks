@@ -17,24 +17,13 @@
 
 use arrow_schema::DataType;
 use novarocks_functions::*;
-fn value_argument(
-    data_type: DataType,
-    nullable: bool,
-    constant: Option<novarocks_functions::ConstantValue>,
-) -> FunctionArgument {
-    FunctionArgument::Value {
-        value_type: FunctionValueType::from_legacy_declared_projection(data_type, nullable),
-        constant,
-    }
-}
-
 fn resolve_exact_scalar(
     catalog: &EngineFunctionCatalog,
     name: &str,
     arguments: &[FunctionArgument],
 ) -> ResolvedFunctionBinding {
     catalog
-        .resolve_bound_trusted(
+        .resolve_bound_user(
             name,
             FunctionKind::Scalar,
             FunctionBindingRequest {
@@ -57,28 +46,40 @@ fn scalar_result(binding: &ResolvedFunctionBinding) -> &FunctionValueType {
 #[test]
 fn literal_dependent_dynamic_scalars_freeze_exact_result_shapes() {
     let catalog = testkit::bundle_metadata(&[&novarocks_collection_functions::CollectionFunctions]);
-    let named = [
-        value_argument(
-            DataType::Utf8,
-            false,
-            Some(novarocks_functions::testkit::constants::utf8("left", false)),
+    let row = signature::declared_struct(
+        vec![
+            (
+                "left".into(),
+                FunctionValueType::new(DataType::Int64, false),
+            ),
+            (
+                "right".into(),
+                FunctionValueType::new(DataType::Boolean, true),
+            ),
+        ],
+        false,
+    )
+    .unwrap();
+    let field = FunctionValueType::new(DataType::Boolean, true);
+    for (name, source, expected) in [
+        ("__struct_subfield", row.clone(), field.clone()),
+        (
+            "__array_struct_subfield",
+            signature::declared_list(&row, false).unwrap(),
+            signature::declared_list(&field, true).unwrap(),
         ),
-        value_argument(DataType::Int64, false, None),
-        value_argument(
-            DataType::Utf8,
-            false,
-            Some(novarocks_functions::testkit::constants::utf8(
-                "right", false,
-            )),
-        ),
-        value_argument(DataType::Boolean, true, None),
-    ];
-    let named = resolve_exact_scalar(&catalog, "named_struct", &named);
-    let DataType::Struct(fields) = &scalar_result(&named).data_type() else {
-        panic!("named_struct must bind a struct result")
-    };
-    assert_eq!(fields[0].name(), "left");
-    assert_eq!(fields[0].data_type(), &DataType::Int64);
-    assert_eq!(fields[1].name(), "right");
-    assert_eq!(fields[1].data_type(), &DataType::Boolean);
+    ] {
+        let arguments = [
+            FunctionArgument::Value {
+                value_type: source,
+                constant: None,
+            },
+            FunctionArgument::Value {
+                value_type: FunctionValueType::new(DataType::Utf8, false),
+                constant: Some(testkit::constants::utf8("right", false)),
+            },
+        ];
+        let binding = resolve_exact_scalar(&catalog, name, &arguments);
+        assert_eq!(scalar_result(&binding), &expected, "{name}");
+    }
 }

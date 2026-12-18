@@ -407,7 +407,7 @@ mod tests {
             Some(" Deleted_Schema "),
             vec![
                 ("query_max_run_time".into(), "41s".into()),
-                ("novarocks_sql_mode".into(), "GROUP_CONCAT_LEGACY,32".into()),
+                ("novarocks_sql_mode".into(), "SAMPLE_MODE,32".into()),
             ],
             Some("Europe/Warsaw"),
             family,
@@ -432,7 +432,7 @@ mod tests {
         );
         assert_eq!(
             state.sql_semantics().sql_mode().assignment(),
-            "GROUP_CONCAT_LEGACY,32"
+            "SAMPLE_MODE,32"
         );
         assert!(!state.sql_semantics().sql_mode().error_if_overflow());
     }

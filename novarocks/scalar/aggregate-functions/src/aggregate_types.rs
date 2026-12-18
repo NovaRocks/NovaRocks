@@ -669,7 +669,7 @@ fn aggregate_type_recipes_core<'a>(
         "any_value" | novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_NAME => {
             (existing(), existing())
         }
-        "group_concat" | "string_agg" | "listagg" => (
+        "listagg" => (
             scalar(if *first == DataType::Utf8View {
                 DataType::Utf8View
             } else {

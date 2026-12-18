@@ -1098,19 +1098,6 @@ mod tests {
         }
     }
 
-    fn test_utf8_constant(value: &str) -> novarocks_functions::ConstantValue {
-        let ty = FunctionValueType::new(DataType::Utf8, false);
-        novarocks_functions::ConstantValue::from_utf8(
-            Arc::new(ty.try_to_field("literal").unwrap()),
-            ty,
-            value,
-            crate::constant::test_constant_policy(),
-            novarocks_scalar_types::CompilePhase::Validate,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-    }
-
     fn test_i32_constant(value: i32) -> novarocks_functions::ConstantValue {
         let ty = FunctionValueType::new(DataType::Int32, false);
         novarocks_functions::ConstantValue::from_i32(
@@ -1406,33 +1393,7 @@ mod tests {
 
     #[test]
     fn literal_dependent_dynamic_scalars_freeze_exact_result_shapes() {
-        let catalog = test_metadata![Numeric, Collection].clone();
-        let named = [
-            value_argument(DataType::Utf8, false, Some(test_utf8_constant("left"))),
-            value_argument(DataType::Int64, false, None),
-            value_argument(DataType::Utf8, false, Some(test_utf8_constant("right"))),
-            value_argument(DataType::Boolean, true, None),
-        ];
-        let named = catalog
-            .resolve_bound_trusted(
-                "named_struct",
-                FunctionKind::Scalar,
-                FunctionBindingRequest {
-                    expected_result_type: None,
-                    arguments: &named,
-                    logical_argument_count: named.len(),
-                },
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        let DataType::Struct(fields) = &scalar_result(&named).data_type() else {
-            panic!("named_struct must bind a struct result")
-        };
-        assert_eq!(fields[0].name(), "left");
-        assert_eq!(fields[0].data_type(), &DataType::Int64);
-        assert_eq!(fields[1].name(), "right");
-        assert_eq!(fields[1].data_type(), &DataType::Boolean);
-
+        let catalog = test_metadata![Numeric].clone();
         let rounded = resolve_exact_scalar(
             &catalog,
             "round",

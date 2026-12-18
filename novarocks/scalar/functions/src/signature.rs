@@ -1345,9 +1345,10 @@ pub fn declared_struct(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
-    declared_struct_with_construction(
+    declared_struct_fields_with_construction(
         fields,
         nullable,
+        false,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
@@ -1355,14 +1356,6 @@ pub fn declared_struct(
     )
     .map_err(crate::scalar_construction::pure_value)
 }
-pub(crate) fn declared_struct_with_construction<E>(
-    fields: Vec<(String, FunctionValueType)>,
-    nullable: bool,
-    creation: &mut ScalarConstruction<'_, E>,
-) -> Result<FunctionValueType, ConstructionFailure<E>> {
-    declared_struct_fields_with_construction(fields, nullable, false, creation)
-}
-
 pub(crate) fn declared_struct_fields_with_construction<E>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,

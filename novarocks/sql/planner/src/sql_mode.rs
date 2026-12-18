@@ -356,9 +356,9 @@ mod tests {
     #[test]
     fn combines_consumed_tokens_and_preserves_unconsumed_assignment() {
         for setting in [
-            "GROUP_CONCAT_LEGACY",
+            "SAMPLE_MODE",
             "68719476736",
-            "32,group_concat_legacy",
+            "32,sample_mode",
             "FUTURE_MODE",
             "32,ALLOW_THROW_EXCEPTION",
             "512",

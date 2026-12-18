@@ -16,12 +16,12 @@
 // under the License.
 
 #[cfg(novarocks_dev_controls)]
-use novarocks_functions::{EngineFunctionCatalog, FunctionBindingDeclaration};
+use novarocks_functions::{EngineFunctionCatalog, FunctionBindingDeclaration, FunctionKind};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionArgumentEvaluation, FunctionBindingResolverOwner,
     FunctionCatalogError, FunctionDefinition, FunctionFailureBehavior, FunctionIntrinsicRowError,
-    FunctionKind, FunctionPublicSignature, FunctionSemantics, FunctionVisibility,
-    FunctionVolatility, PureImplementationId, PureKernelAbi,
+    FunctionPublicSignature, FunctionSemantics, FunctionVisibility, FunctionVolatility,
+    PureImplementationId, PureKernelAbi,
     authoring::{
         Implementation,
         dynamic::{DynamicRegistration, DynamicShape, registration},
@@ -57,42 +57,27 @@ pub(super) fn register(
         "__array_struct_subfield",
         array_projection()?,
     )?)?;
-    for (name, visibility, signature, shape) in [
-        (
-            "__struct_subfield",
-            FunctionVisibility::Public,
-            "(row(...),constant varchar)->T",
-            DynamicShape::Field { array: false },
-        ),
-        (
-            "named_struct",
-            FunctionVisibility::Hidden,
-            "(constant varchar,T,...)->row(...)",
-            DynamicShape::NamedFields,
-        ),
-    ] {
-        let registered = registration(
-            name,
-            visibility,
-            signature,
-            shape,
-            vec![],
-            Implementation::SemanticsOnly(FunctionSemantics {
-                volatility: FunctionVolatility::Immutable,
-                argument_evaluation: FunctionArgumentEvaluation::Eager,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                intrinsic_row_error: FunctionIntrinsicRowError::NoRowError,
-            }),
-        )?;
-        builder.register(FunctionDefinition::bound_with_owner(
-            name,
-            visibility,
-            registered.declaration,
-            FunctionBindingResolverOwner::dynamic_scalar(Arc::new(registered.resolver)),
-            None,
-        )?)?;
-    }
-    Ok(())
+    let name = "__struct_subfield";
+    let registered = registration(
+        name,
+        FunctionVisibility::Public,
+        "(row(...),constant varchar)->T",
+        DynamicShape::Field { array: false },
+        vec![],
+        Implementation::SemanticsOnly(FunctionSemantics {
+            volatility: FunctionVolatility::Immutable,
+            argument_evaluation: FunctionArgumentEvaluation::Eager,
+            failure_behavior: FunctionFailureBehavior::Propagate,
+            intrinsic_row_error: FunctionIntrinsicRowError::NoRowError,
+        }),
+    )?;
+    builder.register(FunctionDefinition::bound_with_owner(
+        name,
+        FunctionVisibility::Public,
+        registered.declaration,
+        FunctionBindingResolverOwner::dynamic_scalar(Arc::new(registered.resolver)),
+        None,
+    )?)
 }
 
 /// Cross-crate transport probes borrow the REAL ARRAY dynamic declaration and

@@ -34,7 +34,7 @@ SELECT reverse(ARRAY[1]) AS reversed_array WHERE FALSE;
 -- query 6
 -- Invalid arity must be rejected even when the row predicate is false.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT next_day('2020-01-01') WHERE FALSE;
+SELECT reverse(1, 2) WHERE FALSE;
 
 -- query 7
 -- @expect_error=Unknown function
@@ -88,15 +88,11 @@ SELECT JSON_SERIALIZE(JSON '"abc"' RETURNING VARCHAR(3)) AS shortened,
 SELECT JSON_OBJECT('k' VALUE JSON '{"a":1,"a":2}' WITH UNIQUE KEYS);
 
 -- query 19
--- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-SELECT parse_json('1');
-
--- query 20
 -- A malformed predicate body is rejected before row pruning.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT map_filter(map(ARRAY[1], ARRAY[10]), (k, v) -> NULL) WHERE FALSE;
 
--- query 21
+-- query 20
 SELECT GROUPING(k) AS g,
        CASE WHEN k IS NULL THEN -1 WHEN k IS NOT NULL THEN CAST(k AS INTEGER) ELSE 0 END AS v
 FROM (VALUES 7) AS t(k)

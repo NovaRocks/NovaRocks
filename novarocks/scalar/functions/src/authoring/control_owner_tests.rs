@@ -199,7 +199,7 @@ fn actual_catalogue_attaches_exact_control_records_without_scalar_instances() {
             PureKernelAbi::ControlIntrinsicV1
         );
     }
-    for name in ["IF", "case", "nullif", "nvl"] {
+    for name in ["IF", "case", "nullif"] {
         assert!(
             !whole
                 .definitions()

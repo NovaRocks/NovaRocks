@@ -103,21 +103,13 @@ fn f3_n_physical_integer_limits_duplicates_and_nulls_have_handwritten_oracles() 
 fn f3_array_aggregate_retains_order_duplicate_and_null_from_handwritten_input() {
     // Derivation: unordered ARRAY_AGG emits each input, including a NULL, in
     // update order. The expectation is literal, not another kernel invocation.
-    use crate::aggregate_array_core::{
-        ArrayAggConfig, ArrayAggKind, ArrayAggState, build_array, update_row,
-    };
+    use crate::aggregate_array_core::{ArrayAggConfig, ArrayAggState, build_array, update_row};
     let source: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None, Some(2), Some(7)]));
     let mut state = ArrayAggState::new(TestAllocator);
     let mut work = ScalarWork::new(None);
-    let kind = ArrayAggKind::Array {
-        distinct: false,
-        ascending: &[],
-        nulls_first: &[],
-    };
     for row in 0..source.len() {
         update_row(
             &mut state,
-            kind,
             std::iter::once((&source, row)),
             false,
             false,
@@ -128,7 +120,9 @@ fn f3_array_aggregate_retains_order_duplicate_and_null_from_handwritten_input() 
     let ty = DataType::List(Arc::new(Field::new("item", DataType::Int32, true)));
     let input_type = DataType::Int32;
     let spec = ArrayAggConfig {
-        kind,
+        distinct: false,
+        ascending: &[],
+        nulls_first: &[],
         output_type: &ty,
         intermediate_type: Some(&ty),
         input_arg_type: Some(&input_type),

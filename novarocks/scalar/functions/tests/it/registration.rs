@@ -3181,11 +3181,17 @@ fn diagnostic_subsets_do_not_add_candidates_or_installations() {
     use novarocks_functions::{NameDiagnostic, testkit::scalar_subset};
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
-        .register_name_diagnostic("missing", NameDiagnostic::AnalyzeLambdaArgument)
+        .register_name_diagnostic("missing", NameDiagnostic::Unavailable)
         .unwrap();
     assert!(
         builder
-            .register_name_diagnostic("missing", NameDiagnostic::Unavailable)
+            .register_name_diagnostic(
+                "missing",
+                NameDiagnostic::UnavailableLambda(
+                    novarocks_functions::FunctionOverloadId::try_new("test.missing/(T)->T")
+                        .unwrap()
+                )
+            )
             .is_err()
     );
     builder
@@ -3201,7 +3207,7 @@ fn diagnostic_subsets_do_not_add_candidates_or_installations() {
     let subset = scalar_subset(&metadata, &["missing"]);
     assert_eq!(
         subset.metadata().name_diagnostic("missing"),
-        Some(&NameDiagnostic::AnalyzeLambdaArgument)
+        Some(&NameDiagnostic::Unavailable)
     );
     assert!(subset.metadata().definitions().is_empty());
     assert_eq!(subset.public_function_overloads().count(), 0);

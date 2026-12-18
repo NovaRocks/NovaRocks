@@ -432,7 +432,7 @@ fn expression(
                     out.append(" ")?;
                 }
                 out.append("ORDER BY ")?;
-                sorts(order_by, true, false, out)?;
+                window_sorts(order_by, out)?;
             }
             if let Some(frame) = window_frame {
                 if !partition_by.is_empty() || !order_by.is_empty() {
@@ -569,7 +569,6 @@ fn function_fallback(
 }
 fn canonical_agg_display_name(name: &str) -> &str {
     match name {
-        "string_agg" => "group_concat",
         "array_agg_distinct" => "array_agg",
         "variance_samp" => "var_samp",
         "variance_pop" => "var_pop",
@@ -583,28 +582,15 @@ fn aggregate(
     order_by: &[query_ir::SortItem],
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
-    let group_concat = matches!(name, "group_concat" | "string_agg");
     out.append(canonical_agg_display_name(name))?;
     out.append("(")?;
     if distinct || name == "array_agg_distinct" {
         out.append("DISTINCT ")?;
     }
-    let (values, separator) = if group_concat {
-        args.split_last()
-            .map(|(last, rest)| (rest, Some(last)))
-            .unwrap_or((&[], None))
-    } else {
-        (args, None)
-    };
-    if !group_concat && values.is_empty() {
+    if args.is_empty() {
         out.append("*")?;
     }
-    expressions(
-        values,
-        if group_concat { "," } else { ", " },
-        group_concat,
-        out,
-    )?;
+    expressions(args, ", ", false, out)?;
     let mut visible = false;
     for item in order_by {
         out.work.step()?;
@@ -617,48 +603,33 @@ fn aggregate(
             continue;
         }
         if !visible {
-            out.append(if group_concat {
-                " ORDER BY "
-            } else {
-                " order by "
-            })?;
+            out.append(" order by ")?;
         } else {
             out.append(", ")?;
         }
-        sort(item, group_concat, group_concat, out)?;
+        sort(item, false, out)?;
         visible = true;
-    }
-    if group_concat {
-        out.append(" SEPARATOR ")?;
-        if let Some(separator) = separator {
-            expression(separator, true, out)?;
-        } else {
-            out.append("','")?;
-        }
     }
     out.append(")")
 }
-fn sorts(
+fn window_sorts(
     items: &[query_ir::SortItem],
-    uppercase: bool,
-    array_item: bool,
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
             out.append(", ")?;
         }
-        sort(item, uppercase, array_item, out)?;
+        sort(item, true, out)?;
     }
     Ok(())
 }
 fn sort(
     item: &query_ir::SortItem,
     uppercase: bool,
-    array_item: bool,
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
-    expression(&item.expr, array_item, out)?;
+    expression(&item.expr, false, out)?;
     out.append(match (uppercase, item.asc) {
         (true, true) => " ASC",
         (true, false) => " DESC",
@@ -896,14 +867,6 @@ mod tests {
                 &[],
             ),
             "percentile_approx_weighted(c13.a, c1, 0.5)"
-        );
-    }
-
-    #[test]
-    fn agg_call_display_name_preserves_array_unique_agg_name() {
-        assert_eq!(
-            agg_call_display_name_from_parts("array_unique_agg", &[col("s_1")], false, &[]),
-            "array_unique_agg(s_1)"
         );
     }
 }

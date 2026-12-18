@@ -34,3 +34,7 @@ primary = "sql.session"
 [case_functions.query_memory_per_node]
 primary = "query.memory"
 secondary = ["sql.session"]
+
+[case_functions.session_prepared_identity]
+primary = "sql.session"
+secondary = ["sql.prepared"]
