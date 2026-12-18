@@ -29,6 +29,68 @@ use novarocks_memory::{
 };
 
 #[test]
+fn cluster_memory_report_couples_effective_capacity_with_its_original_balance() {
+    use novarocks_memory::protection::WorkerMemoryLayout;
+    use novarocks_rpc_codec::memory_info::MemoryInfoRequest;
+    use std::num::NonZeroUsize;
+
+    const G: u64 = 1024 * MIB;
+    let layout =
+        WorkerMemoryLayout::with_cache_budget(16 * G, Some(4 * G), Some(10 * G), 2 * G).unwrap();
+    let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let context = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut growth = context.growth();
+    let posted = 19 * G / 2;
+    growth.set_bytes(posted).unwrap();
+    let id = worker_process_id();
+    let request = MemoryInfoRequest::new(id, NonZeroUsize::new(2048).unwrap());
+    let reports = [10 * G, 17 * G / 2, 0].map(|capacity| {
+        manager.pool().unwrap().publish_capacity_bytes(capacity);
+        let snapshot = manager.worker_snapshot().unwrap();
+        let wire = request
+            .respond(
+                snapshot.capacity_bytes,
+                snapshot.accounted_bytes,
+                snapshot.residual_bytes,
+                snapshot
+                    .balances
+                    .into_iter()
+                    .map(|(key, bytes)| (QueryId::new(key.high() as i64, key.low() as i64), bytes)),
+            )
+            .unwrap();
+        request.decode(wire).unwrap()
+    });
+    let mut view = ClusterMemoryView::default();
+    let member = MemoryMember {
+        process_id: id,
+        membership: (1, 1),
+        endpoint: novarocks_execution_types::RuntimeEndpoint::from_socket_addr(
+            ([127, 0, 0, 1], 9143).into(),
+        ),
+        state: crate::topology::WorkerNodeState::Active,
+    };
+    view.reconcile(&BTreeMap::from([(id, member)]));
+    let query = QueryId::new(1, 2);
+    for i in [0, 1, 0, 2, 1, 0] {
+        view.nodes
+            .get_mut(&id)
+            .unwrap()
+            .record(Instant::now(), Ok(reports[i].clone()));
+        let scores = view.scores(&BTreeSet::from([id]));
+        assert_eq!(scores.queries[&query].total, u128::from(posted));
+        assert_eq!(scores.queries[&query].fresh_pressure, i != 0);
+        assert_eq!(scores.full, usize::from(i != 0));
+        assert_eq!(layout.pool_capacity_bytes(), 10 * G);
+    }
+}
+
+#[test]
 fn cluster_memory_d1_task_and_direct_reservations_clear_d2_on_real_residual_transfer() {
     let manager = LocalMemoryManager::for_worker(4096 * MIB, MIB, 2048 * MIB).unwrap();
     let query = manager.open_query(ExternalRef::new(1, 2), None).unwrap();

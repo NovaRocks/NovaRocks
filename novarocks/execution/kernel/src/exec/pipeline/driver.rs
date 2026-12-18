@@ -61,8 +61,9 @@ use super::{
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
 use crate::runtime::node_memory::{
-    MemoryActivityObservation, MemoryActivityState, MemoryDrainProgress, MemoryWaitHolder,
-    MemoryWaitPhase, MemoryWaitRegistration, ReleaseDependency,
+    MemoryActivityObservation, MemoryActivityState, MemoryDrainProgress, MemoryPark,
+    MemoryWaitHolder, MemoryWaitPhase, MemoryWaitRegistration, MemoryWake, ReleaseDependency,
+    TaskPoolWait,
 };
 use crate::runtime::profile::Profiler;
 use crate::runtime::profile::{CounterRef, OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
@@ -359,6 +360,7 @@ pub struct PipelineDriver {
     frontier_watch: Option<ControlWatch>,
     frontier_observable: Arc<Observable>,
     frontier_waits: Vec<WaitFact>,
+    memory_park: Option<MemoryPark>,
     memory_drain: Option<DriverMemoryDrain>,
     source_drains: Vec<Option<SourceDrain>>,
     memory_activity: Option<MemoryActivityObservation>,
@@ -420,7 +422,13 @@ impl DriverMeasurementPhase {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_MEMORY_UNBIND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 struct DriverMemoryDrain {
+    wait: TaskPoolWait,
     net_growth_bytes: i128,
     registration: Option<MemoryWaitRegistration>,
 }
@@ -644,15 +652,8 @@ impl PipelineDriver {
             Vec::new()
         };
         let progress = ProgressEndpoint::new(runtime_state.error_state());
-        let turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
-        let memory_activity = runtime_state.execution_runtime().and_then(|runtime| {
-            let node = runtime.node_memory();
-            let scope = runtime_state.query_memory()?.memory_context();
-            let owner = crate::runtime::node_memory::MemoryWaitOwner::Query(scope.query().id());
-            node.gate()
-                .enforcement_enabled
-                .then(|| node.observe_driver(owner, driver_id).1)
-        });
+        let mut turn_work = DriverTurn::with_pages(NonZeroU64::MIN, work_pages);
+        turn_work.bind_runtime(runtime_state.clone());
         for op in &mut operators {
             let (turn, observation) = turn_work.connector_binding();
             op.bind_connector_turn(turn, observation);
@@ -693,9 +694,10 @@ impl PipelineDriver {
             frontier_watch: None,
             frontier_observable: Arc::new(Observable::new()),
             frontier_waits: Vec::with_capacity(operator_count.saturating_mul(2)),
+            memory_park: None,
             memory_drain: None,
             source_drains: Vec::new(),
-            memory_activity,
+            memory_activity: None,
             delivered_rows: 0,
             released_ordinary_bytes: 0,
             blocked_terminal: None,
@@ -1058,13 +1060,45 @@ impl PipelineDriver {
     fn run_turn(&mut self) -> DriverState {
         let memory = self.query_memory.clone();
         let result = match &memory {
-            Some(binding) if self.memory_activity.is_some() => {
-                binding.run_attributed_with_boundaries(|guard| self.process_in_scope(Some(guard)))
-            }
-            Some(binding) => binding.run_attributed(|| self.process_in_scope(None)),
+            Some(binding) => binding.run_attributed_with_boundaries(|guard| {
+                let state = self.process_in_scope(Some(guard));
+                #[cfg(test)]
+                if matches!(state, DriverState::Blocked(_))
+                    && let Some(hook) = BEFORE_MEMORY_UNBIND.take()
+                {
+                    hook();
+                }
+                state
+            }),
             None => Ok(self.process_in_scope(None)),
         };
         match result {
+            Ok(state @ DriverState::Blocked(_)) if memory.is_some() => {
+                // Leaving the binding can record the first limit violation,
+                // even if the final in-scope step observed an open attempt.
+                if let Some(error) = self
+                    .active_failure()
+                    .or_else(|| self.check_live_limit().err())
+                {
+                    self.set_ready();
+                    return self.finish_with_state(DriverState::Failed(error));
+                }
+                if self.control_changed()
+                    || self.blocked_observable.as_ref().is_some_and(
+                        |(observable, generation, deadline)| {
+                            observable.generation() != *generation
+                                || deadline.is_some_and(|deadline| Instant::now() >= deadline.at())
+                        },
+                    )
+                    || self.frontier_waits.iter().any(WaitFact::is_ready)
+                    || self.memory_drain.is_some() && !self.task_restricted()
+                {
+                    self.set_ready();
+                    return DriverState::Ready;
+                }
+                self.record_intake_wait();
+                state
+            }
             Ok(state) => state,
             Err(cause) => {
                 let error = self.runtime_state.error().unwrap_or(cause);
@@ -1238,7 +1272,6 @@ impl PipelineDriver {
                     if let Some(state) =
                         self.try_block_on_observable(reason, observable, generation, deadline)
                     {
-                        self.record_gate_wait();
                         return state;
                     }
                 }
@@ -1495,6 +1528,9 @@ impl PipelineDriver {
         ordinal: usize,
         elapsed: Duration,
     ) -> ExecutionResult<()> {
+        if let Some(error) = self.active_failure() {
+            return Err(error);
+        }
         self.check_live_limit()?;
         let growth = guard
             .as_deref_mut()
@@ -1509,13 +1545,20 @@ impl PipelineDriver {
                 .saturating_add(growth.unsigned_abs());
         } else if growth > 0
             && self.memory_drain.is_none()
-            && self
-                .runtime_state
-                .execution_runtime()
-                .map(|runtime| runtime.node_memory())
-                .is_some_and(|node| node.blocks_intake() && node.gate().blocks_intake())
+            && let Some(binding) = self.query_memory.as_ref()
+            && let Some(runtime) = self.runtime_state.execution_runtime()
+            && let Some(wait) = runtime
+                .node_memory()
+                .restrict_task(binding.memory_context())
         {
+            let node = runtime.node_memory();
+            let owner = crate::runtime::node_memory::MemoryWaitOwner::Query(
+                binding.memory_context().query().id(),
+            );
+            self.memory_activity
+                .get_or_insert_with(|| node.observe_driver(owner, self.driver_id).1);
             self.memory_drain = Some(DriverMemoryDrain {
+                wait,
                 net_growth_bytes: growth,
                 registration: None,
             });
@@ -1524,16 +1567,17 @@ impl PipelineDriver {
         Ok(())
     }
 
+    fn task_restricted(&self) -> bool {
+        self.query_memory
+            .as_ref()
+            .is_some_and(|memory| memory.memory_context().is_task_restricted())
+    }
+
     fn refresh_source_drain(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
         if self.memory_drain.is_none() {
             return Ok(());
         }
-        if !self
-            .runtime_state
-            .execution_runtime()
-            .map(|runtime| runtime.node_memory())
-            .is_some_and(|node| node.gate().blocks_intake())
-        {
+        if !self.task_restricted() {
             self.memory_drain = None;
             self.source_drains.clear();
             return Ok(());
@@ -1588,7 +1632,7 @@ impl PipelineDriver {
         Ok(())
     }
 
-    fn record_gate_wait(&mut self) {
+    fn record_intake_wait(&mut self) {
         let progress = self.memory_drain_progress();
         let (Some(drain), Some(activity), Some(node), Some(scope)) = (
             &mut self.memory_drain,
@@ -1596,18 +1640,16 @@ impl PipelineDriver {
             self.runtime_state
                 .execution_runtime()
                 .map(|runtime| runtime.node_memory()),
-            self.runtime_state
-                .query_memory()
+            self.query_memory
+                .as_ref()
                 .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
         ) else {
             return;
         };
-        let gate = node.gate();
-        if !gate.blocks_intake() {
-            return;
-        }
-        let phase = MemoryWaitPhase::Gate {
-            pressure: gate.pressure,
+        let pool = scope.query().pool();
+        let phase = MemoryWaitPhase::Intake {
+            accounted_bytes: pool.accounted_bytes(),
+            capacity_bytes: pool.capacity_bytes(),
             net_growth_bytes: drain.net_growth_bytes,
             drain: progress,
         };
@@ -1626,7 +1668,7 @@ impl PipelineDriver {
         self.frontier_waits.clear();
         let count = self.operators.len();
         let mut output_wait = false;
-        for index in 0..count {
+        for index in self.retired_prefix_len..count {
             if let Some(SourceDrain::Wait {
                 fact,
                 retained_work: false,
@@ -1710,17 +1752,12 @@ impl PipelineDriver {
                 Some(NextStep::NeedInput | NextStep::Runnable | NextStep::Finished) | None => {}
             }
         }
-        if self.memory_drain.is_some()
-            && let Some(node) = self
-                .runtime_state
-                .execution_runtime()
-                .map(|runtime| runtime.node_memory())
-        {
-            let gate = node.watch_gate_release();
-            if !node.gate().blocks_intake() {
+        if let Some(drain) = &self.memory_drain {
+            let notification = drain.wait.notification();
+            if !self.task_restricted() {
                 return (BlockedReason::Memory, WorkerBlockDecision::Retry);
             }
-            self.frontier_waits.push(memory_wait(gate));
+            self.frontier_waits.push(memory_wait(notification));
         }
         let reason = if self
             .frontier_waits
@@ -1818,7 +1855,50 @@ impl PipelineDriver {
         }
     }
 
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn pending_growth(&self) -> Vec<Arc<super::driver_step::GrowthTrace>> {
+        self.turn_work.pending_growth()
+    }
+
+    pub(crate) fn begin_memory_park(&mut self) {
+        if let Some(runtime) = self.runtime_state.execution_runtime() {
+            self.memory_park = Some(runtime.node_memory().park());
+        }
+    }
+
     pub(crate) fn set_ready(&mut self) {
+        if let Some(park) = self.memory_park.take() {
+            let reason = if self.control_changed() {
+                MemoryWake::Control
+            } else if self
+                .blocked_observable
+                .as_ref()
+                .and_then(|(_, _, deadline)| *deadline)
+                .is_some_and(|deadline| Instant::now() >= deadline.at())
+            {
+                MemoryWake::Deadline
+            } else if self.frontier_waits.iter().any(|wait| {
+                wait.reason == super::step::WaitReason::Memory
+                    && wait.observable.generation() != wait.observed_generation
+            }) {
+                if self
+                    .memory_drain
+                    .as_ref()
+                    .is_some_and(|drain| drain.wait.guarantee_wake())
+                {
+                    MemoryWake::Guarantee
+                } else {
+                    MemoryWake::Capacity
+                }
+            } else {
+                MemoryWake::Other
+            };
+            #[cfg(novarocks_dev_controls)]
+            for trace in self.pending_growth() {
+                trace.event(&format!("wake reason={reason:?}"));
+            }
+            park.resume(reason);
+        }
         self.finish_blocked_interval();
         self.blocked_observable = None;
         self.blocked_terminal = None;
@@ -2389,6 +2469,11 @@ impl PipelineDriver {
         }
         let start = std::mem::replace(&mut self.retired_prefix_len, end);
         for ordinal in start..end {
+            // An earlier Settle can no longer run once the source has
+            // retired. Leaving it in the frontier spins a blocked suffix.
+            if let Some(drain) = self.source_drains.get_mut(ordinal) {
+                *drain = None;
+            }
             // Retired sources have no synthetic input EOS. Surviving receivers
             // still receive EOS only after their incoming last output drains.
             self.operator_finishing_set[ordinal] = true;

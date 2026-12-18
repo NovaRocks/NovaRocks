@@ -57,7 +57,18 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_backend_memory_attribution_sample_unixtime_seconds` | `novarocks_memory_attribution_sample_unixtime_seconds` | worker | gauge | — | 秒 | 实际采样取得壁钟时刻时存在 | Attribution sample time, absent when wall-clock time is unavailable; not a coherent snapshot timestamp. |
 | `novarocks_backend_memory_attribution_sequence_sum` | `novarocks_memory_attribution_sequence_sum` | worker | gauge | — | 采样序列号之和 | 按原观测来源及标签事件 | Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof. |
 | `novarocks_memory_batch_pinned_slots` | `novarocks_memory_bound_threads` | worker | gauge | — | 计数 | 线程归属 slot pin 的独立采样 | 量子为 1 MiB，读取 pin 计数可估算尚未上报的字节上界。 |
-| — | `novarocks_memory_pool_capacity_bytes` | worker | gauge | — | bytes | 有 Worker 池 | Worker 池冻结容量。 |
+| — | `novarocks_memory_pool_capacity_bytes` | worker | gauge | — | bytes | 有 Worker 池 | Worker 当前有效容量 E。 |
+| — | `novarocks_memory_layout_bytes` | worker | gauge | component | bytes | 启动布局 | process、headroom、cache、pool 对应 P、H、C、B。 |
+| — | `novarocks_memory_waits_total` | worker | counter | — | 次 | 已安装运行时 | 真实停放次数。 |
+| — | `novarocks_memory_waits_active` | worker | gauge | — | 个 | 已安装运行时 | 正在等待的 driver。 |
+| — | `novarocks_memory_wait_seconds_total` | worker | counter | — | 秒 | 已安装运行时 | 已结束等待的累计时长。 |
+| — | `novarocks_memory_wait_ends_total` | worker | counter | reason | 次 | 已安装运行时 | 按恢复或退出原因分类。 |
+| — | `novarocks_memory_pressure_sample_bytes` | worker | gauge | stage, source | bytes | 分项可用时 | 最近周期初读和重采，缺测见同前缀 sample_available。 |
+| — | `novarocks_memory_pressure_sample_timestamp_milliseconds` | worker | gauge | stage | ms | 有采样时 | 原采样 Unix 时间。 |
+| — | `novarocks_memory_pressure_allocator_epoch` | worker | gauge | stage | epoch | 刷新成功时 | 分配器统计代次。 |
+| — | `novarocks_memory_pressure_decision_bytes` | worker | gauge | component | bytes | 最近周期 | 缓存抵扣、目标和有效容量等。 |
+| — | `novarocks_memory_pressure_purge` | worker | gauge | outcome | 标志 | 最近周期 | 同步回收结果。 |
+| — | `novarocks_memory_process_protection_submissions_total` | worker | counter | — | 次 | 原进程 | 实际发起次数，包括首因竞争失败。 |
 | — | `novarocks_memory_pool_accounted_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 池内已上报的查询和残留字节。 |
 | — | `novarocks_memory_pool_residual_bytes` | worker | gauge | — | bytes | 有 Worker 池 | 已关闭 scope 的仍存活字节。 |
 | — | `novarocks_memory_query_contexts` | worker | gauge | — | 计数 | 有 Worker 池 | 当前打开的 QueryId 内存上下文数。 |

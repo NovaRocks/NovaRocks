@@ -664,6 +664,30 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
 
+### Worker 压力与进程保护
+
+FE、BE 按配对版本整体切换。上面的池容量是布局预算 B。
+`novarocks_memory_layout_bytes{component="pool"}` 报 B，
+`novarocks_memory_pool_capacity_bytes` 报有效容量 E。每份 Worker 报告按本份的已计与 E 判满。
+E 可降至零。池满时仍在增长且已用完小额保证的 Task 可以停放，已接数据和收尾仍能推进。
+原查询上限不随 E 改写。
+
+Worker 每 100 ms 检查一次。jemalloc 活跃页扣除估算查询实占和预算内缓存标记量后，
+超出 headroom 的部分等量缩池。相邻两次都恢复才扩池。驻留量达到 P 的 90% 时先回收，
+回收成功后新驻留量仍达到 P 时可中止本机估算实占最大的合格查询。连续提交至少相隔 500 ms。
+`EXCEEDED_LOCAL_MEMORY_LIMIT`（131079）也可能来自进程保护，查看
+`Worker process reached its memory limit`、进程上界与回收后驻留量。
+进程保护与 FE 仲裁可能分别选中不同查询。等待、发起、首因获准和真实释放分开计数。
+
+Linux 默认构建让同一 jemalloc 接管可绑定的普通 C 分配。升级前分别保存 FE、BE 的
+`_RJEM_MALLOC_CONF` 和 `MALLOC_CONF` 原值与未设置状态，检查服务管理器、容器及启动脚本是否已设置后者。
+先处理冲突，将原前缀键中需要保留的配置迁移到 `MALLOC_CONF`，逐角色重启并核对
+`process allocator configured` 日志里的实际衰减参数、后台线程及统计。回退时恢复两端原程序和两键原状，
+重新核对日志。macOS 仍用 `_RJEM_MALLOC_CONF`。System 诊断构建不提供 jemalloc 校正、回收或进程保护。
+
+绑定到同一堆的 C 分配进入进程统计，未必有 Rust 查询归属。RSS、cgroup 匿名页另作诊断。
+独立堆、直接映射和采样间突增仍可能引起系统 OOM。参见 [ADR-0345](../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
+
 ### 集群查询内存
 
 只在 coordinator 的 `config.properties` 配置以下属性。Worker 保留原有节点上限和头部预留。
@@ -676,7 +700,7 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 
 两项上限使用绝对 DataSize。隐藏会话属性 `query_max_memory` 与 `query_max_total_memory` 可以独立降低限制。每项按语句取部署值与会话值中的较小者，RESET 恢复部署基线。越限返回 `EXCEEDED_GLOBAL_MEMORY_LIMIT`（131073），先检查用户上限。新越限请求获准的这一轮跳过压力选择。新报告的满池有可终止的正占用时，协调者才按策略选一个查询，压力失败为 `CLUSTER_OUT_OF_MEMORY`（131076）。
 
-协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。后续可选的节点兜底诊断放不下时可整组省略。
+协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。进程保护诊断只在本机保留，完整报告超限时整份缺测。
 
 持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0341](../../adr/ADR-0341-arbitrate-cluster-memory-on-the-original-query.md)。
 

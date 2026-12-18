@@ -24,7 +24,7 @@ pub use control_runtime::ControlRuntimeMetrics;
 pub use rpc_transport::RpcTransportMetrics;
 
 use novarocks_cluster_types::ClusterRole;
-use novarocks_memory::observe::PhysicalMemoryReading;
+use novarocks_memory::observe::{AllocatorSample, PhysicalMemoryReading};
 use prometheus::{IntGaugeVec, Opts, Registry};
 
 pub fn register_node_info(registry: &Registry, role: ClusterRole) -> Result<(), String> {
@@ -42,7 +42,7 @@ pub fn register_node_info(registry: &Registry, role: ClusterRole) -> Result<(), 
     Ok(())
 }
 
-fn register_gauge(
+pub(crate) fn register_gauge(
     registry: &Registry,
     name: &str,
     help: &str,
@@ -89,6 +89,39 @@ impl ProcessMemoryMetrics {
     }
 
     pub fn publish(&self, reading: PhysicalMemoryReading) {
+        let stats = reading.allocator_internals;
+        self.publish_sources(
+            reading,
+            [
+                stats.map(|value| value.allocated_bytes),
+                stats.map(|value| value.active_bytes),
+                stats.map(|value| value.resident_bytes),
+            ],
+        );
+    }
+
+    /// Worker scrapes sample the OS independently. Never substitute allocator
+    /// readings from the scrape for a missing supervisor sample or statistic.
+    pub(crate) fn publish_worker(
+        &self,
+        reading: PhysicalMemoryReading,
+        sample: Option<&AllocatorSample>,
+    ) {
+        self.publish_sources(
+            reading,
+            [
+                sample.and_then(AllocatorSample::allocated_bytes),
+                sample.and_then(AllocatorSample::active_bytes),
+                sample.and_then(AllocatorSample::resident_bytes),
+            ],
+        );
+    }
+
+    fn publish_sources(
+        &self,
+        reading: PhysicalMemoryReading,
+        [allocated, active, resident]: [Option<u64>; 3],
+    ) {
         let set_or_remove = |gauge: &IntGaugeVec, label: &str, value: Option<u64>| match value {
             Some(bytes) => gauge
                 .with_label_values(&[label])
@@ -104,26 +137,48 @@ impl ProcessMemoryMetrics {
             set_or_remove(&self.physical, source, value);
         }
         for (statistic, value) in [
-            (
-                "allocated",
-                reading
-                    .allocator_internals
-                    .map(|memory| memory.allocated_bytes),
-            ),
-            (
-                "active",
-                reading
-                    .allocator_internals
-                    .map(|memory| memory.active_bytes),
-            ),
-            (
-                "resident",
-                reading
-                    .allocator_internals
-                    .map(|memory| memory.resident_bytes),
-            ),
+            ("allocated", allocated),
+            ("active", active),
+            ("resident", resident),
         ] {
             set_or_remove(&self.allocator, statistic, value);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_allocator_removes_only_the_unavailable_statistics() {
+    use novarocks_memory::observe::{AllocatorUnavailable, JemallocStats};
+    use prometheus::core::Collector;
+
+    let metrics = ProcessMemoryMetrics::register(&Registry::new(), "jemalloc").unwrap();
+    let mut sample = AllocatorSample {
+        sampled_at: std::time::SystemTime::UNIX_EPOCH,
+        stats: Ok(JemallocStats {
+            epoch: 7,
+            allocated_bytes: Ok(12),
+            active_bytes: Ok(20),
+            resident_bytes: Ok(30),
+        }),
+    };
+    metrics.publish_worker(PhysicalMemoryReading::default(), Some(&sample));
+    assert_eq!(metrics.allocator.collect()[0].get_metric().len(), 3);
+    sample.stats.as_mut().unwrap().active_bytes = Err("active".into());
+    metrics.publish_worker(PhysicalMemoryReading::default(), Some(&sample));
+    assert_eq!(metrics.allocator.collect()[0].get_metric().len(), 2);
+    assert_eq!(
+        metrics.allocator.with_label_values(&["allocated"]).get(),
+        12
+    );
+    assert_eq!(metrics.allocator.with_label_values(&["resident"]).get(), 30);
+    sample.stats = Err(AllocatorUnavailable::JemallocRefreshFailed("epoch".into()));
+    metrics.publish_worker(PhysicalMemoryReading::default(), Some(&sample));
+    assert!(
+        metrics
+            .allocator
+            .collect()
+            .iter()
+            .all(|family| family.get_metric().is_empty())
+    );
 }

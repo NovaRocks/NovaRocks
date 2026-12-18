@@ -141,6 +141,9 @@ impl ThreadState {
 }
 const _: () = assert!(!std::mem::needs_drop::<ThreadState>());
 thread_local! { static STATE: Cell<ThreadState> = const { Cell::new(ThreadState::new()) }; }
+// Only bindings and step boundaries need this cursor. Keep it out of the
+// ThreadState copied by allocation hooks.
+thread_local! { static STEP_START: Cell<i128> = const { Cell::new(0) }; }
 thread_local! {
     static RESIZE_SMALL_DELTA: Cell<(RecordRef, i64)> = const { Cell::new((RecordRef::NONE, 0)) };
 }
@@ -347,12 +350,14 @@ pub(crate) struct RestoreMemory {
     query: *const (),
     growth: Option<ActiveGrowth>,
     memory_growth: i128,
+    step_start: Option<i128>,
 }
 
 pub(crate) fn install_memory(
     reference: RecordRef,
     task: RecordRef,
     query: *const (),
+    start_step: bool,
 ) -> Option<RestoreMemory> {
     access();
     STATE
@@ -363,6 +368,7 @@ pub(crate) fn install_memory(
             {
                 growth.settle();
             }
+            let switch_task = state.task != task;
             let previous = RestoreMemory {
                 task: state.task,
                 query: state.query,
@@ -370,13 +376,15 @@ pub(crate) fn install_memory(
                 ambient: state.ambient,
                 memory: state.memory,
                 memory_growth: state.memory_growth,
+                step_start: (switch_task || start_step)
+                    .then(|| STEP_START.replace(if switch_task { 0 } else { state.memory_growth })),
             };
             if state.memory != reference {
                 // The saved slot owns its pin, and both context owners are alive.
                 unsafe { state.slot.flush(global_store()) };
                 state.growth = None;
             }
-            if state.task != task {
+            if switch_task {
                 state.task = task;
                 state.memory_growth = 0;
             }
@@ -401,6 +409,9 @@ pub(crate) fn restore_memory(previous: &RestoreMemory) {
             state.task = previous.task;
             state.memory_growth = previous.memory_growth;
         }
+        if let Some(start) = previous.step_start {
+            STEP_START.set(start);
+        }
         state.ambient = previous.ambient;
         state.memory = previous.memory;
         state.query = previous.query;
@@ -415,31 +426,39 @@ pub(crate) fn without_memory<T>(run: impl FnOnce() -> T) -> T {
             restore_memory(&self.0);
         }
     }
-    let _restore = install_memory(RecordRef::NONE, RecordRef::NONE, std::ptr::null()).map(Restore);
+    let _restore =
+        install_memory(RecordRef::NONE, RecordRef::NONE, std::ptr::null(), false).map(Restore);
     run()
 }
 
-/// Passive progress for one original bound context. Reporting uses only the slot.
-pub(crate) fn memory_growth(reference: RecordRef) -> i128 {
-    STATE
-        .try_with(|cell| {
-            let state = cell.get();
-            if state.memory == reference {
-                state.memory_growth
-            } else {
-                0
-            }
-        })
-        .unwrap_or(0)
+fn task_progress(task: RecordRef) -> Option<i128> {
+    let state = STATE.try_with(Cell::get).ok()?;
+    (state.task == task).then_some(state.memory_growth)
+}
+
+pub(crate) fn peek_step_growth(task: RecordRef) -> i128 {
+    task_progress(task).map_or(0, |current| current - STEP_START.get())
+}
+
+pub(crate) fn take_step_growth(task: RecordRef) -> i128 {
+    task_progress(task).map_or(0, |current| current - STEP_START.replace(current))
+}
+
+pub(crate) fn task_delta(task: RecordRef) -> i64 {
+    pending_delta(|state| state.task == task)
 }
 
 /// The active memory binding retains this Query generation. Only its slot
 /// may contain live query bytes, since foreign sources publish directly.
 pub(crate) fn memory_delta(query: &crate::QueryContext) -> i64 {
+    pending_delta(|state| state.query == query.identity())
+}
+
+fn pending_delta(matches: impl FnOnce(&ThreadState) -> bool) -> i64 {
     STATE
         .try_with(|cell| {
             let state = cell.get();
-            if state.query == query.identity() && state.slot.bound() == state.memory {
+            if matches(&state) && state.slot.bound() == state.memory {
                 state.slot.signed_bytes()
             } else {
                 0

@@ -28,6 +28,8 @@ use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 use crate::scan_io::ScanIoServices;
 
+mod memory_pressure;
+
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Runs one already-composed Backend role until its process owner requests
@@ -43,7 +45,14 @@ pub async fn run_until_shutdown(
     shutdown: &RoleStop,
 ) -> Result<(), WorkerApplicationError> {
     let management_stop = shutdown.clone();
-    let mut host = tokio::task::spawn_blocking(move || {
+    let local_memory = config.local_memory.clone();
+    let pressure = config.process_memory.pressure.clone().ok_or_else(|| {
+        WorkerApplicationError::new(
+            WorkerApplicationErrorKind::Configuration,
+            "missing Worker memory pressure layout".to_owned(),
+        )
+    })?;
+    let host = tokio::task::spawn_blocking(move || {
         WorkerApplicationHost::prepare(config, data_runtime, Some(management_stop))
     })
     .await
@@ -54,6 +63,21 @@ pub async fn run_until_shutdown(
         )
     })??;
 
+    let pressure = memory_pressure::install(shutdown, &host, local_memory, pressure);
+    supervise(host, pressure, scan_io, shutdown, Duration::from_secs(30)).await
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The Worker supervisor retains the original notification and shutdown joins."
+)]
+async fn supervise(
+    mut host: WorkerApplicationHost,
+    mut pressure: memory_pressure::Supervisor,
+    scan_io: ScanIoServices,
+    shutdown: &RoleStop,
+    final_window: Duration,
+) -> Result<(), WorkerApplicationError> {
     let (memory_stop_request, memory_stop) = role_stop_channel();
     let mut memory_task = host
         .take_memory_notification_pump()
@@ -87,6 +111,12 @@ pub async fn run_until_shutdown(
                     break Ok(());
                 }
                 _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => {
+                    if pressure.exited() && shutdown.requested_at().is_none() {
+                        break Err(WorkerApplicationError::new(
+                            WorkerApplicationErrorKind::Shutdown,
+                            "Worker memory pressure sampling exited before role drain",
+                        ));
+                    }
                     if memory_task.as_ref().is_some_and(|task| task.is_finished()) {
                         let task = memory_task.take().expect("finished memory notification task");
                         let outcome = memory_notification_exit(task.await);
@@ -111,6 +141,7 @@ pub async fn run_until_shutdown(
         },
     };
     let decided_at = shutdown.requested_at().unwrap_or_else(Instant::now);
+    pressure.stop();
     let activity = host.local_activity();
     let report = |until, failure| {
         shutdown.begin_final(novarocks_native_adapter::role_stop::FinalStop {
@@ -120,7 +151,7 @@ pub async fn run_until_shutdown(
             activity: Some(activity.clone()),
         })
     };
-    let final_window = Duration::from_secs(30);
+
     let local_limit = decided_at + activity.termination().timeout();
     report(local_limit + final_window, primary.is_err());
     let drain = host.begin_drain(decided_at);
@@ -157,16 +188,19 @@ pub async fn run_until_shutdown(
         Ok(()) => primary,
         Err(error) => primary.and(Err(error)),
     };
-    let stopped = tokio::task::spawn_blocking(move || host.shutdown_before(Some(deadline)))
-        .await
-        .map_err(|error| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Shutdown,
-                format!("join backend role shutdown: {error}"),
-            )
-        })
-        .unwrap_or_else(|error| Some(Err(error)));
-    let Some(stopped) = stopped else {
+    let shutdown_host = async {
+        tokio::task::spawn_blocking(move || host.shutdown_before(Some(deadline)))
+            .await
+            .map_err(|error| {
+                WorkerApplicationError::new(
+                    WorkerApplicationErrorKind::Shutdown,
+                    format!("join backend role shutdown: {error}"),
+                )
+            })
+            .unwrap_or_else(|error| Some(Err(error)))
+    };
+    let (stopped, pressure_exit) = tokio::join!(shutdown_host, pressure.finish_before(deadline));
+    let (Some(stopped), Some(pressure_exit)) = (stopped, pressure_exit) else {
         // The process clock already owns exit. This is not a physical receipt.
         return std::future::pending().await;
     };
@@ -175,7 +209,10 @@ pub async fn run_until_shutdown(
         Some(task) => memory_notification_exit(task.await),
         None => Ok(()),
     };
-    combine(combine(primary, drain), combine(stopped, memory_stopped))
+    combine(
+        combine(primary, drain),
+        combine(combine(stopped, pressure_exit), memory_stopped),
+    )
 }
 
 fn memory_notification_exit(

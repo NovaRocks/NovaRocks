@@ -85,6 +85,9 @@ pub(crate) enum LogicalActorFailure {
 
 pub(crate) struct LogicalActor {
     pub(super) memory: Option<novarocks_query::coordination::MemoryConclusion>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) memory_observer:
+        Option<std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
     core: LogicalExecutionCore,
     funding: LogicalStepReservations,
     join_ready: bool,
@@ -122,6 +125,8 @@ impl LogicalActor {
             funding,
             join_ready: false,
             memory: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_observer: None,
             observations,
         }
     }
@@ -196,6 +201,16 @@ impl LogicalActor {
             } else if facts.supervision_failure().is_some() {
                 memory.supervised();
                 self.memory = None;
+            }
+            #[cfg(novarocks_dev_controls)]
+            if self.memory.is_none()
+                && let Some(owner) = self
+                    .memory_observer
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade)
+                && owner.observed_memory_queries().contains(&facts.identity())
+            {
+                crate::cluster_memory::observe_conclusion(&facts);
             }
         }
         assert!(

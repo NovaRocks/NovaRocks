@@ -24,12 +24,22 @@ struct Queries {
     candidates: Vec<MemoryCandidate>,
     submitted: Vec<(QueryId, Reason)>,
     refuse: bool,
+    ready_after_limits: Option<QueryId>,
+    traversals: Vec<(Stage, Vec<QueryId>)>,
 }
 
 impl Originals for Queries {
     type Observation = ();
-    fn open(&self) -> Vec<MemoryCandidate> {
-        self.candidates.clone()
+    fn open(&mut self, stage: Stage, _: &Scores) -> Vec<MemoryCandidate> {
+        let open = self.candidates.clone();
+        self.traversals
+            .push((stage, open.iter().map(|c| c.query).collect()));
+        if stage == Stage::Limit
+            && let Some(ready) = self.ready_after_limits
+        {
+            self.candidates.retain(|c| c.query != ready);
+        }
+        open
     }
     fn submit(&mut self, candidate: MemoryCandidate, reason: Reason, _: Balance) -> Option<()> {
         self.submitted.push((candidate.query, reason));
@@ -85,6 +95,81 @@ fn winner(scores: &Scores, policy: Policy) -> Option<QueryId> {
         Decision::Pressure(q, ()) => Some(q),
         Decision::NoTrigger => None,
         _ => panic!("unexpected decision"),
+    }
+}
+
+#[test]
+fn cluster_memory_pressure_uses_the_second_live_traversal_of_the_same_scores() {
+    let mut scores = Scores::default();
+    include(&mut scores, true, 10, 10, &[(1, 7), (2, 3)]);
+    let mut q = live();
+    q.ready_after_limits = Some(id(1));
+    assert!(matches!(arbitrate(&scores, BLOCKED, false, &mut q),
+        Decision::Pressure(winner, ()) if winner == id(2)));
+    assert_eq!(
+        q.traversals,
+        [
+            (Stage::Limit, vec![id(2), id(1)]),
+            (Stage::Pressure, vec![id(2)])
+        ]
+    );
+    assert_eq!(q.submitted, [(id(2), Reason::Pressure)]);
+}
+
+#[test]
+fn cluster_memory_only_the_reported_capacity_changes_pressure_for_the_same_accounting() {
+    const G: i64 = 1 << 30;
+    let entries = [(1, 4 * G), (2, 7 * G / 2), (3, 2 * G)];
+    for capacity in [10 * G, 17 * G / 2, 19 * G / 2, 10 * G, 0] {
+        let mut scores = Scores::default();
+        include(&mut scores, true, capacity as u64, 19 * G / 2, &entries);
+        let mut q = Queries {
+            candidates: (1..=3)
+                .map(|id| candidate(id, u64::MAX, u64::MAX))
+                .collect(),
+            ..Default::default()
+        };
+        let decision = arbitrate(&scores, BLOCKED, false, &mut q);
+        if capacity > 19 * G / 2 {
+            assert!(matches!(decision, Decision::NoTrigger));
+        } else {
+            // FE sees all 4 GiB of Q1 including its pending growth.
+            assert!(matches!(decision, Decision::Pressure(winner, ()) if winner == id(1)));
+        }
+    }
+    for (capacity, accounted, entries) in
+        [(0, 0, &[][..]), (0, 4, &[][..]), (0, -1, &[(1, -1)][..])]
+    {
+        for policy in [ALL, BLOCKED] {
+            let mut scores = Scores::default();
+            include(&mut scores, true, capacity, accounted, entries);
+            assert_eq!(scores.full, usize::from(accounted >= 0));
+            include(&mut scores, false, 10, 10, &[(1, 8)]);
+            include(&mut scores, true, 10, 9, &[(2, 9)]);
+            assert_eq!(winner(&scores, policy), None);
+        }
+    }
+}
+
+#[test]
+fn cluster_memory_fresh_pool_triggers_both_policies_but_accepted_limits_skip_pressure() {
+    let mut scores = Scores::default();
+    include(&mut scores, true, 9, 9, &[(1, 6), (2, 3)]);
+    include(&mut scores, false, 6, 6, &[(1, 1), (2, 5)]);
+    include(&mut scores, false, 10, 9, &[(3, 9)]);
+    for (policy, expected) in [(BLOCKED, id(2)), (ALL, id(3))] {
+        let mut q = live();
+        q.candidates.push(candidate(3, 100, 100));
+        assert!(matches!(arbitrate(&scores, policy, false, &mut q),
+            Decision::Pressure(winner, ()) if winner == expected));
+        let mut q = live();
+        q.candidates.push(candidate(3, 8, 100));
+        assert!(matches!(
+            arbitrate(&scores, policy, false, &mut q),
+            Decision::Limit
+        ));
+        assert_eq!(q.submitted, [(id(3), Reason::UserLimit(8))]);
+        assert_eq!(q.traversals, [(Stage::Limit, vec![id(2), id(1), id(3)])]);
     }
 }
 
@@ -177,6 +262,19 @@ fn cluster_memory_d2_begins_at_business_failure_and_requires_strictly_more_than_
     });
     assert_eq!(previous(None, true, at(999)), Wait::Pending);
     assert_eq!(previous(end, true, at(160)), Wait::Positive);
+    let after = at(160) + Duration::from_nanos(1);
+    assert_eq!(previous(end, true, after), Wait::SuspectedLeak);
+    let mut scores = Scores::default();
+    include(&mut scores, false, 1, 1, &[(1, 1)]);
+    assert_eq!(winner(&scores, BLOCKED), None);
+    include(&mut scores, true, 1, 1, &[(2, 1)]);
+    let mut q = live();
+    assert!(matches!(
+        arbitrate(&scores, BLOCKED, true, &mut q),
+        Decision::Waiting
+    ));
+    assert_eq!(q.traversals.len(), 1);
+    assert_eq!(winner(&scores, BLOCKED), Some(id(1)));
     assert_eq!(previous(end, true, at(161)), Wait::SuspectedLeak);
     assert_eq!(previous(end, false, at(101)), Wait::Cleared);
     assert_eq!(

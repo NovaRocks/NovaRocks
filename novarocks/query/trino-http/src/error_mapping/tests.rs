@@ -2089,6 +2089,86 @@ fn drop_view_materialized_target_uses_generic_user_error_and_its_statement_locat
 mod iceberg_commit;
 
 #[test]
+fn process_limit_uses_the_post_purge_fact_at_every_exit() {
+    use novarocks_execution_types::failure::{
+        ResourceDimension, ResourceFacts, ResourceScope, memory_reason,
+    };
+    let process = ResourceFacts {
+        request_scope: None,
+        constraint_scope: Some(ResourceScope::Process),
+        dimension: ResourceDimension::Bytes,
+        requested: None,
+        required_growth: None,
+        limit: Some(1024),
+        live: Some(1536),
+        committed: None,
+    };
+    for resource in [
+        process,
+        ResourceFacts {
+            live: None,
+            ..process
+        },
+        ResourceFacts {
+            live: Some(1023),
+            ..process
+        },
+        ResourceFacts {
+            requested: Some(1),
+            ..process
+        },
+        ResourceFacts {
+            constraint_scope: Some(ResourceScope::Task),
+            ..process
+        },
+    ] {
+        let input = ExecutionFailureInput::new(
+            FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(resource),
+            SafeDetail::truncating("private diagnostic"),
+            ExecutionFailureSite::Backend {
+                process: novarocks_cluster_types::testkit::worker_process_id(),
+            },
+        );
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        let session = StatementSessionError::Service(service.clone());
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+            TrinoErrorSource::Session {
+                error: &session,
+                sql: "",
+            },
+        ] {
+            let error = query_error(source);
+            if resource == process {
+                assert_wire(&error, "EXCEEDED_LOCAL_MEMORY_LIMIT");
+                assert_eq!(
+                    error.message,
+                    "Worker process reached its memory limit of 1kB (jemalloc resident after purge 1.50kB)"
+                );
+            } else {
+                assert_wire(&error, "GENERIC_INTERNAL_ERROR");
+                assert_eq!(
+                    error.message,
+                    "Local memory failure has invalid resource facts"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{

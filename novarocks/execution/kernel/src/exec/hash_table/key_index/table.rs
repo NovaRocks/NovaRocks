@@ -486,6 +486,10 @@ impl KeyIndex {
     pub(crate) fn len(&self) -> usize {
         self.classes.len()
     }
+    #[cfg(test)]
+    pub(crate) fn directory_capacity_for_test(&self) -> usize {
+        self.directory.capacity()
+    }
     /// Translate a caller's dense state/output position without exposing an
     /// unchecked ID constructor or requiring a second O(D) identity vector.
     #[cfg(test)]

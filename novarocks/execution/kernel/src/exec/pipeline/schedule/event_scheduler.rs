@@ -973,6 +973,13 @@ impl EventScheduler {
         deadline: Option<DriverBlockDeadline>,
     ) -> Result<(), Box<DriverRunner>> {
         #[cfg(novarocks_dev_controls)]
+        let mut growth = matches!(reason, BlockedReason::Memory).then(|| {
+            task.pending_growth()
+                .into_iter()
+                .map(|record| (record, 0))
+                .collect::<Vec<_>>()
+        });
+        #[cfg(novarocks_dev_controls)]
         let test_observer = task.exchange_test_observer();
         #[cfg(novarocks_dev_controls)]
         let emit_exchange_marker = test_observer
@@ -998,6 +1005,8 @@ impl EventScheduler {
         if let Some((terminal, _)) = terminal.as_ref() {
             self.register_readiness_observer(&task, Arc::clone(terminal));
         }
+        #[cfg(novarocks_dev_controls)]
+        let parked_at;
         let aborted = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
             if self.shutdown.load(Ordering::Acquire) {
@@ -1014,13 +1023,33 @@ impl EventScheduler {
                     block_epoch,
                 },
             );
-            let entry = blocked.get(&key).expect("blocked task was just inserted");
+            let entry = blocked
+                .get_mut(&key)
+                .expect("blocked task was just inserted");
+            if matches!(reason, BlockedReason::Memory) {
+                entry.task.begin_memory_park();
+            }
             entry.task.set_in_blocked(true);
+            #[cfg(novarocks_dev_controls)]
+            {
+                parked_at = std::time::Instant::now();
+                if let Some(records) = &mut growth {
+                    for (trace, count) in records {
+                        *count = trace.record_park();
+                    }
+                }
+            }
             let aborted = entry.task.should_abort_immediately() || self.executor_closing();
             self.install_earliest_deadline(key, entry, deadline);
             aborted
         };
 
+        #[cfg(novarocks_dev_controls)]
+        if let Some(records) = growth {
+            for (trace, count) in records {
+                trace.park(key.driver_id, block_epoch, parked_at, count);
+            }
+        }
         #[cfg(novarocks_dev_controls)]
         if emit_exchange_marker {
             crate::runtime::exchange::emit_exchange_snapshot_marker(

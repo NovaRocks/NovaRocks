@@ -24,9 +24,15 @@ use super::{
 };
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Stage {
+    Limit,
+    Pressure,
+}
+
 pub(super) trait Originals {
     type Observation;
-    fn open(&self) -> Vec<MemoryCandidate>;
+    fn open(&mut self, stage: Stage, scores: &Scores) -> Vec<MemoryCandidate>;
     /// Only a newly accepted original Root decision returns an observation.
     fn submit(
         &mut self,
@@ -93,7 +99,7 @@ pub(super) fn arbitrate<O: Originals>(
     originals: &mut O,
 ) -> Decision<O::Observation> {
     let mut accepted = false;
-    for candidate in originals.open() {
+    for candidate in originals.open(Stage::Limit, scores) {
         let Some(&balance) = scores.queries.get(&candidate.query) else {
             continue;
         };
@@ -112,7 +118,7 @@ pub(super) fn arbitrate<O: Originals>(
     // contribute. Ranking, in contrast, uses all still usable observations.
     let mut trigger = false;
     let mut best = None;
-    for candidate in originals.open() {
+    for candidate in originals.open(Stage::Pressure, scores) {
         let Some(&balance) = scores.queries.get(&candidate.query) else {
             continue;
         };

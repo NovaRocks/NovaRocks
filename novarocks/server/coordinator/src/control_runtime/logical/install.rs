@@ -152,11 +152,22 @@ pub(crate) trait LogicalPortInstaller: Send + Sync {
 }
 pub(crate) struct LogicalRuntimeInstaller {
     process: Weak<CoordinatorAttemptRuntime>,
+    #[cfg(novarocks_dev_controls)]
+    memory_observer: Option<Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
     data_runtime: Handle,
     ports: Arc<dyn LogicalPortInstaller>,
     installation_started: AtomicBool,
 }
 impl LogicalRuntimeInstaller {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn with_memory_observer(
+        mut self,
+        observer: Option<Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
+    ) -> Self {
+        self.memory_observer = observer;
+        self
+    }
+
     pub(crate) fn new(
         process: Arc<CoordinatorAttemptRuntime>,
         data_runtime: Handle,
@@ -165,6 +176,8 @@ impl LogicalRuntimeInstaller {
         Self {
             process: Arc::downgrade(&process),
             data_runtime,
+            #[cfg(novarocks_dev_controls)]
+            memory_observer: None,
             ports,
             installation_started: AtomicBool::new(false),
         }
@@ -234,6 +247,10 @@ impl LogicalRuntimeInstall for LogicalRuntimeInstaller {
         let mut adapter =
             LogicalActor::new(core, funding.step_reservations(), observations.clone());
         adapter.memory = executors.memory.clone();
+        #[cfg(novarocks_dev_controls)]
+        {
+            adapter.memory_observer = self.memory_observer.clone();
+        }
         let runtime = &process.runtime;
         let registration = runtime
             .register_supervised_bound_with_source_cut(

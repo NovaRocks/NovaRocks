@@ -75,6 +75,95 @@ impl fmt::Debug for WorkerIngressResponsibility {
     }
 }
 
+/// Diagnostics for the actual local decision. These values carry no port,
+/// execution borrow, accounting reference or new authority to submit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryTarget {
+    pub participation: ParticipationRef,
+    pub task: novarocks_execution_types::TaskIdentity,
+    pub payload: novarocks_worker_decisions::creation::PayloadId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryAttempt {
+    pub participation: ParticipationRef,
+    /// First eligible original Task in this attempt, if any.
+    pub target: Option<ProcessMemoryTarget>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryCandidate {
+    pub query: novarocks_execution_types::QueryId,
+    pub accounted_bytes: i64,
+    pub outstanding_growth_bytes: u64,
+    pub estimated_bytes: u64,
+    pub attempts: Vec<ProcessMemoryAttempt>,
+}
+
+/// A transferred proposal can also have a discarded source. The original
+/// Task publication alone proves which conclusion won.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemorySubmission {
+    pub at: std::time::Instant,
+    pub transferred: bool,
+    pub discarded: bool,
+    pub error: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessMemoryOutcome {
+    ProcessChanged,
+    Stopping,
+    BalancesUnavailable,
+    BelowLimit,
+    NoTarget,
+    Stale,
+    Submitted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryProtection {
+    pub candidates: Vec<ProcessMemoryCandidate>,
+    pub selected: Option<ProcessMemoryTarget>,
+    pub outcome: ProcessMemoryOutcome,
+    pub submission: Option<ProcessMemorySubmission>,
+}
+
+impl ProcessMemoryProtection {
+    pub(super) fn skipped(outcome: ProcessMemoryOutcome) -> Self {
+        Self {
+            candidates: Vec::new(),
+            selected: None,
+            outcome,
+            submission: None,
+        }
+    }
+}
+
+impl WorkerTaskControl {
+    /// One post-purge decision on this original process. The role supplies
+    /// the final stop check. Only an actual submission starts the next interval.
+    pub fn protect_process_memory(
+        &self,
+        process: novarocks_cluster_types::WorkerProcessId,
+        memory: &novarocks_memory::LocalMemoryManager,
+        limit_bytes: u64,
+        resident_after_purge_bytes: u64,
+        still_open: impl FnOnce() -> bool,
+    ) -> ProcessMemoryProtection {
+        if process != self.backend {
+            return ProcessMemoryProtection::skipped(ProcessMemoryOutcome::ProcessChanged);
+        }
+        self.node.protect_process_memory(
+            process,
+            memory,
+            limit_bytes,
+            resident_after_purge_bytes,
+            still_open,
+        )
+    }
+}
+
 /// A clone shares the same original node, directory, identity issuer and
 /// admitted owners. It creates neither a registry nor an alternate driver.
 #[derive(Clone)]

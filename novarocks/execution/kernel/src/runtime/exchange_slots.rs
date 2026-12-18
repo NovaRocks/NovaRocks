@@ -662,6 +662,8 @@ impl ExchangeSlotRegistry {
             None => install(),
         }?;
         Ok(ExchangeSlotInstance {
+            #[cfg(novarocks_dev_controls)]
+            progress: None,
             core: Arc::clone(&self.core),
             instance,
         })
@@ -758,6 +760,8 @@ impl ExchangeSlotRegistry {
 
 #[derive(Clone)]
 pub struct ExchangeSlotInstance {
+    #[cfg(novarocks_dev_controls)]
+    pub(super) progress: Option<Arc<super::exchange::ExchangeProgress>>,
     core: Arc<Registry>,
     instance: Arc<Instance>,
 }
@@ -1006,6 +1010,18 @@ impl ExchangeSlotInstance {
                 }));
             flow.credit = credit;
             flow.facts.credit_end_offset = credit.end_offset();
+            #[cfg(novarocks_dev_controls)]
+            let progress = self.progress.as_ref().map(|p| {
+                (
+                    p,
+                    p.origin.elapsed().as_nanos(),
+                    flow.units
+                        .back()
+                        .expect("newly granted unit")
+                        .range
+                        .sequence,
+                )
+            });
             let facts = flow.facts;
             state.granted_bytes += growth;
             state.last_grant = Some(candidate.stream);
@@ -1019,6 +1035,21 @@ impl ExchangeSlotInstance {
             drop(state);
             drop(replacement);
             self.publish(candidate.stream, facts);
+            #[cfg(novarocks_dev_controls)]
+            if let Some((progress, at, sequence)) = progress {
+                progress.record(
+                    novarocks_observation_markers::EXCHANGE_CREDIT_ADVANCED,
+                    candidate.stream,
+                    sequence,
+                    || {
+                        format!(
+                            " previous_credit_end_offset={} credit_end_offset={} at_ns={at}",
+                            facts.credit_end_offset - growth,
+                            facts.credit_end_offset
+                        )
+                    },
+                );
+            }
         }
     }
 
@@ -1471,9 +1502,24 @@ impl CustodyObligation<'_> {
             }
         };
         state.granted_bytes -= self.range.wire_bytes;
+        #[cfg(novarocks_dev_controls)]
+        let progress = self
+            .owner
+            .progress
+            .as_ref()
+            .map(|p| (p, p.origin.elapsed().as_nanos()));
         drop(state);
         let facts = result?;
         self.owner.publish(self.stream, facts);
+        #[cfg(novarocks_dev_controls)]
+        if let Some((progress, at)) = progress {
+            progress.record(
+                novarocks_observation_markers::EXCHANGE_UNIT_APPLIED,
+                self.stream,
+                self.range.sequence,
+                || format!(" wire_bytes={} at_ns={at}", self.range.wire_bytes),
+            );
+        }
         Ok(ExchangeAdmissionVerdict::Applied)
     }
 }

@@ -57,6 +57,23 @@ fn write_config(
     .unwrap();
 }
 
+pub(crate) fn worker_for_shutdown(path: &Path) -> RoleConfig {
+    let listeners: Vec<_> = (0..3)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let port = |index: usize| listeners[index].local_addr().unwrap().port();
+    write_config(
+        path,
+        false,
+        "127.0.0.1",
+        (port(0), port(1), port(2)),
+        "",
+        "",
+    );
+    drop(listeners);
+    single(ClusterRole::Worker, path).unwrap()
+}
+
 fn parse(args: &[&str]) -> Result<Option<LaunchArgs>, String> {
     parse_launch_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
 }

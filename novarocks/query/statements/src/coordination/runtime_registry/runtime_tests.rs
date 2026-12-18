@@ -1210,11 +1210,25 @@ async fn bounded_shutdown_wakes_when_an_outstanding_reservation_is_dropped() {
 
 #[tokio::test]
 async fn cluster_memory_withdrawal_precedes_ready_and_stale_calls_cannot_reach_a_successor() {
-    check_memory_target_retirement(true).await;
-    check_memory_target_retirement(false).await;
+    for outcome in [
+        OriginalOutcome::Pressure,
+        OriginalOutcome::Supervised,
+        OriginalOutcome::Process,
+        OriginalOutcome::Success,
+    ] {
+        check_memory_target_retirement(outcome).await;
+    }
 }
 
-async fn check_memory_target_retirement(business_failure: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OriginalOutcome {
+    Pressure,
+    Supervised,
+    Process,
+    Success,
+}
+
+async fn check_memory_target_retirement(outcome: OriginalOutcome) {
     use crate::session_control::GovernedActionContext;
     use novarocks_coordination_types::{
         ClusterMemoryFailure as Failure, ExecutionFailureInput, QueryExecutionError,
@@ -1279,6 +1293,14 @@ async fn check_memory_target_retirement(business_failure: bool) {
                 handle.request_memory_failure(candidate, Failure::Pressure, || false),
                 MemoryRequest::Withdrawn
             ));
+            // The logical choice can precede the Root request, even though
+            // delivery of that choice to the registry happens later.
+            let process = QueryExecutionError::from_execution(
+                crate::execution_error::boundary_tests::selected_process_limit(
+                    execution(),
+                    Some(17 << 30),
+                ),
+            );
             let MemoryRequest::Requested(receipt) =
                 handle.request_memory_failure(candidate, Failure::Pressure, || {
                     // Exactly the same slot guards delivery of Ready. This probe
@@ -1303,20 +1325,20 @@ async fn check_memory_target_retirement(business_failure: bool) {
             let error = QueryExecutionError::from_execution(ExecutionFailureInput::cluster_memory(
                 Failure::Pressure,
             ));
-            if business_failure {
-                end.finish(Some(&error));
-            } else {
-                end.supervised();
-                assert_eq!(receipt.get(), Some(MemoryEnd::Supervised));
-                end.finish(Some(&error));
+            match outcome {
+                OriginalOutcome::Pressure => end.finish(Some(&error)),
+                OriginalOutcome::Supervised => end.supervised(),
+                OriginalOutcome::Process => end.finish(Some(&process)),
+                OriginalOutcome::Success => end.finish(None),
             }
             let first = receipt.get();
+            end.finish(Some(&error));
             end.supervised();
             assert_eq!(receipt.get(), first);
             assert_eq!(
                 handle.memory_failure_totals(),
                 MemoryFailureTotals {
-                    pressure: u64::from(business_failure),
+                    pressure: u64::from(outcome == OriginalOutcome::Pressure),
                     ..Default::default()
                 }
             );
@@ -1338,17 +1360,17 @@ async fn check_memory_target_retirement(business_failure: bool) {
         .unwrap()
         .complete_after_terminal_cancel_settled();
     root.business.release();
-    if !business_failure {
+    if outcome == OriginalOutcome::Supervised {
         assert_eq!(observed.unwrap().get(), Some(MemoryEnd::Supervised));
         return;
     }
-    assert!(matches!(
-        observed.unwrap().get(),
-        Some(MemoryEnd::Business {
-            failure: Some(Failure::Pressure),
-            ..
-        })
-    ));
+    let Some(MemoryEnd::Business { failure, .. }) = observed.unwrap().get() else {
+        panic!("expected the original business outcome");
+    };
+    assert_eq!(
+        failure,
+        (outcome == OriginalOutcome::Pressure).then_some(Failure::Pressure)
+    );
 }
 
 #[tokio::test]

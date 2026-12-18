@@ -22,7 +22,9 @@ use std::fmt::Write;
 
 use crate::{
     StageId,
-    failure::{FailureClass, FailureFact, ResourceDimension, ResourceScope, memory_reason},
+    failure::{
+        FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope, memory_reason,
+    },
     status::SafeDetail,
 };
 
@@ -42,6 +44,41 @@ pub struct LocalMemoryConsumerBytes<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryLimitFacts {
+    pub limit_bytes: u64,
+    pub resident_after_purge_bytes: u64,
+}
+
+impl ProcessMemoryLimitFacts {
+    pub fn from_failure(failure: FailureFact, detail: &str) -> Option<Self> {
+        if failure.reason() != memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            || failure.class() != FailureClass::Resource
+            || detail.starts_with(PREFIX)
+        {
+            return None;
+        }
+        let ResourceFacts {
+            constraint_scope: Some(ResourceScope::Process),
+            dimension: ResourceDimension::Bytes,
+            limit: Some(limit_bytes),
+            live: Some(resident_after_purge_bytes),
+            request_scope: None,
+            requested: None,
+            required_growth: None,
+            committed: None,
+        } = failure.resource()?
+        else {
+            return None;
+        };
+        (resident_after_purge_bytes >= limit_bytes).then_some(Self {
+            limit_bytes,
+            resident_after_purge_bytes,
+        })
+    }
+}
+
+/// Query-scoped growth or allocation failure. A process failure has no delta.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LocalMemoryLimitFacts {
     pub limit_bytes: u64,
     pub allocated_bytes: i64,
@@ -56,6 +93,12 @@ impl LocalMemoryLimitFacts {
             return None;
         }
         let resource = failure.resource()?;
+        if resource.constraint_scope != Some(ResourceScope::Query)
+            || resource.dimension != ResourceDimension::Bytes
+            || resource.live.is_some()
+        {
+            return None;
+        }
         let reported_signed = LocalMemoryConsumers::parts(detail)?.0;
         let target = resource.requested?;
         let delta = match (resource.request_scope, resource.required_growth) {
@@ -72,9 +115,7 @@ impl LocalMemoryLimitFacts {
             },
             delta_bytes: delta,
         };
-        (resource.dimension == ResourceDimension::Bytes
-            && resource.constraint_scope == Some(ResourceScope::Query)
-            && facts.delta_bytes != 0
+        (facts.delta_bytes != 0
             && (i128::from(facts.allocated_bytes) + i128::from(facts.delta_bytes)
                 > i128::from(facts.limit_bytes)
                 || resource.request_scope == Some(ResourceScope::Request)

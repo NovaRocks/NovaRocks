@@ -810,15 +810,20 @@ fn injected_drop_drops_one_real_insert_and_preserves_delete_verification() {
 
 #[test]
 fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
-    run_content_apply_target_phase(false);
+    run_content_apply_target_phase(false, true);
+}
+
+#[test]
+fn insertion_tail_settles_only_after_the_last_handoff_page() {
+    run_content_apply_target_phase(false, false);
 }
 
 #[test]
 fn verify_only_yields_then_publishes_delete_verification_without_rows() {
-    run_content_apply_target_phase(true);
+    run_content_apply_target_phase(true, false);
 }
 
-fn run_content_apply_target_phase(verify_only: bool) {
+fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
     use crate::exec::{
         chunk::Chunk,
         operators::{
@@ -943,11 +948,25 @@ fn run_content_apply_target_phase(verify_only: bool) {
     let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let failure = state.error_state();
+    use crate::exec::pipeline::shape::SourceDrain;
+    assert!(matches!(
+        finalize.source_drain().unwrap(),
+        Some(SourceDrain::Settle)
+    ));
+    assert!(matches!(
+        tail.source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
     let mut step = |operator: &mut dyn Operator, used: usize| {
-        let mut ctx = DriverStep::new(&failure, &mut turn, &mut conversions);
+        let settle = matches!(operator.source_drain().unwrap(), Some(SourceDrain::Settle));
+        let mut ctx =
+            DriverStep::new(&failure, &mut turn, &mut conversions).with_source_drain(settle);
         assert_eq!(ctx.step_work().take(pages.rows(), used), used);
         let result = operator.drive(&mut ctx);
         assert!(ctx.step_work().visits() <= 1);
+        if settle {
+            assert!(result.as_ref().unwrap().output.is_none());
+        }
         result
     };
     assert!(
@@ -999,7 +1018,15 @@ fn run_content_apply_target_phase(verify_only: bool) {
             summary.drive_for_test(&state).unwrap().next,
             NextStep::Wait(_)
         ));
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Settle)
+        ));
         assert!(matches!(drive_only(&mut *tail, 0), NextStep::Finished));
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Finished)
+        ));
         let verification = summary.drive_for_test(&state).unwrap();
         assert!(matches!(verification.next, NextStep::Finished));
         let verification = verification.output.unwrap();
@@ -1033,6 +1060,45 @@ fn run_content_apply_target_phase(verify_only: bool) {
         NextStep::Wait(_)
     ));
 
+    if !withdraw {
+        assert!(
+            (0..16).any(|_| matches!(step(probe.as_mut(), 0).unwrap().next, NextStep::NeedInput))
+        );
+        probe.finish_for_test(&state).unwrap();
+        assert!(matches!(
+            step(probe.as_mut(), 0).unwrap().next,
+            NextStep::Finished
+        ));
+        let mut inserted = 0;
+        for _ in 0..16 {
+            match tail.source_drain().unwrap() {
+                Some(SourceDrain::Intake) => {
+                    let page = step(tail.as_mut(), 0).unwrap();
+                    inserted += page.output.map_or(0, |chunk| chunk.len());
+                    assert!(matches!(page.next, NextStep::Runnable));
+                }
+                Some(SourceDrain::Settle) => break,
+                other => panic!("unexpected insertion tail state: {other:?}"),
+            }
+        }
+        assert_eq!(inserted, 3);
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Settle)
+        ));
+        assert!(matches!(
+            summary.drive_for_test(&state).unwrap().next,
+            NextStep::Wait(_)
+        ));
+        assert!(matches!(
+            step(tail.as_mut(), 0).unwrap().next,
+            NextStep::Finished
+        ));
+        let verification = summary.drive_for_test(&state).unwrap();
+        assert_eq!(decode_counts(&verification.output.unwrap()), [3, 2, 1]);
+        assert!(matches!(verification.next, NextStep::Finished));
+        return;
+    }
     handoff.close_consumer(0);
     probe.begin_exit().unwrap();
     tail.begin_exit().unwrap();

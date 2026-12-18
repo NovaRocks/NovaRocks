@@ -70,6 +70,11 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
     let metrics = WorkerMetricsRegistry::new()
         .unwrap()
         .with_exchange_flow(runtime);
+    assert!(
+        render_metrics(&metrics)
+            .unwrap()
+            .contains("novarocks_memory_waits_active 0\n")
+    );
     let rows: serde_json::Value =
         serde_json::from_str(&render_metrics_json(&metrics).unwrap()).unwrap();
     let rows = rows.as_array().unwrap();
@@ -544,6 +549,7 @@ fn process_memory(
     sample: impl Fn() -> PhysicalMemoryReading + Send + Sync + 'static,
 ) -> ProcessMemoryObservation {
     ProcessMemoryObservation {
+        pressure: None,
         memory_pool: None,
         file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
         allocator,
@@ -647,6 +653,7 @@ fn attribution_backend(
     WorkerMetricsRegistry::new()
         .unwrap()
         .with_process_memory(ProcessMemoryObservation {
+            pressure: None,
             memory_pool: None,
             file_cache: Arc::new(|| FileCacheSnapshot::Disabled),
             allocator: "system",
@@ -1256,4 +1263,201 @@ fn prepared_set_peak_is_monotonic_under_concurrent_publication() {
         1_024,
         "a late lower value must not erase the peak"
     );
+}
+
+#[test]
+fn pressure_scrapes_keep_decision_inputs_independent_of_live_readings() {
+    use novarocks_memory::{
+        observe::{
+            AllocatorInternalsReading, AllocatorSample, AllocatorUnavailable, JemallocStats,
+        },
+        pressure::decide,
+    };
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+
+    let layout = WorkerMemoryLayout::with_cache_budget(1000, Some(100), Some(100), 100).unwrap();
+    let pool = Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
+    let owner = WorkerPressureObservation::new(layout, Some(pool.create_service_observation()));
+    let mut observation = process_memory("jemalloc", vec![], || PhysicalMemoryReading {
+        process_resident_bytes: Some(3200),
+        allocator_internals: Some(AllocatorInternalsReading {
+            allocated_bytes: 1,
+            active_bytes: 2,
+            resident_bytes: 3,
+        }),
+        ..Default::default()
+    });
+    observation.memory_pool = Some(pool.clone());
+    observation.pressure = Some(owner.clone());
+    observation.file_cache = Arc::new(|| FileCacheSnapshot::Enabled {
+        budget_bytes: 100,
+        indexed_bytes: 60,
+        tagged_bytes: 40,
+    });
+    let registry = WorkerMetricsRegistry::new()
+        .unwrap()
+        .with_process_memory(observation)
+        .unwrap();
+    let first = render_metrics(&registry).unwrap();
+    assert!(!first.contains("novarocks_process_allocator_memory_bytes"));
+    assert!(!first.contains("novarocks_memory_pressure_sample_bytes"));
+    assert!(
+        first.contains(
+            "novarocks_process_physical_memory_bytes{source=\"process_resident\"} 3200\n"
+        )
+    );
+    assert!(first.contains("novarocks_memory_layout_bytes{component=\"pool\"} 800\n"));
+
+    let process = novarocks_cluster_types::testkit::worker_process_id();
+    let initial = PressureSample {
+        allocator: AllocatorSample {
+            sampled_at: UNIX_EPOCH + Duration::from_millis(1234),
+            stats: Ok(JemallocStats {
+                epoch: 9,
+                allocated_bytes: Ok(120),
+                active_bytes: Ok(350),
+                resident_bytes: Ok(900),
+            }),
+        },
+        accounted_bytes: Some(200),
+        residual_bytes: Some(20),
+        outstanding_growth_bytes: Some(10),
+        cache_tagged_bytes: Some(-5),
+    };
+    let mut after = PressureSample {
+        allocator: AllocatorSample {
+            sampled_at: UNIX_EPOCH + Duration::from_millis(1256),
+            stats: Ok(JemallocStats {
+                epoch: 10,
+                allocated_bytes: Err("allocated".into()),
+                active_bytes: Ok(300),
+                resident_bytes: Ok(1000),
+            }),
+        },
+        accounted_bytes: Some(-2),
+        cache_tagged_bytes: Some(140),
+        ..initial.clone()
+    };
+    let cycle = |purge| {
+        decide(
+            layout,
+            800,
+            800,
+            None,
+            Instant::now(),
+            initial.clone(),
+            purge,
+        )
+    };
+    let decision = cycle(PurgeOutcome::Succeeded(after.clone()));
+    assert_eq!(decision.target_bytes, Some(700));
+    owner.publish(decision.clone(), process, None);
+    let snapshot = owner.snapshot().unwrap();
+    assert_eq!(snapshot.process, process);
+    assert_eq!(snapshot.decision, decision);
+    pool.pool().unwrap().publish_capacity_bytes(400);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let metrics = render_metrics(&registry).unwrap();
+                for line in [
+                    "novarocks_memory_pool_capacity_bytes 400",
+                    "novarocks_memory_pool_accounted_bytes 0",
+                    "novarocks_file_cache_tagged_bytes 40",
+                    "novarocks_memory_pressure_sample_timestamp_milliseconds{stage=\"initial\"} 1234",
+                    "novarocks_memory_pressure_sample_timestamp_milliseconds{stage=\"after_purge\"} 1256",
+                    "novarocks_memory_pressure_decision_bytes{component=\"cache_deduction\"} 100",
+                    "novarocks_memory_pressure_decision_bytes{component=\"target\"} 700",
+                    "novarocks_memory_pressure_decision_bytes{component=\"effective_capacity\"} 700",
+                    "novarocks_process_allocator_memory_bytes{statistic=\"active\"} 300",
+                    "novarocks_process_allocator_memory_bytes{statistic=\"resident\"} 1000",
+                ] {
+                    assert!(metrics.lines().any(|row| row == line), "missing {line}");
+                }
+                for (stage, source, value) in [
+                    ("initial", "cache_tagged", -5),
+                    ("initial", "resident", 900),
+                    ("after_purge", "accounted", -2),
+                    ("after_purge", "residual", 20),
+                    ("after_purge", "outstanding_growth", 10),
+                    ("after_purge", "cache_tagged", 140),
+                ] {
+                    assert!(metrics.lines().any(|line| line.starts_with("novarocks_memory_pressure_sample_bytes{")
+                        && line.contains(&format!("source=\"{source}\""))
+                        && line.contains(&format!("stage=\"{stage}\""))
+                        && line.ends_with(&format!(" {value}"))));
+                }
+                assert!(!metrics.contains("novarocks_process_allocator_memory_bytes{statistic=\"allocated\"}"));
+            });
+        }
+    });
+    assert!(Arc::ptr_eq(&snapshot, &owner.snapshot().unwrap()));
+
+    after.allocator.stats = Err(AllocatorUnavailable::JemallocRefreshFailed("epoch".into()));
+    owner.publish(cycle(PurgeOutcome::Succeeded(after)), process, None);
+    let failed = render_metrics(&registry).unwrap();
+    assert!(!failed.contains("novarocks_process_allocator_memory_bytes"));
+    assert!(!failed.contains("novarocks_memory_pressure_decision_bytes{component=\"target\"}"));
+    assert!(failed.contains(
+        "novarocks_memory_pressure_sample_timestamp_milliseconds{stage=\"after_purge\"} 1256"
+    ));
+    assert!(failed.lines().any(|line| {
+        line.starts_with("novarocks_memory_pressure_sample_available{")
+            && line.contains("source=\"epoch\"")
+            && line.contains("stage=\"after_purge\"")
+            && line.ends_with(" 0")
+    }));
+
+    owner.publish(
+        cycle(PurgeOutcome::Failed(PurgeError::Mallctl(11))),
+        process,
+        None,
+    );
+    let failed = render_metrics(&registry).unwrap();
+    assert!(failed.contains("novarocks_memory_pressure_purge{outcome=\"mallctl_failed\"} 1"));
+    assert!(!failed.contains("stage=\"after_purge\""));
+    assert!(
+        failed.contains("novarocks_process_allocator_memory_bytes{statistic=\"allocated\"} 120")
+    );
+    assert_eq!(owner.snapshot().unwrap().submissions, 0);
+}
+
+#[test]
+fn memory_wait_metrics_project_absolute_scheduler_counts_and_elapsed_time() {
+    use novarocks_execution::runtime::node_memory::MemoryParkingStats;
+
+    let registry = Registry::new();
+    let metrics = MemoryWaitMetrics::new(&registry).unwrap();
+    let stats = MemoryParkingStats {
+        count: 22,
+        active: 1,
+        elapsed_nanos: 1_250_000_000,
+        capacity: 1,
+        guarantee: 2,
+        control: 3,
+        deadline: 4,
+        other: 5,
+        abandoned: 6,
+    };
+    metrics.publish(stats);
+    metrics.publish(stats);
+    assert_eq!(metrics.count.with_label_values(&[]).get(), 22);
+    assert_eq!(metrics.active.with_label_values(&[]).get(), 1);
+    assert_eq!(metrics.elapsed.with_label_values(&[]).get(), 1.25);
+    for (index, reason) in [
+        "capacity",
+        "guarantee",
+        "control",
+        "deadline",
+        "other",
+        "abandoned",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            metrics.ended.with_label_values(&[reason]).get(),
+            index as u64 + 1
+        );
+    }
 }

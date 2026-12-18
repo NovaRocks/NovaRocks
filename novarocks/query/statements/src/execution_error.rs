@@ -25,8 +25,10 @@ use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_execution_types::{
     TaskFailurePhase,
-    failure::{FailureClass, FailureProjection, memory_reason},
-    local_memory::{LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts},
+    failure::{FailureClass, FailureProjection, ResourceScope, memory_reason},
+    local_memory::{
+        LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts, ProcessMemoryLimitFacts,
+    },
 };
 #[cfg(test)]
 use novarocks_execution_types::{
@@ -208,10 +210,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                 == novarocks_failure_types::execution_reason::RECURSION_DEPTH_EXCEEDED
         {
             K::RecursionDepthExceeded
-        } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
-        {
-            K::ExceededLocalMemoryLimit
+        } else if is_local_memory_limit_failure(self) {
+            match local_memory_facts(self) {
+                Ok(_) => K::ExceededLocalMemoryLimit,
+                Err(_) => K::Invariant,
+            }
         } else if self.fact().class() == FailureClass::Control
             && self.fact().reason()
                 == novarocks_failure_types::execution_reason::DRIVER_DEADLINE_EXCEEDED
@@ -235,13 +238,20 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         SqlExecutionErrorDescriptor::for_kind(kind)
     }
     fn user_error(&self) -> UserError {
-        let cluster_message;
+        let memory_message;
         let message = if let Some(reason) = self.cluster_memory_failure() {
-            cluster_message = cluster_memory_message(reason, false);
-            &cluster_message
+            memory_message = cluster_memory_message(reason, false);
+            &memory_message
         } else if is_local_memory_limit_failure(self) {
-            // Stage names are attached by the statement's exact observation owner.
-            "Query exceeded per-node memory limit"
+            match local_memory_facts(self) {
+                Ok(LocalLimit::Process(facts)) => {
+                    memory_message = process_memory_message(facts);
+                    &memory_message
+                }
+                // Only the statement's observation owner can supply stage numbers.
+                Ok(LocalLimit::Query(_)) => "Query exceeded per-node memory limit",
+                Err(invariant) => invariant,
+            }
         } else {
             self.row_match_violation_message()
                 .unwrap_or(self.detail().as_str())
@@ -302,14 +312,47 @@ pub fn is_local_memory_limit_failure(input: &ExecutionFailureInput) -> bool {
     input.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
 }
 
+enum LocalLimit {
+    Query(LocalMemoryLimitFacts),
+    Process(ProcessMemoryLimitFacts),
+}
+
+fn local_memory_facts(input: &ExecutionFailureInput) -> Result<LocalLimit, &'static str> {
+    let fact = input.fact();
+    let detail = input.detail().as_str();
+    match fact
+        .resource()
+        .and_then(|resource| resource.constraint_scope)
+    {
+        Some(ResourceScope::Query) => {
+            LocalMemoryLimitFacts::from_failure(fact, detail).map(LocalLimit::Query)
+        }
+        Some(ResourceScope::Process) => {
+            ProcessMemoryLimitFacts::from_failure(fact, detail).map(LocalLimit::Process)
+        }
+        _ => None,
+    }
+    .ok_or("Local memory failure has invalid resource facts")
+}
+
+fn process_memory_message(facts: ProcessMemoryLimitFacts) -> String {
+    format!(
+        "Worker process reached its memory limit of {} (jemalloc resident after purge {})",
+        SuccinctBytes(facts.limit_bytes),
+        SuccinctBytes(facts.resident_after_purge_bytes),
+    )
+}
+
 pub fn local_memory_limit_message(
     input: &ExecutionFailureInput,
     mut stage_number: impl FnMut(QueryExecutionId, StageId) -> Option<u32>,
 ) -> Result<String, &'static str> {
     use std::fmt::Write as _;
 
-    let limit = LocalMemoryLimitFacts::from_failure(input.fact(), input.detail().as_str())
-        .ok_or("Local memory failure has invalid resource facts")?;
+    let limit = match local_memory_facts(input)? {
+        LocalLimit::Query(limit) => limit,
+        LocalLimit::Process(facts) => return Ok(process_memory_message(facts)),
+    };
     let consumers = LocalMemoryConsumers::decode(input.detail().as_str())
         .ok_or("Local memory failure has invalid consumer facts")?;
     let execution = match input.site() {
@@ -594,7 +637,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
 }
 
 #[cfg(test)]
-mod boundary_tests {
+pub(crate) mod boundary_tests {
     use super::*;
     use crate::api::QueryExecutionError;
     use novarocks_execution_types::failure::{
@@ -611,6 +654,86 @@ mod boundary_tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
+
+    pub(crate) fn selected_process_limit(
+        execution: QueryExecutionId,
+        live: Option<u64>,
+    ) -> ExecutionFailureInput {
+        let fact = FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Process),
+            dimension: ResourceDimension::Bytes,
+            requested: None,
+            required_growth: None,
+            limit: Some(16 << 30),
+            live,
+            committed: None,
+        });
+        let selected = novarocks_coordination_types::SelectedTaskTermination::new(
+            TaskIdentity::new(
+                execution,
+                StageId::new(3).unwrap(),
+                TaskId::new(9).unwrap(),
+                novarocks_cluster_types::testkit::worker_process_id(),
+            ),
+            TerminationDetail::Failed(TaskFailure::new_in_phase(
+                fact,
+                SafeDetail::truncating("diagnostic only"),
+                TaskFailurePhase::Execution,
+            )),
+        );
+        ExecutionFailureInput::from_selected_task(&selected).unwrap()
+    }
+
+    #[test]
+    fn selected_process_limit_requires_no_query_growth_or_stage_lookup() {
+        let origin = task(9);
+        for (live, expected) in [
+            (
+                Some(16 << 30),
+                "Worker process reached its memory limit of 16GB (jemalloc resident after purge 16GB)",
+            ),
+            (
+                Some(17 << 30),
+                "Worker process reached its memory limit of 16GB (jemalloc resident after purge 17GB)",
+            ),
+            (None, "Local memory failure has invalid resource facts"),
+        ] {
+            let input = selected_process_limit(origin.query_execution_id(), live);
+            let user = input.user_error();
+            assert_eq!(user.retry(), RetryClass::Never);
+            assert_eq!(user.message(), expected);
+            let message = local_memory_limit_message(&input, |_, _| panic!("no stage consumer"));
+            if live.is_none() {
+                assert_eq!(user.code().as_str(), "query.execution.invariant");
+                assert_eq!(message.unwrap_err(), expected);
+                continue;
+            }
+            assert_eq!(message.unwrap(), expected);
+            assert_eq!(
+                user.code().as_str(),
+                "query.execution.exceeded_local_memory_limit"
+            );
+            assert_eq!(
+                input.attempt_class(),
+                AttemptFailureClass::ResourceGovernance
+            );
+            let service =
+                crate::session_error::QueryServiceError::from_execution_failure(input.clone());
+            let stream = QueryExecutionError::from_execution(input.clone());
+            assert_eq!(service.execution_failure(), Some(&input));
+            assert_eq!(stream.execution_failure(), Some(&input));
+            assert_eq!(
+                crate::session_error::execution_public_message(&stream),
+                service.message()
+            );
+        }
+    }
+
     #[test]
     fn unsupported_fact_keeps_the_registered_engine_identity_at_both_client_exits() {
         use std::num::NonZeroU16;

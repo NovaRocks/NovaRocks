@@ -192,6 +192,8 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             self.data_runtime.handle().clone(),
             binding.clone(),
         );
+        #[cfg(novarocks_dev_controls)]
+        let installer = installer.with_memory_observer(self.statement_observation.clone());
         let composition = novarocks_query::api::LogicalRuntimeComposition::new(
             Arc::new(installer),
             binding.clone(),
