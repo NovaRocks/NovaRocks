@@ -2236,3 +2236,32 @@ fn a_second_stream_over_a_file_reuses_its_footer() {
         "only the first read the footer: {reads:?}"
     );
 }
+
+#[test]
+fn renamed_date_bounds_retain_the_field_id_and_epoch_days() {
+    use novarocks_connector_types::{Range, ValueSet};
+    let field = NestedField::required(7, "renamed", Type::Primitive(PrimitiveType::Date));
+    let column = IcebergColumnHandle::base_column(&field).unwrap();
+    let ty = ConnectorValueType::Date;
+    let lower = Range::try_new(
+        ty,
+        Bound::Inclusive(ConnectorValue::Date(20_000)),
+        Bound::Unbounded,
+    )
+    .unwrap();
+    let domain = Domain::new(ValueSet::of_ranges(ty, vec![lower]).unwrap(), false);
+    let predicate = TupleDomain::with_column_domains([(column, domain)].into()).unwrap();
+    let conditions = static_file_predicates(&predicate, None);
+    assert_eq!(conditions.len(), 1);
+    assert_eq!(conditions[0].column(), "renamed");
+    assert_eq!(conditions[0].physical_field_id(), Some(7));
+    assert_eq!(conditions[0].source(), ScanPredicateSource::Static);
+    assert_eq!(
+        conditions[0].domain(),
+        &ScanPredicateDomain::Range {
+            op: MinMaxPredicateOp::Ge,
+            value: MinMaxPredicateValue::Int32(20_000)
+        }
+    );
+    assert!(static_file_predicates(&TupleDomain::none(), None).is_empty());
+}

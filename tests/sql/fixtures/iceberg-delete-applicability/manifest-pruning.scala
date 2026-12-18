@@ -36,7 +36,8 @@ object ManifestPruningFixture {
     } finally reader.close()
     val manifestList = s.manifestListLocation()
     export(t.io(), manifestList, "manifest-list")
-    val manifests = s.allManifests(t.io()).asScala.toVector.map { m =>
+    val sources = s.allManifests(t.io()).asScala.toVector
+    val manifests = sources.map { m =>
       val spec = t.specs().get(m.partitionSpecId())
       require(spec != null)
       val summaries = Option(m.partitions()).map(_.asScala.toVector)
@@ -58,9 +59,24 @@ object ManifestPruningFixture {
         "snapshot" -> m.snapshotId(), "sequence" -> m.sequenceNumber(),
         "lower" -> lower, "upper" -> upper)
     }
-    emit(obj("record" -> "manifest-pruning", "case" -> name, "table" -> qualified,
+    val receipt = obj("record" -> "manifest-pruning", "case" -> name, "table" -> qualified,
       "snapshot" -> s.snapshotId(), "manifest_list" -> manifestList,
-      "manifests" -> manifests, "independent_rows" -> expected))
+      "manifests" -> manifests, "independent_rows" -> expected)
+    if (name == "current") {
+      // Keep live file metrics separate from the partition summaries under test.
+      def liveFiles[F <: ContentFile[F]](m: ManifestFile, reader: ManifestReader[F]): Vector[JsonNode] =
+        try reader.iterator().asScala.map { f =>
+          describe(f).asInstanceOf[ObjectNode].put("manifest_path", m.path())
+        }.toVector finally reader.close()
+      val files = sources.flatMap { m =>
+        if (m.content() == ManifestContent.DELETES)
+          liveFiles(m, ManifestFiles.readDeleteManifest(m, t.io(), t.specs()))
+        else liveFiles(m, ManifestFiles.read(m, t.io(), t.specs()))
+      }
+      receipt.put("id_field_id", t.schema().findField("id").fieldId())
+      receipt.set[JsonNode]("files", json(files))
+    }
+    emit(receipt)
   }
 
   def noSummary(t: Table, source: Snapshot, prunable: DataFile): Table = {

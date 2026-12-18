@@ -726,3 +726,6 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     .expect("metadata aliases cannot masquerade as snapshot sources");
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
 }
+
+pub(super) mod fixtures;
+mod prepared_files;

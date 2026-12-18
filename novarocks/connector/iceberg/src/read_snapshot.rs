@@ -1957,7 +1957,7 @@ pub async fn build_current_read_snapshot(table: &Table) -> Result<IcebergReadSna
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::delete_semantics::{DeleteContentAddress, PositionSource, StatisticsDecision};
     use crate::iceberg::io::FileIO;
@@ -2052,7 +2052,7 @@ mod tests {
             .unwrap()
     }
 
-    pub(super) async fn table(
+    pub(crate) async fn table(
         manifests: Vec<Vec<(DataFile, i64)>>,
         repeat: Option<usize>,
         partitioned: bool,

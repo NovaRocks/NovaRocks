@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::{ConnectorError, ConnectorErrorKind};
 
-use super::value::{ConnectorValue, ConnectorValueType};
+use super::value::{ConnectorValue, ConnectorValueRef, ConnectorValueType};
 
 pub const MAX_TUPLE_DOMAIN_COLUMNS: usize = 4096;
 pub const MAX_VALUE_SET_RANGES: usize = 4096;
@@ -284,6 +284,96 @@ fn bounds_meet(high: &Bound, low: &Bound) -> Result<bool, ConnectorError> {
     })
 }
 
+/// Unlike merging, an intersection at a shared endpoint needs both sides closed.
+fn strictly_before(
+    high: ConnectorValueRef<'_>,
+    high_closed: bool,
+    low: ConnectorValueRef<'_>,
+    low_closed: bool,
+) -> Result<bool, ConnectorError> {
+    Ok(
+        match high
+            .try_compare_same_type(&low)
+            .ok_or_else(|| invalid("connector range bounds are not comparable"))?
+        {
+            Ordering::Less => true,
+            Ordering::Equal => !(high_closed && low_closed),
+            Ordering::Greater => false,
+        },
+    )
+}
+
+fn ends_before(
+    range: &Range,
+    low: ConnectorValueRef<'_>,
+    low_closed: bool,
+) -> Result<bool, ConnectorError> {
+    let Some(high) = range.high.value() else {
+        return Ok(false);
+    };
+    strictly_before(
+        high.as_value_ref(),
+        range.high.is_inclusive(),
+        low,
+        low_closed,
+    )
+}
+
+/// Find the suffix starting with the first range that could intersect the
+/// probe. Its high endpoint reaches the probe's low endpoint or is unbounded.
+fn first_candidate<'a>(
+    ranges: &'a [Range],
+    low: ConnectorValueRef<'_>,
+    low_closed: bool,
+) -> Result<&'a [Range], ConnectorError> {
+    let (mut start, mut end) = (0, ranges.len());
+    while start < end {
+        let mid = start + (end - start) / 2;
+        if ends_before(&ranges[mid], low, low_closed)? {
+            start = mid + 1;
+        } else {
+            end = mid;
+        }
+    }
+    Ok(&ranges[start..])
+}
+
+/// Merge two or three sorted streams. No pair of endpoints is cloned and no
+/// intermediate intersection has to fit the range or column count limits.
+fn ranges_overlap<const N: usize>(mut streams: [&[Range]; N]) -> Result<bool, ConnectorError> {
+    while streams.iter().all(|stream| !stream.is_empty()) {
+        let (mut first_end, mut last_start) = (0, 0);
+        for i in 1..N {
+            if compare_high(&streams[i][0].high, &streams[first_end][0].high)?.is_lt() {
+                first_end = i;
+            }
+            if compare_low(&streams[i][0].low, &streams[last_start][0].low)?.is_gt() {
+                last_start = i;
+            }
+        }
+        let low = &streams[last_start][0].low;
+        let Some(value) = low.value() else {
+            return Ok(true);
+        };
+        let value = value.as_value_ref();
+        let remaining = streams[first_end];
+        if !ends_before(&remaining[0], value, low.is_inclusive())? {
+            return Ok(true);
+        }
+
+        // Only the earliest-ending range must advance. For skewed inputs
+        // compare the cost of binary probes with scanning the longer stream.
+        let probes = streams[last_start].len();
+        let search_cost = remaining.len().ilog2() as usize + 1;
+        streams[first_end] = if remaining.len() / probes > search_cost {
+            first_candidate(&remaining[1..], value, low.is_inclusive())?
+        } else {
+            &remaining[1..]
+        };
+    }
+    Ok(false)
+}
+
 /// A normalized, exactly typed set of values: sorted, non-overlapping ranges.
 ///
 /// An empty range list is the empty set; a single unbounded range is the whole
@@ -388,10 +478,21 @@ impl ValueSet {
         }
     }
 
-    pub fn intersect(&self, other: &Self) -> Result<Self, ConnectorError> {
+    fn check_type(&self, other: &Self) -> Result<(), ConnectorError> {
         if self.value_type != other.value_type {
             return Err(invalid("connector value sets have different exact types"));
         }
+        Ok(())
+    }
+
+    /// Is there a common non-null candidate in these ordered sets?
+    pub fn overlaps(&self, other: &Self) -> Result<bool, ConnectorError> {
+        self.check_type(other)?;
+        ranges_overlap([self.ranges(), other.ranges()])
+    }
+
+    pub fn intersect(&self, other: &Self) -> Result<Self, ConnectorError> {
+        self.check_type(other)?;
         let (mut left, mut right) = (self.ranges.as_slice(), other.ranges.as_slice());
         let mut ranges = Vec::new();
         while let ([a, tail_a @ ..], [b, tail_b @ ..]) = (left, right) {
@@ -428,9 +529,7 @@ impl ValueSet {
     }
 
     pub fn union(&self, other: &Self) -> Result<Self, ConnectorError> {
-        if self.value_type != other.value_type {
-            return Err(invalid("connector value sets have different exact types"));
-        }
+        self.check_type(other)?;
         let (mut left, mut right) = (self.ranges.as_slice(), other.ranges.as_slice());
         let mut ranges = Vec::new();
         while let ([a, tail_a @ ..], [b, tail_b @ ..]) = (left, right) {
@@ -581,7 +680,59 @@ impl Domain {
 
     /// Whether this domain can be satisfied by any value or null.
     pub fn overlaps(&self, other: &Self) -> Result<bool, ConnectorError> {
-        Ok(!self.intersect(other)?.is_none())
+        self.values.check_type(&other.values)?;
+        Ok((self.null_allowed && other.null_allowed)
+            || ranges_overlap([self.values.ranges(), other.values.ranges()])?)
+    }
+
+    /// Pairwise overlap alone does not prove a common candidate across three
+    /// unions of ranges. Check all three streams together, including NULL.
+    pub fn overlaps_three(&self, b: &Self, c: &Self) -> Result<bool, ConnectorError> {
+        self.values.check_type(&b.values)?;
+        self.values.check_type(&c.values)?;
+        Ok((self.null_allowed && b.null_allowed && c.null_allowed)
+            || ranges_overlap([self.values.ranges(), b.values.ranges(), c.values.ranges()])?)
+    }
+
+    /// Compare with a provider's validated inclusive statistics. Either side
+    /// can be absent. Bounds constrain non-null values only.
+    pub fn overlaps_bounds(
+        &self,
+        may_have_null: bool,
+        may_have_non_null: bool,
+        lower: Option<ConnectorValueRef<'_>>,
+        upper: Option<ConnectorValueRef<'_>>,
+    ) -> Result<bool, ConnectorError> {
+        for endpoint in [lower, upper].into_iter().flatten() {
+            if endpoint.value_type() != self.value_type() {
+                return Err(invalid(
+                    "connector statistics bound type differs from its column type",
+                ));
+            }
+        }
+        if self.null_allowed && may_have_null {
+            return Ok(true);
+        }
+        if !may_have_non_null {
+            return Ok(false);
+        }
+        let ranges = self.values.ranges();
+        let candidates = match lower {
+            Some(low) => first_candidate(ranges, low, true)?,
+            None => ranges,
+        };
+        let Some(first) = candidates.first() else {
+            return Ok(false);
+        };
+        let (Some(high), Some(low)) = (upper, first.low.value()) else {
+            return Ok(true);
+        };
+        Ok(!strictly_before(
+            high,
+            true,
+            low.as_value_ref(),
+            first.low.is_inclusive(),
+        )?)
     }
 }
 
@@ -640,6 +791,26 @@ impl<C: Ord + Clone + Debug> TupleDomain<C> {
 
     pub fn columns(&self) -> impl Iterator<Item = &C> {
         self.domains.iter().flat_map(BTreeMap::keys)
+    }
+
+    /// Only columns constrained by both tuples can disprove overlap.
+    pub fn overlaps(&self, other: &Self) -> Result<bool, ConnectorError> {
+        let (Some(left), Some(right)) = (&self.domains, &other.domains) else {
+            return Ok(false);
+        };
+        let (smaller, larger) = if left.len() <= right.len() {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        for (column, domain) in smaller {
+            if let Some(other) = larger.get(column)
+                && !domain.overlaps(other)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn intersect(&self, other: &Self) -> Result<Self, ConnectorError> {

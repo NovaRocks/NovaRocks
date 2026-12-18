@@ -17,63 +17,10 @@
 
 use std::collections::HashMap;
 
-/// Provider-owned static predicate carried only inside an opaque Iceberg split.
-/// `field_id` is authoritative for physical reads; `column` is retained for
-/// manifest statistics and identity partition metadata, which are keyed by
-/// their current logical names.
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub struct IcebergPhysicalPredicate {
-    pub field_id: i32,
-    pub column: String,
-    pub domain: IcebergPhysicalPredicateDomain,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub enum IcebergPhysicalPredicateDomain {
-    Range {
-        op: IcebergPhysicalPredicateOp,
-        value: IcebergPhysicalPredicateValue,
-    },
-    DiscreteSet {
-        values: Vec<IcebergPhysicalPredicateValue>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-pub enum IcebergPhysicalPredicateOp {
-    Eq,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-pub enum IcebergPhysicalPredicateValue {
-    Boolean(bool),
-    Int32(i32),
-    Int64(i64),
-    Date32(i32),
-    Temporal(i64),
-}
-
 /// Raw per-column statistics from Iceberg manifest DataFile entries.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct IcebergColumnStats {
     /// Iceberg field id this entry was published under.
-    ///
-    /// Manifest statistics are keyed by field id at the source. The surrounding
-    /// map is keyed by the column's current name for lookup convenience, which
-    /// alone cannot survive a rename -- so consumers bind through this id first
-    /// and fall back to the map key, matching how the Parquet reader binds
-    /// row-group statistics. `None` only for synthetic entries that never came
-    /// from a manifest.
-    ///
-    /// `#[serde(default)]` rather than a split version bump: the encoding and
-    /// decoding ends share this very struct, so the shape moves in lockstep,
-    /// and a payload produced before this field existed simply decodes to
-    /// `None` and falls back to name binding -- which is the intended fallback
-    /// anyway.
     #[serde(default)]
     pub field_id: Option<i32>,
     pub null_count: Option<i64>,

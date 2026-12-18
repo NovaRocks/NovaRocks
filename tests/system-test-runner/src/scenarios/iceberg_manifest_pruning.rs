@@ -58,7 +58,15 @@ struct Phase {
     snapshot: i64,
     manifest_list: String,
     manifests: Vec<Manifest>,
+    #[serde(default)]
+    files: Vec<LiveFile>,
     independent_rows: Vec<(i64, i32, String)>,
+}
+
+#[derive(Deserialize)]
+struct LiveFile {
+    path: String,
+    role: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
@@ -97,7 +105,9 @@ pub(super) struct IcebergManifestPruning {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
-    Rows { all: bool },
+    AllRows,
+    Partition,
+    Extremes { pushdown: bool },
     Profile,
     Cancel,
 }
@@ -137,6 +147,10 @@ fn label_objects(proxy: &DelayedS3Proxy, phases: &[Phase]) -> Result<BTreeMap<St
                 entry.insert(label);
             }
         }
+        for file in &phase.files {
+            proxy.label_object(&proxy_path(&file.path)?, &file.role)?;
+            labels.insert(file.path.clone(), file.role.clone());
+        }
     }
     Ok(labels)
 }
@@ -159,8 +173,12 @@ impl Control {
         } else {
             String::new()
         };
-        let all = check == (Check::Rows { all: true });
-        let condition = if all { "" } else { " WHERE p = 1" };
+        let condition = match check {
+            Check::AllRows => "",
+            Check::Extremes { .. } => " WHERE id <= BIGINT '12' OR id >= BIGINT '21'",
+            Check::Partition | Check::Profile | Check::Cancel => " WHERE p = 1",
+        };
+        let partition_only = matches!(check, Check::Partition | Check::Profile | Check::Cancel);
         let prefix = if check == Check::Profile {
             "EXPLAIN ANALYZE "
         } else {
@@ -170,11 +188,15 @@ impl Control {
         let (skipped, required): (Vec<_>, Vec<_>) = phase
             .manifests
             .iter()
-            .partition(|m| m.kind == ManifestKind::Prunable && !all);
+            .partition(|m| m.kind == ManifestKind::Prunable && partition_only);
         let mut expected: Vec<_> = phase
             .independent_rows
             .iter()
-            .filter(|(_, p, _)| all || *p == 1)
+            .filter(|(id, p, _)| match check {
+                Check::AllRows => true,
+                Check::Extremes { .. } => *id <= 12 || *id >= 21,
+                Check::Partition | Check::Profile | Check::Cancel => *p == 1,
+            })
             .map(|(_, _, value)| value.clone())
             .collect();
         expected.sort();
@@ -255,6 +277,7 @@ impl Scenario for IcebergManifestPruning {
         });
         declaration.owned_inputs.extend(
             [
+                "tests/sql/fixtures/iceberg-delete-applicability/manifest-pruning.scala",
                 "tests/sql/fixtures/iceberg-manifest-pruning/reference.py",
                 "tests/sql/fixtures/iceberg-manifest-pruning/pom.xml",
                 "tests/sql/fixtures/iceberg-manifest-pruning/ManifestPruningWriter.java",
@@ -344,16 +367,23 @@ impl Scenario for IcebergManifestPruning {
         let old = phase("historical")?;
         let missing = phase("missing-summary")?;
         let specs = [
-            ("read-all", current, false, Check::Rows { all: true }),
-            ("current", current, false, Check::Rows { all: false }),
-            ("historical", old, true, Check::Rows { all: false }),
-            ("profile", current, false, Check::Profile),
+            ("read-all", current, false, Check::AllRows),
             (
-                "missing-summary",
-                missing,
+                "extremes-off",
+                current,
                 false,
-                Check::Rows { all: false },
+                Check::Extremes { pushdown: false },
             ),
+            (
+                "extremes-on",
+                current,
+                false,
+                Check::Extremes { pushdown: true },
+            ),
+            ("current", current, false, Check::Partition),
+            ("historical", old, true, Check::Partition),
+            ("profile", current, false, Check::Profile),
+            ("missing-summary", missing, false, Check::Partition),
             ("cancel", current, false, Check::Cancel),
         ];
         let controls = specs
@@ -521,6 +551,41 @@ fn verify_profile(rows: &[String], expected: usize) -> Result<()> {
     Ok(())
 }
 
+// Include both sides of the FE barrier. An aborted GET is still an
+// attempted read, but only a complete nonempty body proves a positive read.
+fn verify_content_reads(
+    control: &Control,
+    planning: &[DelayedS3Event],
+    execution: &[DelayedS3Event],
+) -> Result<()> {
+    for label in [
+        "data-keep",
+        "data-later",
+        "data-other",
+        "equality-delete",
+        "position-delete",
+    ] {
+        let mut reads = planning
+            .iter()
+            .chain(execution)
+            .filter(|e| e.method == Method::GET && e.object_id.as_deref() == Some(label));
+        if label == "data-later" && control.check == (Check::Extremes { pushdown: true }) {
+            ensure!(
+                !reads.any(|e| e.kind == DelayedS3EventKind::Arrived),
+                "{} requested excluded data object {label}",
+                control.label
+            );
+        } else {
+            ensure!(
+                reads.any(|e| e.kind == DelayedS3EventKind::BodyComplete && e.bytes > 0),
+                "{} missing completed GET for {label}",
+                control.label
+            );
+        }
+    }
+    Ok(())
+}
+
 fn execute_control(
     context: &mut ScenarioContext,
     proxy: &DelayedS3Proxy,
@@ -535,7 +600,21 @@ fn execute_control(
         serde_json::to_vec_pretty(&event_rows(&proxy.take_event_log()?))?,
     )?;
     fs::write(&trigger, format!("token={token}\n"))?;
-    let actor = match ScanActor::start(context, control.sql.clone(), Some(statement), Ok) {
+    let check = control.check;
+    let actor = match ScanActor::start_with_setup(
+        context,
+        control.sql.clone(),
+        Some(statement),
+        move |session| {
+            if let Check::Extremes { pushdown } = check {
+                session.execute(format!(
+                    "SET SESSION novarocks_enable_connector_static_predicate_pushdown = {pushdown}"
+                ))?;
+            }
+            Ok(())
+        },
+        Ok,
+    ) {
         Ok(actor) => actor,
         Err(error) => {
             return with_cleanup(Err(error), fs::remove_file(&trigger).map_err(Into::into));
@@ -640,6 +719,9 @@ fn execute_control(
                 control.label
             );
         }
+        if matches!(control.check, Check::Extremes { .. } | Check::AllRows) {
+            verify_content_reads(control, &planning, &events)?;
+        }
         if control.check == Check::Profile {
             verify_profile(&rows, control.expected.len())?;
         } else {
@@ -674,6 +756,7 @@ mod tests {
             table: "producer.ns.orders".into(),
             snapshot: 48377,
             manifest_list: "s3://warehouse/manifest-list.avro".into(),
+            files: Vec::new(),
             manifests: vec![
                 Manifest {
                     kind: ManifestKind::Kept,
@@ -695,7 +778,7 @@ mod tests {
             "history",
             &phase,
             true,
-            Check::Rows { all: false },
+            Check::Partition,
             &labels,
         )
         .unwrap();
