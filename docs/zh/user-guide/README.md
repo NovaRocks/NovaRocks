@@ -31,7 +31,9 @@ under the License.
 
 [从构建到独立进程](deployment/README.md)介绍安装包、先启动 FE 再添加 BE、成员检查和排空停机。可以从快速入门继续，也可以直接部署。另见[跨机部署](deployment/README.md#多机部署)和 [Linux 容器](deployment/containers.md)。
 
-想用真实数据比较执行计划，可以在本机[手动部署 1 FE 和 3 BE，运行 SSB SF1](../../guides/deployment/manual-ssb.md)。这项实验需要额外准备数据湖服务和 SSB 数据。
+## 诊断性能
+
+先用两张三行小表[看懂统计、扫描、连接与实际耗时](performance/README.md)，再用独立的 1 FE 和 3 BE [复现 SSB SF1 连接顺序实验](performance/ssb.md)。后者需要额外准备数据湖服务和 SSB 数据。
 
 ## 运行与保护集群
 

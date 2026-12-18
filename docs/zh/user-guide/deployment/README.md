@@ -103,6 +103,11 @@ novarocks.internal-communication.port=$((19080+i))
 novarocks.internal-communication.control-port=$((19180+i))
 EOF
 done
+```
+
+确认两个目录已经生成。已有 Catalog 时先同步定义及本机凭据，再预检并逐个启动。
+
+```bash
 for role in be2 be3; do
   "$L" run --etc-dir "$RUN/$role" --print-config --format json |
     jq -e '.outcome == "prepared"' || break

@@ -48,7 +48,7 @@ git clone https://github.com/NovaRocks/NovaRocks.git
 cd NovaRocks
 ```
 
-若没有 Cargo，先按 rustup 的安装指引安装并在当前终端执行 `source "$HOME/.cargo/env"`。在终端一执行以下命令。仓库的[工具链文件](../../../../rust-toolchain.toml)选择 Rust 版本。指定构建目录，确保后续命令使用刚编译的程序。
+在终端一执行以下命令。仓库的[工具链文件](../../../../rust-toolchain.toml)选择 Rust 版本。指定构建目录，确保后续命令使用刚编译的程序。
 
 ```bash
 git rev-parse HEAD
@@ -61,7 +61,7 @@ mkdir -p logs/experiments
 
 ## 2. 创建两个角色目录
 
-仍若没有 Cargo，先按 rustup 的安装指引安装并在当前终端执行 `source "$HOME/.cargo/env"`。在终端一执行以下命令。保留输出的 `RUN` 路径和这个终端，后续部署会复用它们。两个节点共享环境名和一次生成的内部密钥，节点 ID 和数据目录各自独立。单引号包裹的 `'EOF'` 保留环境变量引用，启动时两个角色通过 `secrets.toml` 读取密钥。
+在终端一执行以下命令。保留输出的 `RUN` 路径和这个终端，后续部署会复用它们。两个节点共享环境名和一次生成的内部密钥，节点 ID 和数据目录各自独立。单引号包裹的 `'EOF'` 保留环境变量引用，启动时两个角色通过 `secrets.toml` 读取密钥。
 
 ```bash
 umask 077

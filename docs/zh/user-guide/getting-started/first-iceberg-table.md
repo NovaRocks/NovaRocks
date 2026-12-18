@@ -37,7 +37,7 @@ docker compose --env-file "$fixture/runtime/local/compose.env" -p nr-fixture-sha
 python3 "$fixture/generate-config.py"
 ```
 
-已有共享服务时不要重建。使用现成的有效 `env.sh`，或先[恢复自定义端口和凭据](../../../guides/deployment/manual-ssb.md#2-准备-ssb-sf1)再生成。宿主默认的 MinIO 和 REST 端口为 28000、28002，实际映射以本机项目为准。容器中要用同一网络内的可达地址，如 `http://minio:9000`、`http://rest:8181`。
+已有共享服务时不要重建。使用现成的有效 `env.sh`，或先[恢复自定义端口和凭据](../performance/ssb.md#2-准备-ssb-sf1)再生成。宿主默认的 MinIO 和 REST 端口为 28000、28002，实际映射以本机项目为准。容器中要用同一网络内的可达地址，如 `http://minio:9000`、`http://rest:8181`。
 
 ## 为每个角色安装 lake
 
