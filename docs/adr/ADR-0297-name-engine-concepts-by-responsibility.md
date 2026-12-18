@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0345
+  - id: ADR-0346
     scope: "Remove migration diagnostics for retired NovaRocks keys. Preserve current names and external configuration contracts."
-    link: "ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md"
+    link: "ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md"
 date: 2026-12-02
 provenance:
   - "discussion: 2026-12-02, engine vocabulary and internal RPC boundaries"

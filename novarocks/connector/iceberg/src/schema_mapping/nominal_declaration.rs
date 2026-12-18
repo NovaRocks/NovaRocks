@@ -316,7 +316,7 @@ fn decode_properties<E: From<ConnectorError>>(
         None => Ok(BTreeMap::new()),
     }
 }
-// Design: ADR-0345 (docs/adr/ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md)
+// Design: ADR-0346 (docs/adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)
 fn decode_checked<E: From<ConnectorError>>(
     raw: &str,
     check: &dyn Fn(crate::scalar_integer_domain::CheckPoint) -> Result<(), E>,
