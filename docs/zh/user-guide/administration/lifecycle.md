@@ -1,0 +1,54 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 启停、排空与版本切换
+
+[集群运维](README.md) · [安全配置](../security/README.md)
+
+## 启停顺序
+
+推荐启动顺序：
+
+1. 启动对象存储、catalog、HDFS 等外部依赖。
+2. 启动 coordinator 节点，等待 `NOVAROCKS_READY role=coordinator ...`。
+3. 启动所有 worker 节点，等待 `NOVAROCKS_READY role=worker` 及管理 API 中 `eligible=true`。
+4. 访问 coordinator 管理 API `GET /novarocks/v1/workers`，核对全部预期 worker。
+5. 执行最小查询和一条真实数据查询。
+
+推荐停止顺序：
+
+1. 在 LB/Gateway 中 external deactivate 旧 coordinator，先停止把新连接路由到它。
+2. 用 coordinator 实例的 `bin/launcher stop --etc-dir DIR` 发送 SIGTERM 并等待退出。排空期间 `/livez` 仍为 200，`/readyz` 变为 503。Trino 拒绝新 `POST`，尚未执行的登记在首次 `GET` 时得到 `SERVER_SHUTTING_DOWN`。执行中的查询可继续取页、取消和心跳。写入期限到达时，仍在等待结果的 SQL `GET` 可在最终关闭前立即写出排空决定。写入阻塞即断开，响应后不再复用该连接。
+3. coordinator 退出后再停止 worker。为每个角色分别预留排空和最终清理的总时间，另加编排器余量。下表适用于正常停机。
+
+| 角色 | 排空窗口 | 最终清理窗口 |
+| --- | --- | --- |
+| coordinator | 关闭新准入，默认最多 300 秒。提前排空就提前开始最终清理。对剩余语句的额外取消等待不超过本地期限与排空余量中的较小值 | 从排空结束起默认 30 秒。并发处理 HTTP 条目、关闭监听、产品服务和 Host 多轮清理共用同一截止点 |
+| worker | 关闭新参与并中止未关闭参与，最多等待本角色的 `task.termination-timeout`，默认 1 分钟。只等尚未分离的本地活动，不等纯协议保留项 | 30 秒。RPC 监听关闭与入口确认、回放清退、节点及扫描 I/O 关闭共用同一截止点 |
+
+coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordinator-drain-timeout-ms` 和 `novarocks.server.coordinator-cleanup-timeout-ms`。编排器的 `terminationGracePeriodSeconds: 360` 示例见[可丢弃 FE 部署](disposable-frontend.md)。worker 默认两段合计最多 90 秒，修改本地期限后应相应调整编排器预算。
+
+最终清理由独立的进程监督线程限时，运行时关闭不会再获得一整段时间。到点仍未完成时，监督线程向标准错误输出 `NOVAROCKS_ROLE_FINAL_TIMEOUT` 和 `status` 并退出。此时退出码仍反映原停止原因，不能据正常退出码断定每个执行体都已返回。在关闭监听前保存各目标的分离指标和日志。
+
+## 升级集群
+
+以下是依据进程排空和版本准入规则整理的操作顺序。单机启停演练只覆盖同版本进程。切流、强杀恢复与整组跨版本升级需在目标网络、网关及存储环境独立验证。先保存旧程序和各角色的目录，准备可回切的旧入口。新集群验证失败时保留旧路由。发生写入时，先核对[原操作的实际结果](queries.md#单次执行与重提)。
+
+- 整组重启。先停用当前部署的新查询入口并等待已有查询完成，再停止 coordinator 和 worker。用同一新版本启动所有角色，等待 coordinator 的 `/cluster-readyz` 返回 200，并核对预期 worker 都已可调度，然后恢复客户端路由。
+- 外部蓝绿。新旧部署各用独立发现端点和部署共享秘密。先等待新集群 `/cluster-readyz` 返回 200 并核对预期 worker，再在负载均衡器或 Trino Gateway 激活新集群，确认已健康且可路由。随后停用旧集群的新查询路由，让已提交查询的后续请求按 query id 回到原 coordinator。确认原部署排队与运行查询归零后关停。详见[蓝绿排空](disposable-frontend.md#probes-与蓝绿-drain)。

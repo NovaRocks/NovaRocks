@@ -57,6 +57,6 @@ git -C "$fixture" rm --quiet --force "sta""rust-path.txt"
 mkdir -p "$fixture/docs/workflow/archive"
 printf '%s\n' "sta""rust" >"$fixture/docs/workflow/archive/historical.md"
 git -C "$fixture" add docs
-"$fixture/tools/ci/check-legacy-branding.sh" "$fixture" >/dev/null
+assert_rejected
 
 echo "legacy-branding-test: PASS"
