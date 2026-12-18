@@ -1666,7 +1666,22 @@ fn collection_signatures_expose_user_helpers_and_keep_strict_subscripts_hidden()
             assert!(sequence.contains(&(format!("{first}, {first}, {step}").as_str(), expected)));
         }
     }
-    assert_eq!(signatures("array_first"), [("array(E)", "E")]);
+    let first = signatures("array_first");
+    assert_eq!(first.len(), 2);
+    assert!(first.contains(&("array(E)", "E")));
+    assert!(first.contains(&("array(E), function(E,boolean)", "E")));
+    assert_eq!(
+        signatures("none_match"),
+        [("array(T), function(T,boolean)", "boolean")]
+    );
+    assert_eq!(
+        signatures("zip_with"),
+        [("array(T), array(U), function(T,U,R)", "array(R)")]
+    );
+    assert_eq!(
+        signatures("map_zip_with"),
+        [("map(K,V1), map(K,V2), function(K,V1,V2,V3)", "map(K,V3)")]
+    );
     assert_eq!(signatures("array_sort").len(), 2);
     assert_eq!(
         signatures("map_from_entries"),

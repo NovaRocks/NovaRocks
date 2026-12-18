@@ -84,24 +84,11 @@ fn collection_expression_names_each_unavailable_lambda_before_body_analysis() {
     use crate::analyze_error::AnalyzeErrorKind;
     let control = SqlCompileControl::unbounded();
     let ctx = context(sql_catalog![Collection], &control);
-    for (name, sql) in [
-        (
-            "none_match",
-            "SELECT none_match(ARRAY[1], x -> unknown_body)",
-        ),
-        (
-            "reduce",
-            "SELECT reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
-        ),
-        (
-            "zip_with",
-            "SELECT zip_with(ARRAY[1], ARRAY[2], (x, y) -> unknown_body)",
-        ),
-        (
-            "map_zip_with",
-            "SELECT map_zip_with(missing_map, missing_map, (k, x, y) -> unknown_body)",
-        ),
-    ] {
+    let (name, sql) = (
+        "reduce",
+        "SELECT reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
+    );
+    {
         let error = ctx
             .analyze_expr(projection(&query(sql)), &ctx.new_scope())
             .unwrap_err();
@@ -1122,4 +1109,35 @@ fn row_declaration_counts_depth_independently_of_width() {
         result.value_type.value_type().expanded_nodes(),
         1 + leaf_count * (1 + leaf_count)
     );
+}
+
+#[test]
+fn collection_expression_two_collections_bind_before_the_lexical_body() {
+    use crate::analysis::ExprKind;
+    let control = SqlCompileControl::unbounded();
+    let ctx = context(sql_catalog![Collection, Numeric, Conversion], &control);
+    let scope = ctx.new_scope();
+    let analyze = |sql| ctx.analyze_expr(projection(&query(sql)), &scope);
+    let call = analyze("SELECT zip_with(ARRAY[1], ARRAY[BIGINT '2'], (x,y) -> y)").unwrap();
+    let ExprKind::FunctionCall { args, .. } = call.kind else {
+        panic!("zip call")
+    };
+    let ExprKind::LambdaFunction { params, .. } = &args[2].kind else {
+        panic!("body at ordinal 2")
+    };
+    assert_eq!(params[0].value_type.data_type(), &DataType::Int32);
+    assert_eq!(params[1].value_type.data_type(), &DataType::Int64);
+    assert!(params.iter().all(|p| p.value_type.nullable()));
+    for sql in [
+        "SELECT zip_with(ARRAY[1], (x,y) -> x)",
+        "SELECT zip_with(ARRAY[1],ARRAY[2], x -> x)",
+        "SELECT none_match(ARRAY[1], x -> x)",
+        "SELECT array_first(ARRAY[1], x -> missing_body)",
+        "SELECT map_zip_with(MAP(ARRAY[1],ARRAY[2]), MAP(ARRAY[true],ARRAY[1]), (k,l,r) -> l)",
+    ] {
+        assert!(analyze(sql).is_err(), "{sql}");
+    }
+    let error = analyze("SELECT map_zip_with(missing_map, missing_map, (k,l,r)->unknown_body)")
+        .unwrap_err();
+    assert!(error.to_string().contains("missing_map"), "{error}");
 }

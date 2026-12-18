@@ -53,7 +53,12 @@ fn lists(values: ArrayRef, offsets: Vec<i32>, nullable_item: bool) -> ArrayRef {
     ))
 }
 
-fn map(keys: ArrayRef, values: ArrayRef, offsets: Vec<i32>, valid: Option<Vec<bool>>) -> ArrayRef {
+pub(super) fn map(
+    keys: ArrayRef,
+    values: ArrayRef,
+    offsets: Vec<i32>,
+    valid: Option<Vec<bool>>,
+) -> ArrayRef {
     let fields = vec![
         Field::new("key", keys.data_type().clone(), false),
         Field::new("value", values.data_type().clone(), true),

@@ -705,8 +705,7 @@ impl FunctionBindingResolver for UnavailableScalar {
 impl FunctionBindingResolver for AuthoredScalar {
     fn begin_higher_order_binding(
         &self,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
         lambda_arity: usize,
         control: &dyn PureCompileControl,
@@ -715,13 +714,9 @@ impl FunctionBindingResolver for AuthoredScalar {
             control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
             return Err(FunctionBindingError::NoMatchingOverload);
         };
-        lambda.signature.begin(
-            ordinary_ordinal,
-            ordinary,
-            lambda_ordinal,
-            lambda_arity,
-            control,
-        )
+        lambda
+            .signature
+            .begin(ordinary, lambda_ordinal, lambda_arity, control)
     }
 
     fn resolve(

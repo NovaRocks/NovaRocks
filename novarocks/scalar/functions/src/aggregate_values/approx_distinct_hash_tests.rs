@@ -16,9 +16,11 @@
 // under the License.
 
 use super::*;
+use crate::trino_hash::normalized_time;
 use arrow_array::{ArrayRef, NullArray, builder::FixedSizeBinaryBuilder, types::Int64Type};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::{Field, Fields};
+use novarocks_scalar_types::TemporalValue;
 use novarocks_scalar_types::{
     IntervalField, IntervalQualifier, PICOS_PER_SECOND, TemporalCarrier, TemporalMicros,
     TemporalPrecision, ValueLayout, ValueTypeStorageLifetime,

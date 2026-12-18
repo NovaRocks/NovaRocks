@@ -132,5 +132,59 @@ pub(super) fn register(
             kernel::prepare_kernel(Operation::TransformValues, call, body, control)
         },
     )?;
+    collection_lambda::register(
+        builder,
+        CollectionLambdaSignature::new(
+            "none_match",
+            false,
+            1,
+            "(array(T),function(T,boolean))",
+            "boolean",
+            Some(Boolean),
+            Match,
+        )?,
+        |call, body, control| kernel::prepare_kernel(Operation::NoneMatch, call, body, control),
+    )?;
+    builder.register_partial_collection_lambda(
+        "collection-functions",
+        CollectionLambdaSignature::new(
+            "array_first",
+            false,
+            1,
+            "(array(E),function(E,boolean))",
+            "E",
+            Some(Boolean),
+            FirstMatch,
+        )?,
+        Some(|call, body, control| {
+            kernel::prepare_kernel(Operation::FirstMatch, call, body, control)
+        }),
+    )?;
+    collection_lambda::register(
+        builder,
+        CollectionLambdaSignature::new(
+            "zip_with",
+            false,
+            2,
+            "(array(T),array(U),function(T,U,R))",
+            "array(R)",
+            None,
+            Zip,
+        )?,
+        |call, body, control| kernel::prepare_kernel(Operation::Zip, call, body, control),
+    )?;
+    collection_lambda::register(
+        builder,
+        CollectionLambdaSignature::new(
+            "map_zip_with",
+            true,
+            3,
+            "(map(K,V1),map(K,V2),function(K,V1,V2,V3))",
+            "map(K,V3)",
+            None,
+            MapZip,
+        )?,
+        |call, body, control| kernel::prepare_kernel(Operation::MapZip, call, body, control),
+    )?;
     Ok(())
 }

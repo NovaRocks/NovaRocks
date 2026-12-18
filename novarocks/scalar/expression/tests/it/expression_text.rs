@@ -210,21 +210,11 @@ fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
     let functions = installed(&[&Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
-    for (name, sql) in [
-        ("none_match", "none_match(ARRAY[1], x -> unknown_body)"),
-        (
-            "reduce",
-            "reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
-        ),
-        (
-            "zip_with",
-            "zip_with(ARRAY[1], ARRAY[2], (x, y) -> unknown_body)",
-        ),
-        (
-            "map_zip_with",
-            "map_zip_with(missing_map, missing_map, (k, x, y) -> unknown_body)",
-        ),
-    ] {
+    let (name, sql) = (
+        "reduce",
+        "reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
+    );
+    {
         let result = type_expression_text(sql, &[], &context, &HarnessControl);
         assert!(
             matches!(result, Err(TextError::Typing {
@@ -2237,6 +2227,72 @@ fn nested_binary_concat_projects_only_the_offset_leaf() {
         assert_eq!(
             inner.values().to_data(),
             BinaryViewArray::from(expected.to_vec()).to_data()
+        );
+    }
+}
+
+#[test]
+fn collection_lambda_zip_skips_null_left_and_remaps_sparse_right_errors() {
+    use arrow::{array::ListArray, datatypes::Int32Type};
+    let functions = installed(&[&Numeric, &Collection, &Conversion]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let a = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        None,
+        Some(vec![Some(1)]),
+        None,
+        Some(vec![]),
+        Some(vec![Some(3)]),
+    ]);
+    let columns = [
+        column("a", 1, a.data_type().clone(), true),
+        column("d", 2, DataType::Int32, false),
+    ];
+    let data = batch(
+        &columns,
+        vec![Arc::new(a), Arc::new(Int32Array::from(vec![0, 1, 0, 0, 2]))],
+    );
+    let typed = compile(
+        "zip_with(a, repeat(2 / d, 1), (x,y) -> x + y + d)",
+        &columns,
+        &context,
+    );
+    let outcome = evaluate(&typed, &data);
+    let [error] = outcome.batch.errors.as_ref() else {
+        panic!(
+            "only the empty array demands a zero divisor: {:?}",
+            outcome.batch.errors
+        )
+    };
+    assert_eq!(error.selected_ordinal(), 3);
+    let output = outcome
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert!(output.is_null(0) && output.is_null(2));
+    for (row, expected) in [(1, 4), (4, 6)] {
+        assert_eq!(
+            output
+                .value(row)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0),
+            expected
+        );
+    }
+    for sql in [
+        "zip_with(a, a, x -> x)",
+        "zip_with(a,d,(x,y)->x)",
+        "map_zip_with(a,a,(k,l,r)->l)",
+        "none_match(a,x->x)",
+        "array_first(a,x->unknown_body)",
+    ] {
+        assert!(
+            type_expression_text(sql, &columns, &context, &HarnessControl).is_err(),
+            "{sql}"
         );
     }
 }

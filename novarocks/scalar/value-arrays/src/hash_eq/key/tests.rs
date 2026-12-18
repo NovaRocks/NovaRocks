@@ -298,6 +298,7 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
     let probe = probes.position(0).unwrap();
     let same_hash = hash(probe, None, &mut work).unwrap();
     let mut index = MatchIndex {
+        probe: false,
         slots: [None; 4].into_iter().collect::<AllocatedVec<_>>(),
         determinate: true,
     };
@@ -318,7 +319,7 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
         allocator: &Global,
         json: None,
         compare_variant: &mut unsupported_variant_comparison,
-        hash_variant: &mut unsupported_variant_hash,
+        hash: MapHash::Collection(&mut unsupported_variant_hash),
     };
     assert_eq!(
         compare.lookup(probe, &map, &index).unwrap(),

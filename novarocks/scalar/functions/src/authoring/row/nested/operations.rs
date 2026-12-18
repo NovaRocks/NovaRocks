@@ -223,10 +223,11 @@ impl RowWork<'_> {
         let mut keys = RowKeys {
             work: self,
             operations,
-            allocator: &allocator,
-            json: operations
-                .has_json_keys()
-                .then(|| JsonPreparedKeys::new(&allocator, self.checkpoints.borrow().control())),
+            scratch: CollectionKeyWork::new(
+                &allocator,
+                self.checkpoints.borrow().control(),
+                operations.has_json_keys(),
+            ),
         };
         let result = run(&mut keys);
         if let Some(error) = allocator.take_recorded_failure() {
@@ -239,6 +240,12 @@ impl RowWork<'_> {
 pub struct RowKeys<'a, 'control> {
     work: &'a RowWork<'control>,
     operations: &'a PreparedOperations,
+    scratch: CollectionKeyWork<'a>,
+}
+
+/// Transient JSON normalization and VARIANT operations for a selected key domain.
+/// The caller holds the input arrays and controls the lifetime of the scratch.
+pub struct CollectionKeyWork<'a> {
     allocator: &'a HostAggregateAllocator,
     json: Option<JsonPreparedKeys<'a>>,
 }
@@ -371,18 +378,99 @@ impl<'a> RowKeys<'a, '_> {
         j: usize,
     ) -> Result<KeyComparison, KernelFailure> {
         let rows = (left.position(i)?, right.position(j)?);
-        let keys = &left.declaration.prepared;
-        let mut observe = |units| self.work.observe_key(units);
-        let allocator = self.allocator;
-        let result = keys.compare_collection_keys(
+        self.scratch.compare(
+            &left.declaration.prepared,
             &left.bound,
             &right.bound,
+            rows,
+            &mut |units| self.work.observe_key(units),
+        )
+    }
+    pub fn hash(&mut self, values: &KeyColumn<'_>, index: usize) -> Result<u64, KernelFailure> {
+        let row = values.position(index)?;
+        if !values.declaration.hash {
+            return Err(invalid("hash not declared for nested key"));
+        }
+        let keys = &values.declaration.prepared;
+        self.scratch.hash(keys, &values.bound, row, &mut |units| {
+            self.work.observe_key(units)
+        })
+    }
+}
+
+impl<'a> CollectionKeyWork<'a> {
+    pub fn new(
+        allocator: &'a HostAggregateAllocator,
+        control: &'a dyn crate::KernelEvaluationControl,
+        has_json: bool,
+    ) -> Self {
+        Self {
+            allocator,
+            json: has_json.then(|| JsonPreparedKeys::new(allocator, control)),
+        }
+    }
+    pub fn probe_hash(
+        &mut self,
+        keys: &PreparedKeyOperations,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        observe: &mut dyn FnMut(usize) -> Result<(), KernelFailure>,
+    ) -> Result<u64, KernelFailure> {
+        let allocator = self.allocator;
+        keys.probe_hash(values, row, observe, &mut |input, work| {
+            crate::trino_hash::probe_leaf(input, allocator, work)
+        })
+        .map_err(|error| {
+            allocator
+                .take_recorded_failure()
+                .unwrap_or_else(|| failure(error))
+        })
+    }
+    pub fn compare_probe(
+        &mut self,
+        keys: &PreparedKeyOperations,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        observe: &mut dyn FnMut(usize) -> Result<(), KernelFailure>,
+    ) -> Result<KeyComparison, KernelFailure> {
+        let allocator = self.allocator;
+        let result = keys.compare_probe_keys(
+            left,
+            right,
             rows,
             allocator,
             self.json
                 .as_mut()
                 .map(|json| json as &mut dyn JsonKeyStorage<_>),
-            &mut observe,
+            observe,
+            &mut |a, b, work| crate::variant_value::relation::equal_in(a, b, allocator, work),
+            &mut |value, work| crate::trino_hash::probe_leaf(value, allocator, work),
+        );
+        result.map_err(|error| {
+            self.allocator
+                .take_recorded_failure()
+                .unwrap_or_else(|| failure(error))
+        })
+    }
+    fn compare(
+        &mut self,
+        keys: &PreparedKeyOperations,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        observe: &mut dyn FnMut(usize) -> Result<(), KernelFailure>,
+    ) -> Result<KeyComparison, KernelFailure> {
+        let allocator = self.allocator;
+        let result = keys.compare_collection_keys(
+            left,
+            right,
+            rows,
+            allocator,
+            self.json
+                .as_mut()
+                .map(|json| json as &mut dyn JsonKeyStorage<_>),
+            observe,
             &mut |a, b, work| crate::variant_value::relation::equal_in(a, b, allocator, work),
             &mut |value, work| {
                 crate::variant_value::relation::hash_in(value, KEY_HASH, allocator, work)
@@ -394,21 +482,21 @@ impl<'a> RowKeys<'a, '_> {
                 .unwrap_or_else(|| failure(error))
         })
     }
-    pub fn hash(&mut self, values: &KeyColumn<'_>, index: usize) -> Result<u64, KernelFailure> {
-        let row = values.position(index)?;
-        if !values.declaration.hash {
-            return Err(invalid("hash not declared for nested key"));
-        }
-        let keys = &values.declaration.prepared;
-        let mut observe = |units| self.work.observe_key(units);
+    fn hash(
+        &mut self,
+        keys: &PreparedKeyOperations,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        observe: &mut dyn FnMut(usize) -> Result<(), KernelFailure>,
+    ) -> Result<u64, KernelFailure> {
         let allocator = self.allocator;
         keys.hash_collection_key(
-            &values.bound,
+            values,
             row,
             self.json
                 .as_mut()
                 .map(|json| json as &mut dyn JsonKeyStorage<_>),
-            &mut observe,
+            observe,
             &mut |value, work| {
                 crate::variant_value::relation::hash_in(value, KEY_HASH, allocator, work)
             },
