@@ -66,8 +66,8 @@ pub mod state_source_fixture;
 
 #[cfg(novarocks_dev_controls)]
 pub mod state_author_fixture;
-#[cfg(novarocks_dev_controls)]
-pub mod writer_state_fixture;
 
 #[cfg(test)]
 mod expression_component_test_fixture;
+#[cfg(test)]
+mod fixtures;

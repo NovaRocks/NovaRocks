@@ -42,8 +42,7 @@ use super::{
 use crate::binding::CapturedLogicalCallArguments;
 
 #[cfg(test)]
-#[path = "physical_table_journal_tests.rs"]
-mod journal_tests;
+mod tests;
 
 #[derive(Debug)]
 pub(crate) enum PhysicalTableRequestError {

@@ -39,7 +39,6 @@ use novarocks_scalar_types::{
 };
 use std::sync::Arc;
 #[cfg(test)]
-#[path = "physical_window_occurrences_tests.rs"]
 mod tests;
 #[derive(Debug)]
 pub(crate) enum PhysicalWindowOccurrenceError {

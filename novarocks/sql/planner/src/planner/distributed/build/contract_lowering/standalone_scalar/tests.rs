@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::lowered_scalar_source_tests::{lower_call, policy, text};
+use super::super::tests::scalar::{lower_call, policy, text};
 use super::*;
 use arrow::{
     array::{Array, StringArray},
