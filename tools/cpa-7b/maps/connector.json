@@ -40,7 +40,8 @@
         "tests/benchmarks/*",
         "tests/functional-catalog/*",
         "novarocks/sql/parser/*",
-        "docs/guides/development/*status.md"
+        "docs/guides/development/*status.md",
+        "novarocks-server/library/src/deployment_config/references*.rs"
       ],
       "roots": {
         "ConnectorProviderId": "ConnectorName",
@@ -314,7 +315,8 @@
       "paths": [
         "novarocks/worker/src/typed_page_source.rs",
         "novarocks/observation/markers/src/lib.rs",
-        "tests/system-test-runner/src/scenarios/distributed_writer_dop_observation.rs"
+        "tests/system-test-runner/src/scenarios/distributed_writer_dop_observation.rs",
+        "novarocks/observation/markers/tests/it/registry.rs"
       ],
       "contains": [
         "provider",
@@ -420,7 +422,9 @@
       "keep": [
         "(?:CredentialLease|Credentials?|Group|Secret|ObjectStore|Proxy|PageIndex)Provider|ProviderAcquisition",
         "(?i)(?:group|secret|credential[s]?|object[-_ ]store|storage|location|identity|proxy|oauth2|authentication|password|authorization|kms|key)[-_ .]providers?\\b|(?i:object[-_ ]store[-_ ]provider|provider[-_ ]pool|(?:secret|group|credential|location)_provider)",
-        "\\b(?:ProviderSDK|ProviderLocalRefresher)\\b"
+        "\\b(?:ProviderSDK|ProviderLocalRefresher)\\b",
+        "secrets-provider\\b",
+        "\\bprivate-unsupported-provider\\b"
       ]
     },
     {
@@ -585,7 +589,7 @@
         "provider"
       ],
       "keep": [
-        "\\bprovider\\b(?! (?:id|variant|crate)\\b)|\\bfrom_provider\\b"
+        "(?<!fields\\[\")\\bprovider\\b(?! (?:id|variant|crate)\\b)|\\bfrom_provider\\b"
       ]
     },
     {
@@ -843,6 +847,133 @@
         "installed typed\\n//!   provider": "installed page source\\n//!   provider",
         "typed source (?=here|as)": "connector source "
       }
+    },
+    {
+      "reason": "The first-chunk test consumes the marker key, separate from the page source provider variable.",
+      "paths": [
+        "novarocks/worker/src/typed_connector_runtime/stream/tests.rs"
+      ],
+      "regex": {
+        "(?<=fields\\[\")provider(?=\"\\])": "connector_name"
+      }
+    },
+    {
+      "reason": "The page-index, static catalog and split-replay checks read the connector reader marker. Keep the independent task instance label.",
+      "paths": [
+        "tests/system-test-runner/src/scenarios/connector.rs"
+      ],
+      "regex": {
+        "\\bprovider(?==iceberg)": "connector_name",
+        "\\binstance(?==(?:cfg3e_page_index|\\{catalog\\}))": "catalog_name"
+      }
+    },
+    {
+      "reason": "The reader consumes engine-side splits and page sources, including static placement and distributed reader checks.",
+      "paths": [
+        "tests/system-test-runner/src/scenarios/connector*.rs",
+        "novarocks/server/coordinator/src/query_execution/*.rs",
+        "novarocks/observation/dev-controls/src/lib.rs",
+        "novarocks/sql/planner/src/planning/catalog.rs",
+        "novarocks/connector/api/src/connector/read_stack/page_source.rs"
+      ],
+      "contains": [
+        "typed reader",
+        "typed scans",
+        "typed page-source",
+        "TypedReadData",
+        "TYPED_SPLIT"
+      ],
+      "words": {
+        "TYPED_SPLIT_ACCEPTED": "TASK_SPLIT_ASSIGNMENT_ACCEPTED",
+        "TYPED_SPLIT_NO_MORE": "TASK_SPLIT_NO_MORE",
+        "TYPED_PAGE_SOURCE_OPEN": "CONNECTOR_PAGE_SOURCE_OPEN",
+        "TYPED_PAGE_SOURCE_CLOSE": "CONNECTOR_PAGE_SOURCE_CLOSE",
+        "assert_typed_split_evidence": "assert_connector_split_evidence",
+        "TypedReadData": "IcebergScanData"
+      },
+      "regex": {
+        "\\btyped reader\\b": "connector reader",
+        "\\btyped scans\\b": "connector scans",
+        "\\btyped page-source\\b": "connector page-source",
+        "\\btyped read returned": "connector read returned",
+        "\\btyped Iceberg read": "Iceberg scan",
+        "\\biceberg-typed-read-data\\b": "iceberg-scan-data",
+        "\\btyped split assignments": "connector split assignments"
+      }
+    },
+    {
+      "reason": "Only known SQL comments about connector facts. Exclude authentication, SQL and oracle values.",
+      "paths": [
+        "tests/sql/correctness/*/sql/*.sql"
+      ],
+      "contains": [
+        "provider",
+        "Provider",
+        "typed scan values"
+      ],
+      "regex": {
+        "(?m)(^-- [^@\\n]*?)(?<!group )\\bprovider(?= (?:schema|diagnostics|history|validates)|-(?:owned|private)|\\n)": "\\1connector",
+        "(?m)(^-- [^@\\n]*?)\\bProvider(?= (?:rejects|schema|tests))": "\\1Connector",
+        "(?m)(^-- Test IN and NOT IN over )typed scan values": "\\1connector scan values"
+      }
+    },
+    {
+      "reason": "The options and change-window helper configure and return internal enumerators. The runtime source wraps them for direct dispatch.",
+      "paths": [
+        "novarocks/connector/iceberg/src/typed_boundary.rs"
+      ],
+      "words": {
+        "split_source_options": "split_enumerator_options",
+        "with_split_source_options": "with_split_enumerator_options",
+        "change_window_split_source": "change_window_split_enumerator"
+      }
+    },
+    {
+      "reason": "Namespace errors identify a secrets provider. Catalog configuration failures use the connector family.",
+      "paths": [
+        "novarocks-server/library/src/deployment_config/report.rs"
+      ],
+      "keep": [
+        "NamespaceErrorKind::UnsupportedProvider"
+      ]
+    },
+    {
+      "reason": "Keep the historical absence check against the exact retired message.",
+      "paths": [
+        "novarocks/rpc/proto/tests/it/generated_contract.rs"
+      ],
+      "keep": [
+        "novarocks\\.ProviderComponentRequirement"
+      ]
+    },
+    {
+      "reason": "Opaque Arrow metadata keys, identities and legal connector name samples stay byte-for-byte unchanged.",
+      "paths": [
+        "novarocks/*.rs",
+        "tests/*.rs"
+      ],
+      "contains": [
+        "provider"
+      ],
+      "keep": [
+        "\"provider\\.[a-z0-9._-]+\"",
+        "\"(?:provider-a_b9|provider\\\\0|fixture/mv/provider/missing-pure-v1|provider/full-function-v1|(?:unknown|nested|outer|original)-provider(?:-attribute)?|provider-(?:child|field-id|id|item|key|name|origin|private-owner|root|sequence-number|value))\"",
+        "\"provider\"(?=\\.(?:into|to_owned|to_string)\\(\\))",
+        "(?<=metadata\\(\\)\\.get\\()\"provider\"",
+        "(?<=metadata\\(\\)\\[)\"provider\""
+      ]
+    },
+    {
+      "reason": "Keep the original Arrow schema metadata, key spelling probes and file reader input values.",
+      "paths": [
+        "novarocks/sql/planner/src/planner/logical/build/query.rs",
+        "novarocks/server/coordinator/src/mv/domain/refresh/target_binding.rs",
+        "novarocks/scalar/types/tests/borrowed_schema_comparison.rs",
+        "novarocks/connector/iceberg/src/file_reader/tests.rs"
+      ],
+      "keep": [
+        "\"provider\""
+      ]
     }
   ],
   "moves": {
