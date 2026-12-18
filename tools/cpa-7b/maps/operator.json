@@ -483,6 +483,15 @@
         "(?<=owns one )processor\\b|(?<=the )processor\\b": "operator",
         "(?<=partial )processors\\b": "operators"
       }
+    },
+    {
+      "paths": [
+        "novarocks/execution/kernel/src/exec/operators/data_stream_sink/worker_stack_tests.rs"
+      ],
+      "reason": "Release the driver factory after the test has joined all drivers.",
+      "regex": {
+        "drop\\(pipeline\\)": "drop(driver_factory)"
+      }
     }
   ],
   "moves": {

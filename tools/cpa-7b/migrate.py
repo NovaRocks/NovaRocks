@@ -44,6 +44,8 @@ def files(root):
                          (here / d).relative_to(root).as_posix() not in SKIP and
                          not (here / d).is_symlink() and not d.startswith("."))
         for name in sorted(names):
+            if name == ".git":
+                continue
             path = here / name
             if not path.is_symlink() and path.is_file():
                 yield path.relative_to(root).as_posix()
@@ -172,6 +174,14 @@ def rewrite(path, text, compiled, counts):
                 value = value[match[0]]
             elif value is not None:
                 value = match.expand(value)
+            if value in ("node_execution", "node_executions") and path.endswith(".rs"):
+                # Prose at a line break or beside punctuation. Keep metric
+                # labels, field names, interpolation and code references exact.
+                prefix = text[text.rfind("\n", 0, start) + 1:start]
+                if (prefix.endswith((" ", "/")) and not text.startswith(("_", "-", "="), end)
+                        and (prefix.lstrip().startswith("//")
+                             or (prefix.count('"') % 2 and " " in prefix.rsplit('"', 1)[1]))):
+                    value = value.replace("_", " ")
             candidates.append((rank, start, end, value, name))
 
     # Check competing edits against offsets in the original input only.

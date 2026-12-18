@@ -36,7 +36,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     maps = [load(domain) for domain in DOMAINS]
     patterns = [pattern for table in maps for pattern in table["audit"]]
-    match = re.compile("|".join(patterns), re.ASCII)
+    checks = [re.compile(pattern, re.ASCII) for pattern in patterns]
     retained = [(group, re.compile(pattern, re.ASCII))
                 for table in maps for group in table["groups"]
                 for pattern in group.get("keep", [])]
@@ -46,16 +46,17 @@ def main():
             if Path(path).suffix not in SUFFIXES:
                 continue
             text = (args.root / path).read_text()
+            original = text.splitlines()
             if path.endswith(".proto"):
                 text = re.sub(r"\breserved\s+[^;]+;", lambda m: "\n" * m[0].count("\n"), text)
-            if not match.search(text):
+            if not any(check.search(text) for check in checks):
                 continue
             for group, pattern in retained:
                 if applies(group, path):
                     text = pattern.sub(lambda m: "\n" * m[0].count("\n"), text)
             for lineno, line in enumerate(text.splitlines(), 1):
-                if match.search(line):
-                    print(f"{path}:{lineno}:{line}", file=output)
+                if any(check.search(line) for check in checks):
+                    print(f"{path}:{lineno}:{original[lineno - 1]}", file=output)
                     results[path] = results.get(path, 0) + 1
     (args.out / "counts.json").write_text(json.dumps(results, indent=2) + "\n")
     print(f"{sum(results.values())} lines across {len(results)} files for review")

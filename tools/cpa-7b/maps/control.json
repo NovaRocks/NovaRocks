@@ -747,6 +747,27 @@
         "按参与共用一次": "按节点执行共用一次",
         "续接 RPC ": "通过 ApplyTaskControlOperations 发送 "
       }
+    },
+    {
+      "paths": [
+        "novarocks/query/trino-http/src/*.rs"
+      ],
+      "reason": "The registry returns the metadata projected by envelope, before body encoding.",
+      "contains": [
+        "envelope::Envelope"
+      ],
+      "regex": {
+        "\\benvelope::Envelope\\b": "envelope::QueryResultsMetadata"
+      }
+    },
+    {
+      "paths": [
+        "novarocks/worker/src/control_runtime/control_request/tests/establish_ingress/materialization/node_flow.rs"
+      ],
+      "reason": "A real node drives the lifecycle. Use one node qualifier.",
+      "words": {
+        "real_node_participation_lifecycle_runs_on_one_and_two_common_pollers": "real_node_execution_lifecycle_runs_on_one_and_two_common_pollers"
+      }
     }
   ],
   "moves": {
@@ -1204,7 +1225,7 @@
     ]
   ],
   "audit": [
-    "(?i)participation",
+    "(?i:participation)",
     "Participant(?:Unobservable|ObservationFailure)|participant_(?:unobservable|observation_failure)|participants_tasks",
     "NodeQuery|node_query|NODE_QUERY|node-query|(?<!per-)\\bnode query",
     "\\b(?:BeId|LiveBackendSnapshot|DuplicateBackendId|TargetBackend|BackendFacts|ClusterWorkerService|ClusterBackendService|SplitAssignmentDriver(?:Error)?)\\b|backend_idx|backendProcessId|backend_process_id",

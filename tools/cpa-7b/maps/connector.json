@@ -18,7 +18,10 @@
         "idl/novarocks/connector_read.proto",
         "idl/novarocks/connector_write.proto",
         "idl/novarocks/physical_package_v2.proto",
-        "tests/sql/correctness/paimon/suite.toml"
+        "tests/sql/correctness/paimon/suite.toml",
+        "novarocks/connector/iceberg/idl/*.proto",
+        "novarocks/connector/paimon/Cargo.toml",
+        "novarocks/maintenance/mv/src/persistence/validation/schema_contract_migration.md"
       ],
       "contains": [
         "Provider",
@@ -352,7 +355,7 @@
       ],
       "regex": {
         "\\b(?:[Cc]onnector )?provider [Ii][Dd]\\b": "connector name",
-        "\\b(?:(?:catalog|connector) )?instance [Ii][Dd]\\b": "catalog name",
+        "\\b(?:(?:catalog connector|catalog|connector) )?instance [Ii][Dd]\\b": "catalog name",
         "\\b[Cc]onnector provider\\b(?! [Ii][Dd]\\b)": "connector",
         "\\bconnector instance\\b(?! [Ii][Dd]\\b)": "catalog"
       }
@@ -582,7 +585,7 @@
         "provider"
       ],
       "keep": [
-        "\\bprovider\\b|\\bfrom_provider\\b"
+        "\\bprovider\\b(?! (?:id|variant|crate)\\b)|\\bfrom_provider\\b"
       ]
     },
     {
@@ -603,9 +606,9 @@
       "reason": "The planner, unlike a connector, can be given a table provider for analysis",
       "paths": [
         "novarocks/sql/planner/src/analyzer/*.rs",
-        "novarocks/sql/planner/src/planning/*.rs",
         "novarocks/sql/planner/src/planner/table.rs",
-        "novarocks/sql/planner/src/analysis/*.rs"
+        "novarocks/sql/planner/src/analysis/*.rs",
+        "novarocks/sql/planner/src/planning/catalog.rs"
       ],
       "contains": [
         "provider"
@@ -640,6 +643,206 @@
       "keep": [
         "\\binstance[ _](?:id|ID)\\b"
       ]
+    },
+    {
+      "reason": "Deployment and planning documentation about connectors. The analyzer table provider retains its capability name.",
+      "paths": [
+        "novarocks/resource/workload-control/README.md",
+        "novarocks/sql/parser/README.md"
+      ],
+      "words": {
+        "provider": "connector"
+      }
+    },
+    {
+      "reason": "Scan streams are engine-facing. The page source provider retains its own API.",
+      "paths": [
+        "novarocks/native-adapter/src/*.rs",
+        "novarocks/worker/src/*.rs"
+      ],
+      "contains": [
+        "Typed scan",
+        "typed provider",
+        "typed-file-read",
+        "typed decode"
+      ],
+      "regex": {
+        "Typed scan": "Connector scan",
+        "typed provider stream fixture": "page source provider stream fixture",
+        "typed-file-read": "connector-file-read",
+        "a typed decode": "a connector scan decode"
+      }
+    },
+    {
+      "reason": "These parameters, locals and fixture fields hold a catalog name. Keep fragment, scalar and driver instances separate.",
+      "paths": [
+        "novarocks/catalog/service/src/application.rs",
+        "novarocks/catalog/service/src/control_host.rs",
+        "novarocks/catalog/service/src/control_host_tests.rs",
+        "novarocks/catalog/service/src/service.rs",
+        "novarocks/connector/api/src/connector/distributed_rewrite.rs",
+        "novarocks/connector/api/src/connector/metadata_maintenance.rs",
+        "novarocks/connector/api/src/connector/row_mutation.rs",
+        "novarocks/connector/api/src/provider_compile_tests.rs",
+        "novarocks/connector/api/src/pure_catalogue/tests.rs",
+        "novarocks/connector/api/src/read_program.rs",
+        "novarocks/connector/api/src/write_recipe.rs",
+        "novarocks/connector/api/tests/connector_contract.rs",
+        "novarocks/connector/api/tests/it/data_mutation.rs",
+        "novarocks/connector/api/tests/it/maintenance_values.rs",
+        "novarocks/connector/iceberg/src/catalog_control/data_mutation/tests.rs",
+        "novarocks/connector/iceberg/src/catalog_control/metadata_maintenance/tests/shared.rs",
+        "novarocks/connector/iceberg/src/commit/attempt/observation.rs",
+        "novarocks/connector/iceberg/src/commit/write_stack/domain.rs",
+        "novarocks/connector/iceberg/src/commit/write_stack/receiving/compact/tests.rs",
+        "novarocks/connector/iceberg/src/distributed_rewrite/tests.rs",
+        "novarocks/connector/iceberg/src/planning_facts.rs",
+        "novarocks/connector/iceberg/src/role_binding.rs",
+        "novarocks/connector/iceberg/src/schema_mapping/nominal_declaration/document_tests.rs",
+        "novarocks/connector/iceberg/src/typed_read/codec/program_recipe/tests.rs",
+        "novarocks/connector/paimon/src/role_binding.rs",
+        "novarocks/connector/starrocks/src/control.rs",
+        "novarocks/connector/types/src/scan/tests.rs",
+        "novarocks/connector/types/src/scan/tests/owned.rs",
+        "novarocks/connector/types/src/write_recipe/borrowed_tests.rs",
+        "novarocks/connector/types/src/write_recipe/owned_tests.rs",
+        "novarocks/connector/types/src/write_schema/tests.rs",
+        "novarocks/connector/types/tests/it/read_capacity.rs",
+        "novarocks/execution/kernel/src/exec/operators/statistics_materializer/tests.rs",
+        "novarocks/execution/kernel/src/runtime/task/compiled_scan_fixture.rs",
+        "novarocks/execution/local-compiler/src/scan_lowering_tests.rs",
+        "novarocks/execution/local-compiler/src/tests.rs",
+        "novarocks/execution/local-compiler/src/topn_lowering_tests.rs",
+        "novarocks/execution/local-compiler/src/writer_lowering_tests.rs",
+        "novarocks/execution/local-compiler/tests/it/stream_sink.rs",
+        "novarocks/execution/local-program/tests/it/compiled.rs",
+        "novarocks/execution/local-program/tests/it/compiled/read.rs",
+        "novarocks/execution/physical-plan/src/node_roots/tests.rs",
+        "novarocks/execution/physical-plan/src/resource/tests/usage_type_owned.rs",
+        "novarocks/execution/physical-plan/src/testkit/plan.rs",
+        "novarocks/execution/physical-plan/src/testkit/pruning.rs",
+        "novarocks/execution/physical-plan/src/validation/index/tests.rs",
+        "novarocks/execution/physical-plan/src/validation/tests.rs",
+        "novarocks/execution/physical-plan/tests/it/node_units.rs",
+        "novarocks/execution/physical-plan/tests/it/topn.rs",
+        "novarocks/execution/plan-codec/src/physical_cuts_v2/tests.rs",
+        "novarocks/execution/plan-codec/src/physical_package_v2/definition_sources/tests.rs",
+        "novarocks/execution/plan-codec/src/physical_package_v2/provider_sources/tests.rs",
+        "novarocks/execution/plan-codec/src/physical_package_v2/type_sources.rs",
+        "novarocks/execution/plan-codec/src/physical_package_v2/type_views.rs",
+        "novarocks/execution/plan-codec/src/physical_read_scan_v2/tests.rs",
+        "novarocks/execution/plan-codec/src/physical_type_v2/borrowed_sender_tests.rs",
+        "novarocks/execution/plan-codec/src/physical_type_v2/sender_tests.rs",
+        "novarocks/execution/plan-codec/src/physical_writer_recipe_v2/tests.rs",
+        "novarocks/maintenance/mv/src/persistence/document_target_tests.rs",
+        "novarocks/native-adapter/src/compiled_scan_binding_tests.rs",
+        "novarocks/native-adapter/src/compiled_writer_binding_tests.rs",
+        "novarocks/native-adapter/src/worker_task_execution/execution_host/tests/iceberg_read.rs",
+        "novarocks/server/coordinator/src/catalog_application/query_catalog/relation/tests/quoted_metadata.rs",
+        "novarocks/server/coordinator/src/catalog_application/quoted_metadata_qualification.rs",
+        "novarocks/server/coordinator/src/catalog_application/statement_action.rs",
+        "novarocks/server/coordinator/src/connector/application.rs",
+        "novarocks/server/coordinator/src/connector/metadata_maintenance.rs",
+        "novarocks/server/coordinator/src/mv/command.rs",
+        "novarocks/server/coordinator/src/mv/domain/iceberg_guard/inventory.rs",
+        "novarocks/server/coordinator/src/mv/domain/iceberg_guard_context_tests.rs",
+        "novarocks/server/coordinator/src/mv/domain/ref_flow.rs",
+        "novarocks/server/coordinator/src/mv/domain/staged_create/admitted_current_tests.rs",
+        "novarocks/server/coordinator/src/mv/domain/staged_create/create_original.rs",
+        "novarocks/server/coordinator/src/query/mv_action/control/source/document_expiry.rs",
+        "novarocks/server/coordinator/src/query/mv_action/control/source/prepare.rs",
+        "novarocks/server/coordinator/src/query/table_mutation_action/composition_tests.rs",
+        "novarocks/server/coordinator/src/query/table_mutation_action/composition_tests/like_read_tests.rs",
+        "novarocks/server/coordinator/src/query_execution/attempt_initialization.rs",
+        "novarocks/server/coordinator/src/query_execution/completion_facts/held_port_tests.rs",
+        "novarocks/server/coordinator/src/query_execution/completion_facts/system_source/tests/listing/dml.rs",
+        "novarocks/server/coordinator/src/query_execution/distributed_rewrite.rs",
+        "novarocks/server/coordinator/src/query_execution/dml/iceberg_writer.rs",
+        "novarocks/server/coordinator/src/query_execution/dml/mutation_flow/tests/merge_router_completion.rs",
+        "novarocks/server/coordinator/src/query_execution/kernels.rs",
+        "novarocks/server/coordinator/src/query_execution/maintenance/command/table_execute.rs",
+        "novarocks/server/coordinator/src/query_execution/maintenance/iceberg.rs",
+        "novarocks/server/coordinator/src/query_execution/package_reads/tests.rs",
+        "novarocks/server/coordinator/src/query_execution/package_writes/tests.rs",
+        "novarocks/server/coordinator/src/query_execution/physical_encoding.rs",
+        "novarocks/server/coordinator/src/query_execution/provider_read_facts/late_deposit_tests.rs",
+        "novarocks/server/coordinator/src/query_execution/provider_read_facts/tests/read_settings.rs",
+        "novarocks/server/coordinator/src/query_execution/split_assignment/driver/tests.rs",
+        "novarocks/server/coordinator/src/query_execution/split_assignment_round.rs",
+        "novarocks/server/coordinator/src/query_execution/statistics/preparation.rs",
+        "novarocks/server/coordinator/src/task_execution/blocking_io/stable_job/tests.rs",
+        "novarocks/server/coordinator/src/task_execution/host/transport/send_binding/tests/nonempty_split.rs",
+        "novarocks/sql/planner/src/compiler/catalog_qualification.rs",
+        "novarocks/sql/planner/src/planner/distributed/build/contract_lowering/tests/fixtures.rs",
+        "novarocks/sql/planner/src/planner/distributed/build/fixtures.rs",
+        "novarocks/sql/planner/src/planner/distributed/write/contract/tests.rs",
+        "novarocks/worker/src/typed_connector_runtime/stream/tests.rs",
+        "tests/compile-to-execute/tests/it/numeric_negation/writer.rs",
+        "tests/compile-to-execute/tests/it/write_layout.rs"
+      ],
+      "contains": [
+        "instance"
+      ],
+      "keep": [
+        "\"instance\"",
+        "(?<=\\bper )instance\\b|\\binstance(?= of\\b)",
+        "(?<=-)instance\\b|(?<=an )instance\\b|(?<=any )instance\\b|(?<=each )instance\\b|(?<=every )instance\\b"
+      ],
+      "words": {
+        "instance": "selected_catalog_name"
+      },
+      "regex": {
+        "(?<=\\banother )instance\\b(?! [Ii][Dd]\\b)|(?<=\\bforeign )instance\\b(?! [Ii][Dd]\\b)|(?<=\\brequested )instance\\b|(?<=\\bretained )instance\\b|(?<=\\bown )instance\\b|(?<=\\bcontrol )instance\\b": "catalog",
+        "(?<=\\bcanonical )instance\\b(?! [Ii][Dd]\\b)": "catalog name",
+        "\\bcatalog instance\\b(?! [Ii][Dd]\\b)": "catalog"
+      }
+    },
+    {
+      "paths": [
+        "novarocks/worker/src/typed_page_source.rs",
+        "tests/system-test-runner/src/scenarios/distributed_writer_dop_observation.rs"
+      ],
+      "reason": "The marker field names identify dimensions. Prose refers to the connector.",
+      "regex": {
+        "\\bprovider(?=-owned reader| metrics sampled| or invalid split)": "connector"
+      }
+    },
+    {
+      "reason": "These scan bindings already consume the engine SPI. Keep Iceberg typed_read and independently typed values.",
+      "paths": [
+        "novarocks/catalog/service/src/control_host.rs",
+        "novarocks/worker/src/typed*.rs",
+        "novarocks/native-adapter/src/*.rs",
+        "novarocks/server/coordinator/src/query_execution/*.rs"
+      ],
+      "contains": [
+        "typed_read",
+        "typed_runtime",
+        "typed read",
+        "typed-read",
+        "typed runtime scan",
+        "installed typed",
+        "typed write capability",
+        "typed source here",
+        "typed source as"
+      ],
+      "words": {
+        "typed_runtime": "scan_runtime",
+        "typed_read_for_planning_pin": "read_for_planning_pin",
+        "typed_reads": "connector_reads"
+      },
+      "roots": {
+        "typed_read_execution": "connector_read_execution",
+        "typed_read_materialization": "connector_read_materialization",
+        "typed_read_materializations": "connector_read_materializations"
+      },
+      "regex": {
+        "\\btyped[ -]read(s|er)?\\b": "connector read\\1",
+        "typed runtime scan": "connector scan",
+        "typed write capability": "connector write capability",
+        "installed typed\\n//!   provider": "installed page source\\n//!   provider",
+        "typed source (?=here|as)": "connector source "
+      }
     }
   ],
   "moves": {
