@@ -121,7 +121,9 @@ pub(super) fn loads() -> Vec<Load> {
                     pause: true,
                     offset_ms: 0,
                 },
-                Query::holder(512, 1, 0),
+                // Leave room for the small aggregate pages so the larger resize
+                // crosses the pool boundary and can absorb the first reader refunds.
+                Query::holder(448, 1, 0),
                 Query::groups(145000, 0, 0),
             ],
         },
