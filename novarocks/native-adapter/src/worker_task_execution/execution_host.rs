@@ -947,6 +947,18 @@ impl RpcTaskExecutionHost {
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
+        // Worker publishes the original conclusion before notifying the
+        // execution port. Wake connector calls at that cut. Receiver removal
+        // can itself be waiting for an in-flight append to return.
+        let connector_stop = task_stop.clone();
+        task_control
+            .stop_observable()
+            .add_observer(Arc::new(move || {
+                connector_stop.request_stop();
+            }));
+        if task_control.is_stopped() {
+            task_stop.request_stop();
+        }
         if let Some(measurements) = task_control.execution_measurements() {
             measurements.bind_memory(memory.binding().memory_context().observe());
         }
@@ -8778,10 +8790,11 @@ pub(crate) mod tests {
                     source.current()
                 );
             }
-            let (channel, original_session) = {
+            let (channel, connector, original_session) = {
                 let runtime = fixture.host.inner.task_runtime(root).unwrap();
                 (
                     runtime.root_channel.clone().unwrap(),
+                    runtime.stop.view(),
                     // Observe the actual Session before opening the producer gate.
                     // Its receiver can retire independently of the Stop callback.
                     runtime
@@ -8843,6 +8856,7 @@ pub(crate) mod tests {
             });
             let reached_fanout = receiver
                 .recv_timeout(abort_deadline.saturating_duration_since(std::time::Instant::now()));
+            let connector_stopped = connector.is_stopped();
             // The callback retains its entry sample while the original
             // physical Stop notification body remains held in the gate.
             pause.open();
@@ -8900,6 +8914,10 @@ pub(crate) mod tests {
                 "Worker must seal the real root before stop-notification fanout"
             );
             assert!(stopped, "the original stop flag precedes its notification");
+            assert!(
+                connector_stopped,
+                "the original connector must see Task stop while the Root producer is still held"
+            );
             let accepted = accepted.expect("the original conclusion precedes stop notification");
             assert_eq!(
                 accepted.neutral().conclusion(),

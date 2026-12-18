@@ -20,7 +20,8 @@ use crate::fixtures::attempt::*;
 use novarocks_coordination_types::{
     AttemptIssueSettlement, QueryExecutionError, QueryFailureReason,
 };
-fn with_running_obligation_held() -> (AttemptFixture, LogicalActionId) {
+fn activated_with_registration_and_output_pending()
+-> (AttemptFixture, LogicalActionId, LogicalActionId) {
     let mut original = start(LogicalOutputMode::ResultStream);
     original.first_attempt.participations = roster(1).into_boxed_slice();
     let mut r = AttemptFixture::unstarted(original);
@@ -32,10 +33,6 @@ fn with_running_obligation_held() -> (AttemptFixture, LogicalActionId) {
             LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
         )
     });
-    r.f.ack(
-        expose.action,
-        ActionResult::Consumer(ConsumerFact::OutputExposed),
-    );
     let activate = r.f.take(|b| {
         matches!(
             b,
@@ -49,14 +46,7 @@ fn with_running_obligation_held() -> (AttemptFixture, LogicalActionId) {
             root: Some(root(1)),
         }),
     );
-    let run = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
-        )
-    });
-    r.f.run = Some(run.action);
-    (r, registration.action)
+    (r, registration.action, expose.action)
 }
 fn mandatory_failure() -> QueryExecutionError {
     novarocks_logical_execution::failure::query_failure(
@@ -124,7 +114,20 @@ fn mandatory_output_failure_refuses_new_business_permissions() {
 }
 #[test]
 fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_and_exits() {
-    let (mut r, registration) = with_running_obligation_held();
+    let (mut r, registration, expose) = activated_with_registration_and_output_pending();
+    r.f.ack(
+        registration,
+        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            activation: activation(1),
+        }),
+    );
+    let run = r.f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+        )
+    });
+    r.f.run = Some(run.action);
     let original_header = r.issue(activation(1), participant(1, 2), 11);
     let status = TaskStatus::try_new(
         root(1),
@@ -162,8 +165,8 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
     );
     let error = mandatory_failure();
     r.f.ack(
-        registration,
-        ActionResult::Governance(GovernanceFact::Failed(error.clone())),
+        expose,
+        ActionResult::Consumer(ConsumerFact::Failed(error.clone())),
     );
     r.relay(activation(1), RelayRequest::RequestVisibility);
     assert!(r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::Relay(RelayEffect::Reply{response:RelayResponse::Rejected(original),..}) if original==&error)));
@@ -190,7 +193,8 @@ use novarocks_execution_types::OperationOutcome;
 
 #[test]
 fn cancellation_after_mandatory_failure_keeps_the_same_supervision_owner() {
-    let (mut r, registration) = with_running_obligation_held();
+    let (mut r, registration, expose) = activated_with_registration_and_output_pending();
+    r.f.ack(expose, ActionResult::Consumer(ConsumerFact::OutputExposed));
     let error = mandatory_failure();
     r.f.ack(
         registration,

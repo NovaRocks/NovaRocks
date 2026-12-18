@@ -237,6 +237,28 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
         LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
     )));
     assert!(aborts(&mut f).is_empty());
+    // Cancellation did not recall the already issued activation. Only its
+    // original refusal can establish that the dormant owner still applies.
+    no_finish(&f);
+    let activate = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+        )
+    });
+    f.ack(
+        activate.action,
+        ActionResult::Backend(BackendFact::Failed {
+            execution: activation(1).execution(),
+            failure: FailureReport {
+                error: novarocks_logical_execution::failure::query_failure(
+                    novarocks_coordination_types::QueryFailureReason::PreparationProtocol,
+                    "activation refused after cancellation",
+                ),
+                original_attempt_failure: None,
+            },
+        }),
+    );
     let resolve = f.take(|b| {
         matches!(
             b,

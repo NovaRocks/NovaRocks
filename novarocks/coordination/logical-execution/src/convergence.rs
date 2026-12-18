@@ -223,6 +223,10 @@ impl ConvergenceRecord {
         self.attempt_local_exited = true;
     }
 
+    pub(crate) fn running_work_registered(&self) -> bool {
+        self.running_work.registered
+    }
+
     pub fn observe_obligation_registered(&mut self) -> Result<(), ConvergenceError> {
         let obligation = &mut self.running_work;
         if !obligation.expected {

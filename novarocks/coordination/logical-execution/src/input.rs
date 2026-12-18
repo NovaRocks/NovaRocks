@@ -164,6 +164,11 @@ pub enum RelayFact {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceFact {
+    /// WorkScope rejected registration at its original cancellation cut.
+    RegistrationCancelled {
+        activation: AttemptActivationIdentity,
+        reason: LogicalCancellationReason,
+    },
     ObligationRegistered {
         activation: AttemptActivationIdentity,
     },

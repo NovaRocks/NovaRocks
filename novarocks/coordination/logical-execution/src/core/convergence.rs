@@ -323,6 +323,16 @@ impl LogicalExecutionCore {
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
         }
+        // An issued activation can still return a live Root. Its original
+        // result decides whether to seal that reader or retire a dormant owner.
+        if !attempt.activated
+            && self.actions.values().any(|action| {
+                !action.result_received
+                    && matches!(action.tag, ActionTag::Backend(BackendAction::Activate(_)))
+            })
+        {
+            return Ok(());
+        }
         self.drive_read_seal()?;
         self.notify_convergence();
         if self.attempt.read_owner && !self.attempt.read_sealed {

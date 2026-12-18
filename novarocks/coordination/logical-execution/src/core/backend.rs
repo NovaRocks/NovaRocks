@@ -19,6 +19,24 @@ use super::*;
 use crate::input::{BackendFact, FailureReport};
 
 impl LogicalExecutionCore {
+    // Local activation and obligation registration can return in either
+    // order. Only the second successful result can start the remote protocol.
+    pub(super) fn run_registered_attempt(&mut self) -> Result<(), CoreFault> {
+        if !self.business_closed()
+            && self.attempt.activated
+            && self.attempt.convergence.running_work_registered()
+        {
+            let activation = self.attempt.activation;
+            self.state
+                .mark_running(activation)
+                .map_err(|_| CoreFault::UnexpectedInput)?;
+            self.queue(LogicalEffectBody::Backend(BackendEffect::RunAttempt {
+                activation,
+            }));
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_backend(
         &mut self,
         action: LogicalActionId,
@@ -53,14 +71,7 @@ impl LogicalExecutionCore {
                     self.conclude_failure(crate::failure::missing_rows_runtime());
                     return Ok(());
                 }
-                if self.state.conclusion().is_none() {
-                    self.state
-                        .mark_running(activation)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                    self.queue(LogicalEffectBody::Backend(BackendEffect::RunAttempt {
-                        activation,
-                    }));
-                }
+                self.run_registered_attempt()?;
             }
             (BackendAction::Run(expected), BackendFact::RunCompleted { activation }) => {
                 if expected != activation {
