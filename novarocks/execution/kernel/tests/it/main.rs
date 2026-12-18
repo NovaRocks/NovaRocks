@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod chunk;
 mod driver_turn;
 mod execution_health;
 mod termination;

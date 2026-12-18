@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Check the decoder's internal construction requests and stop points against independent frames.
+
+use super::super::tests::construction_owner;
 use super::*;
-use crate::{
-    exec::{chunk::ArrayPathStep, pipeline::operator::ConstructionFailure},
-    runtime::layout_probe::LayoutProbe,
-};
+use crate::exec::{chunk::ArrayPathStep, pipeline::operator::ConstructionFailure};
 use arrow::{
     array::{Array, Int32Array, StringArray},
     datatypes::Field,
@@ -51,20 +51,11 @@ impl KernelEvaluationControl for Control {
         panic!("canonical decode never waits")
     }
 }
+
 fn owner() -> Box<dyn InputConstructionOwner> {
-    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        LayoutProbe::new("canonical decoder construction test"),
-        Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
-    ).unwrap();
-    let declaration = crate::exec::chunk::typed_fixture::layout(
-        Arc::new(arrow::datatypes::Schema::empty()),
-        &[],
-        &[],
-    );
-    let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
-    factory.begin_typed_construction(&schema).unwrap()
+    construction_owner("canonical decoder construction test")
 }
+
 fn blob(marker: u8, value: &[u8]) -> Vec<u8> {
     let mut out = vec![marker];
     out.extend_from_slice(&(value.len() as u32).to_le_bytes());
