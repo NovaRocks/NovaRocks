@@ -19,7 +19,7 @@
 //! package extraction: a Values producer streaming over one edge and an
 //! ExchangeSource consumer. Both sides compile independently.
 
-use crate::test_units::PureUnitFixture;
+use crate::testkit::units::PureUnitFixture;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 
@@ -30,17 +30,16 @@ use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
-    BindingRequirement, DataStreamPartitionType, KernelAbiVersion, LimitScope, LocalProgram,
+    BindingRequirement, DataStreamPartitionType, LimitScope, LocalProgram,
     ProgramChannelLayoutRole, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentBuilder, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-    FrozenFragmentPruning, HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId,
-    NodeId, NullOrdering, OutputPort, PartitionCountDomain, PartitionCountParameter,
-    PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode, ValueOrigin,
-    ValueType, extract_fragment_packages,
+    FragmentBuilder, FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning,
+    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
+    OutputPort, PartitionCountDomain, PartitionCountParameter, PipelineDopDomain, PlanBuilder,
+    PlanVersionId, ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode,
+    ValueOrigin, ValueType, extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PartitionCountParameterId,
@@ -135,16 +134,21 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     for (ordinal, literal) in [11, 22].into_iter().enumerate() {
         let field_type = if ordinal == 1 { &b_type } else { &ty };
         let literal = if conditional && ordinal == 1 {
-            crate::test_constants::null(&mut constants, field_type, options(None).constants)
+            crate::testkit::constants::null(&mut constants, field_type, options(None).constants)
         } else if widened && ordinal == 1 {
-            crate::test_constants::boolean(
+            crate::testkit::constants::boolean(
                 &mut constants,
                 field_type,
                 true,
                 options(None).constants,
             )
         } else {
-            crate::test_constants::i64(&mut constants, field_type, literal, options(None).constants)
+            crate::testkit::constants::i64(
+                &mut constants,
+                field_type,
+                literal,
+                options(None).constants,
+            )
         };
         outputs.push(
             producer
@@ -445,7 +449,7 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,
@@ -484,20 +488,6 @@ fn finish_units(builder: &mut FragmentBuilder) {
     }
 }
 
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 // A real RAND-only sealed subset; the fixtures call no function.
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::rng_subset()
@@ -507,22 +497,7 @@ fn options(root_sink_dop: Option<usize>) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(1).unwrap(),
         root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
+        ..crate::testkit::options()
     }
 }
 
@@ -964,9 +939,9 @@ fn repeated_conditional_imports_use_the_same_first_mask_and_hash_key_occurrence(
     let slots = root.output_layout().slots();
     assert_eq!(slots.len(), 3);
     assert_ne!(slots[0], slots[2]);
-    assert_eq!(crate::test_units::input_ordinal(&producer, applies), 0);
+    assert_eq!(crate::testkit::units::input_ordinal(&producer, applies), 0);
     assert_eq!(
-        crate::test_units::input_ordinal(&producer, branch.partition_exprs()[0]),
+        crate::testkit::units::input_ordinal(&producer, branch.partition_exprs()[0]),
         0
     );
     let unit = producer.unit(applies.unit).unwrap();
@@ -1033,7 +1008,12 @@ fn full_outer_exchange_input_packages(
                 &mut producer,
                 VALUES,
                 ty.clone(),
-                crate::test_constants::i64(&mut constants, &ty, literal, options(None).constants),
+                crate::testkit::constants::i64(
+                    &mut constants,
+                    &ty,
+                    literal,
+                    options(None).constants,
+                ),
             ));
         }
         producer
@@ -1229,7 +1209,7 @@ fn full_outer_exchange_input_packages(
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,

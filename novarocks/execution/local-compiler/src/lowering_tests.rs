@@ -25,9 +25,7 @@ use novarocks_functions::{
     PureCallPreparation, PureEngineFunctionCatalog, PurePreparationSource,
     ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
 };
-use novarocks_local_program::{
-    KernelAbiVersion, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
-};
+use novarocks_local_program::{ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
@@ -59,22 +57,7 @@ fn options(dop: usize) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),
         root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
+        ..crate::testkit::options()
     }
 }
 
@@ -411,7 +394,7 @@ fn package_with_case(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),
@@ -846,20 +829,6 @@ fn metadata_static_selection_checks_exact_identity_overload_and_kind_without_eff
 
 #[path = "literal_lowering_tests.rs"]
 mod literal_lowering_tests;
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
 
 #[path = "lowering_prepare_creator_tests.rs"]
 mod prepare_creator_tests;

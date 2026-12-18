@@ -27,30 +27,29 @@ use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::LegacyBindingMetadata;
 use novarocks_expression_types::{ExprKind, PhysicalCallRequest, RootOrdinal, RootScope};
 use novarocks_functions::{
-    CallEffectInput, ConstantPool, ConstantValidation, EngineFunctionCatalogBuilder,
-    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionOverloadId, FunctionResultType,
+    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
+    FunctionBindingRequest, FunctionKind, FunctionOverloadId, FunctionResultType,
     PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_program::{
-    KernelAbiVersion, LocalProgram, ProgramCallSite, ProgramChannelLayoutRole, ProgramChannelSite,
-    ProgramNodeId, ProgramNodeKind, ProgramStateTemplate, TableFunctionOutputSlot,
+    LocalProgram, ProgramCallSite, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
+    ProgramNodeKind, ProgramStateTemplate, TableFunctionOutputSlot,
 };
 use novarocks_physical_plan::StaticFunctionArgument;
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Fragment,
-    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, FrozenPhysicalCall,
-    FunctionArgumentType, NodeId, NodeKind, OutputPort, PhysicalCallSite, PhysicalNode,
-    PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, TableFunctionOutput, ValueId,
-    ValueOrigin, passthrough_requirement,
+    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
+    FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, OutputPort,
+    PhysicalCallSite, PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanLimits,
+    PlanVersionId, ResultField, ResultPort, TableFunctionOutput, ValueId, ValueOrigin,
+    passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
     RelationEffectContext, SemanticParameters,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 const VALUES: NodeId = NodeId::new(1);
 const TABLE: NodeId = NodeId::new(2);
@@ -62,42 +61,6 @@ struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
-    }
-}
-
-fn constant_policy() -> ConstantValidation {
-    novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-        max_rows: 16,
-        max_array_nodes: 128,
-        max_logical_elements: 1024,
-        max_retained_buffer_bytes: 1 << 20,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 64,
-        max_metadata_bytes: 1 << 20,
-        max_library_validation_work: 1 << 20,
-        max_library_validation_bytes: 1 << 20,
-    })
-}
-
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: constant_policy(),
-    }
-}
-
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
 
@@ -213,7 +176,7 @@ fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
             Arc::new(ty.try_to_field("analyzed").unwrap()),
             ty,
             arrow_array::Array::to_data(&array),
-            constant_policy(),
+            crate::testkit::options().constants,
             CompilePhase::Validate,
             &Control,
         )
@@ -255,11 +218,11 @@ fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
                     .add_root(
                         VALUES,
                         int64(false),
-                        crate::test_constants::i64(
+                        crate::testkit::constants::i64(
                             &mut constants,
                             &int64(false),
                             *k,
-                            options().constants,
+                            crate::testkit::options().constants,
                         ),
                         RootScope::AllPorts,
                     )
@@ -576,7 +539,7 @@ fn package(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap_or_else(|error| panic!("table function package publishes: {error:?}")),
@@ -590,7 +553,7 @@ fn try_compile(
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package, &providers, &Control).unwrap();
-    compile_fragment(validated, catalog, options(), &Control)
+    compile_fragment(validated, catalog, crate::testkit::options(), &Control)
 }
 
 fn compile(shape: &Shape) -> (LocalProgram, Fixture) {

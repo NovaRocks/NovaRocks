@@ -19,21 +19,20 @@ use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::ExprKind;
 
 use super::*;
-use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal, kind};
+use crate::testkit::units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::{
-    KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
-    ProgramChannelSite, ProgramNodeId, ProgramNodeKind, UnpivotConstant as LocalConstant,
+    LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole, ProgramChannelSite,
+    ProgramNodeId, ProgramNodeKind, UnpivotConstant as LocalConstant,
 };
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, UnpivotConstant, UnpivotSpec,
-    UnpivotValueMapping, ValueId, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, NodeKind,
+    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, UnpivotConstant,
+    UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -56,39 +55,6 @@ impl PureCompileControl for Control {
 
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::rng_subset()
-}
-fn admission() -> FragmentPackageAdmission {
-    // Explicit small-fixture invoice and independent projection ceilings.
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +138,7 @@ fn checked_list_pool(first: i32) -> ConstantPool {
         Arc::new(ty.try_to_field("original-special-list").unwrap()),
         ty,
         data,
-        options().constants,
+        crate::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )
@@ -215,7 +181,7 @@ fn checked_map_pool() -> ConstantPool {
         Arc::new(ty.try_to_field("original-special-map").unwrap()),
         ty,
         array.to_data(),
-        options().constants,
+        crate::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )
@@ -245,19 +211,28 @@ fn fixture(
         empty,
         vec![
             (
-                crate::test_constants::i64(&mut constants, &integer, 7, options().constants),
+                crate::testkit::constants::i64(
+                    &mut constants,
+                    &integer,
+                    7,
+                    crate::testkit::options().constants,
+                ),
                 integer.clone(),
             ),
             (
-                crate::test_constants::null(&mut constants, &nullable, options().constants),
+                crate::testkit::constants::null(
+                    &mut constants,
+                    &nullable,
+                    crate::testkit::options().constants,
+                ),
                 nullable.clone(),
             ),
             (
-                crate::test_constants::utf8(
+                crate::testkit::constants::utf8(
                     &mut constants,
                     &FunctionValueType::new(DataType::Utf8, false),
                     "source",
-                    options().constants,
+                    crate::testkit::options().constants,
                 ),
                 FunctionValueType::new(DataType::Utf8, false),
             ),
@@ -360,7 +335,7 @@ fn fixture(
         field,
         scalar_type.clone(),
         data,
-        options().constants,
+        crate::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )?;
@@ -373,11 +348,11 @@ fn fixture(
         ordinal: 2,
     };
     let literal = if matches!(shape, Shape::LiteralSource) {
-        Some(crate::test_constants::utf8(
+        Some(crate::testkit::constants::utf8(
             &mut constants,
             &FunctionValueType::new(DataType::Utf8, false),
             "authored-literal",
-            options().constants,
+            crate::testkit::options().constants,
         ))
     } else {
         None
@@ -421,7 +396,7 @@ fn fixture(
         let list_pool_id = if index % 2 == 0 {
             let pool = checked_list_pool(index as i32);
             let ExprKind::Constant(reference) =
-                crate::test_constants::insert(&mut constants, pool.value(1).unwrap())
+                crate::testkit::constants::insert(&mut constants, pool.value(1).unwrap())
             else {
                 unreachable!()
             };
@@ -552,7 +527,7 @@ fn fixture(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        admission(),
+        crate::testkit::ADMISSION,
         &Control,
     )?;
     Ok(Fixture {
@@ -571,7 +546,7 @@ fn compile(
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
         validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, functions, options(), control)
+    compile_fragment(validated, functions, crate::testkit::options(), control)
 }
 
 #[test]
@@ -902,7 +877,7 @@ fn unpivot_full_compiler_preserves_each_original_control_prefix_and_ordinary_fai
                 let validated =
                     validate_fragment_providers(source.package.clone(), &providers, &Control)
                         .unwrap();
-                let mut options = options();
+                let mut options = crate::testkit::options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();
                 compile_fragment(validated, &functions, options, control)
             } else {

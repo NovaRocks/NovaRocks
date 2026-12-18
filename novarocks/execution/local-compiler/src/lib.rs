@@ -278,10 +278,7 @@ mod union_lowering_tests;
 mod table_function_lowering_tests;
 
 #[cfg(test)]
-mod test_constants;
-
-#[cfg(test)]
-mod test_units;
-
-#[cfg(test)]
 mod test_catalogue;
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;

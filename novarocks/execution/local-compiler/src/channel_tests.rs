@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::test_units::PureUnitFixture;
+use crate::testkit::units::PureUnitFixture;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{BoundFunction, ExprKind, ExpressionCallClaim, RootScope};
 
@@ -29,7 +29,7 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::{
-    KernelAbiVersion, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
+    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
@@ -61,22 +61,7 @@ fn options(dop: usize) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),
         root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
+        ..crate::testkit::options()
     }
 }
 
@@ -186,14 +171,14 @@ fn package_with_outputs(
         .fixture_value_root(
             first_project,
             extra_type.clone(),
-            crate::test_constants::i64(&mut constants, &extra_type, 999, options(1).constants),
+            crate::testkit::constants::i64(&mut constants, &extra_type, 999, options(1).constants),
         )
         .unwrap();
     let bound_expr = builder
         .fixture_value_root(
             first_project,
             bound_type.clone(),
-            crate::test_constants::i64(&mut constants, &bound_type, 1, options(1).constants),
+            crate::testkit::constants::i64(&mut constants, &bound_type, 1, options(1).constants),
         )
         .unwrap();
     let bool_type = FunctionValueType::new(DataType::Boolean, false);
@@ -201,7 +186,12 @@ fn package_with_outputs(
         .fixture_value_root(
             first_project,
             bool_type.clone(),
-            crate::test_constants::boolean(&mut constants, &bool_type, true, options(1).constants),
+            crate::testkit::constants::boolean(
+                &mut constants,
+                &bool_type,
+                true,
+                options(1).constants,
+            ),
         )
         .unwrap();
     for (id, ty, expr) in [
@@ -255,7 +245,12 @@ fn package_with_outputs(
             match mode {
                 BoundMode::Input => ExprKind::input(bound_value),
                 BoundMode::DirectConstant | BoundMode::LiteralWithoutConstant => {
-                    crate::test_constants::i64(&mut constants, &bound_type, 1, options(1).constants)
+                    crate::testkit::constants::i64(
+                        &mut constants,
+                        &bound_type,
+                        1,
+                        options(1).constants,
+                    )
                 }
             },
         )
@@ -526,7 +521,7 @@ fn package_with_outputs(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),
@@ -1119,18 +1114,4 @@ fn compiled_bounded_rand_kernel_empty_selection_keeps_zero_rows_without_fallback
     assert!(output.selection().is_empty());
     assert!(output.errors().is_empty());
     assert!(output.values().is_empty());
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
 }

@@ -20,7 +20,7 @@
 //! and explicit refusals. Fixtures are authored with the real physical
 //! builder and published as checked packages.
 
-use crate::test_units::PureUnitFixture;
+use crate::testkit::units::PureUnitFixture;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 
@@ -29,15 +29,14 @@ use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
-    JoinType, KernelAbiVersion, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType,
-    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
+    JoinType, LocalOperatorOrigin, LocalProgram, NestedLoopJoinType, ProgramChannelLayoutRole,
+    ProgramChannelSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
 };
 use novarocks_physical_plan::{
     Distribution, Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning,
-    JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind,
-    PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
+    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, JoinDistribution, JoinKey, JoinKind,
+    JoinSide, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalProperties, PipelineDopDomain,
+    PlanVersionId, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -45,7 +44,6 @@ use novarocks_scalar_types::{
 };
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -61,41 +59,6 @@ impl PureCompileControl for Control {
 
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::LessThan)
-}
-
-fn admission() -> FragmentPackageAdmission {
-    // Explicit small-fixture invoice and independent projection ceilings.
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
 }
 
 fn int64() -> FunctionValueType {
@@ -190,18 +153,18 @@ fn values(
                             node,
                             ty.clone(),
                             if canonical {
-                                crate::test_constants::binary(
+                                crate::testkit::constants::binary(
                                     constants,
                                     &ty,
                                     &cell.to_be_bytes(),
-                                    options().constants,
+                                    crate::testkit::options().constants,
                                 )
                             } else {
-                                crate::test_constants::i64(
+                                crate::testkit::constants::i64(
                                     constants,
                                     &ty,
                                     *cell,
-                                    options().constants,
+                                    crate::testkit::options().constants,
                                 )
                             },
                         )
@@ -428,7 +391,7 @@ fn try_fixture(case: Case) -> Result<Fixture, novarocks_physical_plan::Validatio
         .unwrap();
     for node in [LEFT, RIGHT, JOIN] {
         if builder.construction_unit(node).is_some() {
-            crate::scan_lowering_tests::seal_fixture_node(
+            crate::testkit::scan::seal_fixture_node(
                 &catalogue,
                 &mut builder,
                 node,
@@ -497,7 +460,7 @@ fn publish(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -511,7 +474,7 @@ fn compile_with(
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, &functions(), options(), control)
+    compile_fragment(validated, &functions(), crate::testkit::options(), control)
 }
 
 fn compile(package: &Arc<FragmentPackage>) -> LocalProgram {

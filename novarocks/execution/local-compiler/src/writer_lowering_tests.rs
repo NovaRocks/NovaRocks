@@ -39,8 +39,8 @@ use novarocks_functions::{
     PureImplementationId, PureKernelAbi,
 };
 use novarocks_local_program::{
-    BindingRequirement, KernelAbiVersion, LocalProgram, ProgramChannelLayoutRole,
-    ProgramChannelSite, ProgramNodeKind, ProgramRootRef, StaticSinkProgram,
+    BindingRequirement, LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite,
+    ProgramNodeKind, ProgramRootRef, StaticSinkProgram,
 };
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
@@ -310,11 +310,11 @@ fn fixture_with_types(
     let source = builder.reserve_node_id().unwrap();
     let cells = source_types.into_iter().enumerate().map(|(ordinal, ty)| {
         let literal = if ty.nullable() {
-            crate::test_constants::null(&mut constants, &ty, options(1, None).constants)
+            crate::testkit::constants::null(&mut constants, &ty, options(1, None).constants)
         } else if ordinal == 0 {
-            crate::test_constants::i64(&mut constants, &ty, 1, options(1, None).constants)
+            crate::testkit::constants::i64(&mut constants, &ty, 1, options(1, None).constants)
         } else {
-            crate::test_constants::utf8(&mut constants, &ty, "a", options(1, None).constants)
+            crate::testkit::constants::utf8(&mut constants, &ty, "a", options(1, None).constants)
         };
         (ty, literal)
     });
@@ -565,7 +565,7 @@ fn fixture_with_types(
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
@@ -689,20 +689,6 @@ fn root_input_slot(
     layout.slots()[root_input_ordinal(program, reference) as usize]
 }
 
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 /// Keeps the draft unchanged; the public fields are borrowed as they are.
 struct Port;
 impl ConnectorWriteRecipeCompiler for Port {
@@ -746,22 +732,7 @@ fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOpt
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
         root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
+        ..crate::testkit::options()
     }
 }
 
@@ -1366,7 +1337,7 @@ fn statistics_fixture() -> StatisticsFixture {
     let cells = [
         (
             ty(DataType::Int64, false),
-            crate::test_constants::i64(
+            crate::testkit::constants::i64(
                 &mut constants,
                 &ty(DataType::Int64, false),
                 1,
@@ -1375,7 +1346,7 @@ fn statistics_fixture() -> StatisticsFixture {
         ),
         (
             ty(DataType::Utf8, false),
-            crate::test_constants::utf8(
+            crate::testkit::constants::utf8(
                 &mut constants,
                 &ty(DataType::Utf8, false),
                 "a",
@@ -1619,7 +1590,7 @@ fn statistics_fixture() -> StatisticsFixture {
                 .add_root(
                     finish,
                     ty(DataType::Utf8, false),
-                    crate::test_constants::utf8(
+                    crate::testkit::constants::utf8(
                         &mut constants,
                         &ty(DataType::Utf8, false),
                         BLOB_TYPE,
@@ -1773,7 +1744,7 @@ fn statistics_fixture() -> StatisticsFixture {
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,

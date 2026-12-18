@@ -1063,7 +1063,7 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     ) -> Result<LocalProgram, FragmentCreationError<FirstH>> {
         let validated = validate_fragment_providers(
             source,
-            &crate::scan_lowering_tests::providers(),
+            &crate::testkit::scan::providers(),
             &FixtureControl,
         )
         .unwrap();
@@ -1084,7 +1084,7 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
         compile_fragment_with_creation(
             validated,
             functions,
-            crate::scan_lowering_tests::options(None),
+            crate::testkit::scan::options(None),
             &mut creation,
             &mut temporary,
             factory,
@@ -1105,7 +1105,8 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
         *original_null,
         novarocks_physical_plan::RuntimeFilterNullSemantics::NeverMatches,
     );
-    let functions = crate::scan_lowering_tests::functions();
+    let functions =
+        crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan);
     let factory = Factory::new();
     let observations = factory.observations.clone();
     let program = compile_rf(source.clone(), &functions, &factory, None).unwrap();
@@ -1181,7 +1182,7 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     let token = rejected.token.clone();
     let result = compile_rf(
         broadcast(Rf::blocking()),
-        &crate::scan_lowering_tests::functions(),
+        &crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan),
         &rejected,
         Some(first_canonical_request),
     );
@@ -1210,8 +1211,8 @@ fn ordered_topn_compiler_actual_creator_keeps_both_site_collections_after_progra
     );
     let validated = validate_fragment_providers(
         source.clone(),
-        &crate::scan_lowering_tests::providers(),
-        &crate::scan_lowering_tests::FixtureControl,
+        &crate::testkit::scan::providers(),
+        &crate::testkit::scan::FixtureControl,
     )
     .unwrap();
     let factory = Factory::new();
@@ -1220,7 +1221,7 @@ fn ordered_topn_compiler_actual_creator_keeps_both_site_collections_after_progra
         validated,
         &functions,
         &factory,
-        crate::scan_lowering_tests::options(None),
+        crate::testkit::scan::options(None),
     )
     .unwrap();
     let mut aggregate = None;
@@ -1272,15 +1273,15 @@ fn ordered_topn_compiler_actual_creator_preserves_every_refusal_prefix() {
     let run = |factory: &Factory| {
         let validated = validate_fragment_providers(
             source.clone(),
-            &crate::scan_lowering_tests::providers(),
-            &crate::scan_lowering_tests::FixtureControl,
+            &crate::testkit::scan::providers(),
+            &crate::testkit::scan::FixtureControl,
         )
         .unwrap();
         compile_created_validated(
             validated,
             &functions,
             factory,
-            crate::scan_lowering_tests::options(None),
+            crate::testkit::scan::options(None),
         )
     };
     let baseline = Factory::new();

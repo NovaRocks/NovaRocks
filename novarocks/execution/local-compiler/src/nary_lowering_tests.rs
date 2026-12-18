@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::test_units::{self, PureUnitFixture};
+use crate::testkit::units::{self, PureUnitFixture};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -26,7 +26,7 @@ use novarocks_functions::{
     CallEffectInput, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
     PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
-use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
+use novarocks_local_program::{ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
@@ -39,7 +39,6 @@ use novarocks_scalar_types::{
 };
 use std::{
     collections::BTreeMap,
-    num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
 
@@ -52,27 +51,7 @@ impl PureCompileControl for Control {
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::rng_subset()
 }
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
-}
+
 #[derive(Clone, Copy)]
 enum Connective {
     And,
@@ -142,7 +121,11 @@ fn fixture(
             .fixture_definition(
                 input,
                 ty.clone(),
-                crate::test_constants::null(&mut constants, &ty, options().constants),
+                crate::testkit::constants::null(
+                    &mut constants,
+                    &ty,
+                    crate::testkit::options().constants,
+                ),
             )
             .unwrap();
         let definition = builder
@@ -369,7 +352,7 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -385,7 +368,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(package, &providers, &Control).unwrap(),
         functions,
-        options(),
+        crate::testkit::options(),
         control,
     )
 }
@@ -400,7 +383,7 @@ fn ordered_nullable_nary_three_and_wide_320_lower_into_one_intrinsic_definition_
                 let source = package(fixture(op, mode, width, Shape::Accurate).unwrap());
                 let program = compile(source.clone(), &functions, &Control).unwrap();
                 let reference = root(&program);
-                let (unit, compiled_root) = test_units::compiled_root(&program, reference);
+                let (unit, compiled_root) = units::compiled_root(&program, reference);
                 let calls = program.resolved_calls();
                 assert!(calls.calls().is_empty());
                 assert!(source.calls().entries().is_empty());
@@ -672,20 +655,6 @@ fn wide_nary_compile_observes_actual_entry_interior_and_tail_with_original_typed
             );
             assert_eq!(*control.trace.lock().unwrap(), trace[..index]);
         }
-    }
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
 

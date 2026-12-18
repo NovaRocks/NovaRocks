@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::test_units::{self, PureUnitFixture};
+use crate::testkit::units::{self, PureUnitFixture};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -27,7 +27,7 @@ use novarocks_functions::{
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
     PureEngineFunctionCatalog, PureKernelAbi, ScopedExpressionEffects,
 };
-use novarocks_local_program::{KernelAbiVersion, ProgramNodeId, ProgramNodeKind};
+use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueOrigin,
@@ -39,7 +39,7 @@ use novarocks_scalar_types::{
     FunctionValueType, FunctionVolatility, GuardKind, RegionGuard, SemanticParameters,
     ValueLogicalType, control_argument_semantics,
 };
-use std::{num::NonZeroUsize, sync::Mutex};
+use std::sync::Mutex;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -50,27 +50,6 @@ impl PureCompileControl for Control {
 // Actual owners and independently authored records only; this is not the Server seal.
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::controls(&["rand", "if", "round"])
-}
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
 }
 
 struct Author {
@@ -274,7 +253,7 @@ fn add_input(
         .fixture_definition(
             NodeId::new(44),
             ty.clone(),
-            crate::test_constants::null(constants, &ty, options().constants),
+            crate::testkit::constants::null(constants, &ty, crate::testkit::options().constants),
         )
         .unwrap();
     let expr = builder
@@ -379,13 +358,31 @@ fn fixture(
             .unwrap();
         let values = if matches!(form, Form::SimpleInteger) {
             [
-                crate::test_constants::i64(&mut constants, &ty, 7, options().constants),
-                crate::test_constants::i64(&mut constants, &ty, 9, options().constants),
+                crate::testkit::constants::i64(
+                    &mut constants,
+                    &ty,
+                    7,
+                    crate::testkit::options().constants,
+                ),
+                crate::testkit::constants::i64(
+                    &mut constants,
+                    &ty,
+                    9,
+                    crate::testkit::options().constants,
+                ),
             ]
         } else {
             [
-                crate::test_constants::null(&mut constants, &ty, options().constants),
-                crate::test_constants::null(&mut constants, &ty, options().constants),
+                crate::testkit::constants::null(
+                    &mut constants,
+                    &ty,
+                    crate::testkit::options().constants,
+                ),
+                crate::testkit::constants::null(
+                    &mut constants,
+                    &ty,
+                    crate::testkit::options().constants,
+                ),
             ]
         };
         // The flag is a real source output; avoid authoring an unreferenced root definition.
@@ -404,11 +401,11 @@ fn fixture(
                 literal(
                     &mut builder,
                     (fixed_boolean.clone()).clone(),
-                    crate::test_constants::boolean(
+                    crate::testkit::constants::boolean(
                         &mut constants,
                         &(fixed_boolean.clone()),
                         false,
-                        options().constants,
+                        crate::testkit::options().constants,
                     ),
                 ),
             ],
@@ -420,32 +417,32 @@ fn fixture(
             let first = literal(
                 &mut builder,
                 (fixed_boolean.clone()).clone(),
-                crate::test_constants::boolean(
+                crate::testkit::constants::boolean(
                     &mut constants,
                     &(fixed_boolean.clone()),
                     true,
-                    options().constants,
+                    crate::testkit::options().constants,
                 ),
             );
             let second = literal(
                 &mut builder,
                 (fixed_boolean.clone()).clone(),
-                crate::test_constants::boolean(
+                crate::testkit::constants::boolean(
                     &mut constants,
                     &(fixed_boolean.clone()),
                     false,
-                    options().constants,
+                    crate::testkit::options().constants,
                 ),
             );
             let otherwise = has_else.then(|| {
                 literal(
                     &mut builder,
                     (fixed_boolean.clone()).clone(),
-                    crate::test_constants::boolean(
+                    crate::testkit::constants::boolean(
                         &mut constants,
                         &(fixed_boolean.clone()),
                         true,
-                        options().constants,
+                        crate::testkit::options().constants,
                     ),
                 )
             });
@@ -473,11 +470,11 @@ fn fixture(
                 literal(
                     &mut builder,
                     (ty.clone()).clone(),
-                    crate::test_constants::f64_bits(
+                    crate::testkit::constants::f64_bits(
                         &mut constants,
                         &(ty.clone()),
                         0f64.to_bits(),
-                        options().constants,
+                        crate::testkit::options().constants,
                     ),
                 )
             });
@@ -496,7 +493,7 @@ fn fixture(
                 Arc::new(integer.try_to_field("fixture").unwrap()),
                 integer.clone(),
                 -1,
-                options().constants,
+                crate::testkit::options().constants,
                 CompilePhase::FunctionSpecialization,
                 &Control,
             )
@@ -504,7 +501,7 @@ fn fixture(
             let digits = literal(
                 &mut builder,
                 integer.clone(),
-                crate::test_constants::insert(&mut constants, digit.clone()),
+                crate::testkit::constants::insert(&mut constants, digit.clone()),
             );
             let round = author(
                 functions,
@@ -521,10 +518,10 @@ fn fixture(
                 literal(
                     &mut builder,
                     (result_type.clone()).clone(),
-                    crate::test_constants::null(
+                    crate::testkit::constants::null(
                         &mut constants,
                         &(result_type.clone()),
-                        options().constants,
+                        crate::testkit::options().constants,
                     ),
                 )
             });
@@ -844,7 +841,7 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -871,7 +868,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(source, &providers, &Control).unwrap(),
         functions,
-        options(),
+        crate::testkit::options(),
         control,
     )
 }
@@ -918,8 +915,7 @@ fn searched_and_simple_case_keep_ordered_children_flags_root_types_and_demands()
                 let physical_case = fixture.case;
                 let source = package(&functions, fixture);
                 let program = compile(source.clone(), &functions, &Control).unwrap();
-                let (unit, compiled_root) =
-                    test_units::compiled_root(&program, root(&program, mode));
+                let (unit, compiled_root) = units::compiled_root(&program, root(&program, mode));
                 let calls = unit;
                 let flow = unit.control_flow();
                 let arena = unit.definitions();
@@ -1058,7 +1054,7 @@ fn simple_case_retains_exact_nominal_operand_and_when_types_for_later_equality_a
     );
     let program = compile(source, &functions, &Control).unwrap();
     let channels = program.channels();
-    let (unit, compiled_root) = test_units::compiled_root(&program, root(&program, Mode::Project));
+    let (unit, compiled_root) = units::compiled_root(&program, root(&program, Mode::Project));
     let flow = unit.control_flow();
     let invocation = &flow.uses()[&compiled_root.use_id];
     let uuid = FunctionValueType::try_from_legacy_declared_projection(
@@ -1103,7 +1099,7 @@ fn case_as_actual_if_argument_is_nonconstant_and_preserves_rand_and_round_full_e
         let source = package(&functions, fixture);
         let program = compile(source.clone(), &functions, &Control).unwrap();
         let (unit, compiled_root) =
-            test_units::compiled_root(&program, root(&program, Mode::IfArgument));
+            units::compiled_root(&program, root(&program, Mode::IfArgument));
         let calls = unit;
         let flow = unit.control_flow();
         let arena = unit.definitions();
@@ -1268,20 +1264,6 @@ fn case_compile_preserves_all_original_typed_control_refusals_and_stops_callback
                 Err(FragmentCompileError::Control(actual)) if actual == cause));
             assert_eq!(*control.trace.lock().unwrap(), trace[..stop_at]);
         }
-    }
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
 

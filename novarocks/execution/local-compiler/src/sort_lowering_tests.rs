@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::values_lowering_tests::{build, checked_pool, compile_options, providers};
 use super::*;
 use crate::sort::lower_sort;
+use crate::testkit::values::{build, checked_pool, compile_options, providers};
 use crate::{FragmentCompileError, compile_fragment};
 use arrow_array::LargeBinaryArray;
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeId, ProgramNodeKind};
@@ -99,7 +99,7 @@ pub(super) fn package(
             .add_root(
                 filter,
                 FunctionValueType::new(DataType::Boolean, false),
-                crate::test_constants::boolean(
+                crate::testkit::constants::boolean(
                     &mut input.constants,
                     &FunctionValueType::new(DataType::Boolean, false),
                     true,
@@ -179,7 +179,7 @@ pub(super) fn package(
         fields,
     });
     input.fragment = fragment;
-    Arc::new(FragmentPackage::try_new(input, package_admission(), &Control::good()).unwrap())
+    Arc::new(FragmentPackage::try_new(input, crate::testkit::ADMISSION, &Control::good()).unwrap())
 }
 fn compile(
     package: Arc<FragmentPackage>,
@@ -357,11 +357,11 @@ fn partition_topn_sort_preserves_keys_limit_ranking_and_root_bindings() {
         assert_eq!(partition_by[0].expr.unit, order_by[0].expr.unit);
         assert_ne!(partition_by[0].expr.root, order_by[0].expr.root);
         assert_eq!(
-            crate::test_units::input_ordinal(&program, partition_by[0].expr),
+            crate::testkit::units::input_ordinal(&program, partition_by[0].expr),
             0
         );
         assert_eq!(
-            crate::test_units::input_ordinal(&program, order_by[0].expr),
+            crate::testkit::units::input_ordinal(&program, order_by[0].expr),
             0
         );
     }

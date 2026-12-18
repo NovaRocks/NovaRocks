@@ -23,14 +23,13 @@ use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
-    KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind,
-    StaticSinkProgram,
+    LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     BuildError, Distribution, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredInputs,
-    ResultField, ResultPort, SetOperationKind, ValueDef, ValueId, ValueOrigin,
+    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain,
+    PlanLimits, PlanVersionId, RequiredInputs, ResultField, ResultPort, SetOperationKind, ValueDef,
+    ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, FunctionArgumentType, FunctionValueType,
@@ -38,7 +37,6 @@ use novarocks_scalar_types::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    num::NonZeroUsize,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -124,39 +122,6 @@ impl PureCompileControl for Control {
 pub(super) fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::rng_subset()
 }
-fn admission() -> FragmentPackageAdmission {
-    // Explicit small-fixture invoice and independent projection ceilings.
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) struct Case {
@@ -214,13 +179,17 @@ pub(super) fn fixture(case: Case) -> Fixture {
                 FunctionValueType::new(DataType::Int64, branch == 1 && case.right_nullable)
             };
             let literal = if case.nested || (branch == 1 && case.right_nullable && column == 0) {
-                crate::test_constants::null(&mut constants, &ty, options().constants)
+                crate::testkit::constants::null(
+                    &mut constants,
+                    &ty,
+                    crate::testkit::options().constants,
+                )
             } else {
-                crate::test_constants::i64(
+                crate::testkit::constants::i64(
                     &mut constants,
                     &ty,
                     [[11, 22], [33, 44]][branch][column],
-                    options().constants,
+                    crate::testkit::options().constants,
                 )
             };
             let expression = builder
@@ -407,11 +376,11 @@ pub(super) fn fixture(case: Case) -> Fixture {
             .fixture_root(
                 filter,
                 FunctionValueType::new(DataType::Boolean, false),
-                crate::test_constants::boolean(
+                crate::testkit::constants::boolean(
                     &mut constants,
                     &FunctionValueType::new(DataType::Boolean, false),
                     true,
-                    options().constants,
+                    crate::testkit::options().constants,
                 ),
                 RootScope::Port(0),
                 EvaluationDemand::TruthOnly,
@@ -497,7 +466,7 @@ fn finish_package(
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        admission(),
+        crate::testkit::ADMISSION,
         &Control,
     )
     .unwrap();
@@ -520,7 +489,7 @@ fn compile_package(
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated = validate_fragment_providers(package.clone(), &providers, &Control).unwrap();
-    compile_fragment(validated, functions, options(), control)
+    compile_fragment(validated, functions, crate::testkit::options(), control)
 }
 
 fn union_node(
@@ -967,11 +936,11 @@ fn nested_union_package(layers: usize) -> (Arc<FragmentPackage>, Vec<NodeId>) {
                     .fixture_root(
                         node,
                         integer.clone(),
-                        crate::test_constants::i64(
+                        crate::testkit::constants::i64(
                             &mut constants,
                             &integer,
                             number,
-                            options().constants,
+                            crate::testkit::options().constants,
                         ),
                         RootScope::AllPorts,
                         EvaluationDemand::Value,

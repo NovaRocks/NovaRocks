@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Test authors for actual private pure units and their published references.
+//! Test authors for pure units and their published references.
 use novarocks_expression::{CompiledExprSet, CompiledRoot, StaticExprKind};
 use novarocks_expression_types::{ExprId, ExprKind, RootOrdinal, RootScope, UnitError};
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
@@ -26,7 +26,7 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) trait PureUnitFixture {
+pub trait PureUnitFixture {
     fn fixture_definition(
         &mut self,
         node: NodeId,
@@ -112,7 +112,7 @@ impl PureUnitFixture for FragmentBuilder {
         Ok(())
     }
 }
-pub(crate) fn compiled_root(
+pub fn compiled_root(
     program: &LocalProgram,
     reference: ProgramRootRef,
 ) -> (&CompiledExprSet, CompiledRoot) {
@@ -122,18 +122,15 @@ pub(crate) fn compiled_root(
         *unit.root(reference.root).expect("actual root ordinal"),
     )
 }
-pub(crate) fn kind(program: &LocalProgram, reference: ProgramRootRef) -> &StaticExprKind {
+pub fn kind(program: &LocalProgram, reference: ProgramRootRef) -> &StaticExprKind {
     let (unit, root) = compiled_root(program, reference);
     unit.definitions().node(root.definition).unwrap().kind()
 }
-pub(crate) fn root_type(
-    program: &LocalProgram,
-    reference: ProgramRootRef,
-) -> &FunctionArgumentType {
+pub fn root_type(program: &LocalProgram, reference: ProgramRootRef) -> &FunctionArgumentType {
     let (unit, root) = compiled_root(program, reference);
     &unit.types()[root.definition.index()]
 }
-pub(crate) fn input_ordinal(program: &LocalProgram, reference: ProgramRootRef) -> u32 {
+pub fn input_ordinal(program: &LocalProgram, reference: ProgramRootRef) -> u32 {
     let (unit, root) = compiled_root(program, reference);
     assert!(matches!(kind(program, reference), StaticExprKind::Input));
     unit.input(root.use_id)

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::test_units::{self, PureUnitFixture};
+use crate::testkit::units::{self, PureUnitFixture};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -28,7 +28,7 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, PureKernelAbi, ScopedExpressionEffects,
 };
 use novarocks_local_program::{
-    KernelAbiVersion, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
+    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
 };
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
@@ -40,7 +40,7 @@ use novarocks_scalar_types::{
     ExpressionInvocation, ExpressionUseId, FunctionValueType, RegionGuard, SemanticParameters,
     ValueLogicalType, control_argument_semantics,
 };
-use std::{num::NonZeroUsize, sync::Mutex};
+use std::sync::Mutex;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -56,27 +56,6 @@ fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
         crate::test_catalogue::controls(&["rand", "if"])
     } else {
         crate::test_catalogue::rng_subset()
-    }
-}
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
     }
 }
 
@@ -226,7 +205,11 @@ fn fixture(
         .fixture_definition(
             input,
             input_type.clone(),
-            crate::test_constants::null(&mut constants, &input_type, options().constants),
+            crate::testkit::constants::null(
+                &mut constants,
+                &input_type,
+                crate::testkit::options().constants,
+            ),
         )
         .unwrap();
     let literal = builder
@@ -544,7 +527,7 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -560,7 +543,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(source, &providers, &Control).unwrap(),
         functions,
-        options(),
+        crate::testkit::options(),
         control,
     )
 }
@@ -605,7 +588,7 @@ fn unary_project_and_filter_keep_exact_slots_and_value_child_demand_without_call
             let source = package(&functions, fixture);
             let program = compile(source.clone(), &functions, &Control).unwrap();
             let channels = program.channels();
-            let (unit, compiled_root) = test_units::compiled_root(&program, root(&program, mode));
+            let (unit, compiled_root) = units::compiled_root(&program, root(&program, mode));
             let calls = unit;
             let flow = unit.control_flow();
             let arena = unit.definitions();
@@ -722,7 +705,7 @@ fn actual_if_arguments_keep_distinct_unary_occurrences_and_guarded_value_childre
         let source = package(&functions, fixture);
         let program = compile(source.clone(), &functions, &Control).unwrap();
         let (unit, compiled_root) =
-            test_units::compiled_root(&program, root(&program, Mode::IfArgument));
+            units::compiled_root(&program, root(&program, Mode::IfArgument));
         let calls = unit;
         let flow = unit.control_flow();
         let arena = unit.definitions();
@@ -821,7 +804,7 @@ fn null_predicates_preserve_authored_uuid_and_variant_operand_domains_in_exact_c
             let program = compile(source, &functions, &Control).unwrap();
             let channels = program.channels();
             let (unit, compiled_root) =
-                test_units::compiled_root(&program, root(&program, Mode::Project));
+                units::compiled_root(&program, root(&program, Mode::Project));
             let flow = unit.control_flow();
             let invocation = &flow.uses()[&compiled_root.use_id];
             let child = &flow.uses()[&invocation.arguments[0]];
@@ -939,20 +922,6 @@ fn unary_if_compilation_preserves_every_original_control_refusal_without_later_c
                 Err(FragmentCompileError::Control(actual)) if actual == cause));
             assert_eq!(*control.trace.lock().unwrap(), trace[..index]);
         }
-    }
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
 

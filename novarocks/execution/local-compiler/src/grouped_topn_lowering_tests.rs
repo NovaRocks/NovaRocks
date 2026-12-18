@@ -22,9 +22,7 @@
 //! or timing gate is needed. LocalCompiler owns this short affected-change lane.
 
 use super::*;
-use crate::expressions::checked_reference_tests::values_lowering_tests::{
-    build, checked_pool, compile_options, providers as value_providers,
-};
+use crate::testkit::values::{build, checked_pool, compile_options, providers as value_providers};
 use arrow_array::{ArrayRef, Int64Array};
 use novarocks_local_program::{ProgramAggregateCallScope, ProgramCallSite, ProgramStateTemplate};
 
@@ -236,8 +234,9 @@ fn grouped_package() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
             .collect(),
     });
     input.fragment = fragment;
-    let package =
-        Arc::new(FragmentPackage::try_new(input, package_admission(), &FixtureControl).unwrap());
+    let package = Arc::new(
+        FragmentPackage::try_new(input, crate::testkit::ADMISSION, &FixtureControl).unwrap(),
+    );
     (package, catalog)
 }
 
@@ -338,7 +337,7 @@ fn ordered_scan_package_with_distinct(
             PROBE,
             FrozenFragmentPruning::try_new(PROBE, vec![], &FixtureControl).unwrap(),
         )]),
-        &BTreeMap::from([(PROBE, package_admission())]),
+        &BTreeMap::from([(PROBE, crate::testkit::ADMISSION)]),
         &FixtureControl,
     )
     .unwrap();
@@ -447,9 +446,9 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                     }
                 );
                 let (group_unit, group_root) =
-                    crate::test_units::compiled_root(&program, filter.group_key_expr);
+                    crate::testkit::units::compiled_root(&program, filter.group_key_expr);
                 let (scan_unit, scan_root) =
-                    crate::test_units::compiled_root(&program, consumer.expr_id);
+                    crate::testkit::units::compiled_root(&program, consumer.expr_id);
                 assert_eq!(filter.group_key_expr, aggregate.0[0]);
                 assert_eq!(
                     group_unit.control_flow().uses()[&group_root.use_id].definition,
@@ -461,7 +460,7 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                 );
                 assert_ne!(filter.group_key_expr.unit, consumer.expr_id.unit);
                 assert_eq!(
-                    crate::test_units::input_ordinal(&program, consumer.expr_id),
+                    crate::testkit::units::input_ordinal(&program, consumer.expr_id),
                     0
                 );
                 let _ = (aggregate_id, scan_id);
@@ -543,7 +542,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
     ];
     let mut uses = Vec::new();
     for reference in references {
-        let (unit, root) = crate::test_units::compiled_root(&program, reference);
+        let (unit, root) = crate::testkit::units::compiled_root(&program, reference);
         uses.push((reference.unit, root.use_id));
         assert_eq!(
             unit.scope(root.scope).unwrap().schema().as_ref(),

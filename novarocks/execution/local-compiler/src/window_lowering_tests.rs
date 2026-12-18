@@ -31,8 +31,8 @@ use novarocks_expression_types::{
 };
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, AggregateWindowPreparationOptions,
-    CallEffectInput, ConstantPool, ConstantValidation, EngineFunctionCatalogBuilder,
-    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType, PreparedPureKernel,
+    CallEffectInput, ConstantPool, EngineFunctionCatalogBuilder, FunctionArgument,
+    FunctionBindingRequest, FunctionKind, FunctionResultType, PreparedPureKernel,
     PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects, WindowCallOptions,
 };
 use novarocks_local_program::{
@@ -43,11 +43,10 @@ use novarocks_local_program::{
 use novarocks_physical_plan::StaticFunctionArgument;
 use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
-    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, FrozenPhysicalCall,
-    FunctionArgumentType, NodeId, NodeKind, NullOrdering, PhysicalCallSite, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
-    SortDirection, SortExpr, SortMode, ValueOrigin, WindowCallSpec, WindowSpec,
+    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
+    FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind,
+    NullOrdering, PhysicalCallSite, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField,
+    ResultPort, SortDirection, SortExpr, SortMode, ValueOrigin, WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -70,33 +69,6 @@ struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
-    }
-}
-
-fn constant_policy() -> ConstantValidation {
-    novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-        max_rows: 16,
-        max_array_nodes: 128,
-        max_logical_elements: 1024,
-        max_retained_buffer_bytes: 1 << 20,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 64,
-        max_metadata_bytes: 1 << 20,
-        max_library_validation_work: 1 << 20,
-        max_library_validation_bytes: 1 << 20,
-    })
-}
-
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
 
@@ -256,16 +228,16 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
                             VALUES,
                             int64(true),
                             match cell {
-                                Some(value) => crate::test_constants::i64(
+                                Some(value) => crate::testkit::constants::i64(
                                     &mut pools,
                                     &int64(true),
                                     *value,
-                                    constant_policy(),
+                                    crate::testkit::options().constants,
                                 ),
-                                None => crate::test_constants::null(
+                                None => crate::testkit::constants::null(
                                     &mut pools,
                                     &int64(true),
-                                    constant_policy(),
+                                    crate::testkit::options().constants,
                                 ),
                             },
                             RootScope::AllPorts,
@@ -292,7 +264,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
             Arc::new(Field::new("window.constants", DataType::Int64, false)),
             int64(false),
             Int64Array::from(constants.clone()).into_data(),
-            constant_policy(),
+            crate::testkit::options().constants,
             CompilePhase::Validate,
             &Control,
         )
@@ -455,11 +427,11 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
                 WindowBound::CurrentRow => WindowBound::CurrentRow,
                 WindowBound::UnboundedFollowing => WindowBound::UnboundedFollowing,
                 WindowBound::Preceding(offset) | WindowBound::Following(offset) => {
-                    let ExprKind::Constant(literal) = crate::test_constants::i64(
+                    let ExprKind::Constant(literal) = crate::testkit::constants::i64(
                         &mut pools,
                         &int64(false),
                         i64::try_from(offset).unwrap(),
-                        constant_policy(),
+                        crate::testkit::options().constants,
                     ) else {
                         panic!("actual window offset constant");
                     };
@@ -737,7 +709,7 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -772,7 +744,7 @@ fn try_compile(shape: &Shape) -> Result<LocalProgram, FragmentCompileError> {
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
             kernel_abi: KernelAbiVersion::CURRENT,
-            constants: constant_policy(),
+            constants: crate::testkit::options().constants,
         },
         &Control,
     )
@@ -1237,7 +1209,7 @@ fn compile_hosted_window_output(
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
             kernel_abi: KernelAbiVersion::CURRENT,
-            constants: constant_policy(),
+            constants: crate::testkit::options().constants,
         },
         &Control,
         host,

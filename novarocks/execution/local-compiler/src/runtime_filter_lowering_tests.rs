@@ -22,12 +22,12 @@
 
 use novarocks_expression::StaticExprKind;
 
-use super::scan_lowering_tests::{
-    FixtureControl, Trace, binding, functions, int64, options, package_admission, payload,
-    providers, public_schema,
-};
 use super::*;
-use crate::test_units::PureUnitFixture;
+use crate::scan_lowering_tests::functions;
+use crate::testkit::scan::{
+    FixtureControl, Trace, binding, int64, options, payload, providers, public_schema,
+};
+use crate::testkit::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{
@@ -375,8 +375,7 @@ fn frozen_read_declared_typed(
         vec![],
     )
     .unwrap();
-    let public =
-        crate::scan_lowering_tests::typed_public_schema_with_types(source, None, schema, values);
+    let public = crate::testkit::scan::typed_public_schema_with_types(source, None, schema, values);
     FrozenConnectorRead::try_new(scan, public).unwrap()
 }
 
@@ -399,7 +398,7 @@ fn build_fragment(edge: EdgeId, nullable: bool) -> (Fragment, ValueId, ConstantP
                 &mut build,
                 VALUES,
                 nullable_int64(nullable),
-                crate::test_constants::i64(
+                crate::testkit::constants::i64(
                     &mut constants,
                     &nullable_int64(nullable),
                     value,
@@ -795,7 +794,7 @@ fn packages_with_reads(
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     extract_fragment_packages(
         plan,
@@ -1141,7 +1140,7 @@ fn assert_producer(program: &LocalProgram, binding: u32, null_semantics: FilterN
     assert_eq!(producer.producer.reduction(), FilterReduction::SetUnion);
     assert_eq!(producer.producer.contract(), &membership(null_semantics));
     // The producer borrows the actual build-key root, with no extra scalar occurrence.
-    let (unit, root) = crate::test_units::compiled_root(program, producer.expr_id);
+    let (unit, root) = crate::testkit::units::compiled_root(program, producer.expr_id);
     assert_eq!(producer.expr_id, condition.keys()[0].build);
     assert_eq!(
         unit.control_flow().uses()[&root.use_id].definition,
@@ -1191,7 +1190,7 @@ fn assert_consumer_activation(
     assert_eq!(dynamic[0].filter_id(), consumer.consumer.channel_id());
     assert_eq!(dynamic[0].variable(), "v0");
     // The compiler-authored read retains its actual output position and complete type.
-    let (unit, root) = crate::test_units::compiled_root(program, consumer.expr_id);
+    let (unit, root) = crate::testkit::units::compiled_root(program, consumer.expr_id);
     assert!(matches!(
         unit.definitions().node(root.definition).unwrap().kind(),
         StaticExprKind::Input
@@ -1391,7 +1390,7 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
     required.sort_unstable();
     assert_eq!(required, vec![1, 2]);
     // The consumer borrows this exact probe root, never another node's use bank.
-    let (unit, root) = crate::test_units::compiled_root(&program, consumer.expr_id);
+    let (unit, root) = crate::testkit::units::compiled_root(&program, consumer.expr_id);
     assert_eq!(consumer.expr_id, condition.keys()[0].probe);
     let invocation = &unit.control_flow().uses()[&root.use_id];
     assert_eq!(invocation.definition, root.definition);
@@ -2107,7 +2106,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
@@ -2156,7 +2155,7 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
         unreachable!()
     };
     let key = runtime_filters[0].expr_id;
-    let (unit, root) = crate::test_units::compiled_root(&program, key);
+    let (unit, root) = crate::testkit::units::compiled_root(&program, key);
     assert_eq!(
         unit.control_flow().uses()[&root.use_id].definition,
         root.definition
@@ -2233,7 +2232,7 @@ fn complete_once_downgraded_scan_and_probe_keep_their_original_sites() {
             assert_eq!(site.key_ordinal, 0);
             assert_eq!(site.expr_id, condition.keys()[0].probe);
             // The consumer reuses the admitted probe occurrence and its exact input scope.
-            let (unit, root) = crate::test_units::compiled_root(&program, site.expr_id);
+            let (unit, root) = crate::testkit::units::compiled_root(&program, site.expr_id);
             let binding = unit.input(root.use_id).expect("direct probe input");
             assert_eq!(binding.ordinal, 0);
             assert_eq!(binding.scope, root.scope);

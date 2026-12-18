@@ -392,7 +392,7 @@ fn packages_with_content(
             .add_root(
                 source,
                 source_type.clone(),
-                crate::test_constants::i64(
+                crate::testkit::constants::i64(
                     &mut constants,
                     &source_type,
                     17,
@@ -864,7 +864,7 @@ fn packages_with_content(
             id,
             FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         );
-        admissions.insert(id, package_admission());
+        admissions.insert(id, crate::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,
@@ -1210,7 +1210,7 @@ fn incomplete_router_cuts_and_role_or_hierarchy_drift_are_rejected_before_compil
             _ => unreachable!(),
         }
         assert!(
-            FragmentPackage::try_new(input, package_admission(), &FixtureControl).is_err(),
+            FragmentPackage::try_new(input, crate::testkit::ADMISSION, &FixtureControl).is_err(),
             "fault {fault} must not obtain a valid package"
         );
     }

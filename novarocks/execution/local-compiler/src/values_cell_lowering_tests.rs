@@ -247,7 +247,7 @@ fn cast_package_with_cells(
                 pruning,
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &Control::good(),
         )
         .unwrap(),

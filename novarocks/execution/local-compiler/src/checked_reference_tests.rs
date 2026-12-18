@@ -16,202 +16,28 @@
 // under the License.
 
 use super::*;
+use crate::testkit::fragment::*;
 use arrow_array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, StaticExprKind};
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, RootOrdinal, RootScope, UnitLimits,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, RootScope, UnitLimits};
 use novarocks_functions::ConstantPool;
-use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
+use novarocks_functions::{ConstantValue, PureEngineFunctionCatalog};
 use novarocks_local_program::ProgramRootRef;
 use novarocks_physical_plan::{
-    ConstantPoolId, ConstantPools, ConstantReference, Fragment, FragmentBuilder, FragmentCuts,
-    FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, StagePlacementPolicy,
-    ValidationErrors, ValueOrigin,
+    ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
+    FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
+    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
-use std::{collections::HashMap, sync::Mutex};
-
-struct Control {
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    refusal: Option<(usize, CompileControlError)>,
-}
-impl Control {
-    fn good() -> Self {
-        Self {
-            trace: Mutex::new(vec![]),
-            refusal: None,
-        }
-    }
-    fn refusing(at: usize, cause: CompileControlError) -> Self {
-        Self {
-            trace: Mutex::new(vec![]),
-            refusal: Some((at, cause)),
-        }
-    }
-    fn trace(&self) -> Vec<(CompilePhase, u32)> {
-        self.trace.lock().unwrap().clone()
-    }
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= 256);
-        let mut trace = self.trace.lock().unwrap();
-        if let Some((at, _)) = self.refusal {
-            assert!(trace.len() < at, "no callback after the primary refusal");
-        }
-        trace.push((phase, units));
-        match self.refusal.clone() {
-            Some((at, cause)) if trace.len() == at => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
-fn policy() -> ConstantValidation {
-    novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
-        max_rows: 1024,
-        max_array_nodes: 4096,
-        max_logical_elements: 1_000_000,
-        max_retained_buffer_bytes: 16_777_216,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 16,
-        max_metadata_bytes: 1_048_576,
-        max_library_validation_work: 67_108_864,
-        max_library_validation_bytes: 67_108_864,
-    })
-}
-fn pool(array: ArrayRef) -> ConstantPool {
-    let ty = FunctionValueType::new(array.data_type().clone(), false);
-    let field = Arc::new(
-        Field::new("authored-source", array.data_type().clone(), false).with_metadata(
-            HashMap::from([("provider.unknown".into(), "keep-root-facts".into())]),
-        ),
-    );
-    ConstantPool::try_new(
-        field,
-        ty,
-        array.to_data(),
-        policy(),
-        CompilePhase::Validate,
-        &Control::good(),
-    )
-    .unwrap()
-}
-fn integer_pool() -> ConstantPool {
-    pool(Arc::new(Int64Array::from(vec![9, 42, -7])))
-}
+use std::collections::HashMap;
 fn functions() -> PureEngineFunctionCatalog {
     crate::test_catalogue::rng_subset()
 }
 
-trait UnitFixture {
-    fn define(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-    ) -> Result<ExprId, novarocks_expression_types::UnitError>;
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError>;
-    fn root_definition(
-        &mut self,
-        node: NodeId,
-        definition: ExprId,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> RootOrdinal;
-    fn repeat_root(&mut self, node: NodeId, root: RootOrdinal) -> RootOrdinal;
-    fn finish_fixture(
-        self,
-        root: NodeId,
-        sink: FragmentSink,
-        dop: PipelineDopDomain,
-        placement: StagePlacementPolicy,
-    ) -> Result<Fragment, ValidationErrors>;
-}
-impl UnitFixture for FragmentBuilder {
-    fn define(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-    ) -> Result<ExprId, novarocks_expression_types::UnitError> {
-        self.unit(node)
-            .expect("fixture original draft")
-            .add(None, ty, kind)
-    }
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError> {
-        let d = self.define(node, ty, kind)?;
-        self.unit(node).unwrap().root(d, demand, scope)
-    }
-    fn root_definition(
-        &mut self,
-        node: NodeId,
-        definition: ExprId,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> RootOrdinal {
-        self.unit(node)
-            .unwrap()
-            .root(definition, demand, scope)
-            .unwrap()
-    }
-    fn repeat_root(&mut self, node: NodeId, root: RootOrdinal) -> RootOrdinal {
-        let r = self.unit(node).unwrap().roots()[root.get() as usize];
-        self.unit(node)
-            .unwrap()
-            .root(r.definition, r.demand, r.scope)
-            .unwrap()
-    }
-    fn finish_fixture(
-        mut self,
-        root: NodeId,
-        sink: FragmentSink,
-        dop: PipelineDopDomain,
-        placement: StagePlacementPolicy,
-    ) -> Result<Fragment, ValidationErrors> {
-        let nodes = self
-            .construction_nodes()
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-        for node in nodes {
-            if self.construction_unit(node).is_some() {
-                let ports = self.node_ports(node).unwrap();
-                let d = self.take_unit_builder(node).unwrap();
-                let control = Control::good();
-                let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-                let unit = d
-                    .seal(ports, &mut work)
-                    .unwrap()
-                    .finish(BTreeMap::new(), &mut work)
-                    .unwrap();
-                work.finish().unwrap();
-                self.install_unit(node, Arc::new(unit)).unwrap();
-            }
-        }
-        self.finish_definition(root, sink, dop, placement)
-    }
-}
 fn lower(
     package: &FragmentPackage,
     control: &dyn PureCompileControl,
@@ -311,43 +137,6 @@ fn replace_constant(
     work.finish().unwrap();
     lowered.units[reference.unit.index()] = Some(compiled);
 }
-fn root_definition(
-    program: &novarocks_local_program::LocalProgram,
-    reference: ProgramRootRef,
-) -> novarocks_expression::CompiledExprId {
-    program
-        .unit(reference.unit)
-        .unwrap()
-        .root(reference.root)
-        .unwrap()
-        .definition
-}
-fn root_use(
-    program: &novarocks_local_program::LocalProgram,
-    reference: ProgramRootRef,
-) -> novarocks_scalar_types::ExpressionUseId {
-    program
-        .unit(reference.unit)
-        .unwrap()
-        .root(reference.root)
-        .unwrap()
-        .use_id
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 #[path = "values_lowering_tests.rs"]
 pub(crate) mod values_lowering_tests;
 

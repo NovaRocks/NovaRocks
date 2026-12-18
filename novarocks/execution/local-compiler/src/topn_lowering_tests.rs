@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::values_lowering_tests::{build, checked_pool, compile_options, providers};
 use super::*;
 use crate::FragmentCompileError;
+use crate::testkit::values::{build, checked_pool, compile_options, providers};
 use crate::{compile_fragment, topn::lower_topn};
 use arrow_array::{ArrayRef, Int64Array, StringArray, StructArray};
 use novarocks_local_program::{LocalSortMode, ProgramNodeId, ProgramNodeKind};
@@ -79,7 +79,7 @@ fn complete(
     input.fragment = fragment;
     Ok(Arc::new(FragmentPackage::try_new(
         input,
-        package_admission(),
+        crate::testkit::ADMISSION,
         &Control::good(),
     )?))
 }
@@ -1177,7 +1177,7 @@ mod scan_split {
             vec![],
         )
         .unwrap();
-        let public = crate::scan_lowering_tests::typed_public_schema(source, None, public_schema());
+        let public = crate::testkit::scan::typed_public_schema(source, None, public_schema());
         let scans = BTreeMap::from([(
             ProviderReadOccurrenceId::new(0),
             FrozenConnectorRead::try_new(scan, public).unwrap(),
@@ -1189,7 +1189,7 @@ mod scan_split {
                 id,
                 FrozenFragmentPruning::try_new(id, vec![], &Good).unwrap(),
             );
-            admissions.insert(id, super::package_admission());
+            admissions.insert(id, crate::testkit::ADMISSION);
         }
         extract_fragment_packages(
             &plan,

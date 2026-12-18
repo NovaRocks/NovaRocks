@@ -16,7 +16,7 @@
 // under the License.
 
 //! Synthesized reads share the checked unit compiler with actual node units.
-use crate::test_units::{compiled_root, input_ordinal};
+use crate::testkit::units::{compiled_root, input_ordinal};
 use crate::{
     FragmentCompileError,
     union_lowering_tests::{self as fixture, Case},

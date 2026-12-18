@@ -27,7 +27,7 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-pub(crate) fn insert(pools: &mut ConstantPools, value: ConstantValue) -> ExprKind {
+pub fn insert(pools: &mut ConstantPools, value: ConstantValue) -> ExprKind {
     let mut next = 0u32;
     while pools.entries().contains_key(&ConstantPoolId::new(next)) {
         next = next.checked_add(1).expect("fixture pool identity space");
@@ -41,7 +41,7 @@ pub(crate) fn insert(pools: &mut ConstantPools, value: ConstantValue) -> ExprKin
 }
 macro_rules! scalar {
     ($name:ident,$factory:ident,$ty:ty) => {
-        pub(crate) fn $name(
+        pub fn $name(
             pools: &mut ConstantPools,
             ty: &FunctionValueType,
             value: $ty,
@@ -67,7 +67,7 @@ scalar!(f64_bits, from_f64_bits, u64);
 scalar!(boolean, from_boolean, bool);
 scalar!(utf8, from_utf8, &str);
 scalar!(binary, from_binary, &[u8]);
-pub(crate) fn null(
+pub fn null(
     pools: &mut ConstantPools,
     ty: &FunctionValueType,
     policy: ConstantValidation,

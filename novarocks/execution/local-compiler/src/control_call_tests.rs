@@ -30,7 +30,7 @@ use novarocks_functions::{
     PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource,
     ScopedExpressionEffects,
 };
-use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind};
+use novarocks_local_program::ProgramNodeKind;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
@@ -42,7 +42,7 @@ use novarocks_scalar_types::{
     FunctionNullBehavior, FunctionValueType, FunctionVolatility, GuardKind, PureCompileControl,
     RegionGuard, SemanticParameters,
 };
-use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -53,29 +53,6 @@ impl PureCompileControl for Control {
 
 fn catalogue() -> PureEngineFunctionCatalog {
     crate::test_catalogue::controls(&["if", "coalesce", "rand"])
-}
-
-fn options() -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture limits, never production admission defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
 }
 
 fn value_argument(ty: &FunctionValueType) -> FunctionArgument {
@@ -172,17 +149,26 @@ fn package(
         },
     )?;
     let literal_kind = if name == "if" {
-        crate::test_constants::f64_bits(&mut constants, &ty, 9.5f64.to_bits(), options().constants)
+        crate::testkit::constants::f64_bits(
+            &mut constants,
+            &ty,
+            9.5f64.to_bits(),
+            crate::testkit::options().constants,
+        )
     } else {
-        crate::test_constants::null(&mut constants, &ty, options().constants)
+        crate::testkit::constants::null(&mut constants, &ty, crate::testkit::options().constants)
     };
     let literal = builder
         .unit(project_node)
         .unwrap()
         .add(None, ty.clone(), literal_kind)?;
     let (args, shape) = if name == "if" {
-        let kind =
-            crate::test_constants::boolean(&mut constants, &boolean, false, options().constants);
+        let kind = crate::testkit::constants::boolean(
+            &mut constants,
+            &boolean,
+            false,
+            crate::testkit::options().constants,
+        );
         let condition = builder
             .unit(project_node)
             .unwrap()
@@ -426,7 +412,7 @@ fn package(
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            package_admission(),
+            crate::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -442,7 +428,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(source, &providers, &Control).unwrap(),
         functions,
-        options(),
+        crate::testkit::options(),
         &Control,
     )
 }
@@ -577,19 +563,5 @@ fn structurally_checked_changed_control_facts_fail_exact_owner_frozen_compilatio
                 )
             ))
         ));
-    }
-}
-
-// Conservative retained-source invoice and independent projection ceilings for
-// these small fixtures only; this is not a production default or a MEM grant.
-fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-    novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
     }
 }
