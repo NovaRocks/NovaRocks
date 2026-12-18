@@ -267,3 +267,56 @@ async fn pool_notification_observes_a_real_unbound_release() {
     .expect("notification pump and caller both complete");
     result.unwrap();
 }
+
+#[test]
+fn task_wake_reasons_follow_the_original_generation_and_task() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(4 * MIB, 0, 4 * MIB).unwrap();
+    let node = NodeMemory::new();
+    let pool = manager.pool_handle().unwrap();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let open = |id| {
+        manager
+            .open_query(ExternalRef::new(5, id), None)
+            .unwrap()
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let first = open(1);
+    let second = open(2);
+    let mut left = first.growth();
+    let mut right = second.growth();
+    left.set_bytes(MIB).unwrap();
+    right.set_bytes(MIB).unwrap();
+    pool.publish_capacity_bytes(MIB);
+    let intake = node.watch_task(&first);
+    let growth = node.watch_task(&first);
+    let unrelated = node.watch_task(&second);
+    let first_park = growth.notification();
+    let sibling = unrelated.notification();
+    let reason = |bookmark: &MemoryNotification| {
+        growth.source().reason(
+            &bookmark.observable,
+            bookmark.observed_generation,
+            bookmark.observable.generation(),
+        )
+    };
+    left.set_bytes(MIB - 1).unwrap();
+    pump.dispatch();
+    assert_eq!(reason(&first_park), MemoryWake::Guarantee);
+    assert!(!sibling.is_ready());
+    assert!(second.is_task_restricted());
+
+    left.set_bytes(MIB).unwrap();
+    let next_park = intake.notification();
+    pool.publish_capacity_bytes(2 * MIB + 1);
+    pump.dispatch();
+    assert_eq!(reason(&next_park), MemoryWake::Capacity);
+    assert_eq!(reason(&first_park), MemoryWake::Other);
+    assert!(sibling.is_ready());
+    assert_eq!(reason(&sibling), MemoryWake::Other);
+}

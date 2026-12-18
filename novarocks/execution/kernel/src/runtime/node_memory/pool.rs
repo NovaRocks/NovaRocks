@@ -17,10 +17,10 @@
 
 //! Converts the pool's nonblocking signal into execution readiness.
 
-use super::{MemoryNotification, Observable, VersionSignal};
+use super::{MemoryNotification, MemoryWake, Observable, VersionSignal};
 use novarocks_memory::{MemoryPool, PoolDecreaseWait};
 use novarocks_memory::{MemoryTrackingContext, MemoryTrackingObservation};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, sync::Mutex};
 use std::{future::Future, io, os::unix::net::UnixDatagram, sync::Arc};
 
@@ -66,15 +66,13 @@ impl PoolAvailability {
         let mut tasks = self.tasks.lock().expect("memory Task waits");
         let entry = tasks.entry(key).or_insert_with(|| TaskSignal {
             observation: context.task_observation(),
-            observable: Arc::new(Observable::new()),
-            guarantee: Arc::new(AtomicBool::new(false)),
+            source: Arc::default(),
             holders: 0,
         });
         entry.holders += 1;
         TaskPoolWait {
             tasks: self.tasks.clone(),
-            observable: entry.observable.clone(),
-            guarantee: entry.guarantee.clone(),
+            source: entry.source.clone(),
             key,
             _ticket: ticket,
         }
@@ -126,27 +124,67 @@ impl PoolMemoryWait {
 type TaskSignals = Arc<Mutex<BTreeMap<usize, TaskSignal>>>;
 struct TaskSignal {
     observation: MemoryTrackingObservation,
-    observable: Arc<Observable>,
-    guarantee: Arc<AtomicBool>,
+    source: Arc<TaskWakeSource>,
     holders: usize,
 }
 
 #[must_use]
 pub(crate) struct TaskPoolWait {
     tasks: TaskSignals,
-    observable: Arc<Observable>,
-    guarantee: Arc<AtomicBool>,
+    source: Arc<TaskWakeSource>,
     key: usize,
     _ticket: PoolDecreaseWait,
 }
 
 impl TaskPoolWait {
-    pub(crate) fn guarantee_wake(&self) -> bool {
-        self.guarantee.load(Ordering::Acquire)
+    pub(crate) fn source(&self) -> &Arc<TaskWakeSource> {
+        &self.source
     }
 
     pub(crate) fn notification(&self) -> MemoryNotification {
-        MemoryNotification::new(&self.observable)
+        MemoryNotification::new(&self.source.observable)
+    }
+}
+
+// One pump publishes this Task's notifications. Remember the last generation
+// of each cause, so neither a previous registration nor a later notification
+// can supply a stale guarantee flag to a driver waking up now.
+#[derive(Default)]
+pub(crate) struct TaskWakeSource {
+    observable: Arc<Observable>,
+    capacity: AtomicU64,
+    guarantee: AtomicU64,
+}
+
+impl TaskWakeSource {
+    fn record(&self, available: bool, restored: bool) {
+        let next = self.observable.generation().wrapping_add(1);
+        if available {
+            self.capacity.store(next, Ordering::Release);
+        }
+        if restored {
+            self.guarantee.store(next, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn reason(
+        &self,
+        source: &Arc<Observable>,
+        observed: u64,
+        current: u64,
+    ) -> MemoryWake {
+        if !Arc::ptr_eq(source, &self.observable) || current <= observed {
+            return MemoryWake::Other;
+        }
+        let capacity = self.capacity.load(Ordering::Acquire);
+        let guarantee = self.guarantee.load(Ordering::Acquire);
+        if capacity == current && guarantee <= observed {
+            MemoryWake::Capacity
+        } else if guarantee == current && capacity <= observed {
+            MemoryWake::Guarantee
+        } else {
+            MemoryWake::Other
+        }
     }
 }
 
@@ -193,11 +231,11 @@ impl Dispatch {
                     && entry.observation.accounted_bytes()
                         < MemoryTrackingContext::TASK_GUARANTEE_BYTES;
                 if available || restored {
-                    entry.guarantee.store(!available, Ordering::Release);
+                    entry.source.record(available, restored);
                 }
                 available || restored
             })
-            .map(|entry| entry.observable.clone())
+            .map(|entry| entry.source.observable.clone())
             .collect();
         if available {
             self.signal.publish(version);

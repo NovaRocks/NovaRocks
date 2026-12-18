@@ -361,6 +361,8 @@ pub struct PipelineDriver {
     frontier_observable: Arc<Observable>,
     frontier_waits: Vec<WaitFact>,
     memory_park: Option<MemoryPark>,
+    // Parallel to the current control cover, only sampled for a memory wait.
+    memory_controls: Vec<(u64, bool)>,
     memory_drain: Option<DriverMemoryDrain>,
     source_drains: Vec<Option<SourceDrain>>,
     memory_activity: Option<MemoryActivityObservation>,
@@ -695,6 +697,7 @@ impl PipelineDriver {
             frontier_observable: Arc::new(Observable::new()),
             frontier_waits: Vec::with_capacity(operator_count.saturating_mul(2)),
             memory_park: None,
+            memory_controls: Vec::new(),
             memory_drain: None,
             source_drains: Vec::new(),
             memory_activity: None,
@@ -1557,6 +1560,7 @@ impl PipelineDriver {
             );
             self.memory_activity
                 .get_or_insert_with(|| node.observe_driver(owner, self.driver_id).1);
+            self.turn_work.memory_source = Arc::downgrade(wait.source());
             self.memory_drain = Some(DriverMemoryDrain {
                 wait,
                 net_growth_bytes: growth,
@@ -1786,6 +1790,25 @@ impl PipelineDriver {
             .iter()
             .filter_map(|wait| wait.deadline)
             .min_by_key(|deadline| deadline.at());
+        // An earlier control publication already invalidates the sampled
+        // terminal generation. Capture original sources before aliasing a
+        // shared fact to the scheduler endpoint below.
+        self.memory_controls.clear();
+        if self
+            .frontier_waits
+            .iter()
+            .any(|wait| wait.reason == super::step::WaitReason::Memory)
+            && let Some(control) = &self.control_wait_observables
+        {
+            self.memory_controls
+                .extend(control.sources.iter().map(|source| {
+                    let shared = self
+                        .frontier_waits
+                        .iter()
+                        .any(|wait| Arc::ptr_eq(source, &wait.observable));
+                    (source.generation(), shared)
+                }));
+        }
         // Reuse the existing control cover for a shared bounded event. Do not
         // consume a second slot merely because it also reports data readiness.
         for wait in &mut self.frontier_waits {
@@ -1866,33 +1889,58 @@ impl PipelineDriver {
         }
     }
 
+    fn memory_wake_reason(&self, now: Instant) -> MemoryWake {
+        let mut cause = None;
+        let mut record = |reason| {
+            cause = Some(match cause {
+                None => reason,
+                Some(old) if old == reason => reason,
+                Some(_) => MemoryWake::Other,
+            });
+        };
+        if self
+            .blocked_observable
+            .as_ref()
+            .and_then(|(_, _, deadline)| *deadline)
+            .is_some_and(|deadline| now >= deadline.at())
+        {
+            record(MemoryWake::Deadline);
+        }
+        if let Some(control) = &self.control_wait_observables {
+            for (source, &(generation, shared)) in control.sources.iter().zip(&self.memory_controls)
+            {
+                if source.generation() != generation {
+                    record(if shared {
+                        MemoryWake::Other
+                    } else {
+                        MemoryWake::Control
+                    });
+                }
+            }
+        }
+        for wait in &self.frontier_waits {
+            // Shared sources were already inspected in the control cover.
+            if Arc::ptr_eq(&wait.observable, &self.frontier_observable) {
+                continue;
+            }
+            let current = wait.observable.generation();
+            if current != wait.observed_generation {
+                let reason = if wait.reason == super::step::WaitReason::Memory
+                    && let Some(source) = self.turn_work.memory_source.upgrade()
+                {
+                    source.reason(&wait.observable, wait.observed_generation, current)
+                } else {
+                    MemoryWake::Other
+                };
+                record(reason);
+            }
+        }
+        cause.unwrap_or(MemoryWake::Other)
+    }
+
     pub(crate) fn set_ready(&mut self) {
         if let Some(park) = self.memory_park.take() {
-            let reason = if self.control_changed() {
-                MemoryWake::Control
-            } else if self
-                .blocked_observable
-                .as_ref()
-                .and_then(|(_, _, deadline)| *deadline)
-                .is_some_and(|deadline| Instant::now() >= deadline.at())
-            {
-                MemoryWake::Deadline
-            } else if self.frontier_waits.iter().any(|wait| {
-                wait.reason == super::step::WaitReason::Memory
-                    && wait.observable.generation() != wait.observed_generation
-            }) {
-                if self
-                    .memory_drain
-                    .as_ref()
-                    .is_some_and(|drain| drain.wait.guarantee_wake())
-                {
-                    MemoryWake::Guarantee
-                } else {
-                    MemoryWake::Capacity
-                }
-            } else {
-                MemoryWake::Other
-            };
+            let reason = self.memory_wake_reason(Instant::now());
             #[cfg(novarocks_dev_controls)]
             for trace in self.pending_growth() {
                 trace.event(&format!("wake reason={reason:?}"));
@@ -3100,6 +3148,42 @@ mod terminal_signal_tests {
             Ok(())
         }
     }
+    #[test]
+    fn original_memory_deadline_and_a_racing_control_are_distinct() {
+        let mut driver = PipelineDriver::new(
+            1,
+            vec![Box::new(CoveredWaitSink {
+                event: Arc::new(Observable::new()),
+            })],
+            None,
+            Vec::new(),
+            Arc::new(RuntimeState::default()),
+            None,
+        );
+        driver.sample_control_generation();
+        let event = Arc::new(Observable::new());
+        let at = Instant::now() + Duration::from_secs(60);
+        driver.frontier_waits.push(WaitFact {
+            reason: WaitReason::Memory,
+            observed_generation: event.generation(),
+            observable: event,
+            deadline: Some(DriverBlockDeadline::new(at, 1)),
+        });
+        let WorkerBlockDecision::Blocked(endpoint, generation, deadline) =
+            driver.freeze_step_frontier_on_worker()
+        else {
+            panic!("expected frozen wait")
+        };
+        driver.blocked_observable = Some((endpoint, generation, deadline));
+        assert_eq!(driver.memory_wake_reason(at), MemoryWake::Deadline);
+        driver
+            .runtime_state
+            .error_state()
+            .stop_observable()
+            .notify_observers();
+        assert_eq!(driver.memory_wake_reason(at), MemoryWake::Other);
+    }
+
     #[test]
     fn one_bounded_subscription_covers_a_shared_data_and_control_source() {
         let event = Arc::new(Observable::try_bounded(1).unwrap());
