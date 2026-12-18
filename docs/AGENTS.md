@@ -28,7 +28,8 @@ under the License.
 - [开发者手册](zh/developer-guide/README.md)面向贡献者。说明模块责任、源码入口、验证方法和贡献流程。
 - [架构决策](adr/README.md)和[技术博客](blog/)独立维护。历史文章中的能力描述有版本背景，当前产品说明以代码和验证为准。
 - `docs/guides/` 中的现有专题按章节迁移。新手册使用 `docs/zh/user-guide/` 和 `docs/zh/developer-guide/`。目录入口为 `README.md`，其余页面和目录使用英文 `kebab-case`。英文译文可发布时再在 `docs/en/` 使用相同相对路径，不建空页。
-- 测试输入、独立预期和工具随消费它们的测试维护。工作流材料按[仓库工作流约定](../AGENTS.md#12-project-development-workflow-and-knowledge-base)选择文档根。不要在手册中放入计划、临时验证记录或私有路径。
+- 测试输入、独立预期和工具随消费它们的测试维护，例如 [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](guides/development/test-governance.md)。
+- 设计、计划和交接材料按[仓库工作流约定](../AGENTS.md#12-project-development-workflow-and-knowledge-base)和 [Workbench 工作流契约](../.agents/skills/workbench/skills/workbench/references/workflow-contract.md)存入项目文档根 `DOC_ROOT` 的 `workflow/` 子目录。优先使用当前请求或已有记录指定的文档根，没有可用记录时回退到 `docs/workbench/`。不要在手册中放入计划、临时验证记录或私有路径。
 - 不在 `docs/` 下新增顶层的 `testing/`、`workflow/` 或 `superpowers/`。如需整理旧 `docs/design/`，其中只保留 `specs/` 和 `plans/` 两个一级目录。
 
 ## 写作与迁移
@@ -37,7 +38,7 @@ under the License.
 教程写明适用版本、前置服务、命令执行位置、预期结果、失败处理和清理范围。避免依赖作者的终端环境或凭据。
 使用 GitHub 可渲染的 Markdown。用 Markdown 链接引用仓库中的图片和源码，以便检查路径。根目录以外的文档也应能直接打开。
 
-迁移一页时，先核对已有内容、指向该页的链接、代码中的报错、测试清单和编译期引用。同步更新引用后再移除旧内容。特别注意下列消费者。
+迁移一页时，先核对已有内容、指向该页的链接、代码中的报错、测试清单和编译期引用。遇到同名文件先比较内容，合并有效信息。同步更新链接、脚本、测试输入清单和关联摘要后再移除旧内容。特别注意下列消费者。
 
 | 页面 | 必须保留的功能 |
 |---|---|
@@ -59,41 +60,9 @@ git diff --check
 [链接检查](../.github/workflows/docs-links.yml)核对仓库首页、文档首页、本页、新旧手册中的本地 Markdown 链接和图片，以及其他 Markdown 指向这些页面的链接。文件名大小写与 Git 一致。标题锚点使用 GitHub 的生成规则。代码块、普通代码字面量和外部网址不作本地路径检查。
 
 检查通过后按读者视角预览表格、标题和跳转。涉及可运行示例时按改动范围复核实际操作，不把链接可达当作命令成功。
-
----
-
-下面的目录规则适用于维护既有旧目录。新增和迁入的教程及部署说明使用上面的语言目录和手册入口。
-涉及旧 `docs/design/` 的目录结构检查仅在该目录存在时运行。工作流材料的位置遵循仓库根目录的约定。
-
-## 目录规则
-
-- 教程和部署指南放在 `docs/guides/`，技术博客放在 `docs/blog/`，架构决定放在 `docs/adr/`。
-- 测试输入、独立预期和配套工具跟随消费它们的测试维护，例如
-  [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](guides/development/test-governance.md)。
-- 设计、计划和交接材料按 [Workbench 工作流契约](../.agents/skills/workbench/skills/workbench/references/workflow-contract.md)
-  选择项目文档根 `DOC_ROOT`。优先使用当前请求或已有记录指定的外部文档根，无可用记录时回退到
-  `docs/workbench/`。开发产物放在该根下的 `workflow/` 中。
-- 不在 `docs/` 下另建顶层的 testing 或 workflow 目录，也不恢复 `docs/superpowers/`。
-- 若需要整理旧的 `docs/design/`，其一级目录仍只允许 `specs/` 和 `plans/`。
-  将旧的 spikes 归入设计输入，将 notes、状态和交接记录归入计划目录。不要在一级目录散放文件。
-
-## 移动和引用修正
-
-移动文件时同步修正链接、编译期引用、脚本及测试输入清单。遇到同名文件先比较内容，
-相同的只保留一份，有差异的合并有效内容后再删除旧路径副本。核对固定输入关联的路径和摘要。
-
-## 语言和风格
-
-- 设计文档、计划文档和 agent 指导文档使用中文。
-- 代码注释、日志、错误信息、commit message 使用英文。
-- 文档内容应直接描述约束、方案和验证方式，避免写成聊天记录。
-
-## 完成前检查
-
-涉及 `docs/` 结构的变更，在结束前检查目录和引用。
+变更目录结构时，再检查旧目录和引用。
 
 ```bash
-git diff --check
 for name in testing workflow superpowers; do
   test ! -d "docs/$name" || exit 1
 done

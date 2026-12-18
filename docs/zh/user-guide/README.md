@@ -43,6 +43,8 @@ under the License.
 3. 按[启停顺序](../../guides/deployment/distributed.md#启停顺序)先启动 FE，再启动各 BE。若刚刚运行过本地示例，先停止占用相同端口的进程。
 4. [核实节点并验证查询](../../guides/deployment/distributed.md#验证集群)。对照预期节点清单检查每个 BE 的身份和 `eligible` 状态，再查询真实表。
 
+想用真实数据比较执行计划，可以在本机[手动部署 1 FE 和 3 BE，运行 SSB SF1](../../guides/deployment/manual-ssb.md)。这项实验需要额外准备数据湖服务和 SSB 数据。
+
 ## 查 SQL 和配置
 
 NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Connector、表格式版本和具体选项。
