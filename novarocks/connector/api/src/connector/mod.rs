@@ -147,7 +147,8 @@ pub use metadata::{
 };
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
-    DiscoveryProjection, DiscoveryRelationKind, DiscoveryViewDomainUnavailable,
+    DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsStage,
+    DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable,
 };
 pub use metadata_maintenance::{
     CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION, ConnectorExpireSnapshotsExecute,

@@ -1210,7 +1210,21 @@ impl ConnectorMetadata for IcebergMetadata {
             let loaded = self
                 .runtime
                 .observe_discovery_table(&request.table.namespace, &request.table.table, &context)
-                .await?;
+                .await
+                .map_err(|failure| match failure {
+                    crate::catalog::TableLoadError::Target(original)
+                        if projection.columns.is_some() =>
+                    {
+                        use novarocks_connector_api::connector::{
+                            DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
+                        };
+                        DiscoveryTableColumnsUnavailable::report(
+                            DiscoveryTableColumnsStage::Load,
+                            original,
+                        )
+                    }
+                    other => other.into(),
+                })?;
             let preparation = novarocks_connector_api::connector::ConnectorTablePreparation::new(
                 self.descriptor.instance_id.clone(),
                 IcebergPreparedTableFacts {
@@ -3143,7 +3157,7 @@ mod plan_splits_pruning_tests {
         (executor, warehouse, provider)
     }
 
-    fn provider_with_catalog(
+    pub(super) fn provider_with_catalog(
         catalog_type: &str,
         address: &str,
     ) -> (tokio::runtime::Runtime, tempfile::TempDir, IcebergMetadata) {
@@ -3153,10 +3167,24 @@ mod plan_splits_pruning_tests {
         (executor, warehouse, provider)
     }
 
-    fn provider_with_catalog_at(
+    pub(super) fn provider_with_catalog_at(
         catalog_type: &str,
         address: &str,
         warehouse: &std::path::Path,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
+        provider_with_delegation_at(
+            catalog_type,
+            address,
+            warehouse,
+            crate::catalog_runtime::RestAccessDelegationMode::Static,
+        )
+    }
+
+    pub(super) fn provider_with_delegation_at(
+        catalog_type: &str,
+        address: &str,
+        warehouse: &std::path::Path,
+        delegation: crate::catalog_runtime::RestAccessDelegationMode,
     ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         let executor = tokio::runtime::Runtime::new().expect("runtime");
         let mut properties = vec![
@@ -3188,9 +3216,10 @@ mod plan_splits_pruning_tests {
         );
         let resources = IcebergMetadataResources::new(binding, executor.handle().clone());
         let runtime = Arc::new(
-            IcebergMetadataContext::try_new(
+            IcebergMetadataContext::try_new_with_rest_access_delegation(
                 IcebergCatalogControlState::new(configuration),
                 resources,
+                delegation,
             )
             .expect("control runtime"),
         );

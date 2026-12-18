@@ -176,11 +176,19 @@ impl CatalogDelegate {
     pub(super) async fn load_table(
         &self,
         table: &CatalogTableName,
-    ) -> Result<crate::iceberg::table::Table, ConnectorError> {
+    ) -> Result<crate::iceberg::table::Table, super::TableLoadError> {
         let ident = table_ident(table)?;
-        self.client
-            .load_table(&ident)
-            .await
-            .map_err(|error| map_read_error(&error))
+        self.client.load_table(&ident).await.map_err(|error| {
+            use crate::iceberg::ErrorKind;
+            let original = map_read_error(&error);
+            match error.kind() {
+                ErrorKind::Unexpected | ErrorKind::DataInvalid | ErrorKind::FeatureUnsupported => {
+                    super::TableLoadError::Target(original)
+                }
+                // Confirmed absence and unexpected operation kinds must not
+                // be turned into an unavailable table.
+                _ => super::TableLoadError::Other(original),
+            }
+        })
     }
 }

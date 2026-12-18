@@ -2022,6 +2022,7 @@ pub(crate) mod external_listing_tests {
                 metadata_gate: Mutex::new(None),
                 held_view: Mutex::new(None),
                 stop_in_view_poll: Mutex::new(None),
+                table_observation: Mutex::new(None),
             });
             let binding = ConnectorControlBinding::try_new(
                 provider.descriptor.clone(),
@@ -2063,6 +2064,13 @@ pub(crate) mod external_listing_tests {
 
         pub(crate) fn hold_views(&self, gate: Arc<tokio::sync::Notify>) {
             *self.provider.held_view.lock().unwrap() = Some(gate);
+        }
+
+        pub(crate) fn set_table_observation(
+            &self,
+            result: Result<DiscoveredRelation, ConnectorError>,
+        ) {
+            *self.provider.table_observation.lock().unwrap() = Some(result);
         }
 
         pub(crate) fn expected_error(&self) -> String {
@@ -2125,6 +2133,7 @@ pub(crate) mod external_listing_tests {
         metadata_gate: Mutex<Option<Arc<ListingMetadataGate>>>,
         held_view: Mutex<Option<Arc<tokio::sync::Notify>>>,
         stop_in_view_poll: Mutex<Option<novarocks_workload_control::WorkCancellationRequester>>,
+        table_observation: Mutex<Option<Result<DiscoveredRelation, ConnectorError>>>,
     }
 
     impl ListingProvider {
@@ -2218,6 +2227,23 @@ pub(crate) mod external_listing_tests {
 
         fn table_exists(&self, _: ConnectorTableRequest) -> Result<bool, ConnectorError> {
             unreachable!("listing must not resolve a table")
+        }
+
+        fn discover_table_async(
+            &self,
+            request: ConnectorTableRequest,
+            projection: DiscoveryProjection,
+            _: Arc<dyn ProviderMetadataCpuPort>,
+        ) -> futures::future::BoxFuture<'_, Result<DiscoveredRelation, ConnectorError>> {
+            Box::pin(async move {
+                self.call(format!("columns:{}", request.table.table));
+                assert!(projection.columns.is_some());
+                self.table_observation
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("table observation")
+            })
         }
 
         fn load_table(
@@ -2346,6 +2372,7 @@ pub(crate) mod external_listing_tests {
                         stop_in_view_poll: Mutex::new(None),
                         metadata_in_views: std::sync::atomic::AtomicBool::new(false),
                         metadata_gate: Mutex::new(self.metadata_gate.lock().unwrap().clone()),
+                        table_observation: Mutex::new(None),
                     });
                     let mut input = Some(ProviderMetadataCpuInput(original));
                     cpu.submit_metadata_in(&mut input)?;

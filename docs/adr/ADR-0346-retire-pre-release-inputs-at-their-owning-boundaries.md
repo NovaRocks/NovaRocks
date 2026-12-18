@@ -5,6 +5,10 @@ domain: [architecture-vocabulary, provider-spi, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0351
+    scope: "Iceberg base table column listings validate the whole definition and isolate individual load or column failures. Direct reads and retirement rules remain."
+    link: "ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md"
 partially-supersedes:
   - id: ADR-0297
     scope: "Remove migration diagnostics for retired NovaRocks keys. Preserve current names and external configuration contracts."

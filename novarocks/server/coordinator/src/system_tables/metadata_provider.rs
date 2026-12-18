@@ -20,8 +20,8 @@ use crate::system_tables::metadata_type::{JdbcColumnType, MetadataTypeName};
 use crate::system_tables::source::SystemValueRef as V;
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, INFORMATION_SCHEMA, SYSTEM_CATALOG};
 use novarocks_connector_api::connector::{
-    DiscoveredColumn, DiscoveryColumnProjection, DiscoveryProjection, DiscoveryRelationKind,
-    DiscoveryViewDomainUnavailable,
+    ConnectorOperationControl, DiscoveredColumn, DiscoveryColumnProjection, DiscoveryProjection,
+    DiscoveryRelationKind, DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable,
 };
 use novarocks_query::system_tables::{SystemTableError, SystemTableRequest};
 use novarocks_sql::system_table::SystemTableKeyValues;
@@ -533,6 +533,7 @@ impl CoordinatorSystemTableProvider {
         Ok(())
     }
 
+    // Design: ADR-0351 (docs/adr/ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md)
     async fn emit_observed(
         &self,
         batches: &mut Batches<'_>,
@@ -545,12 +546,33 @@ impl CoordinatorSystemTableProvider {
         table: DiscoveryTable,
         jdbc: bool,
     ) -> Result<(), SystemTableError> {
-        let Some(observed) = self
+        let observed = match self
             .source
             .discover_relation(catalog, schema, name, kind, projection)
-            .await?
-        else {
-            return Ok(());
+            .await
+        {
+            Ok(Some(observed)) => observed,
+            Ok(None) => return Ok(()),
+            Err(SystemTableError::Provider(error))
+                if table == DiscoveryTable::Columns
+                    && kind != Some(DiscoveryRelationKind::View) =>
+            {
+                let Some(stage) = DiscoveryTableColumnsUnavailable::stage(&error) else {
+                    return Err(error.into());
+                };
+                // Even the last observation can race the original cancellation or deadline.
+                request
+                    .context
+                    .original_operation_control()
+                    .check_active()?;
+                tracing::info!(
+                    query_id = self.source.query_id(),
+                    ?catalog, ?schema, table = ?name, ?stage,
+                    "Skipping unavailable table in column listing"
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error),
         };
         match table {
             DiscoveryTable::Relations => {

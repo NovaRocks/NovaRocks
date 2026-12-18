@@ -835,7 +835,7 @@ impl IcebergMetadataContext {
         namespace: &str,
         table: &str,
         request_context: &ConnectorRequestContext,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         self.observe_discovery_table_with_snapshots(
             namespace,
             table,
@@ -853,7 +853,7 @@ impl IcebergMetadataContext {
         table: &str,
         request_context: &ConnectorRequestContext,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         ConnectorOperationControl::check_active(request_context)?;
         let loaded = self
             .observe_table_original_with_snapshots_async(
@@ -866,6 +866,7 @@ impl IcebergMetadataContext {
             )
             .await?;
         self.scope_original_observed_table(loaded, request_context)
+            .map_err(Into::into)
     }
 
     fn scope_observed_table(
@@ -1514,7 +1515,7 @@ impl IcebergMetadataContext {
             false,
         )
         .await
-        .map_err(classified_original_error)
+        .map_err(|error| classified_original_error(error.into()))
     }
 
     async fn observe_table_original_with_snapshots_async(
@@ -1525,7 +1526,7 @@ impl IcebergMetadataContext {
         request_context: Option<&ConnectorRequestContext>,
         snapshots: crate::catalog::SnapshotLoading,
         exact_discovery: bool,
-    ) -> Result<IcebergPhysicalTable, ConnectorError> {
+    ) -> Result<IcebergPhysicalTable, crate::catalog::TableLoadError> {
         let ident = TableIdent::from_strs([namespace, table]).map_err(|error| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1552,6 +1553,7 @@ impl IcebergMetadataContext {
             request_context,
             snapshots,
         )
+        .map_err(Into::into)
     }
 
     async fn read_observation(
@@ -1559,15 +1561,17 @@ impl IcebergMetadataContext {
         target: crate::catalog::CatalogTableName,
         binding: Option<crate::access_binding::IcebergReadBinding>,
         snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<crate::loaded_table::IcebergLoadedTable, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, crate::catalog::TableLoadError> {
         match binding {
             Some(binding) => {
                 catalog
-                    .load_table_for_read_with_snapshots(target, binding, snapshots)
+                    .observe_table_for_read(target, binding, snapshots)
                     .await
             }
-            None => catalog.load_table_with_snapshots(target, snapshots).await,
+            None => catalog
+                .load_table_with_snapshots(target, snapshots)
+                .await
+                .map_err(Into::into),
         }
     }
 

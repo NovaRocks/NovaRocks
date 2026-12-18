@@ -131,7 +131,13 @@ fn table_from_document(
                 creation,
             )?
         } else {
-            super::typed_value::from_storage_field(field, nominals, integer, creation)?
+            super::typed_value::from_storage_field(
+                field,
+                nominals,
+                integer,
+                super::typed_value::StoragePurpose::Catalog,
+                creation,
+            )?
         }
         .binding;
         let name = creation.text(&field.name)?;
