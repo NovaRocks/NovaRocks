@@ -252,14 +252,13 @@ impl CoordinatorCompletionCustody {
         provider.resolve_provider_reads_typed(needs, taken).await
     }
 
-    pub(crate) async fn resolve_system_tables(
+    pub(crate) async fn resolve_write_snapshots(
         &self,
         needs: &[novarocks_sql::compiler::SystemTableSnapshotNeed],
     ) -> Result<
         Vec<novarocks_sql::compiler::SystemTableSnapshotFact>,
         novarocks_sql::compiler::SqlCompileError,
     > {
-        use novarocks_query::preparation::SystemTableSnapshotFactPort;
         let source = {
             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if state.joined || state.health.is_some() {
@@ -273,7 +272,7 @@ impl CoordinatorCompletionCustody {
                 )
             })?
         };
-        source.resolve_system_tables(needs).await
+        source.resolve_write_snapshots(needs).await
     }
 
     pub(crate) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {

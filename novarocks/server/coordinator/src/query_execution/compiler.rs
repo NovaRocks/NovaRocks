@@ -1116,7 +1116,6 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     }
-    table_bindings.seal_catalog_observations().await;
     let analyzed = provider_source
         .analyze_dml_source(
             preparation,
@@ -1165,7 +1164,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         .resolve_provider_reads(&needs, &access_sink)
         .await?;
     let system_facts = provider_source
-        .resolve_system_tables(completion.system_table_needs())
+        .resolve_write_snapshots(completion.system_table_needs())
         .await
         .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     completion
