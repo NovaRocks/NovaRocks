@@ -21,8 +21,8 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, ControlShape, PureCompileControl};
-use novarocks_sql_testkit::signed_inlist_source;
-use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals;
+use novarocks_sql_testkit::signed_inlist_source_in;
+use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals_in;
 use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
 struct Control;
@@ -35,7 +35,11 @@ impl PureCompileControl for Control {
 #[test]
 fn inlist_signed_actual_source_definitions_ordered_uses_guards_and_exact_recipe() {
     let (program, site) = compiled_signed_inlist_root(
-        &signed_inlist_source("SELECT k IN (k,-k,k) FROM t0", DataType::Int64),
+        &signed_inlist_source_in(
+            crate::fixtures::product_functions(),
+            "SELECT k IN (k,-k,k) FROM t0",
+            DataType::Int64,
+        ),
         &installed_builtin_owner_catalogue(),
     );
     let unit = program.unit(site.unit).unwrap();
@@ -98,7 +102,8 @@ fn inlist_signed_actual_original_control_codec_roundtrip_and_invalid_ordered_use
         "SELECT k IN (1,5,NULL) FROM t0",
         "SELECT k NOT IN (1,5,NULL) FROM t0",
     ] {
-        let source = sql_source_with_single_field_and_core_residuals(
+        let source = sql_source_with_single_field_and_core_residuals_in(
+            crate::fixtures::product_functions(),
             sql,
             Field::new("k", DataType::Int64, true),
         );

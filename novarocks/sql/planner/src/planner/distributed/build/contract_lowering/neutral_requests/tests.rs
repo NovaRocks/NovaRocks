@@ -351,7 +351,7 @@ fn neutral_sql_lambda_window_order_and_left_table_keep_distinct_original_channel
                             assert_eq!(actual.arguments.len(), 2);
                             assert_eq!(
                                 call.binding.overload.as_str(),
-                                "builtin.aggregate/array_agg/derived-v1"
+                                "builtin.aggregate/array_agg/(any)->derived"
                             );
                             windows += 1;
                         }
@@ -392,7 +392,7 @@ fn neutral_sql_lambda_window_order_and_left_table_keep_distinct_original_channel
             dop(),
             None,
             if window {
-                crate::functions::builtin_sql_function_catalog().snapshot()
+                sql_catalog![Text, Collection, Aggregate].snapshot()
             } else {
                 scalar::lambda_fixture_catalog()
             },
@@ -440,6 +440,7 @@ fn neutral_sql_lambda_window_order_and_left_table_keep_distinct_original_channel
 #[test]
 fn neutral_sql_partial_final_own_literal_requests_survive_fragment_pool_projection() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
         "SELECT MIN(7), MAX(9), COUNT(*) FROM orders",
     );
     let control = Control::default();
@@ -615,12 +616,14 @@ fn plan(expression: TypedExpr) -> PhysicalPlanNode {
     }
 }
 fn finish(source: &PhysicalPlanNode, control: &Control) -> Result<(), ContractLoweringError> {
+    let installation = installation![Text, Collection, Aggregate];
+
     let owner = lower_final_physical_plan(
         source,
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         scalar::policy(),
         control,
     )?
@@ -695,7 +698,7 @@ fn without_actual_canonical_source_at(
         dop(),
         None,
         Arc::clone(functions),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed![Text],
         scalar::policy(),
         control,
     )?;
@@ -768,7 +771,7 @@ fn neutral_sql_finish_draft_missing_canonical_completes_pending_ordinary_tail_an
         scalar::text("MiXeD"),
         DecimalOverflowPolicy::OutputNull,
     ));
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+    let functions = sql_catalog![Text].snapshot();
     for gate in [
         MissingCanonicalGate::FinishDraft,
         MissingCanonicalGate::NeutralTransfer,

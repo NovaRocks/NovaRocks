@@ -29,16 +29,16 @@ use novarocks_sql::compiler::{
     CatalogQualifications, CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
     SqlCompileError, SqlConstantExpressionSite, SqlExpressionConstant, SqlExpressionConstants,
     SqlPreparedDescription, SqlPreparedParameters, SqlWriteAssignmentSite, SqlWriteAssignments,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::planning::catalog::{ConnectorReadTableFacts, materialize_connector_read_table};
 use novarocks_sql::sql_mode::SqlSemanticSettings;
 
 fn describe(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     assignments: Option<&SqlWriteAssignments>,
 ) -> Result<SqlPreparedDescription, SqlCompileError> {
-    describe_with_materialized_constants(sql, assignments, None)
+    describe_with_materialized_constants(authors, sql, assignments, None)
 }
 
 #[test]
@@ -57,10 +57,11 @@ fn table_changes_describe_refuses_an_unbound_selector() {
         super::table_changes::qualifications("iceberg"),
     )
     .unwrap();
+    let authors = crate::fixtures::without_builtins();
     let Err(SqlCompileError::Analyze(error)) = capture.prepare_description_table_changes(
         &parameters,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(authors.metadata()),
+        authors,
         novarocks_sql_testkit::sql_fixture_constant_policy(),
     ) else {
         panic!("describe requires actual table_changes selectors");
@@ -70,13 +71,15 @@ fn table_changes_describe_refuses_an_unbound_selector() {
 }
 
 fn describe_with_materialized_constants(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     assignments: Option<&SqlWriteAssignments>,
     materialized_constants: Option<SqlExpressionConstants>,
 ) -> Result<SqlPreparedDescription, SqlCompileError> {
     let (preparation, parameters, session) = capture(sql)?;
-    let functions = builtin_sql_function_catalog().snapshot_with_execution(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    let functions = novarocks_sql::compiler::SqlFunctionCatalog::snapshot_with_execution(
+        authors.metadata(),
+        authors.clone(),
     );
     preparation.describe(
         &parameters,
@@ -154,7 +157,7 @@ fn ctas_description_checks_original_definition_names_before_presentation() {
         preparation.describe_ctas_source(
             &parameters,
             &session,
-            builtin_sql_function_catalog(),
+            crate::fixtures::without_builtins().metadata(),
             novarocks_sql_testkit::sql_fixture_constant_policy(),
         )
     };
@@ -178,6 +181,7 @@ fn ctas_description_checks_original_definition_names_before_presentation() {
 #[test]
 fn parameter_types_follow_the_selected_implicit_conversions() {
     let described = describe(
+        installed![Numeric],
         "SELECT CAST(? AS BIGINT), ? + BIGINT '3', ? FROM t WHERE ? OFFSET ? LIMIT ?",
         None,
     )
@@ -207,6 +211,7 @@ fn parameter_types_follow_the_selected_implicit_conversions() {
 #[test]
 fn visible_columns_keep_direct_origin_and_only_their_own_output_alias() {
     let described = describe(
+        installed![Numeric],
         r#"WITH q AS (SELECT x AS nested FROM t)
          SELECT q.nested, q.nested AS "é😀", q.*, q.nested + 1, CAST(q.nested AS BIGINT) FROM q"#,
         None,
@@ -237,7 +242,12 @@ fn visible_columns_keep_direct_origin_and_only_their_own_output_alias() {
 
 #[test]
 fn merged_using_output_does_not_claim_one_input_table() {
-    let described = describe("SELECT x AS merged FROM t a JOIN t b USING (x)", None).unwrap();
+    let described = describe(
+        installed![Value],
+        "SELECT x AS merged FROM t a JOIN t b USING (x)",
+        None,
+    )
+    .unwrap();
     assert_eq!(described.columns[0].display_name(), "merged");
     assert!(described.columns[0].aliased);
     assert_eq!(described.columns[0].origin, None);
@@ -245,7 +255,7 @@ fn merged_using_output_does_not_claim_one_input_table() {
 
 #[test]
 fn widths_come_from_the_trino_type_even_when_the_arrow_carrier_differs() {
-    let described = describe(
+    let described = describe(installed![Conversion],
         "SELECT CAST(NULL AS CHAR(4)), CAST(NULL AS VARCHAR(4)), CAST(NULL AS DECIMAL(18, 4)), CAST(NULL AS DECIMAL(19, 4)), CAST(NULL AS TIMESTAMP(3) WITH TIME ZONE), CAST(NULL AS TIMESTAMP(6) WITH TIME ZONE)",
         None,
     ).unwrap();
@@ -274,7 +284,7 @@ fn write_source_assignment_checks_do_not_infer_a_parameter_type() {
     )
     .unwrap();
     let sites = SqlWriteAssignments::try_new(Box::new([site]), &control).unwrap();
-    let described = describe("SELECT ?", Some(&sites)).unwrap();
+    let described = describe(installed![Collection], "SELECT ?", Some(&sites)).unwrap();
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
     assert_eq!(
         described.columns[0].value_type.data_type(),
@@ -286,7 +296,7 @@ fn write_source_assignment_checks_do_not_infer_a_parameter_type() {
         ("SELECT ARRAY[1]", AnalyzeErrorKind::TypeMismatch),
         ("SELECT 1, 2", AnalyzeErrorKind::TypeMismatch),
     ] {
-        let error = describe(sql, Some(&sites)).unwrap_err();
+        let error = describe(installed![Collection], sql, Some(&sites)).unwrap_err();
         let SqlCompileError::Analyze(error) = error else {
             panic!("{error:?}")
         };
@@ -322,9 +332,13 @@ fn write_source_description_retains_admitted_nominal_materialization() {
     .into();
     let site = SqlWriteAssignmentSite::try_new(0, ty, None, &control).unwrap();
     let sites = SqlWriteAssignments::try_new(Box::new([site]), &control).unwrap();
-    let description =
-        describe_with_materialized_constants("VALUES (NULL)", Some(&sites), Some(constants))
-            .unwrap();
+    let description = describe_with_materialized_constants(
+        crate::fixtures::without_builtins(),
+        "VALUES (NULL)",
+        Some(&sites),
+        Some(constants),
+    )
+    .unwrap();
     let described = &description.columns[0];
     assert_eq!(
         described.value_type.logical_type(),
@@ -335,20 +349,31 @@ fn write_source_description_retains_admitted_nominal_materialization() {
 
 #[test]
 fn description_only_defers_the_type_of_the_original_unbound_min_parameter() {
-    let described = describe("SELECT min(?) AS minimum FROM t", None).unwrap();
+    let described = describe(
+        installed![Aggregate],
+        "SELECT min(?) AS minimum FROM t",
+        None,
+    )
+    .unwrap();
     assert_eq!(described.parameters.len(), 1);
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
     assert_eq!(described.columns[0].display_name(), "minimum");
     assert_eq!(described.columns[0].value_type.data_type(), &DataType::Null);
 
-    let described = describe("SELECT min(CAST(? AS BIGINT)) AS minimum FROM t", None).unwrap();
+    let described = describe(
+        installed![Aggregate],
+        "SELECT min(CAST(? AS BIGINT)) AS minimum FROM t",
+        None,
+    )
+    .unwrap();
     assert_eq!(described.parameters[0].data_type(), &DataType::Null);
     assert_eq!(
         described.columns[0].value_type.data_type(),
         &DataType::Int64
     );
 
-    let Err(SqlCompileError::Analyze(actual_null)) = describe("SELECT min(NULL) FROM t", None)
+    let Err(SqlCompileError::Analyze(actual_null)) =
+        describe(installed![Aggregate], "SELECT min(NULL) FROM t", None)
     else {
         panic!("a real SQL NULL must take the completed type-domain check");
     };
@@ -378,6 +403,7 @@ fn prepared_execution_checks_actual_bound_values_after_unknown_description() {
         .unwrap();
         let control = SqlCompileControl::unbounded();
         let request = super::fixtures::plan_request(
+            installed![Aggregate],
             SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(query))
                 .with_prepared_parameters(Arc::new(parameters)),
             SqlCompileIntent::Query,
@@ -404,12 +430,12 @@ fn prepared_execution_checks_actual_bound_values_after_unknown_description() {
 #[test]
 fn description_keeps_refusing_known_order_keys_with_an_unbound_payload() {
     let query = "SELECT array_agg(? ORDER BY x) AS items FROM t";
-    let supported = describe(query, None).unwrap();
+    let supported = describe(installed![Aggregate], query, None).unwrap();
     assert_eq!(supported.parameters.len(), 1);
     assert_eq!(supported.parameters[0].data_type(), &DataType::Null);
 
     let query = "SELECT array_agg(? ORDER BY JSON '{}') AS items FROM t";
-    let Err(SqlCompileError::Analyze(error)) = describe(query, None) else {
+    let Err(SqlCompileError::Analyze(error)) = describe(installed![Aggregate], query, None) else {
         panic!("an unbound payload cannot hide the distinct known ORDER-key carrier");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
@@ -461,6 +487,7 @@ fn mutation_description_observes_original_assignment_root_after_valid_conversion
         (4, DataType::Int64),
     ]);
     let described = describe(
+        installed![Numeric, Value],
         "SELECT 3 AS identity, t.*, ? + BIGINT '1', (?), CAST(? AS BIGINT) FROM t WHERE x = ?",
         Some(&write),
     )
@@ -481,7 +508,7 @@ fn mutation_description_observes_original_assignment_root_after_valid_conversion
 
     let write = assignments(&[(1, DataType::Int64)]);
     assert!(matches!(
-        describe("SELECT t.*, 'x' FROM t", Some(&write)),
+        describe(installed![Value], "SELECT t.*, 'x' FROM t", Some(&write)),
         Err(SqlCompileError::Analyze(error)) if error.kind() == AnalyzeErrorKind::TypeMismatch
     ));
 }

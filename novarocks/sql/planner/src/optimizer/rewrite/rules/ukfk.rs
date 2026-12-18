@@ -723,11 +723,7 @@ fn eliminated_count_value(
 }
 
 fn is_builtin_count_binding(binding: &crate::binding::SqlFunctionBinding) -> bool {
-    // These exact identities are authored by the builtin aggregate catalogue.
-    // A same-spelling foreign aggregate is not the COUNT proof used here.
-    binding.kind == novarocks_functions::FunctionKind::Aggregate
-        && binding.function_id.as_str() == "builtin.aggregate/count/v1"
-        && binding.selected.overload.as_str() == "builtin.aggregate/count/derived-v1"
+    binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Count)
 }
 
 fn count_arguments_value(
@@ -1038,7 +1034,7 @@ mod tests {
         let left_names = HashMap::from([(ColumnId::new_for_test(1), "left_key".to_string())]);
         let right_names = HashMap::from([(ColumnId::new_for_test(2), "right_key".to_string())]);
         let control = crate::optimizer::test_optimizer_control();
-        let catalog = crate::functions::builtin_sql_function_catalog();
+        let catalog = sql_catalog![Value];
         for (operator, original_left, original_right, selected, accepted) in [
             (
                 OperatorFunction::Equal,

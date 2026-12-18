@@ -152,7 +152,8 @@ fn partitions_analysis_schema_matches_nullable_sums_and_required_count() {
                 calls: Default::default(),
             };
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let (resolved, _, _) = super::analyze(&query, &catalog, "db").unwrap();
+            let (resolved, _, _) =
+                super::analyze(sql_catalog![Value, Aggregate], &query, &catalog, "db").unwrap();
             let partition = partitioned.then(|| {
                 DataType::Struct(vec![Field::new("region", DataType::Int32, true)].into())
             });
@@ -212,7 +213,7 @@ fn partitions_generated_body_requires_exactly_one_prebound_source_and_output_dec
             wrong_token: false,
             calls: Default::default(),
         };
-        let error = super::analyze(&query, &catalog, "db").unwrap_err();
+        let error = super::analyze(sql_catalog![Aggregate], &query, &catalog, "db").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::Internal,
@@ -226,7 +227,7 @@ fn partitions_generated_body_requires_exactly_one_prebound_source_and_output_dec
         wrong_token: true,
         calls: Default::default(),
     };
-    let error = super::analyze(&query, &catalog, "db").unwrap_err();
+    let error = super::analyze(sql_catalog![Aggregate], &query, &catalog, "db").unwrap_err();
     assert_eq!(
         error.kind(),
         crate::analyze_error::AnalyzeErrorKind::Internal

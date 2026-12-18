@@ -456,8 +456,7 @@ pub(crate) fn json_object_invocation_resources<'types>(
 pub(crate) fn direct_data_slot_geometry(
     selection: Selection<'_>,
 ) -> Result<AllocationGeometry, KernelFailure> {
-    let (header, rows) =
-        crate::builtin::scalar_invocation_data::direct_slot_request_layouts(selection)?;
+    let (header, rows) = crate::scalar_invocation_data::direct_slot_request_layouts(selection)?;
     AllocationGeometry::exact(header.size()).plus(AllocationGeometry::exact(
         rows.map_or(0, |layout| layout.size()),
     ))

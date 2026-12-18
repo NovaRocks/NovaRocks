@@ -314,8 +314,15 @@ fn receiving_state_argument_contract_is_mandatory_closed_and_independent_of_phas
 }
 
 #[test]
+fn receiving_headers_accept_long_state_format() {
+    let mut definitions = definitions();
+    definitions[0].state_format = "x".repeat(1025);
+    check(&definitions, SOURCE, limits(), &Control::default()).unwrap();
+}
+
+#[test]
 fn receiving_aggregate_header_presence_kind_identity_and_duplicate_failures_are_exact() {
-    for case in 0..14 {
+    for case in 0..13 {
         let mut definitions = definitions();
         match case {
             0 => definitions[0].function_binding_id = None,
@@ -327,11 +334,10 @@ fn receiving_aggregate_header_presence_kind_identity_and_duplicate_failures_are_
             6 => definitions[0].phase = None,
             7 => definitions[0].phase = Some(wire::AggregatePhase { kind: None }),
             8 => definitions[0].state_format.clear(),
-            9 => definitions[0].state_format = "x".repeat(1025),
-            10 => definitions[0].state_format = "state with space".into(),
-            11 => definitions[0].state_format = "state|v1".into(),
-            12 => definitions[0].state_format = "state,函".into(),
-            13 => definitions[0].id = definitions[1].id,
+            9 => definitions[0].state_format = "state with space".into(),
+            10 => definitions[0].state_format = "state|v1".into(),
+            11 => definitions[0].state_format = "state,函".into(),
+            12 => definitions[0].id = definitions[1].id,
             _ => unreachable!(),
         }
         assert!(

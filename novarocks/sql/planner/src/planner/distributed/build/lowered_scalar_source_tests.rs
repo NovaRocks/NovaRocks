@@ -106,7 +106,7 @@ pub(in crate::planner::distributed::build) fn lower_call(
 ) -> TypedExpr {
     let arguments =
         [crate::analysis::function_argument(&argument, policy(), &Control::default()).unwrap()];
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Text, Collection, Aggregate]
         .resolve_scalar_binding("lower", &arguments, &Control::default())
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -197,12 +197,14 @@ pub(in crate::planner::distributed::build) fn lower_draft_with_control(
     expression: TypedExpr,
     control: &dyn PureCompileControl,
 ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
+    let installation = installation![Text, Conversion];
+
     lower_final_physical_plan(
         &emission_plan(expression),
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         control,
     )
@@ -291,7 +293,9 @@ pub(in crate::planner::distributed::build) fn lambda_fixture_catalog()
     CATALOG
         .get_or_init(|| {
             let mut builder = EngineFunctionCatalogBuilder::new();
-            novarocks_builtin_functions::contribute_builtin_functions(&mut builder).unwrap();
+            for definition in test_metadata![Text, Collection].definitions() {
+                builder.register(definition.clone()).unwrap();
+            }
             let declaration = FunctionBindingDeclaration::try_new(
                 novarocks_scalar_types::FunctionId::try_new(LAMBDA_FIXTURE_ID).unwrap(),
                 FunctionKind::Scalar,
@@ -373,6 +377,7 @@ fn bound_lambda_fixture(
 fn analyze_scalar_fixture(sql: &str) -> TypedExpr {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let (query, _, _) = crate::analyzer::analyze(
+        sql_catalog![Text, Collection, Aggregate],
         &query,
         &crate::catalog::memory::PlannerMemoryCatalog::default(),
         "default",
@@ -492,6 +497,7 @@ fn scalar_journal_real_sql_retains_same_owner_binding_and_request_loans() {
     // This goes through the real analyzer, optimizer, provider/statistics
     // completion and final draft. The table column prevents constant folding.
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Text],
         "SELECT LOWER(CAST(order_key AS VARCHAR)) AS lower_key FROM orders",
     );
     let clone = owner.clone();
@@ -648,6 +654,8 @@ fn scalar_journal_original_cast_and_nested_none_survive_constant_emission() {
 
 #[test]
 fn scalar_journal_lambda_body_call_keeps_its_actual_emission_scope() {
+    let installation = installation![Text];
+
     // Direct original visitor fixture: this tests emitter scope association,
     // not an installed HOF/optimizer or a complete fragment publication.
     let parameter_type = ValueType::new(DataType::Utf8, true);
@@ -677,8 +685,8 @@ fn scalar_journal_lambda_body_call_keeps_its_actual_emission_scope() {
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     )
@@ -808,13 +816,15 @@ fn scalar_emission_elides_strict_lower_for_typed_and_cast_null() {
 
 #[test]
 fn scalar_journal_capture_and_actual_recording_preserve_every_lowering_control_prefix() {
+    let installation = installation![Text];
+
     let success = lower_call(text("SOURCE"), DecimalOverflowPolicy::ReportError);
     let mut ordinary = success.clone();
     let ExprKind::FunctionCall { args, .. } = &mut ordinary.kind else {
         unreachable!()
     };
     args.push(text("EXTRA"));
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot();
+    let functions = crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata());
     for (expression, expected_success) in [(success, true), (ordinary, false)] {
         let source = emission_plan(expression);
         let invoke = |control: &Control| {
@@ -823,7 +833,7 @@ fn scalar_journal_capture_and_actual_recording_preserve_every_lowering_control_p
                 version(),
                 dop(),
                 functions.clone(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 policy(),
                 control,
             )

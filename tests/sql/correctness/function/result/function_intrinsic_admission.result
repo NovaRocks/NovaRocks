@@ -66,3 +66,9 @@ varchar	json	[1]	{"k":null}
 -- types	varchar(3)	varchar
 shortened	encoded
 "\"ab"	3100
+
+-- query 21
+-- types	integer	integer
+g	v
+0	7
+1	-1

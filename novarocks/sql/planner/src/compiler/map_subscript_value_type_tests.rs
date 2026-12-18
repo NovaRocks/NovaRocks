@@ -25,6 +25,8 @@ use novarocks_scalar_types::ValueLogicalType;
 
 #[test]
 fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration() {
+    let installation = installation![Collection, Conversion, Aggregate];
+
     // The input map already has the common BIGINT key type. Its value
     // declaration must survive INTEGER probes, NULL probes and aliases.
     let decimal = RenderType::Decimal {
@@ -68,8 +70,8 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {
@@ -115,6 +117,8 @@ fn public_sql_map_subscript_widens_integer_probe_and_preserves_value_declaration
 
 #[test]
 fn public_sql_empty_map_lookup_keeps_uninhabited_key_and_actual_probe() {
+    let installation = installation![Collection, Aggregate];
+
     // The installed aggregate emits an empty map for NULL keys while retaining
     // the uninhabited key type. The scalar map constructor is declaration-only.
     for (ordinal, sql) in [
@@ -140,8 +144,8 @@ fn public_sql_empty_map_lookup_keeps_uninhabited_key_and_actual_probe() {
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

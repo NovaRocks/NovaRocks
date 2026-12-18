@@ -31,7 +31,7 @@ fn collect_provider_test_needs(
         offer_predicates,
         row_mutation_match,
         &crate::analysis::scalar_effects::ScalarEffectQuery {
-            functions: Some(crate::functions::builtin_sql_function_catalog()),
+            functions: Some(sql_catalog![Identity]),
             control,
         },
     )
@@ -60,26 +60,38 @@ use crate::compiler::{
     ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact, ProviderReadPredicateFact,
     ProviderReadProperties, ProviderReadRequestBinding, SessionOptimizerSettings,
     SqlCancellationObservation, SqlCompilation, SqlCompileProgress, SqlCompileProgressError,
-    SqlFactBatch, StatisticsFact, builtin_sql_function_catalog,
+    SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
     ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
 };
 use crate::planning::dml::DmlStatisticsEvidence;
 
-pub(super) fn request(sql: &str, intent: SqlCompileIntent) -> SqlFinalPlanCompileRequest {
-    request_with_mv(sql, intent, false)
+pub(super) fn request(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    intent: SqlCompileIntent,
+) -> SqlFinalPlanCompileRequest {
+    request_with_mv(authors, sql, intent, false)
 }
 
 fn request_with_mv(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,
     mv_enabled: bool,
 ) -> SqlFinalPlanCompileRequest {
-    request_with_control(sql, intent, mv_enabled, SqlCompileControl::unbounded())
+    request_with_control(
+        authors,
+        sql,
+        intent,
+        mv_enabled,
+        SqlCompileControl::unbounded(),
+    )
 }
 
 fn request_with_control(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,
     mv_enabled: bool,
@@ -101,8 +113,8 @@ fn request_with_control(
             optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(authors.metadata()),
+        authors,
         crate::constant::test_constant_policy(),
         control,
         PipelineDopDomain {
@@ -140,8 +152,14 @@ fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
             SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
                 events.lock().unwrap().push(event);
             }));
-        let result = request_with_control(sql, SqlCompileIntent::Query, false, control)
-            .try_into_completion();
+        let result = request_with_control(
+            installed![Identity],
+            sql,
+            SqlCompileIntent::Query,
+            false,
+            control,
+        )
+        .try_into_completion();
         assert_eq!(result.is_ok(), expected.len() == 4, "{sql}");
         assert_eq!(observed.lock().unwrap().as_slice(), expected, "{sql}");
     }
@@ -736,6 +754,7 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
 
     let control = SqlCompileControl::unbounded();
     let mut request = request(
+        installed![Aggregate, Value],
         "SELECT count(*), sum(order_key) FROM orders WHERE order_key >= 199000",
         SqlCompileIntent::Query,
     );
@@ -808,7 +827,7 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
 #[test]
 fn explain_delta_projection_requests_exact_provider_window_without_private_action() {
     for (from, to) in [(0, 0), (7, 11)] {
-        let seed = request(
+        let seed = request(installed![Value],
             &format!("SELECT order_key FROM TABLE(__nr_ivm_delta('iceberg.db.orders', {from}, {to})) WHERE order_key > 0"),
             SqlCompileIntent::Explain { level: crate::explain::ExplainLevel::Verbose, analyze: false },
         ).try_into_completion().unwrap();
@@ -870,12 +889,16 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         level: crate::explain::ExplainLevel::Verbose,
         analyze: false,
     };
-    let seed = request("select count(*) from \"orders$snapshots\"", intent)
-        .with_catalog_qualifications(crate::compiler::iceberg_metadata_qualifications_for_test(
-            "iceberg",
-        ))
-        .try_into_completion()
-        .unwrap();
+    let seed = request(
+        installed![Aggregate],
+        "select count(*) from \"orders$snapshots\"",
+        intent,
+    )
+    .with_catalog_qualifications(crate::compiler::iceberg_metadata_qualifications_for_test(
+        "iceberg",
+    ))
+    .try_into_completion()
+    .unwrap();
     let mut progress = SqlCompiler::start(seed, &SqlCompileControl::unbounded()).unwrap();
     let completed = loop {
         match progress {
@@ -948,7 +971,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
 
 #[test]
 fn values_query_completes_without_an_observation_round() {
-    let seed = request("select 1", SqlCompileIntent::Query)
+    let seed = request(installed![Identity], "select 1", SqlCompileIntent::Query)
         .try_into_completion()
         .expect("completion seed");
 
@@ -962,7 +985,11 @@ fn values_query_completes_without_an_observation_round() {
 fn admitted_session_completion_uses_frozen_settings_for_expression_assignments() {
     let source = "WITH SESSION sql_mode = concat('3', '2') SELECT 1 AS a";
     let query = Box::new(novarocks_sql_parser::parser::parse_query(source).unwrap());
-    let mut admitted = request("SELECT 1 AS a", SqlCompileIntent::Query);
+    let mut admitted = request(
+        installed![Identity],
+        "SELECT 1 AS a",
+        SqlCompileIntent::Query,
+    );
     admitted.statement = SqlStatementInput::query_with_admitted_session(query);
     admitted.session.sql_semantics = crate::sql_mode::SqlSemanticSettings::default()
         .with_sql_mode(crate::sql_mode::SqlMode::from_assignment("32"));
@@ -986,7 +1013,7 @@ fn complete_root_intrinsic_fixture(
     sql: &str,
     session_mode: &str,
 ) -> super::super::SqlCompletedPlan {
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Numeric, Value], sql, SqlCompileIntent::Query);
     input.session.sql_semantics = input
         .session
         .sql_semantics
@@ -1127,6 +1154,7 @@ fn completed_plans_without_intrinsic_consumers_do_not_invent_an_allow_parameter(
 #[test]
 fn explain_uses_the_same_completion_path_and_records_only_display_intent() {
     let seed = request(
+        installed![Identity],
         "select 1",
         SqlCompileIntent::Explain {
             level: crate::explain::ExplainLevel::Verbose,
@@ -1153,9 +1181,13 @@ fn explain_uses_the_same_completion_path_and_records_only_display_intent() {
 
 #[test]
 fn external_read_cannot_complete_without_its_catalog_fact() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
 
     let progress = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
         .expect("catalog need");
@@ -1173,6 +1205,7 @@ fn completion_state_does_not_retain_initial_runtime_control() {
     let cancellation = Arc::new(NeverCancelled);
     let weak = Arc::downgrade(&cancellation);
     let seed = request_with_control(
+        installed![Identity],
         "select order_key from orders",
         SqlCompileIntent::Query,
         false,
@@ -1196,9 +1229,13 @@ fn completion_state_does_not_retain_initial_runtime_control() {
 
 #[test]
 fn catalog_resume_observes_invocation_cancellation() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let compilation = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1217,9 +1254,13 @@ fn catalog_resume_observes_invocation_cancellation() {
 
 #[test]
 fn catalog_resume_observes_invocation_deadline() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let compilation = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1294,7 +1335,7 @@ fn unsupported_caller_never_discovers_optional_mv_definitions() {
             "ERROR_IF_OVERFLOW",
         ),
     ] {
-        let mut request = request_with_mv(sql, SqlCompileIntent::Query, true);
+        let mut request = request_with_mv(installed![Identity], sql, SqlCompileIntent::Query, true);
         request.session.sql_semantics = request
             .session
             .sql_semantics
@@ -1321,6 +1362,7 @@ fn unsupported_caller_never_discovers_optional_mv_definitions() {
 #[test]
 fn analysis_failure_precedes_optional_mv_discovery() {
     let request = request_with_mv(
+        installed![Identity],
         "SELECT nonexistent FROM orders",
         SqlCompileIntent::Query,
         true,
@@ -1353,7 +1395,7 @@ fn modern_root_preserves_mv_discovery_across_query_shapes() {
             "32",
         ),
     ] {
-        let mut request = request_with_mv(sql, SqlCompileIntent::Query, true);
+        let mut request = request_with_mv(installed![Identity], sql, SqlCompileIntent::Query, true);
         request.session.sql_semantics = request
             .session
             .sql_semantics
@@ -1378,6 +1420,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
         SqlMvRewriteSourceOccurrenceFacts,
     };
     let seed = request_with_mv(
+        installed![Identity],
         "SELECT order_key FROM orders",
         SqlCompileIntent::Query,
         true,
@@ -1454,6 +1497,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
 #[test]
 fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
     let seed = request_with_mv(
+        installed![Identity],
         "select order_key from orders",
         SqlCompileIntent::Query,
         true,
@@ -1490,9 +1534,13 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
 
 #[test]
 fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let catalog = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1508,6 +1556,7 @@ fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
 #[test]
 fn self_join_preserves_two_occurrences_for_one_provider_reference() {
     let seed = request(
+        installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Query,
     )
@@ -1573,9 +1622,13 @@ fn self_join_preserves_two_occurrences_for_one_provider_reference() {
 
 #[test]
 fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let catalog = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1749,13 +1802,14 @@ fn answer_frozen_statistics(
 }
 
 pub(super) fn complete_with_exact_statistics(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,
     rows: u64,
 ) -> crate::compiler::SqlCompletedPlan {
     let catalog = incomplete(
         SqlCompiler::start(
-            request(sql, intent)
+            request(authors, sql, intent)
                 .try_into_completion()
                 .expect("completion seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -1797,7 +1851,7 @@ fn distinct_rows_topn_sequence_fixture(
             logical_type: None,
         },
     ];
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Value], sql, SqlCompileIntent::Query);
     input.dop_domain = PipelineDopDomain {
         min: 2,
         max: 2,
@@ -1925,7 +1979,7 @@ fn grouped_state_topn_sequence_fixture_with_options(
             logical_type: matches!(ordinal, 4 | 16).then_some(SqlType::LargeInt),
         })
         .collect::<Vec<_>>();
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Text, Aggregate], sql, SqlCompileIntent::Query);
     if disable_preagg {
         input
             .session
@@ -2482,11 +2536,13 @@ pub(super) fn frozen_table_statistics(plan: &novarocks_physical_plan::PhysicalPl
 fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
     for rows in [7, 13] {
         let query = complete_with_exact_statistics(
+            installed![Identity],
             "select order_key from orders",
             SqlCompileIntent::Query,
             rows,
         );
         let explain = complete_with_exact_statistics(
+            installed![Identity],
             "select order_key from orders",
             SqlCompileIntent::Explain {
                 level: crate::explain::ExplainLevel::Costs,
@@ -2545,6 +2601,7 @@ fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
 #[test]
 fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
     let completed = complete_with_exact_statistics(
+        installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Explain {
             level: crate::explain::ExplainLevel::Costs,
@@ -2574,9 +2631,13 @@ fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
 fn missing_and_source_free_statistics_are_never_fabricated() {
     let catalog = incomplete(
         SqlCompiler::start(
-            request("select order_key from orders", SqlCompileIntent::Query)
-                .try_into_completion()
-                .expect("seed"),
+            request(
+                installed![Identity],
+                "select order_key from orders",
+                SqlCompileIntent::Query,
+            )
+            .try_into_completion()
+            .expect("seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("catalog"),
@@ -2592,7 +2653,7 @@ fn missing_and_source_free_statistics_are_never_fabricated() {
     assert!(provenance[0].contains("test fixture has no statistics"));
     assert!(!provenance[0].contains("source=IcebergManifest"));
     let values = SqlCompiler::start(
-        request("select 1", SqlCompileIntent::Query)
+        request(installed![Identity], "select 1", SqlCompileIntent::Query)
             .try_into_completion()
             .expect("seed"),
         &crate::compiler::SqlCompileControl::unbounded(),
@@ -2606,6 +2667,7 @@ fn missing_and_source_free_statistics_are_never_fabricated() {
 #[test]
 fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula() {
     let mut compile_request = request(
+        installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Query,
     );
@@ -2667,6 +2729,7 @@ fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula(
 fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_provenance() {
     for supplied_width in [None, Some(20.25), Some(42.5)] {
         let mut compile_request = request(
+            installed![Value],
             "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
             SqlCompileIntent::Explain {
                 level: crate::explain::ExplainLevel::Costs,
@@ -2767,6 +2830,7 @@ fn expression_join_keys_allow_checked_arithmetic_and_casts() {
             "SELECT count(lhs.k), count(rhs.k) FROM ({source}) lhs JOIN ({source}) rhs ON {predicate}"
         );
         let request = request(
+            installed![Numeric, Value, Aggregate],
             &sql,
             SqlCompileIntent::Explain {
                 level: crate::explain::ExplainLevel::Normal,
@@ -2805,6 +2869,7 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
     ];
     for (sql, small_build) in scenarios {
         let mut compile_request = request(
+            installed![Numeric, Value, Aggregate],
             sql,
             SqlCompileIntent::Explain {
                 level: crate::explain::ExplainLevel::Costs,
@@ -2931,7 +2996,7 @@ fn m07_scalar_root_identity_survives_owned_final_completion() {
         ),
     ] {
         let progress = SqlCompiler::start(
-            request(sql, SqlCompileIntent::Query)
+            request(installed![Value, Json], sql, SqlCompileIntent::Query)
                 .try_into_completion()
                 .unwrap(),
             &crate::compiler::SqlCompileControl::unbounded(),

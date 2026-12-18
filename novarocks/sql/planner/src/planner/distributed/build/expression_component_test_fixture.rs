@@ -45,8 +45,7 @@ pub(super) fn author_component_calls(
     overflow: DecimalOverflowPolicy,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<UnitCallAuthorship, CallAuthorError> {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed![Numeric, Text, Collection, Window, Aggregate];
     let decimal_overflow = unit
         .uses()
         .values()

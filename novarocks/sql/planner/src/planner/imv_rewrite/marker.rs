@@ -495,6 +495,8 @@ mod tests {
 
     #[test]
     fn regular_query_pipeline_does_not_produce_markers() {
+        let installation = installation![Identity];
+
         use crate::optimizer::rewrite::context::RewriteContext;
         use crate::optimizer::rewrite::registry::query_rewrite_pipeline;
         // Exercise the real query rewrite pipeline (the one used by the
@@ -502,10 +504,8 @@ mod tests {
         // on a plain non-IMV plan.
         let pipeline = query_rewrite_pipeline();
         let mut ctx = RewriteContext::for_query(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
-        ctx.set_sealed_functions(
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        );
+        ctx.set_function_catalog(std::sync::Arc::new(installation.metadata().clone()));
+        ctx.set_sealed_functions(installation.clone());
         ctx.set_query_stats_input(
             crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
                 &std::collections::HashMap::new(),

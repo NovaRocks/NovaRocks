@@ -17,7 +17,7 @@
 
 //! Explicit function declarations and exact, carrier-neutral binding.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -110,6 +110,7 @@ impl<E: std::error::Error> std::error::Error for CheckedOwnerFailure<E> {}
 /// No constructor, memory authority, scope or query is retained here.
 pub struct CheckedCallEffectInput<'a> {
     catalog: &'a EngineFunctionCatalog,
+    dependencies: Option<crate::authoring::FunctionDependencies<'a>>,
     binding: &'a FunctionBindingDefinition,
     input: crate::CallEffectInput<'a>,
 }
@@ -131,8 +132,40 @@ impl<'a> CheckedCallEffectInput<'a> {
         }
         Ok(())
     }
-    pub(crate) fn catalog(&self) -> &EngineFunctionCatalog {
+    pub(crate) fn catalog(&self) -> &'a EngineFunctionCatalog {
         self.catalog
+    }
+
+    pub(crate) fn for_aggregate_preparation(
+        &self,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self, CheckedOwnerFailure<crate::KernelFailure>> {
+        let specs = self
+            .binding
+            .declaration
+            .aggregate_dependencies(&self.input.selected.overload);
+        let resolved = crate::authoring::FunctionDependencies::resolve(
+            specs,
+            self.input.request,
+            Some(self.catalog()),
+            control,
+        )
+        .map_err(CheckedOwnerFailure::Original)?;
+        Ok(Self {
+            catalog: self.catalog,
+            input: self.input,
+            binding: self.binding,
+            dependencies: Some(resolved),
+        })
+    }
+
+    /// Available only to an aggregate's preparation callback.
+    pub fn aggregate_dependencies(
+        &self,
+    ) -> Result<&crate::authoring::FunctionDependencies<'a>, crate::KernelFailure> {
+        self.dependencies.as_ref().ok_or_else(|| {
+            crate::kernel_control::invalid("aggregate dependencies require checked preparation")
+        })
     }
 
     pub(crate) fn require_catalog(
@@ -174,9 +207,9 @@ impl<'a> CheckedCallEffectInput<'a> {
         }
         Ok(())
     }
-    pub(crate) fn require_fixed_author(
+    pub fn require_fixed_author(
         &self,
-        resolver: &crate::builtin::catalogue::BuiltinScalarResolver,
+        resolver: &crate::authoring::fixed::FixedResolver,
         input: crate::CallEffectInput<'_>,
     ) -> Result<(), FunctionBindingError> {
         self.require_input(input)?;
@@ -294,6 +327,8 @@ pub struct FunctionPublicSignature {
     pub argument_types: Box<str>,
     pub return_type: Box<str>,
     pub description: Box<str>,
+    /// Shared by all public forms of this overload. Never used for execution.
+    pub deterministic: Option<bool>,
 }
 
 impl FunctionPublicSignature {
@@ -306,8 +341,31 @@ impl FunctionPublicSignature {
             argument_types: argument_types.into(),
             return_type: return_type.into(),
             description: description.into(),
+            deterministic: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AggregateOverloadFacts {
+    pub semantics: Option<crate::AggregateSemantics>,
+    pub dependencies: Vec<crate::authoring::FunctionDependency>,
+}
+
+/// Bound once at registration. A rewritten call cannot inherit meaning from a
+/// different function, overload or exchange state.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AggregateMeaning {
+    function: FunctionId,
+    overload: FunctionOverloadId,
+    state: AggregateStateFormatIdentity,
+    semantics: crate::AggregateSemantics,
+}
+
+#[derive(Clone, Debug)]
+struct AggregateDeclarationFacts {
+    meaning: Option<Arc<AggregateMeaning>>,
+    dependencies: Vec<crate::authoring::FunctionDependency>,
 }
 
 /// The original execution binding. Public signatures are a display projection.
@@ -318,6 +376,8 @@ pub struct FunctionBindingDeclaration {
     overloads: Box<[FunctionOverloadDeclaration]>,
     scalar_invocation_data: Box<[FunctionOverloadId]>,
     public_signatures: Box<[Vec<FunctionPublicSignature>]>,
+    aggregate_facts: BTreeMap<FunctionOverloadId, AggregateDeclarationFacts>,
+    distinct_dependency: Option<crate::authoring::FunctionDependency>,
 }
 
 impl PartialEq for FunctionBindingDeclaration {
@@ -428,7 +488,79 @@ impl FunctionBindingDeclaration {
             overloads: overloads.into_boxed_slice(),
             scalar_invocation_data: Box::new([]),
             public_signatures: Box::new([]),
+            aggregate_facts: BTreeMap::new(),
+            distinct_dependency: None,
         })
+    }
+
+    pub fn with_aggregate_facts(
+        mut self,
+        facts: impl IntoIterator<Item = (FunctionOverloadId, AggregateOverloadFacts)>,
+        distinct: Option<crate::authoring::FunctionDependency>,
+    ) -> Result<Self, FunctionBindingError> {
+        if self.kind != FunctionKind::Aggregate
+            || !self.aggregate_facts.is_empty()
+            || distinct
+                .as_ref()
+                .is_some_and(|target| target.kind != FunctionKind::Aggregate)
+        {
+            return Err(invalid_binding(
+                "invalid aggregate author or DISTINCT target",
+            ));
+        }
+        for (key, fact) in facts {
+            let state = self
+                .overload(&key)?
+                .aggregate
+                .as_ref()
+                .ok_or_else(|| invalid_binding("aggregate declaration requires state"))?;
+            let meaning = fact.semantics.map(|semantics| {
+                Arc::new(AggregateMeaning {
+                    function: self.function_id.clone(),
+                    overload: key.clone(),
+                    state: state.state_format.clone(),
+                    semantics,
+                })
+            });
+            let entry = AggregateDeclarationFacts {
+                meaning,
+                dependencies: fact.dependencies,
+            };
+            if self.aggregate_facts.insert(key, entry).is_some() {
+                return Err(invalid_binding("duplicate aggregate overload facts"));
+            }
+        }
+        if self.aggregate_facts.len() != self.overloads.len() {
+            return Err(invalid_binding("aggregate facts must cover every overload"));
+        }
+        self.distinct_dependency = distinct;
+        Ok(self)
+    }
+
+    pub fn distinct_dependency(&self) -> Option<&crate::authoring::FunctionDependency> {
+        self.distinct_dependency.as_ref()
+    }
+
+    pub fn aggregate_semantics(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<crate::AggregateSemantics> {
+        Some(
+            self.aggregate_facts
+                .get(overload)?
+                .meaning
+                .as_ref()?
+                .semantics,
+        )
+    }
+
+    fn aggregate_dependencies(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> &[crate::authoring::FunctionDependency] {
+        self.aggregate_facts
+            .get(overload)
+            .map_or(&[], |facts| &facts.dependencies)
     }
 
     /// Attach presentation to the exact original overloads. This carries no
@@ -454,6 +586,11 @@ impl FunctionBindingDeclaration {
         for (_, forms) in &signatures {
             let mut inputs = BTreeSet::new();
             for form in forms {
+                if form.deterministic != forms[0].deterministic {
+                    return Err(invalid_binding(
+                        "public forms disagree on overload determinism",
+                    ));
+                }
                 if form.return_type.is_empty() || !inputs.insert(&form.argument_types) {
                     return Err(invalid_binding(
                         "a public overload family repeats a signature or has no result type",
@@ -476,7 +613,7 @@ impl FunctionBindingDeclaration {
 
     /// A positive original whole-call Data fact, independent of whether this
     /// catalogue admits an installed runtime ABI. Absence proves no safety.
-    pub(crate) fn with_scalar_invocation_data_overloads(
+    pub fn with_scalar_invocation_data_overloads(
         mut self,
         identities: impl IntoIterator<Item = FunctionOverloadId>,
     ) -> Result<Self, FunctionBindingError> {
@@ -656,6 +793,7 @@ pub trait FunctionBindingResolver: Send + Sync {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ResolvedFunctionBinding {
+    pub aggregate_meaning: Option<Arc<AggregateMeaning>>,
     /// The selected owner's positive whole-call Data declaration. This is
     /// neither a row-error fact nor permission to execute a pure ABI.
     pub declared_scalar_invocation_data: bool,
@@ -671,6 +809,19 @@ pub struct ResolvedFunctionBinding {
 }
 
 impl ResolvedFunctionBinding {
+    pub fn aggregate_semantics(&self) -> Option<crate::AggregateSemantics> {
+        let meaning = self.aggregate_meaning.as_ref()?;
+        (self.kind == FunctionKind::Aggregate
+            && meaning.function == self.function_id
+            && meaning.overload == self.selected.overload
+            && self
+                .selected
+                .aggregate
+                .as_ref()
+                .is_none_or(|state| state.state_format == meaning.state))
+        .then_some(meaning.semantics)
+    }
+
     pub fn selected_comparison(&self) -> Option<novarocks_scalar_types::OperatorFunction> {
         let FunctionResultType::Scalar(result) = &self.selected.result_type else {
             return None;
@@ -688,6 +839,10 @@ impl ResolvedFunctionBinding {
     }
 }
 
+/// Validators that compare borrowed recipes without creating expected values.
+/// Implementations needing a schema creator use a concrete scoped adapter.
+pub trait BorrowedBindingResolver: FunctionBindingResolver {}
+
 /// The actual immutable binding author retained by one installed definition.
 /// Pure and scoped operations use this same carrier; the original-dynamic arm
 /// is an explicit staging boundary and grants no scoped-validation capability.
@@ -696,17 +851,10 @@ pub struct FunctionBindingResolverOwner(BindingResolverOwnerKind);
 #[derive(Clone)]
 enum BindingResolverOwnerKind {
     AuthoredScalar(Arc<crate::authoring::registration::AuthoredScalar>),
-    FixedScalar(Arc<crate::builtin::catalogue::BuiltinScalarResolver>),
-    DynamicScalar(Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>),
-    Unnest(Arc<crate::builtin::UnnestOwner>),
-    BorrowedAggregate(Arc<crate::builtin::catalogue::BuiltinAggregateResolver>),
-    BorrowedMvNumeric(Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>),
-    BorrowedMvExtremum(Arc<crate::builtin::mv_extremum_owner::MvExtremumOwner>),
-    BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
-    BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
-    BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
-    BorrowedMembership(Arc<crate::builtin::in_list_owner::InListOwner>),
-    CollectionLambda(Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>),
+    FixedScalar(Arc<crate::authoring::fixed::FixedResolver>),
+    DynamicScalar(Arc<crate::authoring::dynamic::DynamicResolver>),
+    TableProjection(Arc<crate::authoring::table::TableProjection>),
+    Borrowed(Arc<dyn BorrowedBindingResolver>),
     ParametricAggregate(Arc<ParametricAggregateBindingResolver>),
     Original(Arc<dyn FunctionBindingResolver>),
 }
@@ -721,78 +869,35 @@ impl FunctionBindingResolverOwner {
         Self(BindingResolverOwnerKind::AuthoredScalar(owner))
     }
 
-    pub(crate) fn fixed_scalar(
-        resolver: Arc<crate::builtin::catalogue::BuiltinScalarResolver>,
-    ) -> Self {
+    pub fn fixed_scalar(resolver: Arc<crate::authoring::fixed::FixedResolver>) -> Self {
         Self(BindingResolverOwnerKind::FixedScalar(resolver))
     }
-    pub(crate) fn dynamic_scalar(
-        resolver: Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>,
-    ) -> Self {
+    pub fn dynamic_scalar(resolver: Arc<crate::authoring::dynamic::DynamicResolver>) -> Self {
         Self(BindingResolverOwnerKind::DynamicScalar(resolver))
     }
-    pub(crate) fn unnest(owner: Arc<crate::builtin::UnnestOwner>) -> Self {
-        Self(BindingResolverOwnerKind::Unnest(owner))
+    pub fn table_projection(owner: Arc<crate::authoring::table::TableProjection>) -> Self {
+        Self(BindingResolverOwnerKind::TableProjection(owner))
     }
-    pub(crate) fn borrowed_aggregate(
-        owner: Arc<crate::builtin::catalogue::BuiltinAggregateResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedAggregate(owner))
-    }
-
-    pub(crate) fn borrowed_mv_extremum(
-        owner: Arc<crate::builtin::mv_extremum_owner::MvExtremumOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedMvExtremum(owner))
-    }
-    pub(crate) fn borrowed_mv_sketch(
-        owner: Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedMvSketch(owner))
-    }
-
-    pub(crate) fn borrowed_mv_signed_extremum(
-        owner: Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner))
-    }
-
-    pub(crate) fn borrowed_mv_numeric(
-        owner: Arc<crate::builtin::mv_numeric_owner::MvNumericOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedMvNumeric(owner))
-    }
-    pub(crate) fn borrowed_approximate(
-        owner: Arc<crate::builtin::approximate_owner::ApproximateBinding>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedApproximate(owner))
-    }
-    pub(crate) fn borrowed_membership(
-        owner: Arc<crate::builtin::in_list_owner::InListOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedMembership(owner))
+    pub fn borrowed<O: BorrowedBindingResolver + 'static>(owner: Arc<O>) -> Self {
+        Self(BindingResolverOwnerKind::Borrowed(owner))
     }
     pub(crate) fn parametric_aggregate(owner: Arc<ParametricAggregateBindingResolver>) -> Self {
         Self(BindingResolverOwnerKind::ParametricAggregate(owner))
     }
-    pub(crate) fn collection_lambda(
-        owner: Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::CollectionLambda(owner))
-    }
     /// Fresh FE authoring has no allocation creator. The MV state owners
     /// nevertheless require a loan from the sealed exact binding for it.
-    pub(crate) fn requires_checked_preparation(&self, overload: &FunctionOverloadId) -> bool {
+    pub(crate) fn requires_checked_preparation(
+        &self,
+        declaration: &FunctionBindingDeclaration,
+        overload: &FunctionOverloadId,
+    ) -> bool {
+        if !declaration.aggregate_dependencies(overload).is_empty() {
+            return true;
+        }
         if let BindingResolverOwnerKind::AuthoredScalar(owner) = &self.0 {
             return owner.has_dependencies(overload);
         }
-        matches!(
-            self.0,
-            BindingResolverOwnerKind::BorrowedMvNumeric(_)
-                | BindingResolverOwnerKind::BorrowedMvExtremum(_)
-                | BindingResolverOwnerKind::BorrowedMvSignedExtremum(_)
-                | BindingResolverOwnerKind::BorrowedMvSketch(_)
-        )
+        false
     }
 
     pub(crate) fn checked_binding(&self) -> Option<&Self> {
@@ -822,32 +927,11 @@ impl FunctionBindingResolverOwner {
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     BindingResolverOwnerKind::DynamicScalar(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
-                    BindingResolverOwnerKind::Unnest(owner) => owner
+                    BindingResolverOwnerKind::TableProjection(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     // These exact original validators match borrowed recipes;
                     // they create no expected FVT or collection backing.
-                    BindingResolverOwnerKind::BorrowedAggregate(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedApproximate(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedMembership(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::CollectionLambda(owner) => owner
+                    BindingResolverOwnerKind::Borrowed(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::ParametricAggregate(owner) => owner
@@ -864,15 +948,8 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::AuthoredScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::FixedScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::DynamicScalar(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::Unnest(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedAggregate(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedApproximate(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedMvNumeric(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedMembership(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::CollectionLambda(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::TableProjection(owner) => owner.as_ref(),
+            BindingResolverOwnerKind::Borrowed(owner) => owner.as_ref(),
             BindingResolverOwnerKind::ParametricAggregate(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Original(owner) => owner.as_ref(),
         }
@@ -1138,7 +1215,7 @@ impl FunctionDefinition {
         )
     }
 
-    pub(crate) fn bound_with_owner(
+    pub fn bound_with_owner(
         canonical_name: impl AsRef<str>,
         visibility: FunctionVisibility,
         declaration: FunctionBindingDeclaration,
@@ -1152,8 +1229,8 @@ impl FunctionDefinition {
             .iter()
             .filter_map(|overload| {
                 overload.aggregate.as_ref().map(|aggregate| {
-                    AggregateOverloadDeclaration::try_new(
-                        overload.identity.as_str(),
+                    AggregateOverloadDeclaration::from_identity(
+                        (&overload.identity).into(),
                         &overload.argument_pattern,
                         &aggregate.intermediate_pattern,
                         &overload.result_pattern,
@@ -1235,12 +1312,15 @@ impl EngineFunctionCatalog {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             work.step()?;
-            let definition = self.definition(name, FunctionKind::Scalar).ok_or_else(|| {
-                crate::builtin::collection_lambda::unavailable_overload(name).map_or(
-                    FunctionBindingError::UnknownFunction,
-                    FunctionBindingError::UnavailableImplementation,
-                )
-            })?;
+            let definition =
+                self.definition(name, FunctionKind::Scalar).ok_or_else(|| {
+                    match self.name_diagnostic(name) {
+                        Some(crate::NameDiagnostic::UnavailableLambda(id)) => {
+                            FunctionBindingError::UnavailableImplementation(id.clone())
+                        }
+                        _ => FunctionBindingError::UnknownFunction,
+                    }
+                })?;
             if definition.visibility == FunctionVisibility::Hidden {
                 return Err(FunctionBindingError::HiddenFunction);
             }
@@ -1351,6 +1431,30 @@ impl EngineFunctionCatalog {
         finish_binding_work(result, work)
     }
 
+    /// Select the public definition's DISTINCT dependency before considering
+    /// the ordinary logical arity (COUNT may have several DISTINCT inputs).
+    pub fn resolve_distinct_aggregate(
+        &self,
+        name: &str,
+        request: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
+        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+        let definition = self
+            .definition(name, FunctionKind::Aggregate)
+            .ok_or(FunctionBindingError::UnknownFunction)?;
+        if definition.visibility == FunctionVisibility::Hidden {
+            return Err(FunctionBindingError::HiddenFunction);
+        }
+        match exact_definition(definition)?
+            .declaration
+            .distinct_dependency()
+        {
+            Some(target) => target.resolve_validated(request, self, control),
+            None => self.resolve_bound_user(name, FunctionKind::Aggregate, request, control),
+        }
+    }
+
     pub fn resolve_bound_user(
         &self,
         name: &str,
@@ -1394,11 +1498,14 @@ impl EngineFunctionCatalog {
                 // selected target will require a conversion.
                 validate_request(kind, request, &mut work)?;
                 let binding = exact_definition(definition)?;
-                crate::builtin::window_offset_owner::binding_arguments(
-                    binding.declaration.function_id(),
-                    request.arguments,
-                    &mut work,
-                )?
+                match &binding.resolver.0 {
+                    BindingResolverOwnerKind::FixedScalar(author)
+                        if let Some(adjust) = author.rules.window_arguments =>
+                    {
+                        adjust(request.arguments, &mut work)?
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
@@ -1588,6 +1695,7 @@ impl EngineFunctionCatalog {
         )?;
         Ok(CheckedCallEffectInput {
             catalog: self,
+            dependencies: None,
             binding,
             input,
         })
@@ -1730,7 +1838,13 @@ impl EngineFunctionCatalog {
                 .ok_or(FunctionBindingError::UnknownFunction)?;
             let binding = exact_definition(definition)?;
             let overload = binding.declaration.overload(&bound.selected.overload)?;
-            if bound.kind != binding.declaration.kind || bound.semantics != overload.semantics {
+            if bound.kind != binding.declaration.kind
+                || bound.semantics != overload.semantics
+                || bound.aggregate_semantics()
+                    != binding
+                        .declaration
+                        .aggregate_semantics(&bound.selected.overload)
+            {
                 return Err(invalid_binding(
                     "frozen function kind or semantics differ from the declaration",
                 ));
@@ -1860,6 +1974,16 @@ fn select_exact_definition(
             "exact selection owner returned a different overload",
         ));
     }
+    validate_expected_result(&selected, request, work)?;
+    validate_selected_definition(binding, &selected, request, work)?;
+    Ok(selected)
+}
+
+pub(crate) fn validate_expected_result(
+    selected: &FunctionBindingSelection,
+    request: FunctionBindingRequest<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError> {
     if let Some(expected) = request.expected_result_type {
         let matches = match &selected.result_type {
             FunctionResultType::Scalar(actual) => actual
@@ -1877,8 +2001,7 @@ fn select_exact_definition(
             ));
         }
     }
-    validate_selected_definition(binding, &selected, request, work)?;
-    Ok(selected)
+    Ok(())
 }
 
 fn resolve_definition(
@@ -1900,6 +2023,11 @@ fn resolved_definition_selection(
     selected: FunctionBindingSelection,
 ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
     Ok(ResolvedFunctionBinding {
+        aggregate_meaning: binding
+            .declaration
+            .aggregate_facts
+            .get(&selected.overload)
+            .and_then(|entry| entry.meaning.clone()),
         declared_scalar_invocation_data: binding
             .declaration
             .has_scalar_invocation_data(&selected.overload)?,

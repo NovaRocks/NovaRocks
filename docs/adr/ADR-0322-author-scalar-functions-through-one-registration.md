@@ -13,7 +13,12 @@ date: 2026-12-11
 provenance:
   - "FAL-01 scalar function authoring design, revision 8"
   - "FAL-07 batch kernels and scalar catalogue design, revision 11"
+  - "discussion: 2026-12-17 builtin registration, name resolution and aggregate identity"
 code-anchors:
+  - "novarocks/scalar/functions/src/authoring/protocol.rs"
+  - "novarocks/scalar/aggregate-functions/src/registration.rs"
+  - "novarocks/scalar/mv-functions/src/aggregate.rs"
+  - "novarocks/sql/planner/src/analyzer/resolve_expr.rs"
   - "novarocks/scalar/functions/src/authoring/batch.rs"
   - "novarocks/scalar/functions/src/pure_catalogue.rs"
   - "novarocks/scalar/functions/src/authoring.rs"
@@ -50,3 +55,34 @@ code-anchors:
 ## 兼容性
 
 重载身份是冻结调用的不透明键。身份变化使依赖该键的已有聚合 MV 在刷新时以 BindingInvalidated 失效，这些 MV 需要重建。这五个试点名字的重载按新派生身份发布。FE 与 BE 按同一发布版本消费同一冻结词汇。
+
+## S5 补充裁决
+
+### 背景与执行事实
+
+同一个名字可能对应多个重载、不同调用协议和不同展示行。例如单参 `min(x)` 可以分阶段合并，`min(x, n)` 不能据此取得同样的资格。`count(*)` 和 `count(x)` 则共用一个重载，只有完整绑定能区分这两次调用。
+
+| 需要判断的事实 | 依据 |
+|---|---|
+| 名字能否用于当前调用 | SQL 从语句目录查询种类、可见性和原实参。隐藏标量可供诊断探测。纯名字诊断没有候选。 |
+| 公开展示 | 每个重载显式提供零到多行展示，公开确定性可以单独声明。优化器仍取真实效应。 |
+| 调用能否执行 | 先按原签名选型，再由当前封存核对安装与调用条件。仅声明的重载和因缺实现被排除的定义保留原拒绝。 |
+| 聚合能否拆分或维护 | 已选重载提供语义及状态契约，SQL 再逐项检查实参、精度、排序、DISTINCT 和计划结构。 |
+
+### 登记与消费规则
+
+1. **协议归属。** `register_overloads` 让每个作者按声明次序把签名、效应、可见展示、实现和变体放在一起，框架从规范签名派生重载键。控制协议按需取实参。正则调用先求源值和模式，再按需取后项，字符串族负责模式和匹配算法。集合族登记高阶调用及 UNNEST，窗口族登记专用窗口。普通聚合与窗口共用一个实现时只登记 `AggregateWindowV1`。隐藏维护函数由 MV 族登记。
+2. **语句目录。** 生产中由 Server 组装函数包。SQL、优化和 MV 消费本语句的目录。系统族登记 `current_groups()`，元数据和受检视图传递同一声明，值来自当前调用者，会话函数无需 BE 内核。普通标量与高阶重载可同名，调用协议随选定重载保留。
+3. **依赖与安装。** 内部 DISTINCT 目标和维护操作显式声明依赖。元数据选型按目标及原请求核对完整绑定。准备执行还需在本次受检封存内取得实际安装。相同身份和 ABI 不能证明实现来自该声明。受检安装和排除仍遵循 [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md)。
+4. **身份与状态。** 消费者按原字节传递重载键，作者按登记键取回变体。函数、重载和状态格式保留非空及各自的字符约束。Trino 484 的函数身份、现有计划包和 MV 编码都不要求 1024 字节上限。统计写入、局部编译和 MV 发布都保留完整身份。MV 分别保存所选重载和完整调用签名，状态解释来自原绑定。
+5. **语法与诊断。** 一元负号、空值判断和特殊语法由 SQL 解释。普通调用名 `negative`、`is_null`、`is_not_null`、`isnull`、`isnotnull`、`nvl`、`to_unix_timestamp`、`to_json` 在实参分析成功后报 `FUNCTION_NOT_FOUND`。其他名字的诊断由相应族单独登记。沿 Trino 484 的普通调用次序，逻辑重载选定后检查最多 127 个语法实参，再分析调用内排序。排序键和内部通道不占实参数，追加通道时复核原选择。
+
+按身份文本推断能力属于设计否决。同名变体会有不同阶段约束，重载键内还可能含类型参数的逗号。按展示行构造候选同样属于设计否决，会丢失可调用的特化或引入重复候选。
+
+## 接受的妥协（诚实记录）
+
+派生身份会改变目录摘要及含键的诊断。保留单一读法使旧键无法别名到新登记。升级时，依赖变化身份的聚合 MV 应在旧版删除并在新版重建。该取舍避免将未知的历史绑定解释成当前状态格式。分开登记与安装也意味着能完成选型的重载可能无法执行，调用者须保留相应的能力错误。
+
+## 何时重新评估
+
+若需要跨版本读取聚合状态或允许 FE 与 BE 使用不同版本的函数定义，先定义带版本的兼容和迁移规则。若新增调用协议改变实参求值顺序，或一个重载需要多种可独立选择的实现，重新评估声明和受检安装的对应关系。

@@ -786,7 +786,7 @@ mod tests {
                             false,
                             crate::functions::FunctionVolatility::Immutable,
                         ),
-                        volatility: crate::functions::builtin_function_volatility("state_all_zero"),
+                        volatility: sql_catalog![Mv, Aggregate].volatility("state_all_zero"),
                         name: "state_all_zero".to_string(),
                         args: (Vec::new()).into(),
                         distinct: false,

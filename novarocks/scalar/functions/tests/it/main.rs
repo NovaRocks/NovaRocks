@@ -15,23 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod aggregate_values;
-mod approximate_aggregates;
 mod byte_writer;
 mod cast;
 mod comparison;
 mod inlist;
 mod kernel_control;
-mod legacy_catalogue;
-mod listagg;
 mod registration;
 mod row_adapter;
 mod scalar_rows;
 mod time_text_cast;
 
-#[cfg(novarocks_dev_controls)]
-#[cfg(novarocks_dev_controls)]
-#[cfg(novarocks_dev_controls)]
 #[cfg(novarocks_dev_controls)]
 mod operator_functions;
 

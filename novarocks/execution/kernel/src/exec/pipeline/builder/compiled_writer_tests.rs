@@ -1612,7 +1612,7 @@ mod statistics {
     fn theta_function_set() -> Arc<SealedExecutionFunctionSet> {
         let mut builder = ExecutionFunctionSetBuilder::new();
         novarocks_functions::FunctionBundleContributor::contribute(
-            &crate::test_catalogue::LegacyBuiltinFunctions,
+            &crate::test_catalogue::AggregateFunctions,
             builder.catalog_builder_mut(),
         )
         .unwrap();

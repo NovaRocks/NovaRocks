@@ -638,24 +638,6 @@ pub(super) fn checked_into_parts(
 }
 
 #[test]
-fn incomplete_legacy_contribution_cannot_be_sealed_on_its_own() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(matches!(
-        builder.seal_pure(std::iter::empty()),
-        Err(PureCatalogError::MissingOwner(_)
-            | PureCatalogError::Binding(FunctionBindingError::MissingEffectDeclaration(_)))
-    ));
-}
-
-#[test]
-fn retired_dround_does_not_install_a_public_binding() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(builder.definition("dround", FunctionKind::Scalar).is_none());
-}
-
-#[test]
 fn metadata_without_actual_owner_and_legacy_effects_cannot_be_pure_sealed() {
     let owner = Arc::new(Owner::new(false));
     let metadata = FunctionDefinition::try_new_bound(
@@ -1318,9 +1300,28 @@ fn exact_control_intrinsic_coalesce_fresh_frozen_keeps_descriptor_and_skips_ordi
         let PreparedPureKernel::ControlIntrinsic(contract) = specialization.prepared() else {
             panic!("control ABI must return its exact intrinsic descriptor")
         };
-        let unexpected = crate::ordered_regexp::RegexpProfile::F10 {
+        #[derive(Debug)]
+        struct WrongOperation;
+        impl crate::RegexpImplementation for WrongOperation {
+            fn accepts_arity(&self, _: usize) -> bool {
+                unreachable!()
+            }
+            fn accepts_call(&self, _: &crate::FunctionCallContract) -> bool {
+                unreachable!()
+            }
+            fn start<'p>(
+                &self,
+                _: &DataType,
+                _: Arc<dyn crate::AggregateStateAllocator>,
+                _: &dyn crate::KernelEvaluationControl,
+            ) -> Result<Box<dyn crate::RegexpBatchImplementation<'p> + 'p>, KernelFailure>
+            {
+                unreachable!()
+            }
+        }
+        let unexpected = crate::ordered_regexp::RegexpProfile {
             function: contract.function_id().clone(),
-            operation: crate::builtin::regexp_count::f10::RegexpOperation::Count,
+            operation: Arc::new(WrongOperation),
         };
         assert!(
             prepared_control_call(

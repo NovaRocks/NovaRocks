@@ -166,7 +166,7 @@ fn derives_equality_across_join_key() {
     );
 
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -194,7 +194,7 @@ fn derives_equality_from_filter_group_join_key() {
     );
 
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -230,7 +230,7 @@ fn skips_equivalence_derivation_for_keys_compared_in_a_wider_domain() {
     );
 
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -268,7 +268,7 @@ fn derives_equality_when_same_column_has_different_scalar_metadata() {
     );
 
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -302,7 +302,7 @@ fn derives_or_side_filter_from_branch_equalities() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -338,7 +338,7 @@ fn derives_or_side_filter_for_different_columns_on_same_side() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1, 3]),
         &ids(&[2, 4]),
@@ -369,7 +369,7 @@ fn nondeterministic_group_does_not_hide_independent_equality_derivation() {
     );
     let nondeterministic = nondeterministic_group(&mut arena);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -401,7 +401,7 @@ fn or_branch_missing_same_side_constraint_derives_nothing() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[2]),
@@ -437,7 +437,7 @@ fn derives_range_envelope_from_or_branches() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[3]),
@@ -482,7 +482,7 @@ fn range_envelope_compares_large_int_bounds_exactly() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[3]),
@@ -517,7 +517,7 @@ fn range_envelope_compares_decimal_bounds_exactly() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[3]),
@@ -555,7 +555,7 @@ fn unsupported_range_literal_skips_range_envelope() {
 
     let or_group = group(&mut arena, or_pred);
     let derived = derive_inner_join_predicates(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Value],
         &mut arena,
         &ids(&[1]),
         &ids(&[3]),

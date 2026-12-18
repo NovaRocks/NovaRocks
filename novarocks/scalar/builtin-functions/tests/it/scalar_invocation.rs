@@ -18,6 +18,7 @@
 use arrow_schema::{DataType, Field};
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+use novarocks_collection_functions::array_projection_diagnostic_private_test_catalog;
 use novarocks_functions::ConstantPolicy;
 use novarocks_functions::ConstantValue;
 use novarocks_functions::FunctionArgument;
@@ -26,7 +27,6 @@ use novarocks_functions::FunctionKind;
 use novarocks_functions::FunctionResultType;
 use novarocks_functions::PureKernelAbi;
 use novarocks_functions::PurePreparationSource;
-use novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog;
 use novarocks_functions::testkit::CallBinding;
 use novarocks_functions::testkit::CallCase;
 use novarocks_functions::testkit::ControlEvent;
@@ -108,7 +108,9 @@ fn scalar_invocation_three_compile_causes_remain_typed_at_actual_declaration_loa
             constant: None,
         },
     ];
-    let functions = array_projection_diagnostic_private_test_catalog();
+    let functions = array_projection_diagnostic_private_test_catalog(
+        &novarocks_value_functions::ValueFunctions,
+    );
     let request = FunctionBindingRequest {
         arguments: &arguments,
         logical_argument_count: arguments.len(),

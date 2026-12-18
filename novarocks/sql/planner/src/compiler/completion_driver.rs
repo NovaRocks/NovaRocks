@@ -1603,8 +1603,11 @@ mod tests;
 pub(crate) use tests::complete_with_catalog_for_test;
 
 #[cfg(test)]
-pub(crate) fn compile_authored_aggregate_for_test(sql: &str) -> super::SqlAuthoredPhysicalPlan {
-    tests::complete_with_exact_statistics(sql, SqlCompileIntent::Query, 13).into_plan()
+pub(crate) fn compile_authored_aggregate_for_test(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> super::SqlAuthoredPhysicalPlan {
+    tests::complete_with_exact_statistics(authors, sql, SqlCompileIntent::Query, 13).into_plan()
 }
 
 #[cfg(test)]

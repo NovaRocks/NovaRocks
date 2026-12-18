@@ -335,6 +335,8 @@ fn check_merge(
 
 #[test]
 fn state_sources_grouped_topn_refuses_transported_state_without_a_rows_fallback() {
+    let installation = installation![Aggregate];
+
     fn topn(child: PhysicalPlanNode, phase: SqlTopNPhase) -> PhysicalPlanNode {
         let column = child.output_columns[0].clone();
         PhysicalPlanNode {
@@ -371,8 +373,8 @@ fn state_sources_grouped_topn_refuses_transported_state_without_a_rows_fallback(
         &plan,
         version(),
         dop(),
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         policy(),
         &control,
     );

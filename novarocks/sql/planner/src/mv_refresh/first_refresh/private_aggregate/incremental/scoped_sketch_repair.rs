@@ -237,15 +237,21 @@ fn stitch(
         value_type: value_type.clone(),
     };
     let lanes = [
-        ("touched", int(1), empty(&ints), &ints, "count"),
-        ("repaired", empty(&ints), int(1), &ints, "count"),
-        ("old_rows", column(old_rows), empty(&ints), &ints, "min"),
+        ("touched", int(1), empty(&ints), &ints, MvReduction::Count),
+        ("repaired", empty(&ints), int(1), &ints, MvReduction::Count),
+        (
+            "old_rows",
+            column(old_rows),
+            empty(&ints),
+            &ints,
+            MvReduction::Min,
+        ),
         (
             "expected_rows",
             column(expected_rows),
             empty(&ints),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         (
             "repair_demand",
@@ -257,14 +263,14 @@ fn stitch(
             ),
             empty(&ints),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         (
             "repair_rows",
             empty(&ints),
             column(&repair_columns[relation.row_count_column]),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         // The row receipt independently proves each singleton. Binary lanes
         // preserve the exact HLL bytes from each actual producer.
@@ -273,21 +279,21 @@ fn stitch(
             column(old_value),
             empty(&binary),
             &binary,
-            "any_value",
+            MvReduction::AnyValue,
         ),
         (
             "ready_sketch",
             column(ready_value),
             empty(&binary),
             &binary,
-            "any_value",
+            MvReduction::AnyValue,
         ),
         (
             "repair_sketch",
             empty(&binary),
             column(&repair_columns[state_slot]),
             &binary,
-            "any_value",
+            MvReduction::AnyValue,
         ),
     ];
     let mut reductions = Vec::new();

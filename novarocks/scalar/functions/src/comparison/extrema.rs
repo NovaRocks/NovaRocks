@@ -111,7 +111,7 @@ impl ExtremaOrder {
         }))
     }
 
-    pub(crate) fn compare(
+    pub fn compare(
         &self,
         left: (&dyn Array, usize),
         right: (&dyn Array, usize),

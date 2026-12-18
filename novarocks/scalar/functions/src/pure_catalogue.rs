@@ -980,7 +980,7 @@ impl CheckedPureInstallation {
 
 #[derive(Clone)]
 pub(crate) struct PureFunctionAttachment {
-    implementations: Arc<[PureImplementationDeclaration]>,
+    pub(super) implementations: Arc<[PureImplementationDeclaration]>,
     owner: Arc<dyn InstalledPureOwner>,
     metadata_owner: Arc<dyn PureFunctionMetadataOwner>,
     declared_only: Arc<[FunctionOverloadId]>,
@@ -1375,7 +1375,8 @@ impl<O: PureFunctionMetadataOwner + PureAggregateImplementation> PureAggregateIm
             .checked_aggregate_preparation(&input.selected.overload)
             .map(|route| route.prepare)
             .unwrap_or(O::prepare_aggregate_checked);
-        prepare(self.owner.as_ref(), input, checked, contract, control)
+        let prepared = checked.for_aggregate_preparation(control)?;
+        prepare(self.owner.as_ref(), input, &prepared, contract, control)
     }
 }
 impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation>
@@ -1409,7 +1410,8 @@ impl<O: PureFunctionMetadataOwner + PureAggregateWindowImplementation>
             .checked_aggregate_window_preparation(&input.selected.overload)
             .map(|route| route.prepare)
             .unwrap_or(O::prepare_aggregate_for_window_checked);
-        prepare(self.owner.as_ref(), input, checked, contract, control)
+        let prepared = checked.for_aggregate_preparation(control)?;
+        prepare(self.owner.as_ref(), input, &prepared, contract, control)
     }
     fn prepare_aggregate_window(
         &self,
@@ -2677,7 +2679,7 @@ impl FunctionDefinition {
 
     /// Declared signatures remain bindable even when this edition installs
     /// only a subset of the family.
-    pub(crate) fn try_new_pure_aggregate_with_declared_only<O>(
+    pub fn try_new_pure_aggregate_with_declared_only<O>(
         name: impl AsRef<str>,
         visibility: FunctionVisibility,
         owner: Arc<O>,
@@ -2706,7 +2708,7 @@ impl FunctionDefinition {
     /// One registered binding author can install distinct aggregate kernels
     /// with different lifecycle support. Both kernels use the same checked
     /// binding declaration and dispatch by the selected overload identity.
-    pub(crate) fn try_new_pure_aggregate_overloads<W, A>(
+    pub fn try_new_pure_aggregate_overloads<W, A>(
         name: impl AsRef<str>,
         visibility: FunctionVisibility,
         window: Arc<W>,
@@ -2859,13 +2861,7 @@ impl EngineFunctionCatalogBuilder {
                         crate::validate_stable_identity("checked pure support rule", version)?;
                     }
                 }
-                if entry.declaration.as_ref() != binding.declaration.as_ref()
-                    || validated
-                        .first()
-                        .is_some_and(|prior: &CheckedPureInstallation| {
-                            !Arc::ptr_eq(&prior.declaration, &entry.declaration)
-                        })
-                {
+                if !Arc::ptr_eq(&entry.declaration, &binding.declaration) {
                     return Err(installation_mismatch(
                         key,
                         "checked entries do not share the original binding author",
@@ -2874,7 +2870,6 @@ impl EngineFunctionCatalogBuilder {
                 validated.push(entry);
             }
             if let Some(first) = validated.first() {
-                binding.declaration = first.declaration.clone();
                 binding.resolver = first.binding.clone();
             }
             attachment.checked_entries = validated.into();
@@ -3042,7 +3037,9 @@ impl PureEngineFunctionCatalog {
                         return_type: &signature.return_type,
                         argument_types: &signature.argument_types,
                         kind: declaration.kind(),
-                        deterministic: overload.semantics.volatility.is_replica_deterministic(),
+                        deterministic: signature.deterministic.unwrap_or_else(|| {
+                            overload.semantics.volatility.is_replica_deterministic()
+                        }),
                         description: &signature.description,
                     })
             })
@@ -3279,7 +3276,7 @@ fn prepare_selected_with_creation<H>(
         work.flush()?;
         let requires_checked = binding
             .resolver
-            .requires_checked_preparation(&selected.overload);
+            .requires_checked_preparation(&binding.declaration, &selected.overload);
         let checked = match creation.as_mut() {
             Some(scope) => Some(catalog.check_call_effect_input_with_creator_in(
                 input,
@@ -3447,10 +3444,6 @@ mod typed_tests;
 #[cfg(test)]
 #[path = "pure_catalogue/selected_fresh_tests.rs"]
 mod selected_fresh_tests;
-
-#[cfg(test)]
-#[path = "pure_overload_declaration_tests.rs"]
-mod pure_overload_declaration_tests;
 
 #[cfg(test)]
 #[path = "pure_catalogue/checked_selection_tests.rs"]

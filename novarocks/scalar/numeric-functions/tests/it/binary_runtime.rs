@@ -42,7 +42,11 @@ fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
         NumericFunctions.contribute(&mut builder).unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
-        for definition in metadata.definitions() {
+        for definition in metadata
+            .definitions()
+            .iter()
+            .filter(|d| d.pure_definition_exclusion().is_none())
+        {
             builder.register(definition.clone()).unwrap();
         }
         builder

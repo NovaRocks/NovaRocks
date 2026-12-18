@@ -324,28 +324,25 @@ fn compile_json_path_root(
     fields: &[Field],
     function: &str,
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
-    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
+    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
     use novarocks_test_compile_to_execute::{
         compiler_results::compiler_results_with_declared_read_fields, programs::compiled_roots,
     };
 
-    let source = sql_source_with_declared_fields(sql, fields);
-    compiler_results_with_declared_read_fields(
-        &source,
-        fields,
-        &installed_builtin_owner_catalogue(),
-    )
-    .into_values()
-    .map(Result::unwrap)
-    .find_map(|program| {
-        let site = compiled_roots(&program).find_map(|(site, unit, root)| {
-            let call = unit.calls().get(&root.use_id)?.call_contract();
-            (call.function_id().as_str() == function).then_some(site)
-        })?;
-        Some((Arc::new(program), site))
-    })
-    .expect("real SQL/JSON path program")
+    let functions = shared_installed_builtin_owner_catalogue();
+    let source = sql_source_with_declared_fields_in(functions.clone(), sql, fields);
+    compiler_results_with_declared_read_fields(&source, fields, &functions)
+        .into_values()
+        .map(Result::unwrap)
+        .find_map(|program| {
+            let site = compiled_roots(&program).find_map(|(site, unit, root)| {
+                let call = unit.calls().get(&root.use_id)?.call_contract();
+                (call.function_id().as_str() == function).then_some(site)
+            })?;
+            Some((Arc::new(program), site))
+        })
+        .expect("real SQL/JSON path program")
 }
 
 fn path_text_input(ty: &DataType, inputs: Vec<Option<&str>>) -> ArrayRef {
@@ -641,8 +638,8 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
 #[test]
 fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     use arrow::{array::Int64Array, record_batch::RecordBatch};
-    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
-    use novarocks_sql_testkit::signed_inlist_source;
+    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::signed_inlist_source_in;
     use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
     let _isolated = JSON_TEST_OWNER
@@ -656,9 +653,10 @@ fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!("SELECT k IN ({candidates}) FROM t0");
+    let functions = shared_installed_builtin_owner_catalogue();
     let (program, site) = compiled_signed_inlist_root(
-        &signed_inlist_source(&sql, DataType::Int64),
-        &installed_builtin_owner_catalogue(),
+        &signed_inlist_source_in(functions.clone(), &sql, DataType::Int64),
+        &functions,
     );
     let unit = program.unit(site.unit).unwrap();
     let root = unit.root(site.root).unwrap();
@@ -721,7 +719,11 @@ fn static_path_package(
     use novarocks_physical_plan::{FragmentSink, NodeKind};
     use novarocks_test_compile_to_execute::compiler_results::source_packages;
 
-    let source = novarocks_sql_testkit::sql_source(sql, DataType::Utf8);
+    let source = novarocks_sql_testkit::sql_source_in(
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sql,
+        DataType::Utf8,
+    );
     let candidate = source_packages(&source)
         .into_values()
         .find(|package| {

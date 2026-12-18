@@ -143,7 +143,9 @@ fn source_fixture() -> SourceFixture {
     let actual = crate::test_catalogue::metadata(&[
         &novarocks_numeric_functions::NumericFunctions,
         &novarocks_string_functions::StringFunctions,
-        &crate::test_catalogue::LegacyBuiltinFunctions,
+        &novarocks_json_functions::JsonFunctions,
+        &crate::test_catalogue::AggregateFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
     ]);
     let functions = scalar_catalogue(&actual);
     let (metadata_only, _) = scalar_binding(&actual, "get_json_string", &arguments);

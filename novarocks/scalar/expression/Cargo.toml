@@ -38,6 +38,7 @@ novarocks-sql-parser.workspace = true
 arrow.workspace = true
 
 [dev-dependencies]
+novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
 novarocks-conversion-functions.workspace = true
 novarocks-json-functions.workspace = true

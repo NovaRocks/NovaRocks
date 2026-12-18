@@ -285,7 +285,7 @@ pub(crate) fn test_operator(
         }
     };
     crate::analyzer::type_optimizer_operator(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Temporal, Value],
         operator,
         [left, right],
         policy,
@@ -301,7 +301,7 @@ pub(crate) fn test_predicate(operator: OperatorFunction, operands: Vec<TypedExpr
 
     let control = crate::optimizer::test_optimizer_control();
     let policy = crate::constant::test_constant_policy();
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Numeric, Text, Value];
     let overflow = novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
     let binding = if operator == OperatorFunction::InList {
         let (probe, candidates) = operands.split_first().expect("test IN probe");

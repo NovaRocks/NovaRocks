@@ -29,13 +29,18 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
         assert_eq!(
-            private_aggregate_scoped_bigint_average_operand_column(&query, &layout)
-                .unwrap()
-                .value,
+            private_aggregate_scoped_bigint_average_operand_column(
+                sql_catalog![Numeric, Value, Mv, Aggregate],
+                &query,
+                &layout
+            )
+            .unwrap()
+            .value,
             "value"
         );
         let target = state_target(&catalog);
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Numeric, Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

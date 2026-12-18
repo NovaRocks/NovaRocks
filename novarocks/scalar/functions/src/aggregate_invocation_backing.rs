@@ -179,9 +179,9 @@ impl<T: fmt::Debug> fmt::Debug for HostShared<T> {
 }
 /// Whole original diagnostic bytes. Preparation borrows the real instance allocator.
 #[derive(Clone, Debug)]
-pub(crate) struct HostDiagnostic(HostShared<HostVec<u8, HostAggregateAllocator>>);
+pub struct HostDiagnostic(HostShared<HostVec<u8, HostAggregateAllocator>>);
 impl HostDiagnostic {
-    pub(crate) fn prepare(
+    pub fn prepare(
         allocator: &HostAggregateAllocator,
         work: &mut EvaluationCheckpoints<'_>,
         original_formatter: impl FnOnce(&mut dyn Write) -> fmt::Result,
@@ -203,11 +203,11 @@ impl HostDiagnostic {
         let bytes = writer.bytes;
         Ok(Self(HostShared::try_new(bytes, allocator.clone(), work)?))
     }
-    pub(crate) fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         // SAFETY: only fmt::Write valid UTF8 str fragments are appended during construction.
         unsafe { std::str::from_utf8_unchecked(self.0.as_slice()) }
     }
-    pub(crate) fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         self.0.block_bytes() + self.0.capacity()
     }
 }

@@ -49,7 +49,7 @@ fn captured_split_keeps_try_local_to_each_limit() {
             Arc::new(StringArray::from(vec![",", "", ":"])),
         ],
     );
-    let functions = installed(&[&Text, &Legacy]);
+    let functions = installed(&[&Text, &Collection, &Value]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     let typed = compile(
@@ -125,7 +125,7 @@ fn vector_inputs_are_coerced_before_the_original_call() {
 #[test]
 fn changing_limit_prevents_dictionary_only_reuse() {
     use arrow::array::{DictionaryArray, types::Int32Type};
-    let functions = installed(&[&Text, &Legacy]);
+    let functions = installed(&[&Text, &Collection, &Value]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     let city = DictionaryArray::<Int32Type>::try_new(

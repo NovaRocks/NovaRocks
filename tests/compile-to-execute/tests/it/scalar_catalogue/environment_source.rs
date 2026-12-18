@@ -17,9 +17,10 @@
 //! Actual SQL lexical semantic-parameter sources.
 use arrow::datatypes::DataType;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_semantics;
+use novarocks_sql_testkit::sql_source_with_semantics_in;
 pub(super) fn concat_source() -> SqlAuthoredPhysicalPlan {
-    sql_source_with_semantics(
+    sql_source_with_semantics_in(
+        crate::fixtures::product_functions(),
         "SELECT LISTAGG(CAST(k AS VARCHAR)) WITHIN GROUP (ORDER BY k) FROM fixture",
         DataType::Int64,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -27,7 +28,8 @@ pub(super) fn concat_source() -> SqlAuthoredPhysicalPlan {
 }
 pub(super) fn unix_source()
 -> Result<SqlAuthoredPhysicalPlan, novarocks_sql::compiler::SqlCompileProgressError> {
-    novarocks_sql_testkit::try_sql_source_with_declared_fields(
+    novarocks_sql_testkit::try_sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
         "SELECT FROM_UNIXTIME(CAST(k AS BIGINT)) FROM fixture",
         &[arrow::datatypes::Field::new("k", DataType::Int64, false)],
     )

@@ -215,13 +215,13 @@ impl std::error::Error for WindowInvocationData {
 /// One per real invocation, allocated before first original frame computation.
 /// The empty slot is never an error or a default source receipt.
 #[derive(Clone)]
-pub(crate) struct WindowDataSlot(HostShared<WindowDataInner>);
+pub struct WindowDataSlot(HostShared<WindowDataInner>);
 impl WindowDataSlot {
     pub(crate) fn context(&self) -> WindowInvocationContext {
         self.0.context
     }
 
-    pub(crate) fn prepare(
+    pub fn prepare(
         contract: Arc<WindowCallContract>,
         context: WindowInvocationContext,
         partition_rows: usize,
@@ -239,7 +239,7 @@ impl WindowDataSlot {
             work,
         )?))
     }
-    pub(crate) fn retained_envelope(&self) -> usize {
+    pub fn retained_envelope(&self) -> usize {
         self.0.block_bytes()
             + self
                 .0
@@ -267,7 +267,7 @@ impl WindowDataSlot {
             reservation,
         )
     }
-    pub(crate) fn publish_frame_source(
+    pub fn publish_frame_source(
         &self,
         phase: WindowInvocationPhase,
         origin: crate::WindowFrameOrigin,

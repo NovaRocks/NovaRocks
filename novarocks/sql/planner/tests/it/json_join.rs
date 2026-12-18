@@ -21,11 +21,12 @@ use novarocks_physical_plan::{
     expression_value, json_join_key_source,
 };
 use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 
 #[test]
 fn canonical_json_hash_join_uses_exact_exchange_positions_and_hides_the_keys() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Value, Json],
         "WITH l AS (SELECT json_parse(k) j FROM fixture), \
               r AS (SELECT json_parse(k) j FROM fixture) \
          SELECT l.j AS left_json, r.j AS right_json FROM l FULL JOIN r ON l.j = r.j",
@@ -91,7 +92,8 @@ fn canonical_json_hash_join_uses_exact_exchange_positions_and_hides_the_keys() {
 
 #[test]
 fn computed_json_join_operands_remain_in_the_original_pair_domain() {
-    let source = sql_source(
+    let source = sql_source_in(
+        installed![Value, Json],
         "SELECT l.k, r.k FROM fixture l JOIN fixture r ON json_parse(l.k) = json_parse(r.k)",
         DataType::Utf8,
     );

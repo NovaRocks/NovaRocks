@@ -612,12 +612,12 @@ impl<'a> AnalyzerContext<'a> {
             kind: ExprKind::Literal(LiteralValue::Int(1)),
             value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         };
-        let resolved = super::resolve_expr::resolve_aggregate_function_call_with_order(
+        let (resolved, _) = super::resolve_expr::resolve_aggregate_function_call_with_order(
             &self.binding_finalizer(),
             "max",
             false,
             std::slice::from_ref(&marker_argument),
-            &[],
+            || Ok(Vec::new()),
             self.constant_policy,
             self.purpose,
             super::resolve_expr::AggregateCallSite::Group(novarocks_sql_parser::SYNTHETIC),
@@ -2795,7 +2795,7 @@ impl<'a> AnalyzerContext<'a> {
                         ),
 
                         kind: ExprKind::FunctionCall {
-                            volatility: crate::functions::builtin_function_volatility("coalesce"),
+                            volatility: binding.semantics.volatility,
                             name: "coalesce".to_string(),
                             binding,
                             args: (args).into(),
@@ -6288,7 +6288,7 @@ mod tests {
             query,
             &catalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Numeric, Collection, Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -6340,7 +6340,7 @@ mod tests {
                 &query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Text, Value],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -6381,7 +6381,7 @@ mod tests {
                 &query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Text, Collection, Value],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -6435,7 +6435,7 @@ mod tests {
             &query,
             &catalog,
             "default",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Collection, Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -6467,7 +6467,7 @@ mod tests {
                 query,
                 &catalog,
                 "default",
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Collection, Value, Aggregate],
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )

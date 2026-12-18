@@ -74,34 +74,6 @@ fn policy() -> ConstantPolicy {
         max_library_validation_bytes: 1 << 20,
     }
 }
-fn catalogue() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut installed = Vec::new();
-    for name in ["if", "coalesce"] {
-        let definition = actual.definition(name, FunctionKind::Scalar).unwrap();
-        builder.register(definition.clone()).unwrap();
-        for signature in definition.canonical_signatures() {
-            installed.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/{name}/{signature}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/selected-v1"
-                    ))
-                    .unwrap(),
-                    abi: PureKernelAbi::ControlIntrinsicV1,
-                },
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(installed).unwrap()
-}
 // The same canonicalizing provider seam used by existing LocalCompiler tests.
 // This closes the exact private/public recipe contract, not an Iceberg service.
 struct Port;
@@ -276,10 +248,6 @@ pub fn frozen_reads_with_explicit_source_shape(
         }
     }
     reads
-}
-pub fn programs(source: &SqlAuthoredPhysicalPlan) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    let functions = catalogue();
-    programs_with_catalogue(source, &functions)
 }
 pub fn programs_with_catalogue(
     source: &SqlAuthoredPhysicalPlan,
@@ -633,11 +601,13 @@ pub fn project_input_slot_for_use(
 
 #[test]
 fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() {
-    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::sql_source_in;
     use std::error::Error;
 
-    let source = sql_source(
+    let functions = shared_installed_builtin_owner_catalogue();
+    let source = sql_source_in(
+        functions.clone(),
         "SELECT approx_distinct(k, 2.3E-2) FROM fixture.source",
         DataType::Int64,
     );
@@ -662,7 +632,6 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
         })
         .expect("fixed DOUBLE selection yields a Final package");
     let providers = providers();
-    let functions = installed_builtin_owner_catalogue();
     let compile = |package| {
         compile_fragment(
             validate_fragment_providers(Arc::new(package), &providers, &Control).unwrap(),

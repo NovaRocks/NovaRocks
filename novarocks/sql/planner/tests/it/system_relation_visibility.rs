@@ -52,6 +52,7 @@ fn declarations(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
 fn start(statement: SqlStatementInput) -> SqlCompileProgress {
     let control = SqlCompileControl::unbounded();
     let request = crate::fixtures::plan_request(
+        installed![Value],
         statement,
         SqlCompileIntent::Query,
         crate::fixtures::session(Default::default(), false),

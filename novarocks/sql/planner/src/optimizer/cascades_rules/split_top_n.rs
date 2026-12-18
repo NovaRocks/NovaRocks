@@ -345,7 +345,8 @@ mod tests {
             // The real optimizer owns the selected grouping path. Compiled
             // preaggregation can add a state budget before complete groups;
             // DISTINCT keeps Rows because it produces no aggregate state.
-            let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+            let owner =
+                crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], sql);
             let plan = owner.plan();
             let mut rows = 0;
             let mut grouped_states = 0;

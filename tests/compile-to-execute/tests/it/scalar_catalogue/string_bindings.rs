@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
     CharacterKind, CharacterType, CompileControlError, CompilePhase, PureCompileControl, ValueKind,
     ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
-use novarocks_sql::compiler::{SqlCompileControl, builtin_sql_function_catalog};
+use novarocks_sql::compiler::SqlCompileControl;
 use std::sync::Mutex;
 fn full_binding(name: &str, mask: usize) -> ResolvedFunctionBinding {
     // Exact test inputs use original declared argument types; the original
@@ -61,10 +61,11 @@ fn full_binding(name: &str, mask: usize) -> ResolvedFunctionBinding {
             constant: None,
         })
         .collect::<Vec<_>>();
-    builtin_sql_function_catalog()
-        .snapshot()
-        .resolve_scalar_binding(name, &arguments, &SqlCompileControl::unbounded())
-        .unwrap()
+    novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    )
+    .resolve_scalar_binding(name, &arguments, &SqlCompileControl::unbounded())
+    .unwrap()
 }
 
 fn replace_argument_type(
@@ -80,7 +81,9 @@ fn replace_argument_type(
 
 #[test]
 fn e08s1_string_batch_static_full_families_nullable_axes_and_original_dynamic_caps_stay_delayed() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let control = SqlCompileControl::unbounded();
     {
@@ -108,7 +111,9 @@ fn e08s1_string_batch_static_full_families_nullable_axes_and_original_dynamic_ca
 }
 #[test]
 fn e08s1_string_batch_static_exact_arity_nominal_result_and_nullability_refusal() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let control = SqlCompileControl::unbounded();
     for name in NAMES {
@@ -220,7 +225,9 @@ impl PureCompileControl for Trace {
 }
 #[test]
 fn e08s1_string_batch_static_all_three_compile_causes_keep_actual_prefix_and_original_no_work() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     for name in NAMES {
         let binding = full_binding(name, 0);

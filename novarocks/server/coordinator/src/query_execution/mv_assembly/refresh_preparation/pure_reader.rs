@@ -417,7 +417,7 @@ pub(crate) async fn frozen_refresh_aggregate_analysis(
     } else {
         crate::mv::domain::rewrite::context::first_union_branch_query(query)?
     };
-    let calls = extract_aggregate_sql_calls(&representative)?;
+    let calls = extract_aggregate_sql_calls(source.function_catalog().as_ref(), &representative)?;
     let layout = build_aggregate_layout_for_refresh_query(
         io,
         source,
@@ -450,9 +450,11 @@ async fn build_aggregate_layout_for_refresh_query(
         connector_context,
     )
     .await?;
-    let facts = visible_analysis
-        .refresh_input
-        .aggregate_layout_facts(visible_query, SqlMvAggregateLayoutScope::WholeQuery)?;
+    let facts = visible_analysis.refresh_input.aggregate_layout_facts(
+        ports.function_catalog().as_ref(),
+        visible_query,
+        SqlMvAggregateLayoutScope::WholeQuery,
+    )?;
     novarocks_sql::planning::mv_aggregate_layout::build_sql_mv_aggregate_physical_layout(&facts)
         .map_err(PreparationError::from)
 }
@@ -1041,6 +1043,7 @@ async fn prepare_coordinator_first_refresh_write(
             crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
                 io,
                 RefreshRewriteInputs {
+                    functions: source.function_catalog(),
                     connector_control: source.connector_control(),
                     storage_observation: source.storage_observation(),
                     connector_context: &connector_context,
@@ -1139,7 +1142,8 @@ async fn prepare_coordinator_first_refresh_write(
         } else {
             query.clone()
         };
-        let calls = extract_aggregate_sql_calls(&aggregate_query)?;
+        let calls =
+            extract_aggregate_sql_calls(source.function_catalog().as_ref(), &aggregate_query)?;
         // The analyzer attaches aggregate input types to a SELECT body.  A
         // top-level branch UNION has no such body, while the first branch has
         // the validated representative aggregate layout.
@@ -1411,8 +1415,14 @@ pub(crate) async fn prepare_aggregate_result(
     };
     let query = private.candidate.canonical_query();
     let write = if let Some(from) = from {
-        let artifact =
-            prepare_private_aggregate_result_window(query, &table, from, state_snapshot, layout)?;
+        let artifact = prepare_private_aggregate_result_window(
+            source.function_catalog().as_ref(),
+            query,
+            &table,
+            from,
+            state_snapshot,
+            layout,
+        )?;
         prepare_aggregate_delta_write(
             &private.result_target,
             intent,
@@ -1425,8 +1435,13 @@ pub(crate) async fn prepare_aggregate_result(
             &table.namespace,
         )?
     } else {
-        let artifact =
-            prepare_private_aggregate_result_projection(query, &table, state_snapshot, layout)?;
+        let artifact = prepare_private_aggregate_result_projection(
+            source.function_catalog().as_ref(),
+            query,
+            &table,
+            state_snapshot,
+            layout,
+        )?;
         prepare_aggregate_full_write(
             &private.result_target,
             intent,
@@ -2153,6 +2168,7 @@ async fn prepare_coordinator_incremental_write(
     if projection.publication().is_some() {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
             projection.interpretation(),
+            source.function_catalog(),
         )?;
     }
     // An incremental refresh of an aggregate view needs the same analyzed
@@ -2171,6 +2187,7 @@ async fn prepare_coordinator_incremental_write(
         crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
             io,
             RefreshRewriteInputs {
+                functions: source.function_catalog(),
                 rebuild_layout: None,
                 connector_control: source.connector_control(),
                 storage_observation: source.storage_observation(),

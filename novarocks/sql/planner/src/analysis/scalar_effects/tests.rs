@@ -48,7 +48,7 @@ fn explicit_cast(source: TypedExpr, target: DataType) -> TypedExpr {
 
 fn query(control: &dyn PureCompileControl) -> ScalarEffectQuery<'_> {
     ScalarEffectQuery {
-        functions: Some(crate::functions::builtin_sql_function_catalog()),
+        functions: Some(sql_catalog![Numeric, Temporal, Value, Conversion, System]),
         control,
     }
 }
@@ -205,7 +205,7 @@ fn checked_division_and_internal_assertions_are_deterministic() {
     assert!(!checked.has_internal_assertion);
 
     let selected = crate::functions::bind_assert_true(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, System],
         &[novarocks_functions::FunctionArgument::Value {
             value_type: FunctionValueType::new(DataType::Boolean, true),
             constant: None,

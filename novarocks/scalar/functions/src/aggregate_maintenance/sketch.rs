@@ -23,7 +23,7 @@ use crate::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure,
     aggregate_host_allocator::HostAggregateAllocator,
     aggregate_scalar::{BinaryResultBuilder, ScalarWork},
-    builtin::{
+    aggregate_values::{
         aggregate_hll_core::{self as legacy, HllPayloadRecipe, HllRawState, HllWork},
         approx_distinct_kernel::{ApproxDistinctState, ApproxProfile},
     },
@@ -108,7 +108,7 @@ impl AggregateSketchProgram {
         value: &crate::FunctionValueType,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
-        crate::builtin::approx_distinct_kernel::ApproxProfile::admits(value, work)
+        crate::aggregate_values::approx_distinct_kernel::ApproxProfile::admits(value, work)
     }
 
     /// Maximum bytes of one durable Trino sketch for this original selected
@@ -283,7 +283,7 @@ impl AggregateSketchState {
         result
     }
 
-    pub(crate) fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> usize {
         match &self.sketch {
             Sketch::Trino { state, .. } => state.retained_bytes(),
             Sketch::Legacy(state) => {
@@ -310,7 +310,7 @@ impl AggregateSketchState {
         super::observed(control, |work| self.encode_into(output, work))
     }
 
-    pub(crate) fn append_signed_insertions(
+    pub fn append_signed_insertions(
         &self,
         output: &mut BinaryResultBuilder,
         control: &dyn KernelEvaluationControl,

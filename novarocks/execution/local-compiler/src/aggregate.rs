@@ -396,13 +396,7 @@ pub(crate) fn lower_call<H>(
             argument_types.push(value.data_type().clone());
             work.step()?;
         }
-        let overload =
-            AggregateOverloadIdentity::try_new(function.overload.as_str()).map_err(|error| {
-                FragmentCompileError::Owner {
-                    phase: "aggregate overload identity",
-                    error: novarocks_failure_types::SharedFailureCause::new(error),
-                }
-            })?;
+        let overload = AggregateOverloadIdentity::from(&function.overload);
         work.flush()?;
         Some(ResolvedAggregateSignature {
             overload,

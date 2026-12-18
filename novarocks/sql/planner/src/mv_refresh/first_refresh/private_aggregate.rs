@@ -34,7 +34,7 @@ use crate::{
     binding::{AggregateArgumentSource, PlanBindingAuthority, SqlFunctionBinding},
     column_id::ColumnRefFactory,
     common::{OutputColumn, group_representative::ambiguous_group_representative},
-    compiler::{SqlCompileError, SqlMvContentApplyTarget},
+    compiler::{SqlCompileError, SqlFunctionCatalog, SqlMvContentApplyTarget},
     mv_refresh::VisibleAggregateOutput,
     planner::{
         imv_rewrite::action_column::ImvActionColumn,
@@ -54,6 +54,7 @@ use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionId, FunctionKind, FunctionResultType,
     MvExtremumKernel, MvNumericKernel, PureEngineFunctionCatalog,
 };
+use novarocks_functions::{AggregateSemantics, MvReduction};
 use novarocks_scalar_types::{
     DecimalOverflowPolicy, FunctionValueType, PureCompileControl, ValueKind,
 };
@@ -178,13 +179,14 @@ impl SqlMvPrivateAggregatePlanAvailability {
 /// actual admitted calls. Provider window and preservation facts are checked
 /// separately against the corresponding captured bindings.
 pub fn private_aggregate_plan_availability(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> SqlMvPrivateAggregatePlanAvailability {
     use SqlMvPrivateAggregatePlanAvailability::{Complete, CompleteAndIncremental, Unsupported};
 
     if matches!(query.body.as_ref(), ast::SetExpr::SetOperation(_)) {
-        return if branch_union::complete_shape(query, layout).is_ok() {
+        return if branch_union::complete_shape(functions, query, layout).is_ok() {
             Complete
         } else {
             Unsupported
@@ -203,7 +205,7 @@ pub fn private_aggregate_plan_availability(
     {
         return Unsupported;
     }
-    let Some((calls, _)) = complete_select_shape(select, layout, relation, 0) else {
+    let Some((calls, _)) = complete_select_shape(functions, select, layout, relation, 0) else {
         return Unsupported;
     };
     let table = select
@@ -227,6 +229,7 @@ pub fn private_aggregate_plan_availability(
 }
 
 fn complete_select_shape(
+    functions: &dyn SqlFunctionCatalog,
     select: &ast::Select,
     layout: &SqlMvAggregateStateTableLayout,
     relation: &crate::planning::mv_aggregate_layout::SqlMvAggregateStateRelation,
@@ -245,7 +248,7 @@ fn complete_select_shape(
         return None;
     }
     let Ok((keys, calls, visible)) =
-        crate::planning::mv::classify_private_aggregate_select_outputs(select)
+        crate::planning::mv::classify_private_aggregate_select_outputs(functions, select)
     else {
         return None;
     };
@@ -254,20 +257,14 @@ fn complete_select_shape(
         || calls.iter().zip(&relation.calls).any(|(raw, bound)| {
             !can_build_call(bound)
                 || !(matches!(
-                    (raw.function, bound.ordinary.function.as_str()),
-                    (AggregateFunctionKind::Count, "builtin.aggregate/count/v1")
-                        | (AggregateFunctionKind::Sum, "builtin.aggregate/sum/v1")
-                        | (AggregateFunctionKind::Avg, "builtin.aggregate/avg/v1")
-                        | (
-                            AggregateFunctionKind::BoolAnd,
-                            "builtin.aggregate/bool_and/v1"
-                        )
-                        | (
-                            AggregateFunctionKind::BoolOr,
-                            "builtin.aggregate/bool_or/v1"
-                        )
-                        | (AggregateFunctionKind::Min, "builtin.aggregate/min/v1")
-                        | (AggregateFunctionKind::Max, "builtin.aggregate/max/v1")
+                    (raw.function, bound.contract.semantics()),
+                    (AggregateFunctionKind::Count, AggregateSemantics::Count)
+                        | (AggregateFunctionKind::Sum, AggregateSemantics::Sum)
+                        | (AggregateFunctionKind::Avg, AggregateSemantics::Average)
+                        | (AggregateFunctionKind::BoolAnd, AggregateSemantics::And)
+                        | (AggregateFunctionKind::BoolOr, AggregateSemantics::Or)
+                        | (AggregateFunctionKind::Min, AggregateSemantics::Min)
+                        | (AggregateFunctionKind::Max, AggregateSemantics::Max)
                 ) || (raw.function == AggregateFunctionKind::CountDistinct
                     && stores_original_result(bound))
                     || (raw.function == AggregateFunctionKind::ApproxCountDistinct
@@ -292,19 +289,21 @@ fn complete_select_shape(
 /// Check the narrow executable COUNT(DISTINCT BIGINT) repair shape. The
 /// application separately proves and binds the exact source and T endpoints.
 pub fn private_aggregate_distinct_repair_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
-    private_aggregate_distinct_repair_operand_column(query, layout).is_some()
+    private_aggregate_distinct_repair_operand_column(functions, query, layout).is_some()
 }
 
 /// Return the direct operand of the exact repair shape. A name at this
 /// boundary still needs the original resolved source field identity.
 pub fn private_aggregate_distinct_repair_operand_column(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> Option<ast::Ident> {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete()
         || !incremental::admits_scoped_distinct_layout(layout)
     {
         return None;
@@ -316,7 +315,8 @@ pub fn private_aggregate_distinct_repair_operand_column(
     if source.query_period.is_some() || source.branch.is_some() || select.selection.is_some() {
         return None;
     }
-    let (groups, calls, _) = crate::planning::mv::classify_aggregate_select_outputs(select).ok()?;
+    let (groups, calls, _) =
+        crate::planning::mv::classify_aggregate_select_outputs(functions, select).ok()?;
     let [call] = calls.as_slice() else {
         return None;
     };
@@ -339,10 +339,11 @@ pub fn private_aggregate_distinct_repair_operand_column(
 /// Return the direct input field of one reproducible ordinary BIGINT AVG.
 /// The refresh application establishes the exact provider field separately.
 pub fn private_aggregate_scoped_bigint_average_operand_column(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> Option<ast::Ident> {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete()
         || !incremental::admits_scoped_bigint_average_layout(layout)
     {
         return None;
@@ -354,7 +355,8 @@ pub fn private_aggregate_scoped_bigint_average_operand_column(
     if source.query_period.is_some() || source.branch.is_some() || select.selection.is_some() {
         return None;
     }
-    let (groups, calls, _) = crate::planning::mv::classify_aggregate_select_outputs(select).ok()?;
+    let (groups, calls, _) =
+        crate::planning::mv::classify_aggregate_select_outputs(functions, select).ok()?;
     let [call] = calls.as_slice() else {
         return None;
     };
@@ -392,10 +394,11 @@ fn has_exact_incremental_operands(
 /// Check the executable signed extrema repair shape for a single source.
 /// The application separately establishes the exact source window and cost.
 pub fn private_aggregate_scoped_extrema_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete()
         || !incremental::admits_scoped_extrema_layout(layout)
     {
         return false;
@@ -407,7 +410,8 @@ pub fn private_aggregate_scoped_extrema_available(
         .from
         .as_ref()
         .and_then(crate::planning::mv::plain_table);
-    let Ok((groups, calls, _)) = crate::planning::mv::classify_aggregate_select_outputs(select)
+    let Ok((groups, calls, _)) =
+        crate::planning::mv::classify_aggregate_select_outputs(functions, select)
     else {
         return false;
     };
@@ -429,10 +433,11 @@ pub fn private_aggregate_scoped_extrema_available(
 /// Private integral extrema can share the signed producer after the
 /// application proves an insert-only window bound to the original source.
 pub fn private_aggregate_append_only_extrema_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete() {
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete() {
         return false;
     }
     let (ast::SetExpr::Select(select), [relation]) =
@@ -444,7 +449,9 @@ pub fn private_aggregate_append_only_extrema_available(
         .from
         .as_ref()
         .and_then(crate::planning::mv::plain_table);
-    let Ok((_, calls, _)) = crate::planning::mv::classify_aggregate_select_outputs(select) else {
+    let Ok((_, calls, _)) =
+        crate::planning::mv::classify_aggregate_select_outputs(functions, select)
+    else {
         return false;
     };
     plain.is_some_and(|(table, _)| table.query_period.is_none() && table.branch.is_none())
@@ -462,11 +469,12 @@ pub fn private_aggregate_append_only_extrema_available(
 /// One BIGINT Trino sketch with a direct INTEGER or BIGINT group key,
 /// eligible only for a separately certified insert-only window.
 pub fn private_aggregate_append_only_sketch_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
     use crate::planning::mv::AggregateInput;
-    if !private_aggregate_plan_availability(query, layout).can_build_complete()
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete()
         || !sketch::supports_append_layout(layout)
     {
         return false;
@@ -479,7 +487,7 @@ pub fn private_aggregate_append_only_sketch_available(
         .as_ref()
         .and_then(crate::planning::mv::plain_table);
     let Ok((groups, calls, _)) =
-        crate::planning::mv::classify_private_aggregate_select_outputs(select)
+        crate::planning::mv::classify_private_aggregate_select_outputs(functions, select)
     else {
         return false;
     };
@@ -495,10 +503,11 @@ pub fn private_aggregate_append_only_sketch_available(
 /// The exact signed HLL path shares the append author's shape but
 /// consumes a provider-qualified Difference where negative rows are possible.
 pub fn private_aggregate_scoped_sketch_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
-    private_aggregate_append_only_sketch_available(query, layout)
+    private_aggregate_append_only_sketch_available(functions, query, layout)
 }
 
 fn stores_original_result(call: &SqlMvAggregateStateCall) -> bool {
@@ -517,25 +526,33 @@ fn can_build_call(call: &SqlMvAggregateStateCall) -> bool {
 }
 
 pub fn prepare_private_aggregate_state_build(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     pin: &SqlMvSnapshotPin,
     layout: &SqlMvAggregateStateTableLayout,
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<SqlMvFirstRefreshArtifact, String> {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete() {
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete() {
         return Err("private aggregate state build has no exact admitted producer".into());
     }
     if matches!(query.body.as_ref(), ast::SetExpr::SetOperation(_)) {
-        return branch_union::prepare_build(query, pin, layout, current_catalog, current_database);
+        return branch_union::prepare_build(
+            functions,
+            query,
+            pin,
+            layout,
+            current_catalog,
+            current_database,
+        );
     }
     let has_exact_aggregate_fan_in =
-        fan_in::private_aggregate_fan_in_incremental_available(query, layout);
+        fan_in::private_aggregate_fan_in_incremental_available(functions, query, layout);
     let mut query = query.clone();
     let ast::SetExpr::Select(select) = query.body.as_mut() else {
         return Err("aggregate state build requires a supported bound SELECT shape".into());
     };
-    prepare_state_select(select, layout, 0)?;
+    prepare_state_select(functions, select, layout, 0)?;
     let query = pin_state_sql(&query, pin, current_catalog, current_database)?;
     let mut artifact = SqlMvFirstRefreshArtifact::from_physical(MvFirstRefreshPhysicalQuery {
         query: Box::new(query),
@@ -553,12 +570,13 @@ pub fn prepare_private_aggregate_state_build(
 }
 
 fn prepare_state_select(
+    functions: &dyn SqlFunctionCatalog,
     select: &mut ast::Select,
     layout: &SqlMvAggregateStateTableLayout,
     key_offset: usize,
 ) -> Result<(), String> {
     let (keys, aggregates, visible) =
-        crate::planning::mv::classify_private_aggregate_select_outputs(select)?;
+        crate::planning::mv::classify_private_aggregate_select_outputs(functions, select)?;
     let relation = relation(layout).map_err(|error| error.to_string())?;
     if keys.len() + key_offset != relation.group_keys.len()
         || aggregates.len() != relation.calls.len()
@@ -590,15 +608,17 @@ fn prepare_state_select(
 }
 
 pub fn prepare_private_aggregate_result_projection(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     state_table: &TableIdentity,
     state_snapshot: i64,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> Result<SqlMvFirstRefreshArtifact, String> {
-    prepare_private_aggregate_result(query, state_table, state_snapshot, layout, None)
+    prepare_private_aggregate_result(functions, query, state_table, state_snapshot, layout, None)
 }
 
 pub fn prepare_private_aggregate_result_window(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     state_table: &TableIdentity,
     from: i64,
@@ -609,6 +629,7 @@ pub fn prepare_private_aggregate_result_window(
         return Err("private state change window requires two distinct exact snapshots".into());
     }
     prepare_private_aggregate_result(
+        functions,
         query,
         state_table,
         to,
@@ -622,6 +643,7 @@ pub fn prepare_private_aggregate_result_window(
 }
 
 fn prepare_private_aggregate_result(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     state_table: &TableIdentity,
     state_snapshot: i64,
@@ -630,10 +652,10 @@ fn prepare_private_aggregate_result(
 ) -> Result<SqlMvFirstRefreshArtifact, String> {
     let visible_outputs = match query.body.as_ref() {
         ast::SetExpr::Select(select) => {
-            crate::planning::mv::classify_private_aggregate_select_outputs(select)?.2
+            crate::planning::mv::classify_private_aggregate_select_outputs(functions, select)?.2
         }
         ast::SetExpr::SetOperation(_) => {
-            branch_union::complete_shape(query, layout)?.visible_outputs
+            branch_union::complete_shape(functions, query, layout)?.visible_outputs
         }
         _ => return Err("aggregate result projection requires an admitted complete shape".into()),
     };
@@ -1183,16 +1205,14 @@ fn numeric_finish(
         numeric_input_witness(call)?,
     ];
     let arguments = kernel_args(&args);
-    let (name, kernel) = match call.ordinary.function.as_str() {
-        "builtin.aggregate/sum/v1" => ("__mv_sum_finish", MvNumericKernel::SumFinalize),
-        "builtin.aggregate/avg/v1" => (
+    let (name, kernel) = match call.contract.semantics() {
+        AggregateSemantics::Sum => ("__mv_sum_finish", MvNumericKernel::SumFinalize),
+        AggregateSemantics::Average => (
             "__mv_avg_decimal_finish",
             MvNumericKernel::AvgDecimalFinalize,
         ),
-        "builtin.aggregate/bool_and/v1" => {
-            ("__mv_bool_and_finish", MvNumericKernel::BoolAndFinalize)
-        }
-        "builtin.aggregate/bool_or/v1" => ("__mv_bool_or_finish", MvNumericKernel::BoolOrFinalize),
+        AggregateSemantics::And => ("__mv_bool_and_finish", MvNumericKernel::BoolAndFinalize),
+        AggregateSemantics::Or => ("__mv_bool_or_finish", MvNumericKernel::BoolOrFinalize),
         _ => return Err(invalid("private numeric result has no exact finalizer")),
     };
     let binding = kernel
@@ -1281,8 +1301,8 @@ fn project_result(
                         .calls
                         .get(ordinal)
                         .ok_or_else(|| invalid("private group state call is absent"))?;
-                    match call.ordinary.function.as_str() {
-                        name if name == "builtin.aggregate/count/v1"
+                    match call.contract.semantics() {
+                        name if name == AggregateSemantics::Count
                             || stores_original_result(call) =>
                         {
                             let [slot] = call.columns.as_slice() else {
@@ -1290,10 +1310,10 @@ fn project_result(
                             };
                             column(&storage[*slot])
                         }
-                        "builtin.aggregate/sum/v1"
-                        | "builtin.aggregate/avg/v1"
-                        | "builtin.aggregate/bool_and/v1"
-                        | "builtin.aggregate/bool_or/v1" => numeric_finish(
+                        AggregateSemantics::Sum
+                        | AggregateSemantics::Average
+                        | AggregateSemantics::And
+                        | AggregateSemantics::Or => numeric_finish(
                             call,
                             &storage,
                             relation.row_count_column,
@@ -1301,7 +1321,7 @@ fn project_result(
                             overflow,
                             control,
                         )?,
-                        name if name == sketch::TRINO_APPROX_DISTINCT => {
+                        AggregateSemantics::ApproximateDistinct { .. } => {
                             let [slot] = call.columns.as_slice() else {
                                 return Err(invalid("private sketch has a different state width"));
                             };
@@ -1313,7 +1333,7 @@ fn project_result(
                                 control,
                             )?
                         }
-                        "builtin.aggregate/min/v1" | "builtin.aggregate/max/v1" => {
+                        AggregateSemantics::Min | AggregateSemantics::Max => {
                             let [slot, ..] = call.columns.as_slice() else {
                                 return Err(invalid("private extremum has no value component"));
                             };
@@ -1549,8 +1569,8 @@ fn build_state_branch(
             additional.extend(proof.reductions);
             continue;
         }
-        match call.ordinary.function.as_str() {
-            name if name == "builtin.aggregate/count/v1" || stores_original_result(call) => {
+        match call.contract.semantics() {
+            name if name == AggregateSemantics::Count || stores_original_result(call) => {
                 let [slot] = call.columns.as_slice() else {
                     return Err(invalid("private stored result has the wrong width"));
                 };
@@ -1558,13 +1578,13 @@ fn build_state_branch(
                 // It can also be the original source of group cardinality.
                 output[*slot] = Some(column(decl));
             }
-            name @ ("builtin.aggregate/sum/v1"
-            | "builtin.aggregate/avg/v1"
-            | "builtin.aggregate/bool_and/v1"
-            | "builtin.aggregate/bool_or/v1"
-            | "builtin.aggregate/min/v1"
-            | "builtin.aggregate/max/v1"
-            | sketch::TRINO_APPROX_DISTINCT) => {
+            name @ (AggregateSemantics::Sum
+            | AggregateSemantics::Average
+            | AggregateSemantics::And
+            | AggregateSemantics::Or
+            | AggregateSemantics::Min
+            | AggregateSemantics::Max
+            | AggregateSemantics::ApproximateDistinct { .. }) => {
                 let mut arguments = arguments.to_vec();
                 if let Some(accuracy) = &call.sketch_accuracy {
                     arguments[1] = sketch::accuracy_expression(accuracy);
@@ -1580,31 +1600,31 @@ fn build_state_branch(
                 };
                 let catalogue = installed.metadata();
                 let (name, binding) = match name {
-                    "builtin.aggregate/sum/v1" => (
+                    AggregateSemantics::Sum => (
                         "__mv_sum_state",
                         MvNumericKernel::SumState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/avg/v1" => (
+                    AggregateSemantics::Average => (
                         "__mv_avg_decimal_state",
                         MvNumericKernel::AvgDecimalState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/bool_and/v1" => (
+                    AggregateSemantics::And => (
                         "__mv_bool_and_state",
                         MvNumericKernel::BoolAndState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/bool_or/v1" => (
+                    AggregateSemantics::Or => (
                         "__mv_bool_or_state",
                         MvNumericKernel::BoolOrState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/min/v1" => (
+                    AggregateSemantics::Min => (
                         "__mv_min_state",
                         MvExtremumKernel::MinState.bind(catalogue, request, control),
                     ),
-                    "builtin.aggregate/max/v1" => (
+                    AggregateSemantics::Max => (
                         "__mv_max_state",
                         MvExtremumKernel::MaxState.bind(catalogue, request, control),
                     ),
-                    sketch::TRINO_APPROX_DISTINCT => (
+                    AggregateSemantics::ApproximateDistinct { .. } => (
                         novarocks_functions::MvSketchKernel::TrinoBuild.name(),
                         sketch::bind(
                             novarocks_functions::MvSketchKernel::TrinoBuild,

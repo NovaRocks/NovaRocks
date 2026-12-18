@@ -30,6 +30,8 @@ use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
 
 fn probe(predicate: &str) -> DeleteAbsorption {
+    let installation = installation![Numeric, Value];
+
     let control = SqlCompileControl::unbounded();
     let request = SqlDmlCatalogPreparation::try_new(
         SqlStatementInput::parsed_query(test_query(&format!(
@@ -79,8 +81,8 @@ fn probe(predicate: &str) -> DeleteAbsorption {
     let analysis = request
         .analyze(
             &[fact],
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
         )
         .unwrap();

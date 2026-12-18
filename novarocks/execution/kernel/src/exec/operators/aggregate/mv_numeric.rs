@@ -242,7 +242,7 @@ mod tests {
             constant: None,
         }];
         let binding =
-            crate::test_catalogue::installed(&[&crate::test_catalogue::LegacyBuiltinFunctions])
+            crate::test_catalogue::installed(&[&crate::test_catalogue::AggregateFunctions])
                 .metadata()
                 .resolve_bound_trusted(
                     "sum",

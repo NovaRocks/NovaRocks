@@ -16,6 +16,10 @@
 // under the License.
 
 use super::{MayRaise, Profile, Public, fixed, invalid_argument};
+use novarocks_concat::{
+    ConcatLength, concat_length_observed, concat_ws_length_observed, emit_concat_observed,
+    emit_concat_ws_observed,
+};
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError, KernelDiagnostic,
     KernelFailure, ScalarCallContract,
@@ -25,10 +29,6 @@ use novarocks_functions::{
             ByteWriter, Bytes, RowFailure, RowFunction, RowResult, RowWork, Text, TextPreflight,
             TextValue, TextWriter, Variadic, VariadicBytes, VariadicText,
         },
-    },
-    builtin::string_concat_core::{
-        ConcatLength, concat_length_observed, concat_ws_length_observed, emit_concat_observed,
-        emit_concat_ws_observed,
     },
     character_value::{fixed_char_padding, fixed_char_width},
 };

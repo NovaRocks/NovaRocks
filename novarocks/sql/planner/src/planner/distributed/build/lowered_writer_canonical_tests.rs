@@ -138,7 +138,7 @@ fn authored(
             targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
         },
         functions,
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed![Identity],
         crate::constant::test_constant_policy(),
         control,
     )?
@@ -424,7 +424,7 @@ fn writer_rejects_foreign_catalogue_and_returned_state_domain_without_retagging_
     let unknown = authored(
         &source,
         &auxiliary,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
+        sql_catalog![Identity].snapshot(),
         &Control::default(),
     );
     assert!(
@@ -443,7 +443,7 @@ fn writer_rejects_foreign_catalogue_and_returned_state_domain_without_retagging_
         matches!(bad, Err(ContractLoweringError::InvalidWrite {detail}) if detail == "canonical writer state differs from its original auxiliary slot")
     );
     for rejected_catalogue in [
-        crate::functions::builtin_sql_function_catalog().snapshot(),
+        sql_catalog![Identity].snapshot(),
         Arc::new(WrongStateCatalog { inner: functions }) as Arc<dyn SqlFunctionCatalog>,
     ] {
         let baseline = Control::default();
@@ -538,6 +538,8 @@ enum LicensedWriterProjectionFixture {
 }
 
 fn assert_licensed_nested_writer_projection(mode: LicensedWriterProjectionFixture) {
+    let installation = installation![Identity];
+
     use crate::analysis::{ExprKind, TypedExpr};
     use novarocks_catalog_types::schema::ColumnDef;
     use novarocks_connector_types::ConnectorWriteFieldToken;
@@ -619,8 +621,8 @@ fn assert_licensed_nested_writer_projection(mode: LicensedWriterProjectionFixtur
             auxiliary: &auxiliary,
             targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
         },
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         crate::constant::test_constant_policy(),
         &control,
     )

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
-    builtin::{
+    aggregate_values::{
         aggregate_extrema::{ExtremaOperation, ExtremaValue, compare_extrema, read},
         aggregate_extrema_utf8::{compare as compare_bytes, maintenance_bytes},
     },

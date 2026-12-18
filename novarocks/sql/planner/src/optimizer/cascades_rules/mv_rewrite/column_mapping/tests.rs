@@ -594,7 +594,7 @@ fn resolved_scalar_call(
     let args = vec![col_ref(source)];
     let binding = crate::binding::SqlFunctionBinding::resolve_for_plan(
         crate::optimizer::BINDING_AUTHORITY,
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric],
         "abs",
         &args,
         policy,
@@ -625,7 +625,7 @@ fn resolved_ordered_aggregate(
 ) -> TypedExpr {
     let args = vec![col_ref(source)];
     let resolved = crate::functions::resolve_sql_aggregate_binding(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Aggregate],
         "array_agg",
         &args,
         &order_by,

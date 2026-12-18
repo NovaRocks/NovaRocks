@@ -172,7 +172,7 @@ pub struct Signature {
     pub(crate) nested_rule: Option<NestedRule>,
     pub(crate) operations: Vec<(TypePath, NestedOperation)>,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
-    pub(crate) omit_public_signature: bool,
+    pub(crate) public_forms: Option<Vec<crate::FunctionPublicSignature>>,
     compact_public_arguments: bool,
     pub(crate) explicit_result_layout: bool,
     pub(crate) exact_inputs: bool,
@@ -194,7 +194,7 @@ impl Signature {
             requirement: None,
             nested_rule: None,
             operations: Vec::new(),
-            omit_public_signature: false,
+            public_forms: None,
             compact_public_arguments: false,
             explicit_result_layout: false,
             exact_inputs: false,
@@ -253,7 +253,12 @@ impl Signature {
     /// Keep this ordinary specialization callable without listing a SQL form.
     /// This is presentation only and does not change the canonical identity.
     pub fn omit_public_signature(&mut self) {
-        self.omit_public_signature = true;
+        self.public_forms = Some(Vec::new());
+    }
+
+    /// Override the generated display with the author's complete form group.
+    pub fn set_public_forms(&mut self, forms: Vec<crate::FunctionPublicSignature>) {
+        self.public_forms = Some(forms);
     }
 
     /// Preserve compact argument lists in existing public metadata. Whitespace
@@ -1209,7 +1214,7 @@ fn declared_collection_with_construction<E>(
     )?;
     FunctionValueType::try_from_value(semantic, layout).map_err(Into::into)
 }
-pub(crate) fn declared_list(
+pub fn declared_list(
     item: &FunctionValueType,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
@@ -1320,8 +1325,8 @@ pub(crate) fn declared_map_layout_with_construction<E>(
     let layout = DataType::Map(creation.field("entries", fields, false)?, sorted);
     declared_collection_with_construction(kind, layout, nullable, creation)
 }
-#[cfg(test)]
-pub(crate) fn declared_struct(
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn declared_struct(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {

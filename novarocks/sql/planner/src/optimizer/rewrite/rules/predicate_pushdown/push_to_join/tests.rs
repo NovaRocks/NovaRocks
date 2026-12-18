@@ -117,7 +117,7 @@ fn scan(alias: &str, cols: &[(&str, u32)]) -> OptExpr {
 
 fn make_ctx(arena: ScalarArena) -> RewriteContext<'static> {
     let mut ctx = RewriteContext::for_query(std::iter::empty::<String>());
-    ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+    ctx.set_function_catalog(sql_catalog![Numeric, Value].snapshot());
     ctx.set_scalar_arena(Rc::new(RefCell::new(arena)));
     ctx
 }

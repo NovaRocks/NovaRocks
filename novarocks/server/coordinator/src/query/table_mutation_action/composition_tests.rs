@@ -318,20 +318,18 @@ impl Fixture {
             cancellation: self.query_cancellation.clone(),
             first_thread: Mutex::new(None),
         });
+        use crate::fixtures::functions::Collection;
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[&Collection]);
         let context = PropertyCpuContext {
             current_database: "atomic".into(),
             sql_semantics: Default::default(),
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
+            interpreter: Arc::new(interpreter),
             control: SqlCompileControl::new(None, witness.clone()),
             scope: self.scope.clone(),
             window: self.window.as_ref().unwrap().clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
+            functions,
             policy: crate::application::test_constant_policy(),
         };
         let source = self.planning.as_ref().unwrap().clone();
@@ -431,6 +429,10 @@ impl Fixture {
         let pin = self.host.acquire_current(&self.key.instance_id).unwrap();
         assert_eq!(pin.binding().incarnation(), self.key.incarnation);
         let command = self.command.as_ref().unwrap().clone();
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &crate::fixtures::functions::Identity,
+            ]);
         let input = TrinoTablePropertyCpuInput {
             source: Arc::from(sql),
             syntax: TrinoTablePropertySyntax::Set(properties),
@@ -439,12 +441,12 @@ impl Fixture {
             context: PropertyCpuContext {
                 current_database: "atomic".into(),
                 sql_semantics: Default::default(),
-                interpreter: Arc::new(crate::query_execution::required_constant_eval::test_required_constant_interpreter()),
+                interpreter: Arc::new(interpreter),
                 control: SqlCompileControl::unbounded(),
                 scope: self.scope.clone(),
                 window: self.window.as_ref().unwrap().clone(),
                 catalog: Arc::new(RwLock::new(Default::default())),
-                functions: Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
+                functions,
                 policy: crate::application::test_constant_policy(),
             },
         };

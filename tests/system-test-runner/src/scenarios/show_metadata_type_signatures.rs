@@ -99,6 +99,9 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
         let (columns, rows) = query(actor, full)?;
         ensure!(!rows.is_empty(), "{full} produced no visible candidates");
         check_widths(&columns, &rows)?;
+        if full == "SHOW FUNCTIONS" {
+            check_public_forms(&rows)?;
+        }
         let (filtered, _) = query(actor, filter)?;
         ensure!(
             filtered == columns,
@@ -158,6 +161,51 @@ fn probe_show_signatures(actor: &TrinoClient) -> Result<()> {
         "{final_page}"
     );
     ensure!(final_page.get("nextUri").is_none());
+    Ok(())
+}
+
+fn check_public_forms(rows: &[Value]) -> Result<()> {
+    for (name, args, result) in [
+        ("count", "", "bigint"),
+        ("count", "T", "bigint"),
+        ("json_scalar", "varchar(x)", "json"),
+        ("json_scalar", "decimal(p,s)", "json"),
+        ("approx_percentile", "bigint, double, double", "bigint"),
+        ("is_nan", "real", "boolean"),
+        ("is_nan", "double", "boolean"),
+        ("is_nan", "number", "boolean"),
+    ] {
+        ensure!(
+            rows.iter()
+                .filter(|row| row[0] == name && row[2] == args && row[1] == result)
+                .count()
+                == 1,
+            "Expected one public form of {name}({args}) returning {result}"
+        );
+    }
+    for row in rows {
+        let name = row[0].as_str().context("SHOW FUNCTIONS name")?;
+        let args = row[2].as_str().context("SHOW FUNCTIONS argument types")?;
+        ensure!(
+            !matches!(
+                name,
+                "cosh" | "version" | "format" | "assert_true" | "group_concat" | "string_agg"
+            ),
+            "Unexpected public function {name}({args})"
+        );
+        if name == "approx_percentile" {
+            ensure!(
+                args.split(", ").count() < 4,
+                "Declared-only percentile became public: {args}"
+            );
+        }
+        if name == "is_nan" {
+            ensure!(
+                matches!(args, "real" | "double" | "number"),
+                "Unexpected public specialization: {args}"
+            );
+        }
+    }
     Ok(())
 }
 

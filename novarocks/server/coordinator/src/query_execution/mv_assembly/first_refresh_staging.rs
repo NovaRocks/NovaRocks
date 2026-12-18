@@ -232,6 +232,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
     }
     let mut rewrite =
         crate::mv::domain::refresh::rewrite_context::build_neutral_refresh_rewrite_context(
+            ports.function_catalog(),
             Arc::new(facts.mv_definition.clone()),
             facts.rebuild_layout.clone(),
             facts.pin.clone(),

@@ -205,6 +205,8 @@ pub(crate) fn optimize_with_test_table_statistics(
     mv_candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
     settings: &options::SessionOptimizerSettings,
 ) -> Result<OptimizedOperatorNode, String> {
+    let installation = installation![Value, Window, Aggregate];
+
     // Test fixture adapter for planner tests that construct unbound scans.
     // Production query planning always uses `optimize` with query-scoped
     // connector evidence.
@@ -219,8 +221,8 @@ pub(crate) fn optimize_with_test_table_statistics(
         PhysicalPropertySet::gather(),
         OptimizerEnvironment::new(
             &settings,
-            crate::functions::test_function_catalog_snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            std::sync::Arc::new(installation.metadata().clone()),
+            installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
@@ -237,6 +239,8 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
     root_distribution: DistributionSpec,
     settings: &options::SessionOptimizerSettings,
 ) -> Result<OptimizedOperatorNode, String> {
+    let installation = installation![Value, Aggregate];
+
     // Test fixture adapter; see `optimize_with_test_table_statistics`.
     let root_required = PhysicalPropertySet {
         distribution: root_distribution,
@@ -253,8 +257,8 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
         root_required,
         OptimizerEnvironment::new(
             &settings,
-            crate::functions::test_function_catalog_snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            std::sync::Arc::new(installation.metadata().clone()),
+            installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
@@ -1487,6 +1491,8 @@ mod is_known_rule_name_tests {
 
     #[test]
     fn optimizer_selects_cheaper_exact_or_mv_candidate() {
+        let installation = installation![Value];
+
         let base_a = int_col(1, "a");
         let base_b = int_col(2, "b");
         let base_v = int_col(3, "v");
@@ -1604,8 +1610,8 @@ mod is_known_rule_name_tests {
                 &without_constant_folding(
                     crate::optimizer::options::SessionOptimizerSettings::default(),
                 ),
-                crate::functions::test_function_catalog_snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                std::sync::Arc::new(installation.metadata().clone()),
+                installation.clone(),
                 novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 test_optimizer_control(),
             ),
@@ -1806,7 +1812,8 @@ mod is_known_rule_name_tests {
         let sql = "SELECT k1 FROM t1";
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
         let (resolved, cte_registry, mut factory) =
-            crate::analyzer::analyze(query, &MinimalCatalog, "default").expect("analyze");
+            crate::analyzer::analyze(sql_catalog![Identity], query, &MinimalCatalog, "default")
+                .expect("analyze");
         let logical = crate::planner::plan_query(
             resolved,
             cte_registry,
@@ -1943,8 +1950,13 @@ mod is_known_rule_name_tests {
             ORDER BY region, amount DESC
         ";
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
-        let (resolved, cte_registry, mut factory) =
-            crate::analyzer::analyze(query, &RankingCatalog, "default").expect("analyze");
+        let (resolved, cte_registry, mut factory) = crate::analyzer::analyze(
+            sql_catalog![Window, Value],
+            query,
+            &RankingCatalog,
+            "default",
+        )
+        .expect("analyze");
         let logical = crate::planner::plan_query(
             resolved,
             cte_registry,
@@ -1952,7 +1964,8 @@ mod is_known_rule_name_tests {
             crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
         )
         .expect("plan query");
-        let mut scalars = crate::optimizer::scalar::ScalarArena::new();
+        let mut scalars =
+            crate::optimizer::scalar::ScalarArena::with_test_catalog(sql_catalog![Value, Window]);
         let opt_plan = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
             &logical,
             &mut scalars,
@@ -2056,9 +2069,13 @@ mod is_known_rule_name_tests {
 
         // parse → analyze
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse must succeed");
-        let (resolved, cte_registry, mut factory) =
-            crate::analyzer::analyze(query, &MinimalCatalog, "default")
-                .expect("analyze with apply framework must succeed");
+        let (resolved, cte_registry, mut factory) = crate::analyzer::analyze(
+            sql_catalog![Aggregate, Value],
+            query,
+            &MinimalCatalog,
+            "default",
+        )
+        .expect("analyze with apply framework must succeed");
 
         // plan_query: turns the ApplyScalarSpec into LogicalPlanKind::Apply.
         let plan = crate::planner::plan_query(

@@ -19,7 +19,7 @@
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_physical_plan::{NodeKind, RuntimeFilterDomain, TopNReduction};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::{sql_source, sql_source_with_declared_fields};
+use novarocks_sql_testkit::{sql_source_in, sql_source_with_declared_fields_in};
 use std::sync::Arc;
 
 fn grouped_state_topns(source: &SqlAuthoredPhysicalPlan) -> usize {
@@ -60,8 +60,8 @@ fn membership_filters(source: &SqlAuthoredPhysicalPlan) -> usize {
 fn grouped_topn_completed_plan_uses_only_installed_keys() {
     let sql = "SELECT k, COUNT(*) AS n FROM fixture.source \
                GROUP BY k ORDER BY k LIMIT 1";
-    let accepted = sql_source(sql, DataType::Int64);
-    let rejected = sql_source(sql, DataType::Float64);
+    let accepted = sql_source_in(installed![Aggregate], sql, DataType::Int64);
+    let rejected = sql_source_in(installed![Aggregate], sql, DataType::Float64);
     // Positive selection must be observed; an unselected optimization is not
     // evidence for this pair. The source fixture has Missing statistics.
     assert!(
@@ -76,7 +76,8 @@ fn ordered_filter_completed_plan_omits_nested_scan_payload() {
     let sql = "SELECT k, COUNT(a) AS n FROM fixture.source \
                GROUP BY k ORDER BY k LIMIT 1";
     let compile = |payload| {
-        sql_source_with_declared_fields(
+        sql_source_with_declared_fields_in(
+            installed![Aggregate],
             sql,
             &[
                 Field::new("k", DataType::Utf8, false),
@@ -104,8 +105,13 @@ fn ordered_filter_completed_plan_requires_an_installed_timestamp_key() {
     // Zero-call grouping is deduplication: PushDownTopNToPreAgg rejects it.
     // The ordinary Global ordered-filter route therefore remains eligible.
     let sql = "SELECT k FROM fixture.source GROUP BY k ORDER BY k LIMIT 1";
-    let accepted = sql_source(sql, DataType::Timestamp(TimeUnit::Microsecond, None));
-    let rejected = sql_source(
+    let accepted = sql_source_in(
+        crate::fixtures::without_builtins(),
+        sql,
+        DataType::Timestamp(TimeUnit::Microsecond, None),
+    );
+    let rejected = sql_source_in(
+        crate::fixtures::without_builtins(),
         sql,
         DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
     );
@@ -122,8 +128,8 @@ fn membership_completed_plan_requires_a_canonical_key_schema() {
     // the fixture's Missing-statistics source without changing session policy.
     let sql = "SELECT p.k FROM fixture.probe AS p \
                JOIN (SELECT k FROM fixture.build LIMIT 1) AS b ON p.k = b.k";
-    let accepted = sql_source(sql, DataType::Int64);
-    let rejected = sql_source(sql, DataType::Binary);
+    let accepted = sql_source_in(installed![Value], sql, DataType::Int64);
+    let rejected = sql_source_in(installed![Value], sql, DataType::Binary);
     assert!(
         membership_filters(&accepted) > 0,
         "the admitted key must retain membership RF"
@@ -136,7 +142,7 @@ fn collection_overloads_keep_independent_array_and_map_result_types() {
     let sql = "SELECT concat(ARRAY[k], k) AS a, concat('a', 'b') AS s, \
                cardinality(ARRAY[k]) AS list_count, cardinality(map(ARRAY[k], ARRAY[k])) AS map_count, \
                element_at(ARRAY[k], CAST(-1 AS BIGINT)) AS element FROM fixture.source";
-    let source = sql_source(sql, DataType::Int64);
+    let source = sql_source_in(installed![Text, Collection], sql, DataType::Int64);
     let result = source.original_public_result_declaration().unwrap();
     let fields = result.fields();
     let DataType::List(item) = fields[0].ty.data_type() else {

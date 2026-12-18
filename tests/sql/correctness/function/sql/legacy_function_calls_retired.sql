@@ -95,3 +95,53 @@ SELECT assert_true(TRUE);
 -- query 20
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT assert_true(FALSE, 'internal check');
+
+-- query 21
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT negative(1);
+
+-- query 22
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT is_null(1);
+
+-- query 23
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT is_not_null(1);
+
+-- query 24
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT isnull(1) WHERE false;
+
+-- query 25
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT isnotnull(1);
+
+-- query 26
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT nvl(1,2);
+
+-- query 27
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT to_unix_timestamp('x');
+
+-- query 28
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT to_json(1);
+
+-- query 29
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT assert_true(TRUE) OVER ();
+
+-- query 30
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT assert_true(missing_col, x -> x);

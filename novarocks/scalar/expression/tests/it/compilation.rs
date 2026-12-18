@@ -2073,7 +2073,7 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         PureCallPreparation, ScopedExpressionEffects,
     };
     let catalog = crate::catalogue::scalar_subset(
-        &crate::catalogue::bundle_metadata(&[&crate::catalogue::Legacy]),
+        &crate::catalogue::bundle_metadata(&[&crate::catalogue::Collection]),
         &["__array_struct_subfield"],
     );
     let source_type = ValueType::new(

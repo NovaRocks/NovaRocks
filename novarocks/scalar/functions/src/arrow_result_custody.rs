@@ -238,7 +238,7 @@ pub(crate) fn custody_typed_node_metadata_upper_bound(
 
 /// ONE table-metadata arithmetic for actual ArrayData and borrowed source facts.
 /// It is a conservative pinned-Arrow envelope, never a capacity grant.
-pub(crate) fn custody_node_metadata_upper_bound(
+pub fn custody_node_metadata_upper_bound(
     data_buffers: usize,
     has_nulls: bool,
     children: usize,
@@ -604,8 +604,8 @@ fn wrap_data<C: Send + Sync + 'static>(
     Ok((data, has_custody_buffer))
 }
 
-pub(crate) struct RetainedArrowResult {
-    pub(crate) values: ArrayRef,
+pub struct RetainedArrowResult {
+    pub values: ArrayRef,
     pub(crate) original_carrier_stock: usize,
     pub(crate) retained_envelope: usize,
 }
@@ -631,7 +631,7 @@ pub(crate) fn retain_result_backing(
 
 /// Same custody author, with a single typed host block and no failure journal.
 /// The supplied allocator is dedicated to this direct custody path.
-pub(crate) fn retain_result_backing_direct(
+pub fn retain_result_backing_direct(
     original: ArrayRef,
     charge: OpaqueRetainedCharge,
     reservation: &mut OpaqueReservation,

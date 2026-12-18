@@ -2988,6 +2988,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-aggregate-functions"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-schema",
+ "arrow-select",
+ "hashbrown 0.14.5",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "novarocks-value-arrays",
+ "serde_json",
+]
+
+[[package]]
 name = "novarocks-arrow-batch-codec"
 version = "0.1.0"
 dependencies = [
@@ -3030,6 +3049,7 @@ dependencies = [
  "arrow-buffer",
  "arrow-schema",
  "arrow-select",
+ "novarocks-aggregate-functions",
  "novarocks-collection-functions",
  "novarocks-conversion-functions",
  "novarocks-failure-types",
@@ -3042,6 +3062,7 @@ dependencies = [
  "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
@@ -3129,15 +3150,24 @@ dependencies = [
 name = "novarocks-collection-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-buffer",
+ "arrow-cast",
  "arrow-data",
  "arrow-schema",
+ "arrow-select",
+ "hashbrown 0.14.5",
+ "novarocks-concat",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
  "novarocks-value-arrays",
 ]
+
+[[package]]
+name = "novarocks-concat"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-config-declaration"
@@ -3246,16 +3276,18 @@ dependencies = [
  "hex",
  "loom",
  "mime",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",
- "novarocks-builtin-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
+ "novarocks-conversion-functions",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution",
@@ -3267,12 +3299,14 @@ dependencies = [
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-iceberg",
+ "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-logical-execution",
  "novarocks-memory",
  "novarocks-mv",
  "novarocks-native-adapter",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
@@ -3288,10 +3322,12 @@ dependencies = [
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
+ "novarocks-string-functions",
  "novarocks-table-maintenance",
  "novarocks-trino-http",
  "novarocks-user-error",
  "novarocks-value-arrays",
+ "novarocks-value-functions",
  "novarocks-workload-control",
  "once_cell",
  "parquet",
@@ -3358,6 +3394,7 @@ dependencies = [
  "futures",
  "hashbrown 0.14.5",
  "hex",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
  "novarocks-cluster-types",
@@ -3392,6 +3429,7 @@ dependencies = [
  "novarocks-test-compile-to-execute",
  "novarocks-value-arrays",
  "novarocks-value-functions",
+ "novarocks-window-functions",
  "novarocks-workload-control",
  "once_cell",
  "prometheus",
@@ -3425,6 +3463,7 @@ name = "novarocks-expression"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "novarocks-aggregate-functions",
  "novarocks-collection-functions",
  "novarocks-constant-types",
  "novarocks-conversion-functions",
@@ -3664,10 +3703,13 @@ dependencies = [
 name = "novarocks-json-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-schema",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -3678,6 +3720,8 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
+ "novarocks-aggregate-functions",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -3692,6 +3736,7 @@ dependencies = [
  "novarocks-physical-plan",
  "novarocks-scalar-types",
  "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
@@ -3701,6 +3746,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "bytes",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -3752,7 +3798,7 @@ dependencies = [
  "arrow-schema",
  "bytes",
  "hex",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-connector-api",
@@ -3762,6 +3808,7 @@ dependencies = [
  "novarocks-query",
  "novarocks-scalar-types",
  "novarocks-sql",
+ "novarocks-sql-testkit",
  "prost 0.13.5",
  "prost-build",
  "protoc-bin-vendored",
@@ -3780,6 +3827,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -3796,6 +3844,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -3832,6 +3881,7 @@ dependencies = [
  "novarocks-transport-io",
  "novarocks-value-arrays",
  "novarocks-value-functions",
+ "novarocks-window-functions",
  "novarocks-worker",
  "novarocks-worker-decisions",
  "once_cell",
@@ -3961,9 +4011,10 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -3974,7 +4025,10 @@ dependencies = [
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-json-functions",
  "novarocks-logical-execution",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-process-stop",
  "novarocks-result-render",
@@ -3984,6 +4038,7 @@ dependencies = [
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
  "novarocks-user-error",
+ "novarocks-value-functions",
  "novarocks-workload-control",
  "serde",
  "serde_json",
@@ -4173,24 +4228,34 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
  "novarocks-catalog-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
  "novarocks-iceberg-functions",
+ "novarocks-json-functions",
  "novarocks-local-program",
+ "novarocks-mv-functions",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-string-functions",
+ "novarocks-system-functions",
+ "novarocks-temporal-functions",
  "novarocks-user-error",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
  "recursive",
  "serde",
  "sha2 0.10.9",
@@ -4251,7 +4316,6 @@ name = "novarocks-sql-testkit"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-builtin-functions",
  "novarocks-catalog-types",
  "novarocks-connector-types",
  "novarocks-expression-types",
@@ -4280,7 +4344,9 @@ dependencies = [
 name = "novarocks-string-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "base64 0.22.1",
  "hex",
@@ -4289,8 +4355,12 @@ dependencies = [
  "icu_normalizer",
  "md-5 0.10.6",
  "mur3",
+ "novarocks-concat",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "regex-syntax",
  "sha1 0.10.6",
  "sha2 0.10.9",
@@ -4534,6 +4604,21 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
  "rand 0.8.8",
+]
+
+[[package]]
+name = "novarocks-window-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-schema",
+ "arrow-select",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]

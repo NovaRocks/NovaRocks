@@ -2996,7 +2996,7 @@ pub(crate) mod tests {
             RelationEffectContext, SemanticParameters,
         };
         let original =
-            crate::test_catalogue::metadata(&[&crate::test_catalogue::LegacyBuiltinFunctions]);
+            crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -3011,8 +3011,10 @@ pub(crate) mod tests {
                 function: FunctionId::try_new("builtin.aggregate/count/v1").unwrap(),
                 kind: FunctionKind::Aggregate,
                 implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new("builtin.aggregate/count/derived-v1")
-                        .unwrap(),
+                    overload: FunctionOverloadId::try_new(
+                        "builtin.aggregate/count/()->i64 | (any)->i64",
+                    )
+                    .unwrap(),
                     implementation: PureImplementationId::try_new(
                         "builtin.aggregate/count/selected-v1",
                     )

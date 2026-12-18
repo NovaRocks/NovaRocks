@@ -19,7 +19,7 @@ use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{
     Distribution, HashJoinCondition, JoinDistribution, NodeKind, expression_value,
 };
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
 #[test]
 fn mixed_join_keys_keep_both_input_positions_and_only_public_outputs() {
@@ -27,7 +27,8 @@ fn mixed_join_keys_keep_both_input_positions_and_only_public_outputs() {
         "l.k = r.k AND CAST(l.s AS BIGINT) = r.v",
         "CAST(l.s AS BIGINT) = r.v AND l.k = r.k",
     ] {
-        let source = sql_source_with_declared_fields(
+        let source = sql_source_with_declared_fields_in(
+            installed![Value],
             &format!(
                 "SELECT l.k AS left_key, l.s, r.k AS right_key, r.v FROM fixture l FULL JOIN fixture r ON {predicate}"
             ),

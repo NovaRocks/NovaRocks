@@ -26,7 +26,9 @@ use crate::{
 fn private_distinct_repair_prices_a_direct_bound_shape_only() {
     let (query, _, layout) =
         fixture_with_sql(r#"SELECT k, count(DISTINCT "value") AS n FROM ice.db.fact GROUP BY k"#);
-    let operand = private_aggregate_distinct_repair_operand_column(&query, &layout).unwrap();
+    let operand =
+        private_aggregate_distinct_repair_operand_column(sql_catalog![Aggregate], &query, &layout)
+            .unwrap();
     assert_eq!(operand.value, "value");
     assert!(operand.quoted);
     for sql in [
@@ -36,7 +38,9 @@ fn private_distinct_repair_prices_a_direct_bound_shape_only() {
     ] {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         assert!(!private_aggregate_distinct_repair_available(
-            &query, &layout
+            sql_catalog![Aggregate],
+            &query,
+            &layout
         ));
     }
 }
@@ -66,8 +70,13 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         ),
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
-        assert!(private_aggregate_distinct_repair_available(&query, &layout));
+        assert!(private_aggregate_distinct_repair_available(
+            sql_catalog![Value, Mv, Aggregate],
+            &query,
+            &layout
+        ));
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -215,12 +224,17 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
         ),
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
-        let (operand, field) =
-            private_aggregate_distinct_join_repair_operand(&query, &layout).unwrap();
+        let (operand, field) = private_aggregate_distinct_join_repair_operand(
+            sql_catalog![Value, Mv, Aggregate],
+            &query,
+            &layout,
+        )
+        .unwrap();
         assert_eq!(operand, 1);
         assert_eq!(field.value, "value");
         assert!(field.quoted);
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

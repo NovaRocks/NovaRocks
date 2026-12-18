@@ -38,12 +38,14 @@ pub(super) fn register(
     macro_rules! register {
         ($variant:ident, $relation:literal) => {{
             let route = $variant;
-            let dependency = route.ordinary().map(|ordinary| FunctionDependency {
-                function: ordinary.function,
-                kind: FunctionKind::Aggregate,
-                overload: Some(ordinary.overload),
-                arguments: |request| witness($variant, request),
-            });
+            let dependency = route
+                .ordinary_function()
+                .map(|function| FunctionDependency {
+                    function,
+                    kind: FunctionKind::Aggregate,
+                    overload: None,
+                    arguments: |request| witness($variant, request),
+                });
             MaintenanceScalar {
                 name: route.name(),
                 implementation: "selected-v1",
@@ -119,12 +121,12 @@ fn prepare(
     request: FunctionBindingRequest<'_>,
     deps: &FunctionDependencies<'_>,
 ) -> Result<Numeric, KernelFailure> {
-    let Some(ordinary) = route.ordinary() else {
+    if route.ordinary_function().is_none() {
         return Ok(Numeric {
             maintenance: None,
             route,
         });
-    };
+    }
     let arguments = witness(route, request)?;
     let [FunctionArgument::Value { value_type, .. }] = arguments else {
         return Err(invalid("MV numeric witness is not a scalar"));
@@ -138,12 +140,10 @@ fn prepare(
         }
         _ => contract.result_type().clone(),
     };
-    let maintenance = AggregateMaintenanceContract::from_validated_binding(
-        &deps.get(0)?.binding,
-        &ordinary,
+    let maintenance = AggregateMaintenanceContract::from_dependency(
+        deps.get(0)?,
         arguments,
         &result,
-        false,
         contract.decimal_overflow_policy(),
     )
     .map_err(|_| invalid("MV numeric recipe differs from the exact ordinary aggregate"))?;

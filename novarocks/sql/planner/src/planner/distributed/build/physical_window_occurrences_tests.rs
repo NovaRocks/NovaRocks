@@ -28,7 +28,6 @@ use arrow::{
     array::{Array, DictionaryArray, Int8Array, Int64Array, StringArray},
     datatypes::{DataType, Field, Int8Type},
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::ScopedExpressionEffects;
 use novarocks_functions::{
     AggregateKernelPhase, ConstantPool, ConstantValidation, EngineFunctionCatalog,
@@ -593,7 +592,7 @@ fn prepared(
 #[test]
 fn window_occurrences_real_rank_row_number_keep_zero_channels_optional_frame_ignore_and_partition_effects()
  {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let pools = ConstantPools::empty();
     for name in ["rank", "row_number"] {
         for some_frame in [false, true] {
@@ -659,7 +658,7 @@ fn window_occurrences_real_rank_row_number_keep_zero_channels_optional_frame_ign
 
 #[test]
 fn window_occurrences_lead_lag_checked_default_nonzero_ordinal_keeps_original_d_source() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let integer = ty(DataType::Int64, false);
     let field = Arc::new(Field::new("default original", DataType::Int64, false));
     let pool = ConstantPool::try_new(
@@ -751,7 +750,7 @@ fn window_occurrences_lead_lag_checked_default_nonzero_ordinal_keeps_original_d_
 
 #[test]
 fn window_occurrences_ntile_constant_valid_null_and_dynamic_are_distinct_owner_paths() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let pools = ConstantPools::empty();
     let params = SemanticParameters::try_new([]).unwrap();
     for mode in 0..3 {
@@ -868,7 +867,7 @@ fn window_occurrences_ntile_constant_valid_null_and_dynamic_are_distinct_owner_p
 #[test]
 fn window_occurrences_count_over_keeps_single_signature_state_format_and_complete_null_encoded_sources()
  {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Aggregate].clone();
     let empty_pools = ConstantPools::empty();
     for value in [false, true] {
         for ignore in [false, true] {
@@ -1002,7 +1001,7 @@ fn window_occurrences_count_over_keeps_single_signature_state_format_and_complet
 
 #[test]
 fn window_occurrences_frame_pool_offsets_are_ordered_children_not_function_channels() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let integer = ty(DataType::Int64, false);
     let pool = ConstantPool::try_new(
         Arc::new(Field::new("offset", DataType::Int64, false)),
@@ -1134,7 +1133,7 @@ fn expression_effects_runtime_window_requires_explicit_scope_and_keeps_its_lifec
         PhysicalRelationalCallSourceScope, author_physical_fragment_effects_observed,
     };
 
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let (mut builder, leaf, owner) = empty();
     let site = window(
         &mut builder,
@@ -1217,7 +1216,7 @@ fn expression_effects_runtime_window_requires_explicit_scope_and_keeps_its_lifec
 
 #[test]
 fn window_occurrences_foreign_source_missing_ordered_effects_environment_and_proof_refuse() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let (mut builder, leaf, owner) = empty();
     // Missing runtime child facts apply to the original LEAD argument root.
     // A checked static frame offset has no expression use to remove.
@@ -1387,7 +1386,7 @@ fn window_occurrences_foreign_source_missing_ordered_effects_environment_and_pro
 
 #[test]
 fn window_occurrences_actual_rank_success_and_invalid_option_callbacks_keep_three_first_causes() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let pools = ConstantPools::empty();
     let params = SemanticParameters::try_new([]).unwrap();
     for exclusion in [
@@ -1434,7 +1433,7 @@ fn window_occurrences_actual_rank_success_and_invalid_option_callbacks_keep_thre
 
 #[test]
 fn window_occurrences_wide_complete_source_types_sample_actual_comparison_quantum() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Window].clone();
     let fields: Vec<_> = (0..320)
         .map(|at| {
             Arc::new(
@@ -1512,9 +1511,10 @@ fn window_occurrences_wide_complete_source_types_sample_actual_comparison_quantu
 }
 
 fn analyze_window_admission_sql(sql: &str) -> Result<(), crate::analyze_error::AnalyzeError> {
-    let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-    );
+    let installation = installation![Window, Aggregate];
+
+    let functions = (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
+        .snapshot_with_execution(installation.clone());
     let tables = crate::catalog::memory::PlannerMemoryCatalog::default();
     let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
     crate::analyzer::analyze_with_function_catalog(

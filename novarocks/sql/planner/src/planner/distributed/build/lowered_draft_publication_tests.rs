@@ -40,6 +40,8 @@ impl PureCompileControl for Control {
     }
 }
 fn values_draft() -> LoweredSqlPhysicalDraft {
+    let installation = installation![Identity];
+
     use crate::analysis::{ExprKind, LiteralValue, OutputColumn, TypedExpr};
     use crate::column_id::ColumnId;
     use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode, PhysicalPlanStats};
@@ -82,8 +84,8 @@ fn values_draft() -> LoweredSqlPhysicalDraft {
             max: 8,
             requires_power_of_two: true,
         },
-        crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
         crate::constant::test_constant_policy(),
         &crate::compiler::SqlCompileControl::unbounded(),
     )
@@ -126,6 +128,7 @@ fn actual_source_owner_publication_observes_arc_completion_at_every_control_pref
 #[test]
 fn actual_lowering_reuses_each_captured_literal_and_preserves_distinct_sites() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
         "SELECT COUNT(7), COUNT(9) FROM orders",
     );
     let control = crate::compiler::SqlCompileControl::unbounded();

@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     KernelEvaluationControl, KernelFailure,
-    builtin::{
+    aggregate_values::{
         aggregate_basic::{BasicValue, Decimal128AverageRounding, read_basic_value},
         aggregate_sum::{self as sum_owner, Contribution, SumDomain},
     },
@@ -504,7 +504,7 @@ impl AggregateNumericDelta {
     }
 
     /// Consume one checked positive partial from the exact builder exchange.
-    pub(crate) fn merge_positive_state(
+    pub fn merge_positive_state(
         &mut self,
         state: AggregateNumericState,
         group_rows: i64,
@@ -537,7 +537,7 @@ impl AggregateNumericDelta {
         Ok(())
     }
 
-    pub(crate) fn sum_delta_components(&self) -> Result<PersistedSumDelta, KernelFailure> {
+    pub fn sum_delta_components(&self) -> Result<PersistedSumDelta, KernelFailure> {
         Ok(match self.delta {
             Delta::SumI128(sum, counts) => {
                 PersistedSumDelta::Narrow(ExactSumI128V1(sum), counts.inserted, counts.retracted)

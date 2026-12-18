@@ -80,7 +80,7 @@ fn prefixes(call: impl Fn(&Control) -> Result<(), FunctionSpecializationFailure>
 
 #[test]
 fn sql_overload_declaration_borrows_same_installed_records_with_exact_lifecycle_hand_facts() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Numeric, Collection, Value, Window, Aggregate].clone();
     let snapshot = catalog.snapshot();
     // Independent literal ABI/effect expectations, not selected preparation output.
     let cases = [
@@ -262,7 +262,7 @@ fn sql_overload_declaration_borrows_same_installed_records_with_exact_lifecycle_
 
 #[test]
 fn sql_overload_declaration_exact_ids_and_kind_never_reresolve_a_name_or_overload() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Numeric].clone();
     let snapshot = catalog.snapshot();
     let declaration = catalog
         .definition("abs", FunctionKind::Scalar)
@@ -374,7 +374,7 @@ fn sql_overload_declaration_exact_ids_and_kind_never_reresolve_a_name_or_overloa
 
 #[test]
 fn sql_overload_declaration_every_actual_success_callback_preserves_three_original_causes() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = test_metadata![Numeric, Collection, Value, Window, Aggregate].clone();
     let snapshot = catalog.snapshot();
     for (name, kind) in [
         ("abs", FunctionKind::Scalar),
@@ -458,7 +458,7 @@ impl SqlFunctionCatalog for MetadataOnly {
 
 #[test]
 fn sql_metadata_only_catalog_refuses_even_with_real_function_declarations_and_original_control() {
-    let catalog = MetadataOnly(build_builtin_engine_function_catalog().unwrap());
+    let catalog = MetadataOnly(test_metadata![Numeric].clone());
     let declaration = catalog
         .0
         .definition("abs", FunctionKind::Scalar)

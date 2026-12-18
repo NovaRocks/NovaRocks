@@ -27,10 +27,10 @@ use crate::aggregate_scalar::{
 use arrow_schema::DataType;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ScalarOutputResources {
-    pub(crate) slots: usize,
-    pub(crate) heap_bytes: usize,
-    pub(crate) rows: usize,
+pub struct ScalarOutputResources {
+    pub slots: usize,
+    pub heap_bytes: usize,
+    pub rows: usize,
     pub(crate) type_nodes: usize,
     pub(crate) type_metadata_bytes: usize,
 }
@@ -132,7 +132,7 @@ fn tracked_slots<A: ScalarStateAllocator>(
     Ok(slots)
 }
 impl ScalarOutputResources {
-    pub(crate) fn from_owned(
+    pub fn from_owned(
         ty: &DataType,
         values: &[Option<V>],
         work: &mut ScalarWork<'_, '_>,
@@ -160,7 +160,7 @@ impl ScalarOutputResources {
             type_metadata_bytes: ty.size(),
         })
     }
-    pub(crate) fn from_tracked<A: ScalarStateAllocator>(
+    pub fn from_tracked<A: ScalarStateAllocator>(
         ty: &DataType,
         value: Option<&T<A>>,
         work: &mut ScalarWork<'_, '_>,
@@ -189,7 +189,7 @@ impl ScalarOutputResources {
     /// Arrow builders, their growth peak, and the custody transition. The 1024
     /// element/byte initial capacities are the pinned original Arrow builders'
     /// real defaults; all variable byte payload comes from the actual graph.
-    pub(crate) fn operation_upper_bound(self) -> Result<usize, KernelFailure> {
+    pub fn operation_upper_bound(self) -> Result<usize, KernelFailure> {
         if self.rows == 0 {
             // The original analytic empty branch constructs a zero-length null
             // carrier; none of the default scalar builders is invoked here.
@@ -222,7 +222,7 @@ impl ScalarOutputResources {
             add(metadata, mul(self.type_metadata_bytes, 4)?)?,
         )
     }
-    pub(crate) fn owned_heap_bytes(
+    pub fn owned_heap_bytes(
         values: &[Option<V>],
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<usize, KernelFailure> {
@@ -239,14 +239,14 @@ impl ScalarOutputResources {
 
 /// Independently built flat Arrow values reserve their actual buffer demand,
 /// Arrow's rounded validity capacity, and the shared custody metadata envelope.
-pub(crate) fn flat_arrow_output_peak(buffers: usize, rows: usize) -> Result<usize, KernelFailure> {
+pub fn flat_arrow_output_peak(buffers: usize, rows: usize) -> Result<usize, KernelFailure> {
     let valid_bytes = add(rows / 8, usize::from(!rows.is_multiple_of(8)))?;
     let validity = add(valid_bytes, 63)? / 64 * 64;
     let metadata = crate::arrow_result_custody::custody_type_metadata_upper_bound(1)?;
     add(add(buffers, validity)?, metadata)
 }
 
-pub(crate) fn flat_utf8_output_peak(payload: usize, rows: usize) -> Result<usize, KernelFailure> {
+pub fn flat_utf8_output_peak(payload: usize, rows: usize) -> Result<usize, KernelFailure> {
     let offsets = mul(add(rows, 1)?, size_of::<i32>())?;
     flat_arrow_output_peak(add(payload, offsets)?, rows)
 }

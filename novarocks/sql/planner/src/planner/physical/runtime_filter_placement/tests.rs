@@ -688,7 +688,7 @@ fn assertion_expression() -> TypedExpr {
     )
     .unwrap();
     let resolved = crate::functions::bind_assert_true(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Value, System],
         &[argument],
         control,
     )
@@ -932,7 +932,7 @@ fn producer_join_fallback_binds_to_the_probe_direct_input() {
             true,
             crate::functions::FunctionVolatility::Immutable,
         ),
-        volatility: crate::functions::builtin_function_volatility("coalesce"),
+        volatility: sql_catalog![Value].volatility("coalesce"),
         name: "coalesce".to_string(),
         args: (coalesce_args).into(),
         distinct: false,
@@ -1388,7 +1388,7 @@ fn column_id_vec_recurses_and_skips_unset() {
             true,
             crate::functions::FunctionVolatility::Immutable,
         ),
-        volatility: crate::functions::builtin_function_volatility("then_fn"),
+        volatility: sql_catalog![Aggregate].volatility("then_fn"),
         name: "then_fn".to_string(),
         args: (then_args).into(),
         distinct: false,

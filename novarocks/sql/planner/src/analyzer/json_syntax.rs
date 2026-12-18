@@ -590,7 +590,10 @@ mod tests {
     // These original component fixtures intentionally use unscoped metadata.
     // They prove binding/type behavior, not full compiler or admission.
     // Presence-scoped refusals and the declaration shortcut are guarded below.
-    fn context(control: &SqlCompileControl) -> AnalyzerContext<'_> {
+    fn context<'a>(
+        authors: &'static dyn crate::compiler::SqlFunctionCatalog,
+        control: &'a SqlCompileControl,
+    ) -> AnalyzerContext<'a> {
         AnalyzerContext {
             purpose: crate::analyzer::QueryAnalysisPurpose::Ordinary,
             effects: Default::default(),
@@ -604,7 +607,7 @@ mod tests {
             table_sequence: None,
             catalog: &NO_TABLES,
             current_database: "default",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: authors,
             sql_semantics: Default::default(),
             factory: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::column_id::ColumnRefFactory::new(),
@@ -634,7 +637,7 @@ mod tests {
             JsonPathInputFormat, JsonPathOutput, JsonPathPolicy,
         };
         let control = SqlCompileControl::unbounded();
-        let ctx = context(&control);
+        let ctx = context(sql_catalog![Json], &control);
         for (input_type, format) in [
             (
                 FunctionValueType::new(DataType::Utf8, true),
@@ -699,7 +702,7 @@ mod tests {
     #[test]
     fn json_path_retains_child_error_and_path_syntax_locations() {
         let control = SqlCompileControl::unbounded();
-        let ctx = context(&control);
+        let ctx = context(sql_catalog![Identity], &control);
         let scope = ctx.new_scope();
         let node = plain(
             ast::Expr::Identifier(build::ident_at("missing", false, Span::new(11, 18))),
@@ -783,7 +786,8 @@ mod tests {
             .into(),
             span: Span::new(130, 295),
         });
-        let error = crate::analyzer::analyze(&query, &NO_TABLES, "default").unwrap_err();
+        let error = crate::analyzer::analyze(sql_catalog![Identity], &query, &NO_TABLES, "default")
+            .unwrap_err();
         assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
         assert_eq!(error.span(), Some(factor_span));
         assert!(error.message().contains("JSON_TABLE"));
@@ -804,7 +808,7 @@ mod tests {
     #[test]
     fn constructor_clauses_bind_each_original_source_and_exact_output() {
         let control = SqlCompileControl::unbounded();
-        let ctx = context(&control);
+        let ctx = context(sql_catalog![Json], &control);
         let scope = ctx.new_scope();
         let span = novarocks_sql_parser::SYNTHETIC;
         let object = ast::JsonObject {
@@ -881,7 +885,7 @@ mod tests {
             }
         }
         let control = SqlCompileControl::new(None, std::sync::Arc::new(Cancelled));
-        let ctx = context(&control);
+        let ctx = context(sql_catalog![Identity], &control);
         let scope = ctx.new_scope();
         let array = ast::Expr::JsonArray(ast::AstBox::new(ast::JsonArray {
             elements: Vec::new(),
@@ -1023,11 +1027,10 @@ mod tests {
         let control = SqlCompileControl::unbounded();
         let resolutions = Arc::new(AtomicUsize::new(0));
         let functions = ObservedPresenceCatalog {
-            original: crate::functions::builtin_sql_function_catalog()
-                .snapshot_for_scalar_presence(),
+            original: sql_catalog![Text, Value, Json].snapshot_for_scalar_presence(),
             scalar_resolutions: resolutions.clone(),
         };
-        let mut ctx = context(&control);
+        let mut ctx = context(sql_catalog![Text, Value, Json], &control);
         ctx.function_catalog = &functions;
         let scope = ctx.new_scope();
         for quoted in [false, true] {
@@ -1072,6 +1075,11 @@ mod tests {
 
     #[test]
     fn full_compiler_typeof_json_keeps_original_scalar_presence_refusal() {
+        let functions = test_metadata![Text, Json, Value];
+        let installation = std::sync::Arc::new(
+            novarocks_functions::testkit::install_pure_definitions(functions),
+        );
+
         use crate::compiler::{
             SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileError, SqlCompileIntent,
             SqlCompiler, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
@@ -1086,7 +1094,6 @@ mod tests {
         for child in [opaque_dynamic_json_call(false), ordinary_literal_query] {
             let query = projection_query(ordinary_constructor("typeof", vec![child], span), vec![]);
             let catalog = SqlPlannerTableSnapshot::new(&NO_TABLES);
-            let functions = crate::functions::builtin_sql_function_catalog();
             let result = SqlCompiler::analyze(SqlAnalyzeRequest::new(
                 SqlStatementInput::parsed_query(Box::new(query)),
                 SqlCompileIntent::AnalyzeOnly,
@@ -1099,7 +1106,7 @@ mod tests {
                 SqlPlanningEnvironment::Distributed,
                 &catalog,
                 functions,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 SqlCompileControl::unbounded(),

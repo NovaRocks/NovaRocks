@@ -70,7 +70,7 @@ select typeof([1, 2, 3]);
 
 -- query 17
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
--- @expect_error=[sql.analyze.unavailable_implementation] selected overload `builtin.scalar/get_json_object/(any,utf8)->utf8;strict;legacy` has no installed implementation
+-- @expect_error=[sql.analyze.unavailable_implementation] selected overload `builtin.scalar/get_json_object/(any,utf8)->utf8` has no installed implementation
 select typeof(get_json_object('{"k1":1, "k2":"v2"}', '$.k1'));
 
 -- query 18

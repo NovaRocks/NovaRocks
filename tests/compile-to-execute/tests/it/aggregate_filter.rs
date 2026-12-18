@@ -28,7 +28,7 @@ use novarocks_physical_plan::{
     PhysicalPlan, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::EvaluationDemand;
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 use novarocks_test_compile_to_execute::programs::{
     programs_with_catalogue, programs_with_checked_catalogue,
 };
@@ -105,7 +105,8 @@ fn assert_local_read(
 
 #[test]
 fn grouping_sets_carry_the_three_aggregate_inputs_from_before_repeat() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k, array_agg(k + 1 ORDER BY k + 2 DESC NULLS LAST) FILTER (WHERE k > 0) \
          FROM fixture.source GROUP BY GROUPING SETS ((k), ())",
         DataType::Int64,
@@ -196,7 +197,8 @@ fn grouping_sets_carry_the_three_aggregate_inputs_from_before_repeat() {
 
 #[test]
 fn volatile_filters_keep_independent_inputs_and_order_by_uses_the_selected_alias() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k, count(*) FILTER (WHERE random() < 0.5) AS a, \
          count(*) FILTER (WHERE random() < 0.5) AS b \
          FROM fixture.source GROUP BY k ORDER BY a DESC",
@@ -261,7 +263,8 @@ fn volatile_filters_keep_independent_inputs_and_order_by_uses_the_selected_alias
 
 #[test]
 fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT count(*) FILTER (WHERE k > 0), sum(k) FILTER (WHERE k <= 0) FROM fixture.source",
         DataType::Int64,
     );
@@ -328,7 +331,8 @@ fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
 
 #[test]
 fn filtered_distinct_and_its_sibling_update_after_a_single_gather() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k % 2, count(DISTINCT k) FILTER (WHERE k > 0), sum(k) \
          FROM fixture.source GROUP BY k % 2",
         DataType::Int64,
@@ -381,7 +385,8 @@ fn filtered_distinct_and_its_sibling_update_after_a_single_gather() {
 fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() {
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
 
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         r#"SELECT approx_distinct(k),
                 "listagg"(DISTINCT CAST(k AS VARCHAR), '|', true, '...', false ORDER BY '|'),
                 approx_percentile(k, DOUBLE '0.5'), max(k, BIGINT '2') FROM fixture.source"#,
@@ -444,7 +449,8 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     }
 
     let arguments = if explicit_accuracy { "k, 2.3E-2" } else { "k" };
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         &format!("SELECT approx_distinct({arguments}) FILTER (WHERE k > 0) FROM fixture.source"),
         DataType::Int64,
     );
@@ -610,7 +616,7 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
         let sql = format!(
             "SELECT approx_distinct(k, {expression}) FILTER (WHERE k > 0) FROM fixture.source"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let programs =
             programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
         let nodes = aggregates(source.plan()).collect::<Vec<_>>();
@@ -655,7 +661,7 @@ fn dynamic_approx_distinct_keeps_a_distinct_peer_in_single_execution() {
         let sql = format!(
             "SELECT {group_column}count(DISTINCT k), approx_distinct(k, CAST(k AS DOUBLE)) FROM fixture.source{group_by}"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let programs = programs_with_catalogue(&source, &installed_builtin_owner_catalogue());
         let nodes = aggregates(source.plan()).collect::<Vec<_>>();
         let [(fragment, node, [_, approximate])] = nodes.as_slice() else {
@@ -667,4 +673,82 @@ fn dynamic_approx_distinct_keeps_a_distinct_peer_in_single_execution() {
             ProgramNodeKind::Aggregate { .. }
         ));
     }
+}
+
+#[test]
+fn aggregate_package_preserves_long_overload_and_original_zip_binding() {
+    use arrow::datatypes::Field;
+    use novarocks_plan_codec::{
+        physical_package_v2::{
+            decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+        },
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    use novarocks_test_compile_to_execute::compiler_results::source_packages_with_declared_read_fields;
+    use prost::Message;
+    let control = novarocks_functions::binding_test_control();
+    let model = FragmentDecodeResourceModel::try_new(control).unwrap();
+    let fields = [Field::new("k", DataType::Int64, false)];
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT count(k) FROM fixture.source",
+        DataType::Int64,
+    );
+    let long = novarocks_functions::aggregate_overload_id(
+        "count",
+        &format!("({})->i64", "x".repeat(1025)),
+    )
+    .unwrap();
+    let mut seen = false;
+    for package in source_packages_with_declared_read_fields(&source, &fields).into_values() {
+        let mut wire = encode_fragment_package(&package, control).unwrap();
+        let Some(entry) = wire
+            .function_bindings
+            .iter_mut()
+            .find(|def| def.function_id == "builtin.aggregate/count/v1")
+        else {
+            continue;
+        };
+        // A well-formed but uninstalled identity only exercises the neutral carrier.
+        entry.overload_id = long.as_str().to_owned();
+        let decoded =
+            decode_fragment_package(&wire.encode_to_vec(), &model, &decode_limits(), control)
+                .unwrap();
+        for node in decoded.fragment().nodes().values() {
+            if let NodeKind::Aggregate { calls, .. } = &node.kind {
+                for call in calls.iter() {
+                    assert_eq!(&call.binding.function.overload, &long);
+                    seen = true;
+                }
+            }
+        }
+        assert_eq!(
+            encode_fragment_package(&decoded, control)
+                .unwrap()
+                .encode_to_vec(),
+            wire.encode_to_vec()
+        );
+    }
+    assert!(seen);
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT zip(ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k]) FROM fixture.source",
+        DataType::Int64,
+    );
+    let mut seen = false;
+    crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |decoded| {
+        let wire = encode_fragment_package(decoded, control).unwrap();
+        for entry in wire
+            .function_bindings
+            .iter()
+            .filter(|def| def.function_id == "builtin.scalar/zip/v1")
+        {
+            assert_eq!(
+                entry.overload_id,
+                "builtin.scalar/zip/(list<any<T1>>,list<any<T2>>,list<any<T3>>,list<any<T4>>,list<any<T5>>)->list<row<any<T1>,any<T2>,any<T3>,any<T4>,any<T5>>>"
+            );
+            seen = true;
+        }
+    });
+    assert!(seen);
 }

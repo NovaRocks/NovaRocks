@@ -17,11 +17,12 @@
 
 //! Actual SQL source publication with scalar and aggregate OVER definitions.
 use arrow::datatypes::DataType;
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 
 #[test]
 fn e08s1_late_original_full_source_has_scalar_and_aggregate_over_definitions() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT reverse(CAST(k AS VARCHAR)), count(k) OVER () FROM fixture",
         DataType::Int32,
     );

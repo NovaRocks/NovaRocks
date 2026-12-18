@@ -30,7 +30,6 @@ use arrow::{
     buffer::OffsetBuffer,
     datatypes::{DataType, Field},
 };
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{
     ConstantPool, ConstantValidation, EngineFunctionCatalog, FunctionArgument, FunctionResultType,
     PreparedPureKernel, ScopedExpressionEffects,
@@ -127,8 +126,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(types: &[FunctionValueType], sources: &[Source], left: bool, bad_result: bool) -> Self {
+        let installation = installation![Numeric, Collection];
+
         assert_eq!(types.len(), sources.len());
-        let catalog = build_builtin_engine_function_catalog().unwrap();
+        let catalog = installation.metadata().clone();
         let mut pools = ConstantPools::empty();
         if sources.iter().any(|s| matches!(s, Source::Pool)) {
             let DataType::List(field) = &types[0].data_type() else {
@@ -209,7 +210,7 @@ impl Fixture {
                         checked::i64(1),
                     );
                     let add = novarocks_expression::testkit::add_catalogue_predicate(
-                    &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        &installation.clone(),
                         builder.unit(owner).unwrap(),
                         &mut pools,
                         novarocks_scalar_types::OperatorFunction::Add,
@@ -405,8 +406,7 @@ fn seal_fixture_units(
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     let parameters = SemanticParameters::default();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed![Numeric, Collection];
     let mut effects = BTreeMap::new();
     for node in nodes {
         if builder.construction_unit(node).is_none() {

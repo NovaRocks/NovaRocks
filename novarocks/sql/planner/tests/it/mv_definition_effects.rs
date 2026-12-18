@@ -27,7 +27,6 @@ use novarocks_sql::compiler::{
     SqlAnalyzeRequest, SqlCancellationObservation, SqlCompileControl, SqlCompileError,
     SqlCompileIntent, SqlCompiler, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlStatementInput, analyze_mv_refresh_input,
-    builtin_sql_function_catalog,
 };
 use novarocks_sql::planning::catalog::{
     PlannerMemoryCatalog, PlannerTableProvider, ResolvedAnalyzerTable, SqlViewColumn,
@@ -46,6 +45,7 @@ const EXPLICIT_ZONE: &str = "explicit time zone";
 const CALLER_SESSION: &str = "caller's session";
 
 fn analyze(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     catalog: &dyn PlannerTableProvider,
     control: SqlCompileControl,
@@ -55,16 +55,19 @@ fn analyze(
         query: parse_query(sql),
         current_database: DATABASE.into(),
         catalog: &catalog,
-        functions: builtin_sql_function_catalog(),
-        sealed_functions:
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions: authors.metadata(),
+        sealed_functions: authors.clone(),
         constant_policy: sql_fixture_constant_policy(),
         control,
     })
 }
 
-fn analyze_definition(sql: &str) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
+fn analyze_definition(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
     analyze(
+        authors,
         sql,
         &PlannerMemoryCatalog::default(),
         SqlCompileControl::unbounded(),
@@ -117,11 +120,23 @@ impl StoredViewCatalog {
         })
     }
 
-    fn analyze_mv(&self) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
-        analyze("SELECT x FROM v", self, SqlCompileControl::unbounded())
+    fn analyze_mv(
+        &self,
+        authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    ) -> Result<SqlResolvedMvRefreshInput, SqlCompileError> {
+        analyze(
+            authors,
+            "SELECT x FROM v",
+            self,
+            SqlCompileControl::unbounded(),
+        )
     }
 
-    fn analyze_ordinary_read(&self, semantics: SqlSemanticSettings) -> Result<(), SqlCompileError> {
+    fn analyze_ordinary_read(
+        &self,
+        authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        semantics: SqlSemanticSettings,
+    ) -> Result<(), SqlCompileError> {
         let catalog = SqlPlannerTableSnapshot::new(self);
         SqlCompiler::analyze(SqlAnalyzeRequest::new(
             SqlStatementInput::parsed_query(parse_query("SELECT x FROM v")),
@@ -129,8 +144,8 @@ impl StoredViewCatalog {
             session(semantics, false),
             SqlPlanningEnvironment::Distributed,
             &catalog,
-            builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            authors.metadata(),
+            authors.clone(),
             None,
             sql_fixture_constant_policy(),
             SqlCompileControl::unbounded(),
@@ -186,9 +201,13 @@ fn entire_definition_includes_unreachable_calls_and_discarded_exists_projection(
             "SELECT 1 AS x WHERE EXISTS (SELECT abs(1e0) AS r FROM (VALUES 1) t(k))",
         ),
     ] {
-        let error = assert_effect(analyze_definition(dependent).unwrap_err(), VOLATILE_RANDOM);
+        let error = assert_effect(
+            analyze_definition(installed![Numeric, Collection, Value], dependent).unwrap_err(),
+            VOLATILE_RANDOM,
+        );
         assert_source_location(&error, dependent, "random()");
-        let admitted = analyze_definition(deterministic).unwrap();
+        let admitted =
+            analyze_definition(installed![Numeric, Collection, Value], deterministic).unwrap();
         assert_eq!(admitted.analysis_facts().output_columns[0].name, "x");
     }
 }
@@ -197,7 +216,10 @@ fn entire_definition_includes_unreachable_calls_and_discarded_exists_projection(
 fn expanded_view_retains_original_effect_source_and_ordinary_read() {
     let sql = "SELECT IF(false, random(), 0e0) AS x";
     let view = StoredViewCatalog::new(sql, FunctionValueType::new(DataType::Float64, false));
-    let error = assert_effect(view.analyze_mv().unwrap_err(), VOLATILE_RANDOM);
+    let error = assert_effect(
+        view.analyze_mv(installed![Numeric, Value]).unwrap_err(),
+        VOLATILE_RANDOM,
+    );
     assert_eq!(error.stored_view_definition_source(), Some(sql));
     let original = error
         .source()
@@ -205,7 +227,7 @@ fn expanded_view_retains_original_effect_source_and_ordinary_read() {
         .expect("original stored view analysis cause");
     assert_eq!(original.kind(), AnalyzeErrorKind::MvDefinitionEffect);
     assert_source_location(original, sql, "random()");
-    view.analyze_ordinary_read(SqlSemanticSettings::default())
+    view.analyze_ordinary_read(installed![Numeric, Value], SqlSemanticSettings::default())
         .unwrap();
 }
 
@@ -217,18 +239,28 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
         ("CURRENT_SCHEMA", true),
     ] {
         let sql = format!("SELECT {syntax} AS x");
-        let error = assert_effect(analyze_definition(&sql).unwrap_err(), CALLER_SESSION);
+        let error = assert_effect(
+            analyze_definition(crate::fixtures::without_builtins(), &sql).unwrap_err(),
+            CALLER_SESSION,
+        );
         assert_source_location(&error, &sql, syntax);
         let view = StoredViewCatalog::new(&sql, FunctionValueType::new(DataType::Utf8, nullable));
-        let error = assert_effect(view.analyze_mv().unwrap_err(), CALLER_SESSION);
+        let error = assert_effect(
+            view.analyze_mv(crate::fixtures::without_builtins())
+                .unwrap_err(),
+            CALLER_SESSION,
+        );
         assert_eq!(error.stored_view_definition_source(), Some(sql.as_str()));
-        view.analyze_ordinary_read(SqlSemanticSettings::default().with_statement_session(Some(
-            StatementSessionEnvironment::new(
-                novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
-                Some("caller".into()),
-                Some("session_schema".into()),
-            ),
-        )))
+        view.analyze_ordinary_read(
+            crate::fixtures::without_builtins(),
+            SqlSemanticSettings::default().with_statement_session(Some(
+                StatementSessionEnvironment::new(
+                    novarocks_connector_types::ConnectorIdentity::new("reader", vec![]).unwrap(),
+                    Some("caller".into()),
+                    Some("session_schema".into()),
+                ),
+            )),
+        )
         .unwrap();
     }
 }
@@ -236,7 +268,10 @@ fn caller_session_is_detected_before_current_syntax_becomes_a_constant() {
 #[test]
 fn current_groups_uses_the_callers_session_even_through_a_view() {
     let sql = "SELECT current_groups() AS x";
-    let error = assert_effect(analyze_definition(sql).unwrap_err(), CALLER_SESSION);
+    let error = assert_effect(
+        analyze_definition(installed![System], sql).unwrap_err(),
+        CALLER_SESSION,
+    );
     assert_source_location(&error, sql, "current_groups()");
     let declared = FunctionValueType::new(
         DataType::List(Arc::new(arrow::datatypes::Field::new(
@@ -247,7 +282,10 @@ fn current_groups_uses_the_callers_session_even_through_a_view() {
         false,
     );
     let view = StoredViewCatalog::new(sql, declared.clone());
-    let error = assert_effect(view.analyze_mv().unwrap_err(), CALLER_SESSION);
+    let error = assert_effect(
+        view.analyze_mv(installed![System]).unwrap_err(),
+        CALLER_SESSION,
+    );
     assert_eq!(error.stored_view_definition_source(), Some(sql));
     for (user, groups) in [
         ("alice", vec![]),
@@ -256,31 +294,41 @@ fn current_groups_uses_the_callers_session_even_through_a_view() {
         let caller = novarocks_connector_types::ConnectorIdentity::new(user, groups).unwrap();
         let session = StatementSessionEnvironment::new(caller, None, None);
         view.analyze_ordinary_read(
+            installed![System],
             SqlSemanticSettings::default().with_statement_session(Some(session)),
         )
         .unwrap();
     }
     let constant = "SELECT ARRAY['read'] AS x";
-    analyze_definition(constant).unwrap();
+    analyze_definition(installed![Collection], constant).unwrap();
     StoredViewCatalog::new(constant, declared)
-        .analyze_mv()
+        .analyze_mv(installed![Collection])
         .unwrap();
 }
 
 #[test]
 fn temporal_policy_uses_selected_overloads_and_conversion_sites() {
     let implicit = "SELECT to_unixtime(TIMESTAMP '2024-01-01 00:00:00') AS x";
-    let error = assert_effect(analyze_definition(implicit).unwrap_err(), SESSION_ZONE);
+    let error = assert_effect(
+        analyze_definition(installed![Temporal, Conversion], implicit).unwrap_err(),
+        SESSION_ZONE,
+    );
     assert_source_location(&error, implicit, "TIMESTAMP '2024-01-01 00:00:00'");
     assert!(error.message().contains(EXPLICIT_ZONE), "{error}");
 
     let epoch = "SELECT from_unixtime(0e0) AS x";
-    let error = assert_effect(analyze_definition(epoch).unwrap_err(), SESSION_ZONE);
+    let error = assert_effect(
+        analyze_definition(installed![Temporal, Conversion], epoch).unwrap_err(),
+        SESSION_ZONE,
+    );
     assert_source_location(&error, epoch, "from_unixtime(0e0)");
     assert!(error.message().contains(EXPLICIT_ZONE), "{error}");
 
     let clock = "SELECT CURRENT_TIMESTAMP AS x";
-    let error = assert_effect(analyze_definition(clock).unwrap_err(), "statement");
+    let error = assert_effect(
+        analyze_definition(installed![Temporal, Conversion], clock).unwrap_err(),
+        "statement",
+    );
     assert_source_location(&error, clock, "CURRENT_TIMESTAMP");
 
     for sql in [
@@ -288,7 +336,7 @@ fn temporal_policy_uses_selected_overloads_and_conversion_sites() {
         "SELECT from_unixtime(0e0, 'UTC') AS x",
         "SELECT CAST(DECIMAL '12.5' AS DECIMAL(4,1)) + DECIMAL '1.0' AS x",
     ] {
-        let admitted = analyze_definition(sql).unwrap();
+        let admitted = analyze_definition(installed![Numeric, Temporal, Conversion], sql).unwrap();
         assert_eq!(admitted.analysis_facts().output_columns[0].name, "x");
     }
 }
@@ -307,19 +355,23 @@ fn expanded_view_retains_explicit_and_dependent_time_zone_semantics() {
     )
     .unwrap();
     let view = StoredViewCatalog::new(dependent, declared.clone());
-    let error = assert_effect(view.analyze_mv().unwrap_err(), SESSION_ZONE);
+    let error = assert_effect(
+        view.analyze_mv(installed![Conversion]).unwrap_err(),
+        SESSION_ZONE,
+    );
     assert_eq!(error.stored_view_definition_source(), Some(dependent));
     assert!(error.message().contains(EXPLICIT_ZONE), "{error}");
-    view.analyze_ordinary_read(SqlSemanticSettings::default().with_statement_time(
-        StatementTimeEnvironment {
+    view.analyze_ordinary_read(
+        installed![Conversion],
+        SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
             start: StatementStartUtc::try_new(1_704_067_200, 0).unwrap(),
             zone: TimeZoneKey::parse("America/New_York").unwrap(),
-        },
-    ))
+        }),
+    )
     .unwrap();
 
     let admitted = StoredViewCatalog::new(deterministic, declared)
-        .analyze_mv()
+        .analyze_mv(installed![Conversion])
         .unwrap();
     let [dependency] = admitted.view_dependencies() else {
         panic!("expected the exact source view version");
@@ -334,18 +386,25 @@ fn order_by_scope_fallback_commits_only_the_adopted_effects() {
     // entails a session-zone conversion before the qualified tie is resolved.
     // The FROM scope resolves both names using its already zoned stamp.
     let deterministic = "SELECT TIMESTAMP '2024-01-01 00:00:00' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00 UTC', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
-    analyze_definition(deterministic).unwrap();
+    analyze_definition(installed![Numeric, Temporal, Conversion], deterministic).unwrap();
 
     // Reverse the timestamp types. Only the FROM-scope attempt can resolve
     // t.tie, so its implicit conversion controls the verdict.
     let dependent = "SELECT TIMESTAMP '2024-01-01 00:00:00 UTC' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
-    let error = assert_effect(analyze_definition(dependent).unwrap_err(), SESSION_ZONE);
+    let error = assert_effect(
+        analyze_definition(installed![Numeric, Temporal, Conversion], dependent).unwrap_err(),
+        SESSION_ZONE,
+    );
     assert!(error.message().contains(EXPLICIT_ZONE), "{error}");
 
     let missing = deterministic.replace("t.tie", "t.missing");
     let independent = missing.replace("to_unixtime(stamp)", "0e0");
-    let baseline = analyze_error(analyze_definition(&independent).unwrap_err());
-    let error = analyze_error(analyze_definition(&missing).unwrap_err());
+    let baseline = analyze_error(
+        analyze_definition(installed![Numeric, Temporal, Conversion], &independent).unwrap_err(),
+    );
+    let error = analyze_error(
+        analyze_definition(installed![Numeric, Temporal, Conversion], &missing).unwrap_err(),
+    );
     assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{error}");
     assert_eq!(error.message(), baseline.message());
 }
@@ -354,7 +413,10 @@ fn order_by_scope_fallback_commits_only_the_adopted_effects() {
 fn stored_view_order_by_refusal_rebases_the_original_span_once() {
     let sql = "SELECT 1 AS x ORDER BY from_unixtime(0e0)";
     let view = StoredViewCatalog::new(sql, FunctionValueType::new(DataType::Int32, false));
-    let error = assert_effect(view.analyze_mv().unwrap_err(), SESSION_ZONE);
+    let error = assert_effect(
+        view.analyze_mv(installed![Temporal]).unwrap_err(),
+        SESSION_ZONE,
+    );
     assert_eq!(error.stored_view_definition_source(), Some(sql));
     let original = error
         .source()
@@ -374,9 +436,69 @@ fn compilation_cancellation_retains_its_typed_result() {
     }
 
     let result = analyze(
+        crate::fixtures::without_builtins(),
         "SELECT IF(false, random(), 0e0) AS x",
         &PlannerMemoryCatalog::default(),
         SqlCompileControl::new(None, Arc::new(Cancelled)),
     );
     assert_eq!(result.unwrap_err(), SqlCompileError::Cancelled);
+}
+
+#[test]
+fn mv_syntax_uses_only_the_supplied_catalogue_for_public_functions() {
+    use novarocks_functions::testkit::{bundle_metadata, scalar_subset};
+    use novarocks_sql::planning::mv::{classify_incremental_mv_query, query_has_aggregate_surface};
+
+    let raw = bundle_metadata(&[
+        &novarocks_aggregate_functions::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+    ]);
+    let product: &dyn novarocks_sql::compiler::SqlFunctionCatalog = &raw;
+    let reduced = scalar_subset(
+        &bundle_metadata(&[&novarocks_numeric_functions::NumericFunctions]),
+        &["rand"],
+    );
+    let reduced_metadata = reduced.metadata();
+    for (name, expected) in [
+        ("sum", true),
+        ("count_distinct", false),
+        ("approx_count_distinct", false),
+        ("hll_ndv", false),
+    ] {
+        assert_eq!(product.contains_aggregate(name), expected);
+        let query = parse_query(&format!("select {name}(k) from ice.ns.orders"));
+        assert!(query_has_aggregate_surface(product, &query));
+        assert_eq!(
+            query_has_aggregate_surface(reduced_metadata, &query),
+            !expected
+        );
+    }
+    let window = parse_query("select row_number() from ice.ns.orders");
+    assert!(classify_incremental_mv_query(product, &window).is_err());
+    assert!(classify_incremental_mv_query(reduced_metadata, &window).is_ok());
+}
+
+#[test]
+fn mv_session_scalar_checks_the_statement_execution_view() {
+    use novarocks_functions::testkit::{bundle_metadata, scalar_subset};
+    use novarocks_sql::planning::mv::classify_incremental_mv_query;
+
+    let query = parse_query("select current_groups() from ice.ns.orders");
+    let raw = bundle_metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_system_functions::SystemFunctions,
+    ]);
+    let product: &dyn novarocks_sql::compiler::SqlFunctionCatalog = &raw;
+    let metadata_only = product.snapshot_for_scalar_presence();
+    assert!(classify_incremental_mv_query(metadata_only.as_ref(), &query).is_err());
+    for (names, rejected) in [
+        (&["rand", "current_groups"][..], true),
+        (&["rand"][..], false),
+    ] {
+        let functions = product.snapshot_with_execution(Arc::new(scalar_subset(&raw, names)));
+        assert_eq!(
+            classify_incremental_mv_query(functions.as_ref(), &query).is_err(),
+            rejected
+        );
+    }
 }

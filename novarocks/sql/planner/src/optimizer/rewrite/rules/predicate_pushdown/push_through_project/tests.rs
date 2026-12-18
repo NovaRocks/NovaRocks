@@ -500,7 +500,7 @@ fn filter_eliminates_unused_rows_of_pure_projection_but_retains_internal_asserti
         ("json_parse", DataType::Utf8, true, true),
         ("__json_try_read_text", DataType::Utf8, false, true),
     ] {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Value, Json, System]);
         let scan = scan_opt(&mut arena, &[("a", col_id(1))]);
         let mut project = passthrough_project_opt(&mut arena, &[("a", col_id(1))], None, scan);
         let literal = if input_type == DataType::Boolean {
@@ -516,7 +516,7 @@ fn filter_eliminates_unused_rows_of_pure_projection_but_retains_internal_asserti
             value_type: FunctionValueType::new(input_type, false),
             constant: None,
         }];
-        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+        let catalog = test_metadata![Value, Json, System];
         let bound = catalog
             .resolve_bound_trusted(
                 name,
@@ -676,10 +676,10 @@ fn mv_sum_finish_keeps_invocation_data_and_only_moves_independent_filters() {
         MvNumericKernel,
     };
     use novarocks_scalar_types::DecimalOverflowPolicy;
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog = test_metadata![Value, Mv];
     let control = crate::compiler::SqlCompileControl::unbounded();
     for (filter_name, filter_column) in [("a", 1), ("sum_result", 2)] {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Value, Mv]);
         let mut scan = scan_opt(
             &mut arena,
             &[

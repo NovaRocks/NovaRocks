@@ -21,7 +21,7 @@ use super::*;
 use crate::query::property_cpu_context::PropertyCpuContext;
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
-use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
+use novarocks_sql::compiler::SqlCancellationObservation;
 use novarocks_workload_control::{
     ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
     WorkloadControl,
@@ -125,19 +125,24 @@ impl Fixture {
             panic!("one actual CREATE CATALOG");
         };
         let frozen = novarocks_query::sql::session::SessionSqlState::default();
-        let functions: Arc<dyn SqlFunctionCatalog> =
-            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &crate::fixtures::functions::Identity,
+            ]);
+
         CatalogPropertyCpuInput {
             source: Arc::from(source),
             statement,
             context: PropertyCpuContext {
                 current_database: frozen.current_database().to_owned(),
                 sql_semantics: frozen.sql_semantics().clone(),
-                interpreter: Arc::new(crate::query_execution::required_constant_eval::test_required_constant_interpreter()),
+                interpreter: Arc::new(interpreter),
                 control,
                 scope: self.root.owner.scope(),
                 window: self.window.clone(),
-                catalog: Arc::new(RwLock::new(novarocks_sql::planning::catalog::PlannerMemoryCatalog::default())),
+                catalog: Arc::new(RwLock::new(
+                    novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
+                )),
                 functions,
                 policy: crate::application::test_constant_policy(),
             },

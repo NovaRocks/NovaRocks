@@ -75,7 +75,9 @@ fn declaration(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
 fn start(sql: &str, intent: SqlCompileIntent) -> SqlCompilation {
     incomplete(
         SqlCompiler::start(
-            request(sql, intent).try_into_completion().unwrap(),
+            request(installed![Text, Value, Aggregate], sql, intent)
+                .try_into_completion()
+                .unwrap(),
             &SqlCompileControl::unbounded(),
         )
         .unwrap(),
@@ -518,7 +520,7 @@ fn system_names_follow_the_session_catalog_after_cte_resolution() {
             "system.information_schema.fixture",
         ),
     ] {
-        let mut input = request(sql, SqlCompileIntent::Query);
+        let mut input = request(installed![Identity], sql, SqlCompileIntent::Query);
         input.session.current_catalog = Some(catalog.into());
         input.session.current_database = database.into();
         let catalog = incomplete(
@@ -541,6 +543,7 @@ fn system_names_follow_the_session_catalog_after_cte_resolution() {
         let _ = finish(provider);
     }
     let input = request(
+        installed![Identity],
         "WITH fixture AS (SELECT 'local' AS payload) SELECT payload FROM fixture",
         SqlCompileIntent::Query,
     );
@@ -568,6 +571,8 @@ fn incompatible_key_sets_make_the_snapshot_constraint_empty() {
 
 #[test]
 fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
+    let installation = installation![Identity];
+
     use crate::compiler::SqlCapturedCatalogPreparation;
     let body = (*crate::compiler::test_query("SELECT * FROM information_schema.fixture")).clone();
     let source = SqlCapturedCatalogPreparation::try_new_definition(
@@ -590,8 +595,8 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         .continue_catalog(vec![fact].into())
         .unwrap()
         .analyze_view_definition(
-            crate::compiler::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             None,
         )
@@ -642,7 +647,7 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         &outer,
         catalog.provider(),
         "elsewhere",
-        crate::compiler::builtin_sql_function_catalog(),
+        installation.metadata(),
         crate::constant::test_constant_policy(),
         &SqlCompileControl::unbounded(),
     )
@@ -667,7 +672,7 @@ fn historical_system_references_are_refused_before_snapshot_or_provider_read() {
         "SELECT * FROM system.metadata.fixture FOR VERSION AS OF 17",
         "SELECT * FROM iceberg.information_schema.fixture FOR TIMESTAMP AS OF '2026-01-01'",
     ] {
-        let error = request(sql, SqlCompileIntent::Query)
+        let error = request(installed![Identity], sql, SqlCompileIntent::Query)
             .try_into_completion()
             .err()
             .expect("historical system reference must fail");

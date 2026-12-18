@@ -1282,6 +1282,7 @@ mod tests {
             assert_eq!(expr_display_name(&expression), expected, "{sql}");
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
             let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Value],
                 query,
                 &crate::planning::catalog::PlannerMemoryCatalog::default(),
                 "default",
@@ -1705,7 +1706,9 @@ mod tests {
                 _ => AnalyzeErrorKind::UnsupportedExpression,
             };
             select.projection[0] = novarocks_sql_parser::build::item(expression, None);
-            let error = crate::analyzer::analyze(query, &NoLookup, "default").unwrap_err();
+            let error =
+                crate::analyzer::analyze(sql_catalog![Identity], query, &NoLookup, "default")
+                    .unwrap_err();
             assert_eq!(error.kind(), expected);
             assert_eq!(error.span(), Some(span));
         }

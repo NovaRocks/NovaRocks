@@ -130,16 +130,6 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.exact(|| layout::arc_layout(Layout::new::<Field>()))?;
         Ok(Arc::new(field))
     }
-    pub(crate) fn field_owned(
-        &mut self,
-        name: String,
-        ty: DataType,
-        nullable: bool,
-    ) -> Result<Arc<Field>, Failure<E>> {
-        // The original Field::new consumes this already-created String.
-        self.exact(|| layout::arc_layout(Layout::new::<Field>()))?;
-        Ok(Arc::new(Field::new(name, ty, nullable)))
-    }
     pub(crate) fn publish_facts<T: novarocks_scalar_types::TypedFact>(
         &mut self,
         facts: Vec<T>,
@@ -161,6 +151,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
     ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, Failure<E>> {
         self.publish_facts(arguments)
     }
+    #[cfg(test)]
     pub(crate) fn col_name(&mut self, index: usize) -> Result<String, Failure<E>> {
         use std::fmt::Write;
         let ordinal = index

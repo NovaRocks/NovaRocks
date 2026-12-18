@@ -38,11 +38,16 @@ fn private_aggregate_union_build_hashes_a_typed_branch_before_the_original_keys(
     for sql in [BRANCH_UNION, JOIN_UNION, MIXED_UNION] {
         let (query, catalog, layout) = fixture_with_sql(sql);
         assert_eq!(
-            private_aggregate_plan_availability(&query, &layout),
+            private_aggregate_plan_availability(
+                sql_catalog![Collection, Mv, Aggregate],
+                &query,
+                &layout
+            ),
             SqlMvPrivateAggregatePlanAvailability::Complete,
         );
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Collection, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -101,10 +106,23 @@ fn private_aggregate_union_build_hashes_a_typed_branch_before_the_original_keys(
 fn private_aggregate_union_reads_one_exact_state_bag_and_hides_branch_identity() {
     let (query, catalog, layout) = fixture_with_sql(JOIN_UNION);
     let table = TableIdentity::new("ice", "db", "state");
-    let window =
-        prepare_private_aggregate_result_window(&query, &table, 700, 701, &layout).unwrap();
-    let artifact =
-        prepare_private_aggregate_result_projection(&query, &table, 701, &layout).unwrap();
+    let window = prepare_private_aggregate_result_window(
+        sql_catalog![Mv, Aggregate],
+        &query,
+        &table,
+        700,
+        701,
+        &layout,
+    )
+    .unwrap();
+    let artifact = prepare_private_aggregate_result_projection(
+        sql_catalog![Mv, Aggregate],
+        &query,
+        &table,
+        701,
+        &layout,
+    )
+    .unwrap();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
     let mut analyzed = super::super::super::analyze_private_aggregate_producer(
         artifact.physical,
@@ -178,7 +196,7 @@ fn private_aggregate_union_requires_the_bound_discriminator_and_common_visible_o
     let branch = layout.relations[0].group_keys[0].column;
     layout.state_columns[branch].value_type = FunctionValueType::new(DataType::Int64, false);
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(sql_catalog![Aggregate], &query, &layout),
         SqlMvPrivateAggregatePlanAvailability::Unsupported
     );
 
@@ -188,7 +206,7 @@ fn private_aggregate_union_requires_the_bound_discriminator_and_common_visible_o
          SELECT value, k, count(*) AS n FROM ice.db.fact GROUP BY k, value",
     );
     assert_eq!(
-        private_aggregate_plan_availability(&query, &layout),
+        private_aggregate_plan_availability(sql_catalog![Aggregate], &query, &layout),
         SqlMvPrivateAggregatePlanAvailability::Unsupported
     );
 }
@@ -207,16 +225,26 @@ fn signed_fixture(
         SqlMvPrivateAggregateBranchWindow, private_aggregate_union_incremental_available,
     };
     let (query, catalog, layout) = fixture_with_sql(sql);
-    let (resolved, _, _) = crate::analyzer::analyze(&query, &catalog, "db").unwrap();
+    let (resolved, _, _) = crate::analyzer::analyze(
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &catalog,
+        "db",
+    )
+    .unwrap();
     let facts = SqlResolvedMvRefreshInput::checked_for_test(resolved)
         .unwrap()
         .create_persistence_facts()
         .unwrap();
     let roster = facts.union_branches();
     assert!(private_aggregate_union_incremental_available(
-        &query, &layout, roster
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &layout,
+        roster
     ));
     assert!(!private_aggregate_union_incremental_available(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &layout,
         &roster[..1]
@@ -254,6 +282,7 @@ fn signed_fixture(
         })
         .collect();
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,

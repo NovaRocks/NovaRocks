@@ -99,7 +99,7 @@ fn aggregate_with_modifiers(
         .chain(order.iter().map(|item| &item.expr))
         .map(|arg| crate::analysis::function_argument(arg, policy(), &control).unwrap())
         .collect::<Vec<_>>();
-    let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
+    let resolved = test_metadata![Aggregate]
         .resolve_aggregate_binding(name, arguments.len(), &request, &control)
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -159,10 +159,11 @@ fn authored(
     plan: &PhysicalPlanNode,
     control: &dyn PureCompileControl,
 ) -> Result<SqlAuthoredPhysicalPlan, ContractLoweringError> {
-    let installed =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
-    let functions =
-        crate::functions::builtin_sql_function_catalog().snapshot_with_execution(installed.clone());
+    let installation = installation![Aggregate];
+
+    let installed = installation.clone();
+    let functions = (installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog)
+        .snapshot_with_execution(installed.clone());
     lower_final_physical_plan(
         plan,
         version(),
@@ -276,7 +277,7 @@ fn observe_original_aggregate(
         version(),
         dop(),
         None,
-        crate::functions::builtin_sql_function_catalog().snapshot(),
+        sql_catalog![Aggregate].snapshot(),
         policy(),
         control,
         &mut observer,
@@ -520,7 +521,7 @@ fn emitted_row_min_refusal_keeps_the_selected_overload_before_publication() {
             &error,
             ContractLoweringError::FunctionBinding(
                 novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-            ) if overload.as_str() == "builtin.aggregate/min/derived-v1"
+            ) if overload.as_str() == "builtin.aggregate/min/(any)->derived"
         ),
         "{error:?}"
     );
@@ -545,7 +546,7 @@ fn emitted_rank_aggregate_distinct_shape_refuses_on_the_same_weighted_overload()
     let admitted = authored(&plan(false), &Control::default()).unwrap();
     let loan = loan(&admitted);
     let installed = &loan.source().binding.function.overload;
-    assert!(installed.as_str().ends_with("bigint-weighted-scalar-v1"));
+    assert!(installed.as_str().ends_with("(i64,f64,f64)->i64"));
 
     let Err(ContractLoweringError::FunctionBinding(
         novarocks_functions::FunctionBindingError::UnavailableImplementation(rejected),

@@ -26,7 +26,7 @@ use novarocks_expression::{EvaluationInput, ExprEvaluationFailure};
 use novarocks_expression_types::RootOrdinal;
 use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_sql_testkit::sql_source;
+use novarocks_sql_testkit::sql_source_in;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 use novarocks_scalar_types::{
@@ -54,7 +54,7 @@ impl KernelEvaluationControl for Control {
     }
 }
 fn compiled(sql: &str) -> (Arc<CompiledExprSet>, RootOrdinal) {
-    let source = sql_source(sql, DataType::Int64);
+    let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue(&source, &functions);
     let mut found = None;
@@ -397,7 +397,7 @@ fn between_control_roundtrips_and_refuses_a_dangling_comparison() {
         "SELECT k BETWEEN 1 AND 5 FROM fixture.source",
         "SELECT k NOT BETWEEN 1 AND 5 FROM fixture.source",
     ] {
-        let source = sql_source(sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
         let mut seen = 0;
         for unit in source
             .plan()

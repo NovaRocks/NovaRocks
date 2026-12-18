@@ -50,9 +50,9 @@ enum SignedNumericCall {
 
 impl SignedNumericCall {
     fn for_call(call: &SqlMvAggregateStateCall) -> Option<Self> {
-        match call.ordinary.function.as_str() {
-            "builtin.aggregate/sum/v1" => Some(Self::Sum),
-            "builtin.aggregate/avg/v1" => Some(Self::DecimalAvg),
+        match call.contract.semantics() {
+            AggregateSemantics::Sum => Some(Self::Sum),
+            AggregateSemantics::Average => Some(Self::DecimalAvg),
             _ => None,
         }
     }
@@ -75,7 +75,7 @@ impl SignedNumericCall {
 pub(super) fn admits_call(call: &SqlMvAggregateStateCall) -> bool {
     call.contract.kind() == AggregateMaintenanceKind::Reversible
         && call.contract.admission() == AggregateMaintenanceAdmission::Supported
-        && (call.ordinary.function.as_str() == "builtin.aggregate/count/v1"
+        && (call.contract.semantics() == AggregateSemantics::Count
             || is_boolean_call(call)
             || SignedNumericCall::for_call(call).is_some())
 }
@@ -86,8 +86,8 @@ pub(super) fn admits_append_extremum(call: &SqlMvAggregateStateCall) -> bool {
 
 fn is_boolean_call(call: &SqlMvAggregateStateCall) -> bool {
     matches!(
-        call.ordinary.function.as_str(),
-        "builtin.aggregate/bool_and/v1" | "builtin.aggregate/bool_or/v1"
+        call.contract.semantics(),
+        AggregateSemantics::And | AggregateSemantics::Or
     )
 }
 
@@ -518,7 +518,11 @@ impl Author<'_> {
         arg: TypedExpr,
     ) -> Result<(AggregateCall, OutputColumn), SqlCompileError> {
         let args = vec![arg];
-        let binding = self.installed("builtin.aggregate/sum/v1", FunctionKind::Aggregate, &args)?;
+        let binding = MvReduction::Sum.bind(
+            self.installed.metadata(),
+            &self.arguments(&args)?,
+            self.control,
+        )?;
         self.aggregate(name, args, binding)
     }
 
@@ -793,8 +797,8 @@ impl Author<'_> {
             })
             .collect::<Vec<_>>();
         for (declared, operand) in relation.calls.iter().zip(operands.call_operands) {
-            match declared.ordinary.function.as_str() {
-                "builtin.aggregate/count/v1" => {
+            match declared.contract.semantics() {
+                AggregateSemantics::Count => {
                     let [slot] = declared.columns.as_slice() else {
                         return Err(invalid("private COUNT state layout is invalid"));
                     };
@@ -819,7 +823,7 @@ impl Author<'_> {
                         new_rows.clone()
                     });
                 }
-                "builtin.aggregate/bool_and/v1" | "builtin.aggregate/bool_or/v1" => {
+                AggregateSemantics::And | AggregateSemantics::Or => {
                     let [truth, falsehood] = declared.columns.as_slice() else {
                         return Err(invalid("private Boolean state layout is invalid"));
                     };
@@ -861,7 +865,7 @@ impl Author<'_> {
                         )?);
                     }
                 }
-                sketch::TRINO_APPROX_DISTINCT if append_only_sketch => {
+                AggregateSemantics::ApproximateDistinct { .. } if append_only_sketch => {
                     let [slot] = declared.columns.as_slice() else {
                         return Err(invalid("append-only sketch state has invalid lanes"));
                     };
@@ -891,7 +895,7 @@ impl Author<'_> {
                     });
                     new[*slot] = Some(column(&merged));
                 }
-                "builtin.aggregate/min/v1" | "builtin.aggregate/max/v1" => {
+                AggregateSemantics::Min | AggregateSemantics::Max => {
                     let family = AppendExtremum::for_call(declared)
                         .ok_or_else(|| invalid("append-only state lost its exact extremum"))?;
                     let [value, multiplicity, count] = declared.columns.as_slice() else {
@@ -942,7 +946,7 @@ impl Author<'_> {
                         )?);
                     }
                 }
-                "builtin.aggregate/sum/v1" | "builtin.aggregate/avg/v1" => {
+                AggregateSemantics::Sum | AggregateSemantics::Average => {
                     let family = SignedNumericCall::for_call(declared).ok_or_else(|| {
                         invalid("private signed state lost its original update class")
                     })?;

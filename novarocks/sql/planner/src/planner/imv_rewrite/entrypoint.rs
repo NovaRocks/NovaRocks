@@ -106,7 +106,7 @@ pub(crate) fn run_imv_rewrite(
     );
     ctx_rw.set_column_ref_factory(Rc::clone(&column_ref_factory));
     #[cfg(test)]
-    let function_catalog = crate::functions::test_function_catalog_snapshot();
+    let function_catalog = sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot();
     ctx_rw.set_function_catalog(function_catalog);
     ctx_rw.set_extension::<ImvExtension>(ImvExtension {
         snapshot,
@@ -3282,7 +3282,9 @@ pub(crate) mod tests {
 
         let pipeline = query_rewrite_pipeline();
         let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(
+            sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
+        );
         ctx.set_query_stats_input(
             crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
                 &HashMap::new(),

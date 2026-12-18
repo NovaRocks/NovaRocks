@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::test_catalogue::{Legacy, installed};
+use crate::test_catalogue::{Value, installed};
 use crate::{
     EvaluationEnvironment, author_call_controls,
     testkit::{
@@ -32,7 +32,7 @@ use novarocks_scalar_types::{DecimalOverflowPolicy, EvaluationDemand, FunctionVa
 
 #[test]
 fn missing_or_foreign_guarded_child_summary_is_refused() {
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Value]);
     let policy = constant_policy();
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ty = FunctionValueType::new(DataType::Boolean, false);

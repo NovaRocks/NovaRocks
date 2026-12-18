@@ -27,7 +27,7 @@ use crate::{
 use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeRef};
 use std::cmp::Ordering;
 
-pub(crate) fn scratch<T>(
+pub fn scratch<T>(
     capacity: usize,
     allocator: &HostAggregateAllocator,
 ) -> Result<HostVec<T, HostAggregateAllocator>, KernelFailure> {
@@ -40,7 +40,7 @@ pub(crate) fn scratch<T>(
     Ok(values)
 }
 
-pub(crate) fn is_orderable_type<E>(
+pub fn is_orderable_type<E>(
     ty: &ValueTypeRef,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
@@ -61,7 +61,7 @@ pub(crate) fn is_orderable_type<E>(
     }
 }
 
-pub(crate) fn append_segment(
+pub fn append_segment(
     segments: &mut HostVec<ExtendSegment, HostAggregateAllocator>,
     start: usize,
     len: usize,
@@ -104,7 +104,7 @@ pub(crate) fn append_segment(
     Ok(())
 }
 
-pub(crate) fn stable_positions(
+pub fn stable_positions(
     positions: &mut [usize],
     temporary: &mut [usize],
     work: &mut EvaluationCheckpoints<'_>,

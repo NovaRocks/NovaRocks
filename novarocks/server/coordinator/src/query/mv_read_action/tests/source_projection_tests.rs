@@ -214,7 +214,6 @@ impl SourceFixture {
         };
         use novarocks_sql::compiler::{
             CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
-            builtin_sql_function_catalog,
         };
 
         let context = crate::connector::test_request_context();
@@ -270,13 +269,15 @@ impl SourceFixture {
             .map(|need| CatalogRelationFact::resolved(need, relation.clone()).unwrap())
             .collect::<Vec<_>>();
         let catalog = preparation.capture(&relations).unwrap();
+        use crate::fixtures::functions::{Value, installed};
+        let sealed = installed(&[&Value]);
         let analysis = analyze_mv_select_with_captured_catalog(
             Some("ice"),
             &catalog,
             "sales",
             &query,
-            builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed.metadata(),
+            sealed.clone(),
             crate::application::test_constant_policy(),
             control.clone(),
         )
@@ -730,10 +731,10 @@ impl SourceFixture {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
+            use crate::fixtures::functions::{Value, installed};
+            let sealed = installed(&[&Value]);
             IcebergMvCorePorts::new(
-                Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-                ),
+                Arc::new(sealed.metadata().clone()),
                 trc_catalog.clone(),
                 None,
                 trc_controls.clone(),
@@ -743,7 +744,7 @@ impl SourceFixture {
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed,
             )
         }
     }

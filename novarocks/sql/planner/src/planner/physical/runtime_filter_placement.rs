@@ -820,7 +820,7 @@ fn push_probe_down(
 #[cfg(test)]
 fn test_effect_query() -> ScalarEffectQuery<'static> {
     ScalarEffectQuery {
-        functions: Some(crate::functions::builtin_sql_function_catalog()),
+        functions: Some(sql_catalog![Numeric, Temporal, Value, System]),
         control: crate::optimizer::test_optimizer_control(),
     }
 }

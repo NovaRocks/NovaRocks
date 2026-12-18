@@ -17,9 +17,7 @@
 
 //! Public text fixtures exercise node typing, compiled input shapes and values.
 
-use crate::catalogue::{
-    Collection, Conversion, Legacy, Numeric, System, Temporal, Text, Value, installed,
-};
+use crate::catalogue::{Collection, Conversion, Numeric, System, Temporal, Text, Value, installed};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
@@ -105,7 +103,7 @@ pub(super) fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows
 fn collection_lambda_types_captures_and_replays_each_original_parent() {
     use arrow::{array::ListArray, datatypes::Int32Type};
 
-    let functions = installed(&[&Numeric, &Legacy]);
+    let functions = installed(&[&Numeric, &Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let arrays = ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -172,7 +170,7 @@ fn collection_lambda_types_captures_and_replays_each_original_parent() {
 
 #[test]
 fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column(
@@ -209,7 +207,7 @@ fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
 
 #[test]
 fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (name, sql) in [
@@ -307,7 +305,7 @@ fn boolean_not_preserves_value_nulls_and_refuses_numeric_operands_at_typing() {
 
 #[test]
 fn shared_call_keeps_port_order_and_repeated_references() {
-    let functions = installed(&[&Numeric, &Legacy]);
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -536,6 +534,33 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
 }
 
 #[test]
+fn format_diagnostic_requires_the_injected_text_family() {
+    use novarocks_functions::FunctionBindingError;
+    let parameters = parameters();
+    for (functions, registered) in [(installed(&[&Text]), true), (installed(&[&Numeric]), false)] {
+        let Err(TextError::Typing {
+            cause: TypingError::Binding(error),
+            ..
+        }) = type_expression_text(
+            "format('%s', 7)",
+            &[],
+            &context(&functions, &parameters),
+            &HarnessControl,
+        )
+        else {
+            panic!("expected a binding error")
+        };
+        if registered {
+            assert!(
+                matches!(error, FunctionBindingError::UnavailableImplementation(id) if id.as_str()=="builtin.scalar/format/(utf8,any...)->utf8")
+            );
+        } else {
+            assert_eq!(error, FunctionBindingError::UnknownFunction);
+        }
+    }
+}
+
+#[test]
 fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
     use novarocks_functions::{FunctionBindingError, FunctionKind};
 
@@ -627,7 +652,13 @@ fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
 
 #[test]
 fn parser_column_migration_and_type_errors_keep_their_identity() {
-    let functions = installed(&[&Numeric, &Text, &Temporal, &Value, &Legacy]);
+    let functions = installed(&[
+        &Numeric,
+        &Text,
+        &Temporal,
+        &Value,
+        &novarocks_aggregate_functions::AggregateFunctions,
+    ]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 22, DataType::Utf8, false)];
@@ -738,7 +769,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
 
 #[test]
 fn two_argument_if_preserves_the_selected_type_and_null_branch() {
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -818,7 +849,7 @@ fn uuid_literals_and_explicit_casts_keep_the_exact_nominal_bytes() {
 
 #[test]
 fn nullif_preserves_left_type_and_demands_only_present_rows() {
-    let functions = installed(&[&Numeric, &Legacy]);
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -888,7 +919,7 @@ fn nullif_evaluates_its_left_once_per_demanded_row() {
         }
     }
 
-    let functions = installed(&[&System, &Legacy]);
+    let functions = installed(&[&System, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("d", 1, DataType::Int64, true)];
@@ -914,7 +945,7 @@ fn nullif_evaluates_its_left_once_per_demanded_row() {
 fn nullif_nested_unknown_keeps_the_original_array() {
     use arrow::array::{ListArray, types};
 
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([
@@ -1093,7 +1124,7 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
 
 #[test]
 fn trino_json_literal_validation_precedes_try_conversion() {
-    let functions = installed(&[&Legacy, &Conversion]);
+    let functions = installed(&[&Value, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for text in [
@@ -1182,7 +1213,7 @@ fn negation_compares_nullable_integer_minima_at_the_original_row() {
 
 #[test]
 fn try_recovers_only_failed_rows_from_its_original_body() {
-    let functions = installed(&[&Numeric, &Legacy]);
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 4, DataType::Int32, false)];
@@ -1210,7 +1241,7 @@ fn try_recovers_only_failed_rows_from_its_original_body() {
 fn try_keeps_successes_and_nulls_around_invalid_array_subscripts() {
     use arrow::{array::ListArray, datatypes::Int32Type};
     use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
-    let functions = installed(&[&Collection, &Legacy]);
+    let functions = installed(&[&Collection, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let arrays = ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -1708,7 +1739,7 @@ fn integer_array_equality_keeps_nested_nulls_and_compares_mixed_width_elements()
 fn strict_and_accepting_positions_preserve_the_actual_first_error() {
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
 
-    let functions = installed(&[&Numeric, &Text, &Legacy]);
+    let functions = installed(&[&Numeric, &Text, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -1841,7 +1872,7 @@ fn nullif_composite_keeps_original_left_values_and_only_demands_present_rows() {
     use arrow::array::{ListArray, ListBuilder, StringBuilder, types::Int32Type};
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
 
-    let functions = installed(&[&Legacy]);
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -1905,7 +1936,7 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
     use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
     use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
-    let functions = installed(&[&Value, &Legacy]);
+    let functions = installed(&[&Value, &Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let item = Arc::new(Field::new("item", DataType::Utf8View, true));

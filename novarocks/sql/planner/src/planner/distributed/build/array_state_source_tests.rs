@@ -36,7 +36,8 @@ fn ordered_array_preserves_original_order_without_merge_state() {
             false,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner =
+            crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], sql);
         let mut single = None;
         for fragment in owner.plan().fragments().values() {
             for node in fragment.nodes().values() {
@@ -101,8 +102,10 @@ fn ordered_array_preserves_original_order_without_merge_state() {
 
 #[test]
 fn array_state_source_actual_plain_generic_aggregate_keeps_plain_execution_flags() {
-    let owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT MIN(order_key) FROM orders");
+    let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
+        "SELECT MIN(order_key) FROM orders",
+    );
     let partial = loan(&owner, true);
     let facts = partial
         .captured()

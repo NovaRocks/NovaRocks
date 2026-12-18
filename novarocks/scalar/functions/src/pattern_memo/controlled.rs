@@ -30,7 +30,7 @@ use std::{
 /// Only repeatable value and capability facts belong in the memo. Live
 /// control, capacity and execution failures use the separate outer channel.
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum DeterministicPatternFailure<D, C> {
+pub enum DeterministicPatternFailure<D, C> {
     Data(D),
     Capability(C),
 }
@@ -53,14 +53,14 @@ enum Location {
 /// Borrows keys from the live argument values. Each compiled outcome owns
 /// its original host backing while it is cached; compiling a replacement
 /// cannot refund the incumbent's backing before the candidate is published.
-pub(crate) struct ControlledPatternMemo<'p, P, D, C> {
+pub struct ControlledPatternMemo<'p, P, D, C> {
     residents: HostVec<Entry<'p, P, D, C>, HostAggregateAllocator>,
     transient: Option<Entry<'p, P, D, C>>,
     last: Option<Location>,
 }
 
 impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
-    pub(crate) fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+    pub fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
         Ok(Self {
             residents: HostVec::new_in(HostAggregateAllocator::try_new_with_journal(host)?),
             transient: None,
@@ -68,7 +68,7 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
         })
     }
 
-    pub(crate) fn get_or_compile(
+    pub fn get_or_compile(
         &mut self,
         pattern: &'p str,
         work: &mut EvaluationCheckpoints<'_>,
@@ -113,6 +113,11 @@ impl<'p, P, D, C> ControlledPatternMemo<'p, P, D, C> {
         };
         self.last = Some(location);
         Ok(self.entry(location).outcome.as_ref())
+    }
+
+    /// The selected program remains borrowed until the next pattern request.
+    pub fn current(&self) -> Option<&P> {
+        self.entry(self.last?).outcome.as_ref().ok()
     }
 
     fn insert(

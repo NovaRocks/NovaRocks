@@ -196,8 +196,12 @@ mod scalar_domain_tests {
         let query = &mut novarocks_sql_parser::parser::parse_query(sql).unwrap();
         query.clone()
     }
-    fn output_domains(sql: &str) -> Vec<Option<SqlType>> {
-        let (query, _, factory) = super::super::analyze(&query(sql), &Catalog, "db").unwrap();
+    fn output_domains(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Vec<Option<SqlType>> {
+        let (query, _, factory) =
+            super::super::analyze(authors, &query(sql), &Catalog, "db").unwrap();
         query
             .output_columns
             .iter()
@@ -228,7 +232,7 @@ mod scalar_domain_tests {
             control,
             catalog: &Catalog,
             current_database: "db",
-            function_catalog: crate::functions::builtin_sql_function_catalog(),
+            function_catalog: sql_catalog![Collection, Value, Json, Window],
             sql_semantics: Default::default(),
             factory,
             view_stack: Default::default(),
@@ -243,17 +247,22 @@ mod scalar_domain_tests {
     #[test]
     fn m07_json_list_explicit_literal_target_keeps_its_source_decision() {
         assert_eq!(
-            output_domains("select CAST([] AS ARRAY<json>),CAST([null] AS ARRAY<json>)"),
+            output_domains(
+                sql_catalog![Text, Collection, Json],
+                "select CAST([] AS ARRAY<json>),CAST([null] AS ARRAY<json>)"
+            ),
             vec![Some(SqlType::Array(Box::new(SqlType::Json))); 2],
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Text, Collection, Json],
                 "with q as (select CAST([] AS ARRAY<json>) as j) select concat(j, CAST(ARRAY[] AS ARRAY(JSON))) from q"
             ),
             vec![Some(SqlType::Array(Box::new(SqlType::Json)))],
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Text, Collection, Json],
                 "select CAST([json_object('k':1 RETURNING JSON)] AS ARRAY<varchar>),CAST(['plain'] AS ARRAY<json>)"
             ),
             vec![
@@ -262,7 +271,10 @@ mod scalar_domain_tests {
             ],
         );
         assert_eq!(
-            output_domains("select cast(['plain'] as array<json>)"),
+            output_domains(
+                sql_catalog![Text, Collection, Json],
+                "select cast(['plain'] as array<json>)"
+            ),
             vec![Some(SqlType::Array(Box::new(SqlType::Json)))],
         );
         for (sql, mode) in [
@@ -312,7 +324,7 @@ mod scalar_domain_tests {
         // constructors retain the original text and JSON domains separately.
         let sql = "select CAST(['{}'] AS ARRAY<json>),CAST([json_parse('{}')] AS ARRAY<json>)";
         assert_eq!(
-            output_domains(sql),
+            output_domains(sql_catalog![Text, Collection, Json], sql),
             vec![Some(SqlType::Array(Box::new(SqlType::Json))); 2]
         );
         let expressions = output_expressions(sql);
@@ -482,7 +494,7 @@ mod scalar_domain_tests {
     #[test]
     fn m07_scalar_catalog_domains_survive_projection_cte_and_union() {
         assert_eq!(
-            output_domains("select j,h,b,s,v,a,m,r from t"),
+            output_domains(sql_catalog![Identity], "select j,h,b,s,v,a,m,r from t"),
             vec![
                 Some(SqlType::Json),
                 Some(SqlType::Hll),
@@ -501,18 +513,28 @@ mod scalar_domain_tests {
             ]
         );
         assert_eq!(
-            output_domains("with q as (select h as x from t) select x from q"),
+            output_domains(
+                sql_catalog![Identity],
+                "with q as (select h as x from t) select x from q"
+            ),
             vec![Some(SqlType::Hll)]
         );
         assert_eq!(
-            output_domains("select h from t union all select h from t"),
+            output_domains(
+                sql_catalog![Identity],
+                "select h from t union all select h from t"
+            ),
             vec![Some(SqlType::Hll)]
         );
         assert_eq!(
-            output_domains("select null union all select b from t"),
+            output_domains(
+                sql_catalog![Identity],
+                "select null union all select b from t"
+            ),
             vec![Some(SqlType::Bitmap)]
         );
         let error = super::super::analyze(
+            sql_catalog![Identity],
             &query("select h from t union all select b from t"),
             &Catalog,
             "db",
@@ -528,6 +550,7 @@ mod scalar_domain_tests {
     fn m07_scalar_bound_conditionals_keep_only_homogeneous_returned_domains() {
         assert_eq!(
             output_domains(
+                sql_catalog![Value, Json],
                 "select coalesce(j,null),ifnull(null,h),ifnull(b,null),if(true,h,null),case when true then h else null end from t"
             ),
             vec![
@@ -540,6 +563,7 @@ mod scalar_domain_tests {
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Value, Json],
                 "select coalesce(v,v),ifnull(a,null),case when true then b else b end,coalesce(m,m),if(true,r,r) from t"
             ),
             vec![
@@ -558,12 +582,16 @@ mod scalar_domain_tests {
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Value, Json],
                 "select coalesce(null,json_parse('null')),if(false,null,json_object('k':1 RETURNING JSON)),case when true then null else json_parse('null') end"
             ),
             vec![Some(SqlType::Json); 3]
         );
         assert_eq!(
-            output_domains("select coalesce(null,null),case when true then null else null end"),
+            output_domains(
+                sql_catalog![Value, Json],
+                "select coalesce(null,null),case when true then null else null end"
+            ),
             vec![None, None]
         );
     }
@@ -571,8 +599,13 @@ mod scalar_domain_tests {
     #[test]
     fn m07_scalar_mixed_domains_refuse_coercion_and_keep_explicit_json_identity() {
         use crate::analyze_error::AnalyzeErrorKind;
-        let error = super::super::analyze(&query("select if(true,h,b) from t"), &Catalog, "db")
-            .unwrap_err();
+        let error = super::super::analyze(
+            sql_catalog![Value, Json],
+            &query("select if(true,h,b) from t"),
+            &Catalog,
+            "db",
+        )
+        .unwrap_err();
         assert!(
             error.to_string().contains("no matching declared overload"),
             "{error}"
@@ -582,7 +615,9 @@ mod scalar_domain_tests {
             "select coalesce(j,s) from t",
             "select cast(h as varbinary) from t",
         ] {
-            let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
+            let error =
+                super::super::analyze(sql_catalog![Value, Json], &query(sql), &Catalog, "db")
+                    .unwrap_err();
             assert_eq!(
                 error.kind(),
                 AnalyzeErrorKind::TypeMismatch,
@@ -591,6 +626,7 @@ mod scalar_domain_tests {
         }
         assert_eq!(
             output_domains(
+                sql_catalog![Value, Json],
                 "select cast(j as varchar),cast(s as json),cast(j as json),coalesce(cast(j as json),null) from t"
             ),
             vec![
@@ -642,7 +678,8 @@ mod scalar_domain_tests {
             "select nullif(s,j) from t",
             "select nullif(h,h) from t",
         ] {
-            let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
+            let error = super::super::analyze(sql_catalog![Value], &query(sql), &Catalog, "db")
+                .unwrap_err();
             assert!(
                 error.to_string().contains("no matching declared overload"),
                 "{sql}: {error}"
@@ -741,14 +778,14 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Value]
+                .clone()
                 .validate_bound(&changed, request, control)
                 .is_err()
         );
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Value]
+                .clone()
                 .validate_bound(&original, request, control)
                 .is_ok()
         );
@@ -812,14 +849,15 @@ mod scalar_domain_tests {
             );
         }
         assert_eq!(
-            output_domains("select cast(j as varchar),j from t"),
+            output_domains(sql_catalog![Identity], "select cast(j as varchar),j from t"),
             vec![Some(SqlType::String), Some(SqlType::Json)]
         );
         assert_opaque_binary_cast_rejected("select cast(h as varbinary) from t");
     }
 
     fn assert_opaque_binary_cast_rejected(sql: &str) {
-        let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
+        let error =
+            super::super::analyze(sql_catalog![Identity], &query(sql), &Catalog, "db").unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::TypeMismatch,
@@ -834,7 +872,13 @@ mod scalar_domain_tests {
     }
 
     fn output_expressions(sql: &str) -> Vec<TypedExpr> {
-        let (query, _, _) = super::super::analyze(&query(sql), &Catalog, "db").unwrap();
+        let (query, _, _) = super::super::analyze(
+            sql_catalog![Text, Collection, Value, Conversion, Json, Window],
+            &query(sql),
+            &Catalog,
+            "db",
+        )
+        .unwrap();
         let crate::analysis::QueryBody::Select(select) = query.body else {
             panic!("expected select")
         };
@@ -857,6 +901,7 @@ mod scalar_domain_tests {
     fn m07_window_value_domains_follow_all_actual_value_suppliers() {
         assert_eq!(
             output_domains(
+                sql_catalog![Window],
                 "select first_value(j) over (),last_value(h) over (),first_value(b) over (),last_value(v) over (),first_value(o) over (),last_value(p) over (),lead(j,1,j) over (order by 1),lag(j,1,null) over (order by 1) from t"
             ),
             vec![
@@ -874,7 +919,8 @@ mod scalar_domain_tests {
             "select lead(j,1,s) over (order by 1) from t",
             "select lead(h,1,b) over (order by 1) from t",
         ] {
-            let error = super::super::analyze(&query(sql), &Catalog, "db").unwrap_err();
+            let error = super::super::analyze(sql_catalog![Window], &query(sql), &Catalog, "db")
+                .unwrap_err();
             assert_eq!(
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::TypeMismatch
@@ -882,7 +928,10 @@ mod scalar_domain_tests {
         }
         // The offset is a control operand, not a supplier of the result value.
         assert_eq!(
-            output_domains("select lead(j,2) over (order by 1),lag(h,2) over (order by 1) from t"),
+            output_domains(
+                sql_catalog![Window],
+                "select lead(j,2) over (order by 1),lag(h,2) over (order by 1) from t"
+            ),
             vec![Some(SqlType::Json), Some(SqlType::Hll)]
         );
     }
@@ -891,7 +940,7 @@ mod scalar_domain_tests {
     fn m07_window_nested_value_identity_preserves_shape_and_null_siblings() {
         let sql = "with q as (select [b] as b from t) select first_value(b) over (),last_value(b) over (),lead(b,1,b) over (order by 1),lag(b,1,null) over (order by 1) from q";
         assert_eq!(
-            output_domains(sql),
+            output_domains(sql_catalog![Collection, Json, Window], sql),
             vec![Some(SqlType::Array(Box::new(SqlType::Bitmap))); 4]
         );
         for expression in output_expressions(sql) {
@@ -941,7 +990,10 @@ mod scalar_domain_tests {
             Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
         );
         assert_eq!(
-            output_domains("select first_value(row(null,b)) over () from t"),
+            output_domains(
+                sql_catalog![Collection, Json, Window],
+                "select first_value(row(null,b)) over () from t"
+            ),
             vec![None]
         );
         let sql = "with q as (select [json_parse('{}')] as j) select lead(j,1,j) over (order by 1) from q";
@@ -972,7 +1024,7 @@ mod scalar_domain_tests {
             );
         }
         assert_eq!(
-            output_domains(sql),
+            output_domains(sql_catalog![Collection, Json, Window], sql),
             vec![Some(SqlType::Array(Box::new(SqlType::Json)))]
         );
     }
@@ -981,12 +1033,14 @@ mod scalar_domain_tests {
     fn m07_window_cast_defaults_keep_json_and_variant_identity() {
         assert_eq!(
             output_domains(
+                sql_catalog![Collection, Window],
                 "select lead(j,1,cast(null as json)) over (order by 1),lag(j,1,cast(null as json)) over (order by 1) from t"
             ),
             vec![Some(SqlType::Json); 2]
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Collection, Window],
                 "select lead(j,1,cast(j as json)) over (order by 1),lag(j,1,cast(j as json)) over (order by 1),first_value(cast(j as json)) over () from t"
             ),
             vec![Some(SqlType::Json); 3]
@@ -997,7 +1051,11 @@ mod scalar_domain_tests {
             "select first_value(cast(X'AB01' as variant)) over ()",
             "select first_value(cast(cast(X'AB01' as varbinary) as variant)) over ()",
         ] {
-            assert_eq!(output_domains(sql), vec![Some(SqlType::Variant)], "{sql}");
+            assert_eq!(
+                output_domains(sql_catalog![Collection, Window], sql),
+                vec![Some(SqlType::Variant)],
+                "{sql}"
+            );
         }
         // A NULL default cannot erase a known sibling in a partial Struct or
         // a nested Map value. SqlType has no complete Null-bearing counterpart.
@@ -1040,7 +1098,10 @@ mod scalar_domain_tests {
                 Some(novarocks_scalar_types::ValueLogicalType::Bitmap)
             );
         }
-        assert_eq!(output_domains(sql), vec![None; 2]);
+        assert_eq!(
+            output_domains(sql_catalog![Collection, Window], sql),
+            vec![None; 2]
+        );
     }
 
     #[test]
@@ -1054,10 +1115,17 @@ mod scalar_domain_tests {
             "select cast(cast(X'AB01' as varbinary) as variant)",
             "select cast(cast(v as varbinary) as variant) from t",
         ] {
-            assert_eq!(output_domains(sql), vec![Some(SqlType::Variant)], "{sql}");
+            assert_eq!(
+                output_domains(sql_catalog![Identity], sql),
+                vec![Some(SqlType::Variant)],
+                "{sql}"
+            );
         }
         assert_eq!(
-            output_domains("select v,cast(j as json),cast(s as json) from t"),
+            output_domains(
+                sql_catalog![Identity],
+                "select v,cast(j as json),cast(s as json) from t"
+            ),
             vec![
                 Some(SqlType::Variant),
                 Some(SqlType::Json),
@@ -1093,8 +1161,8 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Json, Window]
+                .clone()
                 .validate_bound(&selection, request, control)
                 .is_ok()
         );
@@ -1122,8 +1190,8 @@ mod scalar_domain_tests {
                 }
             }
             assert!(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                    .unwrap()
+                test_metadata![Json, Window]
+                    .clone()
                     .validate_bound(&changed, request, control)
                     .is_err(),
                 "exact selected alteration {change}"
@@ -1416,11 +1484,12 @@ mod scalar_domain_tests {
     }
 
     fn compile_scalar_proof(sql: &str, uses_catalog: bool) -> crate::compiler::SqlCompletedPlan {
+        let installation = installation![Collection, Json, Window];
+
         use crate::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest,
             SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
-            builtin_sql_function_catalog,
         };
         use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 
@@ -1439,8 +1508,8 @@ mod scalar_domain_tests {
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {
@@ -1601,7 +1670,8 @@ mod scalar_domain_tests {
                 vec![Some(SqlType::Binary), Some(SqlType::Percentile)],
             ),
         ] {
-            let (query, _, factory) = super::super::analyze(&query(sql), &Catalog, "db").unwrap();
+            let (query, _, factory) =
+                super::super::analyze(sql_catalog![Identity], &query(sql), &Catalog, "db").unwrap();
             assert_eq!(
                 query
                     .output_columns
@@ -1628,7 +1698,10 @@ mod scalar_domain_tests {
     #[test]
     fn m07_scalar_exact_aggregate_and_window_producers_forward_domains() {
         assert_eq!(
-            output_domains("select any_value(b),any_value(h),any_value(p),any_value(b) from t"),
+            output_domains(
+                sql_catalog![Window, Aggregate],
+                "select any_value(b),any_value(h),any_value(p),any_value(b) from t"
+            ),
             vec![
                 Some(SqlType::Bitmap),
                 Some(SqlType::Hll),
@@ -1637,11 +1710,17 @@ mod scalar_domain_tests {
             ]
         );
         assert_eq!(
-            output_domains("select first_value(b) over () from t"),
+            output_domains(
+                sql_catalog![Window, Aggregate],
+                "select first_value(b) over () from t"
+            ),
             vec![Some(SqlType::Bitmap)]
         );
         assert_eq!(
-            output_domains("select array_agg(b),map_agg(cast(1 as bigint),h) from t"),
+            output_domains(
+                sql_catalog![Window, Aggregate],
+                "select array_agg(b),map_agg(cast(1 as bigint),h) from t"
+            ),
             vec![
                 Some(SqlType::Array(Box::new(SqlType::Bitmap))),
                 Some(SqlType::Map(
@@ -1656,6 +1735,7 @@ mod scalar_domain_tests {
     fn m07_scalar_nested_wrappers_and_selectors_keep_exact_value_origins() {
         assert_eq!(
             output_domains(
+                sql_catalog![Collection, Conversion],
                 "select element_at([b,null],1),element_at(map(ARRAY[1], ARRAY[h]),1),element_at(map_values(map(ARRAY[1], ARRAY[p])),1),r.bitmap from t"
             ),
             vec![
@@ -1667,6 +1747,7 @@ mod scalar_domain_tests {
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Collection, Conversion],
                 "select element_at(slice(ARRAY[h],1,1),1),element_at(ARRAY[b],1),element_at(map(ARRAY[cast(1 as bigint)],ARRAY[p]),1) from t"
             ),
             vec![
@@ -1676,7 +1757,10 @@ mod scalar_domain_tests {
             ]
         );
         assert_eq!(
-            output_domains("select element_at([o],1),element_at([p],1),element_at([v],1) from t"),
+            output_domains(
+                sql_catalog![Collection, Conversion],
+                "select element_at([o],1),element_at([p],1),element_at([v],1) from t"
+            ),
             vec![
                 Some(SqlType::Object),
                 Some(SqlType::Percentile),
@@ -1705,9 +1789,12 @@ mod scalar_domain_tests {
         }
         // SqlType has no Null member. The exact actual fields carry this proof,
         // rather than a fabricated all-members SqlType or a plain opaque value.
-        assert_eq!(output_domains("select row(null,b) from t"), vec![None]);
         assert_eq!(
-            output_domains("select r.bitmap from t"),
+            output_domains(sql_catalog![Collection], "select row(null,b) from t"),
+            vec![None]
+        );
+        assert_eq!(
+            output_domains(sql_catalog![Collection], "select r.bitmap from t"),
             vec![Some(SqlType::Bitmap)]
         );
     }
@@ -1746,14 +1833,19 @@ mod scalar_domain_tests {
 
     #[test]
     fn m07_scalar_wrapper_mixed_domains_clear_and_missing_source_markers_refuse() {
-        let error =
-            super::super::analyze(&query("select element_at([b,h],1) from t"), &Catalog, "db")
-                .unwrap_err();
+        let error = super::super::analyze(
+            sql_catalog![Collection, Json],
+            &query("select element_at([b,h],1) from t"),
+            &Catalog,
+            "db",
+        )
+        .unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::TypeMismatch
         );
         let mixed_error = super::super::analyze(
+            sql_catalog![Collection, Json],
             &query("select element_at([json_parse('{}'),'plain'],1)"),
             &Catalog,
             "db",
@@ -1766,7 +1858,10 @@ mod scalar_domain_tests {
         // The catalog's explicit recursive declaration is the author even when
         // its external Arrow fields carry no execution-domain annotations.
         assert_eq!(
-            output_domains("select map_values(m),row(r) from t"),
+            output_domains(
+                sql_catalog![Collection, Json],
+                "select map_values(m),row(r) from t"
+            ),
             vec![
                 Some(SqlType::Array(Box::new(SqlType::Hll))),
                 Some(SqlType::Struct(vec![(
@@ -1779,6 +1874,7 @@ mod scalar_domain_tests {
             ]
         );
         let error = super::super::analyze(
+            sql_catalog![Collection, Json],
             &query("select cast(element_at([b],1) as varbinary) from t"),
             &Catalog,
             "db",
@@ -1818,14 +1914,14 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Collection]
+                .clone()
                 .validate_bound(&changed, request, control)
                 .is_err()
         );
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Collection]
+                .clone()
                 .validate_bound(&original, request, control)
                 .is_ok()
         );
@@ -1855,6 +1951,7 @@ mod scalar_domain_tests {
     fn m07_container_transforms_forward_exact_leaf_domains() {
         assert_eq!(
             output_domains(
+                sql_catalog![Collection, Json],
                 "select element_at(flatten([[b]]),1),element_at(repeat(json_parse('{}'),2),1),element_at(__array_struct_subfield(ARRAY[r],'BITMAP'),1) from t"
             ),
             vec![
@@ -1912,14 +2009,20 @@ mod scalar_domain_tests {
     #[test]
     fn m07_container_zip_preserves_selected_names_nullability_and_partial_null() {
         assert_eq!(
-            output_domains("select zip([b],[json_parse('{}')]) from t"),
+            output_domains(
+                sql_catalog![Collection, Conversion, Json],
+                "select zip([b],[json_parse('{}')]) from t"
+            ),
             vec![Some(SqlType::Array(Box::new(SqlType::Struct(vec![
                 (String::new(), SqlType::Bitmap),
                 (String::new(), SqlType::Json),
             ]))))]
         );
         let sql = "select zip([row(null,b)],null) from t";
-        assert_eq!(output_domains(sql), vec![None]);
+        assert_eq!(
+            output_domains(sql_catalog![Collection, Conversion, Json], sql),
+            vec![None]
+        );
         let expression = output_expressions(sql).remove(0);
         let ExprKind::FunctionCall { binding, .. } = &original_transform(&expression).kind else {
             panic!("zip call");
@@ -1970,7 +2073,7 @@ mod scalar_domain_tests {
             "select repeat(row(null,b),2) from t",
             "select ARRAY[ROW(NULL,b)] from t",
         ] {
-            assert_eq!(output_domains(sql), vec![None]);
+            assert_eq!(output_domains(sql_catalog![Collection], sql), vec![None]);
             let expression = output_expressions(sql).remove(0);
             let DataType::List(item) = &expression.value_type.data_type() else {
                 panic!("List");
@@ -2020,6 +2123,7 @@ mod scalar_domain_tests {
         );
         assert_eq!(
             output_domains(
+                sql_catalog![Collection],
                 "select repeat(cast(j as json),2),element_at(repeat(cast(j as json),2),1) from t"
             ),
             vec![
@@ -2033,7 +2137,7 @@ mod scalar_domain_tests {
             "select repeat(cast('x' as variant),2)",
         ] {
             assert_eq!(
-                output_domains(sql),
+                output_domains(sql_catalog![Collection], sql),
                 vec![Some(SqlType::Array(Box::new(SqlType::Variant)))],
                 "{sql}"
             );
@@ -2067,8 +2171,8 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .unwrap()
+            test_metadata![Collection]
+                .clone()
                 .validate_bound(&selection, request, control)
                 .is_ok()
         );
@@ -2096,8 +2200,8 @@ mod scalar_domain_tests {
                 }
             }
             assert!(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                    .unwrap()
+                test_metadata![Collection]
+                    .clone()
                     .validate_bound(&changed, request, control)
                     .is_err(),
                 "exact selected alteration {change}"
@@ -2118,6 +2222,7 @@ mod scalar_domain_tests {
     #[test]
     fn array_subfield_keeps_the_exact_selected_source_and_nominal_children() {
         let (resolved, _, factory) = super::super::analyze(
+            sql_catalog![Collection],
             &query("SELECT __array_struct_subfield(ARRAY[r], 'JSON') FROM t"),
             &Catalog,
             "db",
@@ -2221,14 +2326,16 @@ mod scalar_domain_tests {
     fn structure_projection_case_collisions_fail_at_analysis_and_unique_case_keeps_domain() {
         let direct =
             r#"SELECT s.id FROM (SELECT CAST(ROW(1,2) AS ROW("ID" INTEGER,"id" INTEGER)) s) t"#;
-        let error = super::super::analyze(&query(direct), &Catalog, "db").unwrap_err();
+        let error = super::super::analyze(sql_catalog![Collection], &query(direct), &Catalog, "db")
+            .unwrap_err();
         assert_eq!(
             error.kind(),
             crate::analyze_error::AnalyzeErrorKind::AmbiguousName
         );
 
         let mapped = r#"SELECT __array_struct_subfield(ARRAY[CAST(ROW(1,2) AS ROW("ID" INTEGER,"id" INTEGER))],'id')"#;
-        let error = super::super::analyze(&query(mapped), &Catalog, "db").unwrap_err();
+        let error = super::super::analyze(sql_catalog![Collection], &query(mapped), &Catalog, "db")
+            .unwrap_err();
         assert!(error.message().contains("ambiguous"), "{mapped}: {error}");
         let expression =
             output_expressions("SELECT __array_struct_subfield(ARRAY[r],'bItMaP') FROM t")

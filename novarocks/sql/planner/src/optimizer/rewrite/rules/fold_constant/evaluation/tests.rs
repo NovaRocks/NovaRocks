@@ -36,11 +36,13 @@ use crate::optimizer::rewrite::context::unbounded_rewrite_test_control;
 use crate::optimizer::scalar::{HashableLiteral, ScalarNode};
 
 fn context() -> RewriteContext<'static> {
+    let installation = installation![Numeric, Text, Json, Value];
+
     let mut ctx = RewriteContext::for_query(Vec::<String>::new());
-    ctx.set_function_catalog(crate::functions::builtin_sql_function_catalog().snapshot());
-    ctx.set_sealed_functions(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-    );
+    ctx.set_function_catalog(crate::compiler::SqlFunctionCatalog::snapshot(
+        installation.metadata(),
+    ));
+    ctx.set_sealed_functions(installation.clone());
     ctx
 }
 
@@ -245,7 +247,13 @@ impl AggregateStateAllocator for PathFoldTestAllocator {
 fn analyzed_path(arena: &mut ScalarArena, sql: &str) -> ScalarId {
     let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let (query, _, _) = crate::analyzer::analyze(&query, &catalog, "default").unwrap();
+    let (query, _, _) = crate::analyzer::analyze(
+        sql_catalog![Numeric, Text, Json],
+        &query,
+        &catalog,
+        "default",
+    )
+    .unwrap();
     let crate::analysis::QueryBody::Select(select) = query.body else {
         panic!("expected a scalar SELECT");
     };

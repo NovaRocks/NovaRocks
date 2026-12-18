@@ -157,7 +157,10 @@ fn real_sql_window_journal_borrows_original_box_selection_constraint_and_policie
             1,
         ),
     ] {
-        let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Window, Aggregate],
+            sql,
+        );
         let entry = loan(&owner);
         let canonical = entry.canonical_operational();
         let actual = run(&entry, owner.plan().constants(), &Control::default()).unwrap();
@@ -329,12 +332,15 @@ fn window_journal_computed_none_and_original_typed_null_remain_distinct() {
 #[test]
 fn window_journal_small_success_and_wrong_lifecycle_preserve_every_first_cause() {
     let owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Aggregate],
         "SELECT MIN(order_key) OVER (ORDER BY order_key ROWS BETWEEN 2 PRECEDING AND CURRENT ROW) FROM orders",
     );
     let entry = loan(&owner);
     all_prefixes(&entry, owner.plan().constants(), true);
-    let scalar_owner =
-        crate::compiler::compile_authored_aggregate_for_test("SELECT ABS(order_key) FROM orders");
+    let scalar_owner = crate::compiler::compile_authored_aggregate_for_test(
+        installed![Numeric],
+        "SELECT ABS(order_key) FROM orders",
+    );
     let (fragment, node) = scalar_owner
         .plan()
         .fragments()
@@ -404,8 +410,8 @@ fn window_journal_small_success_and_wrong_lifecycle_preserve_every_first_cause()
 #[test]
 fn window_journal_foreign_owner_refuses_before_request_and_direct_component_stays_owned() {
     let sql = "SELECT MIN(order_key) OVER (ORDER BY order_key) FROM orders";
-    let owner = crate::compiler::compile_authored_aggregate_for_test(sql);
-    let foreign = crate::compiler::compile_authored_aggregate_for_test(sql);
+    let owner = crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], sql);
+    let foreign = crate::compiler::compile_authored_aggregate_for_test(installed![Aggregate], sql);
     let (fragment, node, site, source) = window_source(&owner);
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();

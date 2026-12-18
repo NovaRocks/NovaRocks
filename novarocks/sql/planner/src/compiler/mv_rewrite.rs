@@ -4253,8 +4253,7 @@ mod tests {
         SqlMvCandidateNormalization {
             settings: crate::optimizer::options::SessionOptimizerSettings::default(),
             decimal_overflow_policy: crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installed![Text, Value, Aggregate],
         }
     }
 
@@ -4268,7 +4267,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4302,7 +4301,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Value].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4619,7 +4618,7 @@ mod tests {
             &query,
             catalog,
             "db",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4886,7 +4885,7 @@ mod tests {
             Arc::make_mut(stored.target_scan.as_mut().unwrap()).columns = target_columns;
             for fold in [false, true] {
                 let control = crate::compiler::SqlCompileControl::unbounded();
-                let functions = crate::functions::test_function_catalog_snapshot();
+                let functions = sql_catalog![Text, Value, Aggregate].snapshot();
                 let policy = crate::constant::test_constant_policy();
                 let (resolved, ctes, mut factory) = crate::analyzer::analyze_with_function_catalog(
                     &test_query(query),
@@ -4979,6 +4978,8 @@ mod tests {
 
     #[test]
     fn candidate_and_query_signed_integer_ranges_survive_fold_policy() {
+        let installation = installation![Value];
+
         use crate::compiler::{
             SqlAnalyzeRequest, SqlAuthoredScalarUnit, SqlCompiler, SqlFoldDependencyObserver,
             SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
@@ -5074,9 +5075,8 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &snapshot,
-                    crate::functions::builtin_sql_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.metadata(),
+                    installation.clone(),
                     Some(&definitions),
                     crate::constant::test_constant_policy(),
                     control.clone(),
@@ -5187,7 +5187,7 @@ mod tests {
             &catalog,
             &definition,
             &ColumnRefFactory::new(),
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5207,7 +5207,7 @@ mod tests {
                 &catalog,
                 &definition,
                 &ColumnRefFactory::new(),
-                &crate::functions::test_function_catalog_snapshot(),
+                &sql_catalog![Identity].snapshot(),
                 &test_candidate_normalization(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
@@ -5269,7 +5269,7 @@ mod tests {
 
         let catalog = CandidateCatalog::new();
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let functions = crate::functions::test_function_catalog_snapshot();
+        let functions = sql_catalog![Value].snapshot();
         let constant_policy = crate::constant::test_constant_policy();
         // This test gives both descriptors their original, unfolded query trees.
         let mut normalization = test_candidate_normalization();
@@ -5352,7 +5352,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             constant_policy,
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5411,7 +5411,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5464,7 +5464,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5504,7 +5504,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5583,7 +5583,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),

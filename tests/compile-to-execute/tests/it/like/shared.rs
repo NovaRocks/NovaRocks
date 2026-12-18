@@ -22,7 +22,7 @@ use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_local_program::{LocalProgram, ProgramRootRef, ProgramUnitId};
 use novarocks_scalar_types::ControlShape;
-use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals;
+use novarocks_sql_testkit::sql_source_with_single_field_and_core_residuals_in;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
 use std::sync::Arc;
 
@@ -47,8 +47,11 @@ fn like_use(
 }
 
 fn compiled(sql: &str, dtype: DataType) -> (Arc<LocalProgram>, ProgramRootRef) {
-    let source =
-        sql_source_with_single_field_and_core_residuals(sql, Field::new("name", dtype, true));
+    let source = sql_source_with_single_field_and_core_residuals_in(
+        crate::fixtures::product_functions(),
+        sql,
+        Field::new("name", dtype, true),
+    );
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
     let mut found = None;

@@ -19,8 +19,6 @@ use std::fmt;
 use crate::ValueTypeRef;
 use arrow_schema::{DataType, Field};
 
-const MAX_FUNCTION_IDENTITY_BYTES: usize = 1024;
-
 // Each independently retained identity owns its text and only the lifetime of
 // that storage. Neither catalog services nor runtime controls are retained.
 struct FunctionIdentityText {
@@ -714,7 +712,6 @@ impl FunctionIntrinsicRowError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionIdentityError {
     Empty { kind: &'static str },
-    TooLong { kind: &'static str, actual: usize },
     InvalidCharacters { kind: &'static str },
 }
 
@@ -722,10 +719,6 @@ impl fmt::Display for FunctionIdentityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty { kind } => write!(formatter, "{kind} identity is empty"),
-            Self::TooLong { kind, actual } => write!(
-                formatter,
-                "{kind} identity is {actual} bytes, exceeding {MAX_FUNCTION_IDENTITY_BYTES}"
-            ),
             Self::InvalidCharacters { kind } => {
                 write!(
                     formatter,
@@ -741,12 +734,6 @@ impl std::error::Error for FunctionIdentityError {}
 fn validate_identity(kind: &'static str, value: &str) -> Result<(), FunctionIdentityError> {
     if value.is_empty() {
         return Err(FunctionIdentityError::Empty { kind });
-    }
-    if value.len() > MAX_FUNCTION_IDENTITY_BYTES {
-        return Err(FunctionIdentityError::TooLong {
-            kind,
-            actual: value.len(),
-        });
     }
     Ok(())
 }
@@ -1023,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_function_identity_is_bounded() {
+    fn stable_function_identity_requires_nonempty_text() {
         assert_eq!(
             FunctionId::try_new("builtin/lower/v1").unwrap().as_str(),
             "builtin/lower/v1"
@@ -1032,10 +1019,7 @@ mod tests {
             FunctionId::try_new(""),
             Err(FunctionIdentityError::Empty { kind: "function" })
         ));
-        assert!(matches!(
-            FunctionId::try_new("x".repeat(1025)),
-            Err(FunctionIdentityError::TooLong { actual: 1025, .. })
-        ));
+        assert!(FunctionId::try_new("x".repeat(1025)).is_ok());
     }
 
     #[test]

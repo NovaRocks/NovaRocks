@@ -948,7 +948,12 @@ impl Body {
             .state_write
             .as_ref()
             .unwrap()
-            .prepare(private, &session, source.io.captured_sources())
+            .prepare(
+                self.input.ports.function_catalog(),
+                private,
+                &session,
+                source.io.captured_sources(),
+            )
             .map_err(connector_error)?;
         let turn = self.turn(&source.io);
         self.state_write_preparation = Some(self.input.activation.prepare_write_source(

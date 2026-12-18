@@ -19,3 +19,5 @@ mod extremum;
 mod fixture;
 mod numeric;
 mod sketch;
+
+mod state_scalar;

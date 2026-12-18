@@ -316,6 +316,7 @@ async fn explain_original_inner(
         crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
             io,
             RefreshRewriteInputs {
+                functions: ports.function_catalog(),
                 rebuild_layout: None,
                 connector_control: ports.connector_control(),
                 storage_observation: ports.storage_observation(),

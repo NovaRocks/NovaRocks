@@ -19,7 +19,7 @@
 
 use super::tests::{answer_catalog, answer_exact_statistics, answer_provider, incomplete, request};
 use super::*;
-use crate::compiler::{SessionOptimizerSettings, builtin_sql_function_catalog};
+use crate::compiler::SessionOptimizerSettings;
 use std::sync::{
     Weak,
     atomic::{AtomicUsize, Ordering},
@@ -349,7 +349,7 @@ impl SqlFunctionCatalog for CountingCatalog {
 }
 
 fn tracked_request(sql: &str, catalog: &Arc<CountingCatalog>) -> SqlFinalPlanCompileRequest {
-    let template = request(sql, SqlCompileIntent::Query);
+    let template = request(installed![Numeric, Aggregate], sql, SqlCompileIntent::Query);
     SqlFinalPlanCompileRequest::new(
         template.version,
         template.statement,
@@ -357,7 +357,7 @@ fn tracked_request(sql: &str, catalog: &Arc<CountingCatalog>) -> SqlFinalPlanCom
         template.session,
         template.environment,
         catalog.clone(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installed![Numeric, Aggregate],
         template.constant_policy,
         template.control,
         template.dop_domain,
@@ -367,7 +367,7 @@ fn tracked_request(sql: &str, catalog: &Arc<CountingCatalog>) -> SqlFinalPlanCom
 
 #[test]
 fn catalogue_query_no_io_retains_the_analyzed_owner_through_clone_and_parts() {
-    let catalog = CountingCatalog::new(builtin_sql_function_catalog().snapshot(), false);
+    let catalog = CountingCatalog::new(sql_catalog![Numeric].snapshot(), false);
     let input = tracked_request("SELECT ABS(CAST(-4 AS BIGINT))", &catalog);
     let request_snapshot = input.functions.clone();
     assert_eq!(catalog.count(), 1);
@@ -404,7 +404,7 @@ fn catalogue_query_no_io_retains_the_analyzed_owner_through_clone_and_parts() {
 
 #[test]
 fn catalogue_query_provider_completion_moves_the_actual_optimizer_snapshot() {
-    let catalog = CountingCatalog::new(builtin_sql_function_catalog().snapshot(), false);
+    let catalog = CountingCatalog::new(sql_catalog![Aggregate].snapshot(), false);
     let input = tracked_request("SELECT MIN(order_key) FROM orders", &catalog);
     let request_snapshot = input.functions.clone();
     let pending = incomplete(

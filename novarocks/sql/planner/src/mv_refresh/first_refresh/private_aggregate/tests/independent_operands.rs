@@ -71,8 +71,16 @@ fn private_aggregate_independent_operands_cancel_per_value_with_one_signed_scan(
                 count(flag) AS known, bool_and(flag) AS all_flags, avg(precise) AS mean \
          FROM ice.db.fact GROUP BY region",
     );
-    assert!(private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    assert!(
+        private_aggregate_plan_availability(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &layout
+        )
+        .can_apply_incremental()
+    );
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,

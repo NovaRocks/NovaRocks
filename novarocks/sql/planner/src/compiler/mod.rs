@@ -30,7 +30,6 @@ use std::time::Instant;
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
 pub use crate::explain::ExplainLevel;
-pub use crate::functions::builtin_sql_function_catalog;
 pub use crate::optimizer::options::SessionOptimizerSettings;
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
@@ -364,6 +363,11 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), novarocks_functions::FunctionBindingError> {
         self.admit_bound_lifecycle_observed(binding, lifecycle, control)
+    }
+
+    /// Name diagnostics neither publish a scalar nor authorize a call.
+    fn name_diagnostic(&self, _name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        None
     }
 
     /// Scalars bound to a caller are evaluated by the analyzer from this
@@ -794,7 +798,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
 
     fn resolve_distinct_aggregate(
         &self,
-        _aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
+        _name: &str,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
@@ -1930,7 +1934,9 @@ pub fn analyze_mv_refresh_input(
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, &query)
+    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+        functions, admitted, &query,
+    )
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its
@@ -3115,7 +3121,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             None,
             crate::constant::test_constant_policy(),
             control,
@@ -3178,7 +3184,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             catalog,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Aggregate],
             None,
             crate::constant::test_constant_policy(),
             control,
@@ -3493,8 +3499,7 @@ mod tests {
             for user_disabled in [false, true] {
                 let catalog = CountingTableCatalog::new();
                 let cancellation = Arc::new(Cancellation::default());
-                let functions =
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+                let functions = test_metadata![Aggregate].clone();
                 let mut input = table_request(&catalog, control(None, &cancellation));
                 input.functions = Some(&functions);
                 input.statement = SqlStatementInput::parsed_query(mv_analysis_query(
@@ -3547,7 +3552,7 @@ mod tests {
             SqlPlanningEnvironment::NotApplicable,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
         );
@@ -3570,13 +3575,13 @@ mod tests {
 
     #[test]
     fn mv_refresh_rejects_stored_legacy_mode_before_table_analysis() {
+        let installation = installation![Value];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let functions = installation.metadata().clone();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query(
                 "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT k FROM missing_table",
@@ -3597,6 +3602,8 @@ mod tests {
 
     #[test]
     fn mv_refresh_analysis_terminal_returns_only_opaque_analysis_input() {
+        let installation = installation![Identity];
+
         let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         catalog
             .create_database("db")
@@ -3621,11 +3628,9 @@ mod tests {
             )
             .expect("register catalog-visible MV table");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("builtin function catalog");
+        let functions = installation.metadata().clone();
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM orders"),
             current_database: "db".to_string(),
@@ -3647,16 +3652,16 @@ mod tests {
 
     #[test]
     fn mv_refresh_analysis_terminal_fails_closed_for_missing_table() {
+        let installation = installation![Identity];
+
         let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         catalog
             .create_database("db")
             .expect("create MV analysis database");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("builtin function catalog");
+        let functions = installation.metadata().clone();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM missing_orders"),
             current_database: "db".to_string(),
@@ -3673,6 +3678,8 @@ mod tests {
 
     #[test]
     fn array_agg_json_semantic_schema_survives_optimizer_and_exact_final_plan() {
+        let installation = installation![Text, Collection, Conversion, Json, Aggregate];
+
         use arrow::datatypes::DataType;
         for sql in [
             "select array_agg(JSON_OBJECT('2' VALUE 3 RETURNING JSON)) as j, array_agg(cast(JSON_OBJECT('2' VALUE 3 RETURNING JSON) as varchar)) as s",
@@ -3697,8 +3704,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &catalog_snapshot,
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 control(None, &cancellation),
@@ -3719,7 +3726,7 @@ mod tests {
                     requires_power_of_two: true,
                 },
                 optimized.function_catalog,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -3851,6 +3858,8 @@ mod tests {
 
     #[test]
     fn ordered_array_agg_nullable_json_union_reaches_exact_final_plan() {
+        let installation = installation![Json, Aggregate];
+
         // Exact original public SQL source, using the ordinary builtin catalog
         // and compiler path, not a hand-built selected signature or expression.
         let sql = "WITH q AS (SELECT 1 AS n, JSON_OBJECT('k' VALUE 1 RETURNING JSON) AS j UNION ALL SELECT 2, JSON_OBJECT('k' VALUE 2 RETURNING JSON) UNION ALL SELECT 3, NULL) SELECT array_agg(j ORDER BY n) AS json_values, array_agg(CAST(j AS VARCHAR) ORDER BY n) AS string_values FROM q";
@@ -3871,8 +3880,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3892,7 +3901,7 @@ mod tests {
                 requires_power_of_two: true,
             },
             optimized.function_catalog,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &SqlCompileControl::unbounded(),
         )
@@ -3917,6 +3926,8 @@ mod tests {
 
     #[test]
     fn sqlx1_kernel_compiles_a_query_without_application_state() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -3931,8 +3942,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3947,6 +3958,8 @@ mod tests {
 
     #[test]
     fn sqlx2_kernel_compiles_a_query_from_sql_owned_inputs() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -3961,8 +3974,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3990,6 +4003,8 @@ mod tests {
 
     #[test]
     fn sqlx1_kernel_write_root_requirement_is_validated_in_sql() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -4008,8 +4023,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -4022,6 +4037,8 @@ mod tests {
 
     #[test]
     fn iceberg_write_any_root_does_not_gather_before_the_writer() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -4038,8 +4055,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),

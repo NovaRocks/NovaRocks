@@ -340,12 +340,9 @@ fn prune_project_assert_true_item_survives_even_when_not_in_needed() {
         );
         let control = crate::optimizer::test_optimizer_control();
         let argument = crate::optimizer::scalar::function_argument(&arena, valid, control).unwrap();
-        let selected = crate::functions::bind_assert_true(
-            novarocks_builtin_functions::builtin_engine_function_catalog(),
-            &[argument],
-            control,
-        )
-        .unwrap();
+        let selected =
+            crate::functions::bind_assert_true(test_metadata![Value, System], &[argument], control)
+                .unwrap();
         let binding = crate::binding::SqlFunctionBinding::from_plan(
             crate::binding::PlanBindingAuthority::Optimizer(crate::optimizer::BindingAuthority(())),
             selected,

@@ -95,3 +95,10 @@ SELECT parse_json('1');
 -- A malformed predicate body is rejected before row pruning.
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT map_filter(map(ARRAY[1], ARRAY[10]), (k, v) -> NULL) WHERE FALSE;
+
+-- query 21
+SELECT GROUPING(k) AS g,
+       CASE WHEN k IS NULL THEN -1 WHEN k IS NOT NULL THEN CAST(k AS INTEGER) ELSE 0 END AS v
+FROM (VALUES 7) AS t(k)
+GROUP BY GROUPING SETS ((k), ())
+ORDER BY g;

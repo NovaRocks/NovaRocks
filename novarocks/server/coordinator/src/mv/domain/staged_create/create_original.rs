@@ -2082,14 +2082,16 @@ mod original_stage_tests {
         .unwrap();
         let fact = CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap();
         let captured = preparation.capture(&[fact]).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         let analysis =
             crate::mv::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
                 Some(current_catalog),
                 &captured,
                 current_database,
                 &query,
-                novarocks_sql::compiler::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed.metadata(),
+                sealed.clone(),
                 crate::application::test_constant_policy(),
                 control.clone(),
             )
@@ -2725,11 +2727,10 @@ mod original_stage_tests {
                     novarocks_query::system_tables::SystemTableRegistry::try_new([])
                         .expect("sealed declaration fixture"),
                 );
+                use crate::fixtures::functions::{Aggregate, installed};
+                let sealed = installed(&[&Aggregate]);
                 IcebergMvCorePorts::new(
-                    Arc::new(
-                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                            .unwrap(),
-                    ),
+                    Arc::new(sealed.metadata().clone()),
                     trc_catalog.clone(),
                     None,
                     trc_controls.clone(),
@@ -2739,8 +2740,7 @@ mod original_stage_tests {
                     crate::application::test_constant_policy(),
                     Arc::new(novarocks_query::view::QueryViewService::new()),
                     trc_system_relations,
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    sealed,
                 )
             };
             let wake = Arc::new(Wake::default());

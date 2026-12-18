@@ -43,7 +43,7 @@ use novarocks_scalar_types::{
     PureCompileControl, TrinoCastMode,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use novarocks_test_compile_to_execute::compiler_results::{compile_options, validate_package};
 use novarocks_test_compile_to_execute::programs::frozen_reads_with_explicit_source_shape;
 use prost::Message;
@@ -126,7 +126,11 @@ fn check_array_source(
 ) {
     {
         let sql = format!("SELECT TRY(ARRAY[10,20][{index_expression}]) AS picked FROM t");
-        let source = sql_source_with_declared_fields(&sql, std::slice::from_ref(&field));
+        let source = sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            std::slice::from_ref(&field),
+        );
         let declaration = source
             .checked_original_result_declaration_observed(&Control)
             .unwrap()

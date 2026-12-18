@@ -130,3 +130,14 @@ _col0
 -- types	array(integer)
 _col0
 [1]
+
+-- query 29
+-- types	bigint
+running_min
+7
+3
+
+-- query 30
+-- types	array(bigint)
+smallest
+[3,7]

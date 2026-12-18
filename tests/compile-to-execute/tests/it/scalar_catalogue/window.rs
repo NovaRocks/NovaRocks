@@ -17,7 +17,7 @@
 //! Real SQL fact/resume sources and complete BY window compilation oracles.
 use arrow::datatypes::{DataType, Field};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_declared_fields;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 fn fields(nullable: bool) -> Vec<Field> {
     vec![
@@ -76,7 +76,8 @@ fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
     n
 }
 fn compile(sql: &str, fields: &[Field]) {
-    let source = sql_source_with_declared_fields(sql, fields);
+    let source =
+        sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, fields);
     assert_eq!(inspect(&source), 2);
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = compiler_results_with_declared_read_fields(&source, fields, &functions)
@@ -103,7 +104,8 @@ fn by_window_sql_source_required_three_case_full_binding_receipts() {
         (TEXT_KEY, fields(true)),
         (NONNULL_INT, fields(false)),
     ] {
-        let source = sql_source_with_declared_fields(sql, &fields);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
         assert_eq!(inspect(&source), 2);
     }
 }

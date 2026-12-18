@@ -984,7 +984,7 @@ mod tests {
         let graph10 = path_graph(10, &mut arena);
         assert!(
             dp(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value],
                 &graph10,
                 &mut arena,
                 &crate::compiler::SqlCompileControl::unbounded()
@@ -996,7 +996,7 @@ mod tests {
         let graph9 = path_graph(9, &mut arena);
         assert!(
             dp(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value],
                 &graph9,
                 &mut arena,
                 &crate::compiler::SqlCompileControl::unbounded()
@@ -1009,7 +1009,7 @@ mod tests {
         let graph13 = path_graph(13, &mut arena);
         assert!(
             dp(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value],
                 &graph13,
                 &mut arena,
                 &crate::compiler::SqlCompileControl::unbounded()
@@ -1027,7 +1027,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let graph = two_pairs_graph(&mut arena);
         let trees = greedy_topk(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             10,
             &mut arena,
@@ -1065,7 +1065,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let graph = star_graph(&mut arena);
         let tree = left_deep(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             &mut arena,
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -1096,7 +1096,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let graph = star_graph(&mut arena);
         let trees = enumerate_orders(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             ReorderCaps::default(),
             &mut arena,
@@ -1172,7 +1172,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let graph = transitive_path_graph(3, &mut arena);
         let parts = connecting_condition_scalars(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             0b001,
             0b100,
@@ -1195,7 +1195,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let graph = transitive_path_graph(3, &mut arena);
         let parts = connecting_condition_scalars(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             0b101,
             0b010,
@@ -1214,7 +1214,7 @@ mod tests {
         let graph = transitive_path_graph(2, &mut arena);
         let literal = graph.predicates[0].0;
         let parts = connecting_condition_scalars(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             0b01,
             0b10,
@@ -1310,7 +1310,7 @@ mod tests {
         let mut arena = ScalarArena::new();
         let with_class = three_atom_transitive(&mut arena, true);
         let trees = greedy_topk(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &with_class,
             10,
             &mut arena,
@@ -1324,7 +1324,7 @@ mod tests {
 
         let plain = three_atom_transitive(&mut arena, false);
         let plain_trees = greedy_topk(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &plain,
             10,
             &mut arena,
@@ -1345,7 +1345,7 @@ mod tests {
         let mut graph = transitive_path_graph(3, &mut arena);
         graph.equi_classes.clear();
         let parts = connecting_condition_scalars(
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             &graph,
             0b001,
             0b100,
@@ -1372,7 +1372,7 @@ mod tests {
                     continue;
                 }
                 let parts = connecting_condition_scalars(
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Value],
                     &graph,
                     1u32 << i,
                     1u32 << j,
@@ -1391,7 +1391,7 @@ mod tests {
         );
         assert!(
             dp(
-                crate::functions::builtin_sql_function_catalog(),
+                sql_catalog![Value],
                 &graph,
                 &mut arena,
                 &crate::compiler::SqlCompileControl::unbounded()

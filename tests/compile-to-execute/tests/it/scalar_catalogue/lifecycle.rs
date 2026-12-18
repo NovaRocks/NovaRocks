@@ -21,7 +21,7 @@ use novarocks_functions::{
     PureKernelAbi,
 };
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql::compiler::{SqlCompileControl, builtin_sql_function_catalog};
+use novarocks_sql::compiler::SqlCompileControl;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -34,7 +34,9 @@ fn arg(ty: DataType) -> FunctionArgument {
 }
 #[test]
 fn e08s1_selected_loan_checks_actual_five_lifecycles_without_preparing_a_value() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let c = SqlCompileControl::unbounded();
     let scalar = original
@@ -112,7 +114,9 @@ impl PureCompileControl for Refuse {
 }
 #[test]
 fn e08s1_actual_selected_lifecycle_retains_three_compile_causes_and_original_has_no_lookup() {
-    let original = builtin_sql_function_catalog().snapshot();
+    let original = novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+        novarocks_builtin_functions::builtin_engine_function_catalog(),
+    );
     let scoped = original.snapshot_for_scalar_presence();
     let c = SqlCompileControl::unbounded();
     let binding = original
