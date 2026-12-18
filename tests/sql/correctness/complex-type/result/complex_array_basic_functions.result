@@ -40,7 +40,7 @@ NULL	NULL	NULL	NULL	NULL
 -- query 12
 -- types	bigint
 matched
-10000
+24600
 
 -- query 13
 -- types	bigint	bigint	bigint	bigint

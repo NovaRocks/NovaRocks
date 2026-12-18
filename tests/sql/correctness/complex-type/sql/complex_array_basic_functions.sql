@@ -91,12 +91,20 @@ SELECT trim_array(ARRAY[1], BIGINT '2');
 
 -- query 11
 -- @skip_result_check=true
-CREATE TABLE ${case_db}.array_inputs (id INTEGER, a ARRAY(INTEGER)) WITH (format_version = 3);
-INSERT INTO ${case_db}.array_inputs SELECT i, ARRAY[i,NULL,i,i+1] FROM UNNEST(sequence(1,4096)) AS t(i);
-INSERT INTO ${case_db}.array_inputs SELECT i, ARRAY[i,NULL,i,i+1] FROM UNNEST(sequence(4097,8192)) AS t(i);
-INSERT INTO ${case_db}.array_inputs SELECT i, ARRAY[i,NULL,i,i+1] FROM UNNEST(sequence(8193,10000)) AS t(i);
+CREATE TABLE ${case_db}.array_inputs (part_id INTEGER, id INTEGER, a ARRAY(INTEGER))
+WITH (format_version = 3, partitioning = ARRAY['part_id']);
+-- Six partitions and 24,600 rows span multiple scans and output batches.
+INSERT INTO ${case_db}.array_inputs
+SELECT part_id, i, ARRAY[i,NULL,i,i+1]
+FROM (
+    SELECT p AS part_id, (p-1)*4100 + CAST(n AS INTEGER) AS i
+    FROM (VALUES 1,2,3,4,5,6) partitions(p)
+    CROSS JOIN TABLE(sequence(1,4100)) positions(n)
+) input_rows;
 
 -- query 12
+-- @explain_contains=EXCHANGE
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT count(*) AS matched
 FROM ${case_db}.array_inputs
 WHERE array_first(a) = id AND array_last(a) = id + 1
